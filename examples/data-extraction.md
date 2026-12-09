@@ -106,7 +106,7 @@ For data that doesn't fit neatly into tables or links, use `safari_evaluate` to 
 {
   "tool": "safari_evaluate",
   "arguments": {
-    "expression": "JSON.stringify([...document.querySelectorAll('.product-card')].map(card => ({ name: card.querySelector('h3')?.textContent?.trim(), price: card.querySelector('.price')?.textContent?.trim(), inStock: !card.querySelector('.out-of-stock') })))"
+    "script": "JSON.stringify([...document.querySelectorAll('.product-card')].map(card => ({ name: card.querySelector('h3')?.textContent?.trim(), price: card.querySelector('.price')?.textContent?.trim(), inStock: !card.querySelector('.out-of-stock') })))"
   }
 }
 ```
