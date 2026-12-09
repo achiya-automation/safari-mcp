@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 - **`ws` 8.23.0 and `cross-spawn` 7.1.2.** `npm audit` flagged two production dependencies: `ws` below 8.22.2 lets a peer exhaust memory through unbounded automatic pong replies ([GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr)), and `cross-spawn` 7.0.x, pulled in by `@modelcontextprotocol/sdk`, allows command and argument injection when spawning on Windows ([GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m)). The `ws` range now starts at 8.23.0, so a fresh install cannot resolve an affected version. The lockfile pins both fixes.
+- **`minimatch` 11.0.10 in development tooling.** The `minimatch` override now starts at 11.0.10, the first version without the proto-key cache bypass (a low-severity advisory). It is only used by the lint and test tooling, not by the published package.
 
 ## [2.24.2] - 2026-11-24
 
