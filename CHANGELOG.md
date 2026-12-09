@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - **`ws` 8.23.0 and `cross-spawn` 7.1.2.** `npm audit` flagged two production dependencies: `ws` below 8.22.2 lets a peer exhaust memory through unbounded automatic pong replies ([GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr)), and `cross-spawn` 7.0.x, pulled in by `@modelcontextprotocol/sdk`, allows command and argument injection when spawning on Windows ([GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m)). The `ws` range now starts at 8.23.0, so a fresh install cannot resolve an affected version. The lockfile pins both fixes.
 
+### Fixed
+- **`safari_screenshot` works on a locked Mac.** With the screen locked, `screencapture` returned the lock screen and ScreenCaptureKit refused to start (-3811), so the tool could only refuse. Now, when the screen is locked, the tab draws its own page with html2canvas-pro and the tool returns that JPEG: 7 to 10 seconds a shot, measured on a locked Mac. Icon fonts can show as squares, and video frames and cross-origin images served without CORS are missing. html2canvas-pro is pinned to 1.5.8, because 2.6.4 throws "Error parsing CSS component value" on a real Chatwoot page.
+
 ## [2.24.2] - 2026-11-24
 
 ### Security
