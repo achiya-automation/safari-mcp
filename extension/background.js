@@ -36,26 +36,101 @@ async function _storedReloadHandoffToken() {
     : "";
 }
 
+// A downloaded app carries no token: the user pairs it once (`npx safari-mcp pair`, then the
+// popup), and the token lands here. Pages cannot read extension storage. The extension's own
+// content scripts could, but they cannot present it: their requests carry the page's
+// origin, which the bridge refuses before it reads any token. The wake capability they do
+// need stays a separate derived value (_publishContentWakeToken).
+const _PAIRED_BRIDGE_TOKEN_KEY = "mcpPairedBridgeTokenV1";
+// "" = no known credential problem; "unpaired" = no token at all; "rejected" = a bridge
+// answered 401 to this worker's token. The popup offers pairing for the last two.
+let _bridgeAuthProblem = "";
+
 async function _bridgeAuthToken() {
   if (!_bridgeAuthTokenPromise) {
-    // Bounded: an extension-resource fetch that never settles would wedge every
-    // connect() behind it — this is the one await before /connect with no timeout.
-    _bridgeAuthTokenPromise = fetch(browser.runtime.getURL("bridge-auth-token"), {
-      cache: "no-store",
-      signal: AbortSignal.timeout(5000),
-    }).then(async (response) => {
+    _bridgeAuthTokenPromise = (async () => {
+      // A pairing is newer than any build, so it wins over a built-in token.
+      const stored = await browser.storage.local.get(_PAIRED_BRIDGE_TOKEN_KEY).catch(() => ({}));
+      const paired = String(stored?.[_PAIRED_BRIDGE_TOKEN_KEY] || "");
+      if (/^[0-9a-f]{64}$/.test(paired)) return paired;
+      // A locally built app has the token as a private resource (scripts/embed-bridge-token.sh).
+      // Bounded: an extension-resource fetch that never settles would wedge every
+      // connect() behind it — this is the one await before /connect with no timeout.
+      const response = await fetch(browser.runtime.getURL("bridge-auth-token"), {
+        cache: "no-store",
+        signal: AbortSignal.timeout(5000),
+      });
       if (!response.ok) throw new Error("Safari MCP bridge authentication resource is unavailable");
       const token = (await response.text()).trim();
       if (!/^[0-9a-f]{64}$/.test(token)) {
         throw new Error("Safari MCP bridge authentication resource is invalid");
       }
       return token;
-    }).catch((error) => {
+    })().catch((error) => {
       _bridgeAuthTokenPromise = null;
       throw error;
     });
   }
   return _bridgeAuthTokenPromise;
+}
+
+function _showPairingNeeded(problem) {
+  _bridgeAuthProblem = problem;
+  browser.storage.local.set({ mcpStatus: problem }).catch(() => {});
+  try {
+    browser.action.setBadgeText({ text: "PAIR" });
+    browser.action.setBadgeBackgroundColor({ color: "#FF9800" });
+  } catch {}
+}
+
+// Trades a code from `npx safari-mcp pair` for the bridge token. Every profile daemon reads
+// the same ~/.safari-mcp-bridge-token, so whichever bridge answers first can pair. A daemon
+// from before pairing answers 404 and is skipped: a newer one may listen on another port.
+async function _pairWithBridge(code) {
+  let oldServer = false;
+  const stored = await browser.storage.local.get("mcpBridgeUrl").catch(() => ({}));
+  const candidates = [
+    stored.mcpBridgeUrl,
+    ...BRIDGE_PORTS.map((port) => `http://127.0.0.1:${port}`),
+  ].filter((url, index, all) => url && all.indexOf(url) === index);
+  for (const bridgeUrl of candidates) {
+    let response;
+    try {
+      response = await fetch(`${bridgeUrl}/pair`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: String(code || "").slice(0, 64) }),
+        cache: "no-store",
+        signal: AbortSignal.timeout(3000),
+      });
+    } catch {
+      continue; // nothing listens on this port
+    }
+    if (response.status === 404) {
+      oldServer = true;
+      continue;
+    }
+    const reply = await response.json().catch(() => ({}));
+    const token = String(reply?.token || "");
+    if (!response.ok || !/^[0-9a-f]{64}$/.test(token)) {
+      return { ok: false, error: String(reply?.error || `The Safari MCP server refused the code (HTTP ${response.status}).`) };
+    }
+    await browser.storage.local.set({ [_PAIRED_BRIDGE_TOKEN_KEY]: token });
+    _bridgeAuthTokenPromise = null;
+    _bridgeAuthProblem = "";
+    _publishContentWakeToken().catch(() => {});
+    if (!isConnected) {
+      if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
+      _reconnectDelay = 3000;
+      updateBadge("");
+      connect(); // a connect already in flight retries in 3 s with the new token
+    }
+    return { ok: true };
+  }
+  if (oldServer) {
+    return { ok: false, error: "This Safari MCP server is too old to pair. Update it (npx safari-mcp@latest), restart your MCP client, and try again." };
+  }
+  return { ok: false, error: "No Safari MCP server is running. Start your MCP client (it starts safari-mcp), then try again." };
 }
 
 async function _bridgeFetch(url, init = {}) {
@@ -522,8 +597,13 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return false;
   }
   if (msg.action === "getStatus") {
-    sendResponse({ connected: isConnected, enabled: _enabled });
+    sendResponse({ connected: isConnected, enabled: _enabled, auth: _bridgeAuthProblem });
     return false; // Synchronous response
+  }
+  // Only the popup pairs. A content script's message always names its sender tab.
+  if (msg.action === "pairBridge") {
+    if (sender?.tab) return false;
+    return _pairWithBridge(msg.code); // a Promise: Safari drops an async sendResponse
   }
   return false;
 });
@@ -606,6 +686,16 @@ async function connect() {
     pollAbort = null;
   }
 
+  if (!(await _bridgeAuthToken().catch(() => ""))) {
+    // A downloaded app before its first pairing. Pairing calls connect() itself; the retry
+    // only covers a built-in token whose read failed once.
+    if (_restartInvalidatedConnect(pollGeneration)) return;
+    _showPairingNeeded("unpaired");
+    scheduleReconnect();
+    _connecting = false;
+    return;
+  }
+
   const storedBridge = await browser.storage.local.get("mcpBridgeUrl").catch(() => ({}));
   const candidates = [
     storedBridge.mcpBridgeUrl,
@@ -617,6 +707,7 @@ async function connect() {
   // 423 is remembered and the scan goes on; the short lease retry runs only when no
   // candidate takes this worker.
   let leaseHeld = false;
+  let tokenRejected = false;
   for (const candidate of candidates) {
     try {
       HTTP_URL = candidate;
@@ -638,6 +729,7 @@ async function connect() {
         leaseHeld = true;
         continue;
       }
+      if (res.status === 401) tokenRejected = true;
       if (!res.ok) continue;
 
       const data = await res.json().catch(() => ({}));
@@ -680,6 +772,7 @@ async function connect() {
       await browser.storage.local.set({ mcpBridgeUrl: HTTP_URL }).catch(() => {});
       if (_restartInvalidatedConnect(pollGeneration)) return;
       isConnected = true;
+      _bridgeAuthProblem = "";
       _reconnectDelay = 3000; // Reset backoff on success
       // A retry scheduled before this attempt succeeded (the wake alarm, a lease-held
       // backoff) would run connect() again seconds later, invalidate this healthy loop and
@@ -696,7 +789,14 @@ async function connect() {
   // No matching server available — retry with exponential backoff.
   if (_restartInvalidatedConnect(pollGeneration)) return;
   isConnected = false;
-  updateBadge("");
+  if (tokenRejected && !leaseHeld) {
+    // A stale built-in token, or a pairing older than the bridge's token file: the user has
+    // to pair (again). The retry stays on, since the bridge that knows this token may not be up yet.
+    _showPairingNeeded("rejected");
+  } else {
+    _bridgeAuthProblem = "";
+    updateBadge("");
+  }
   if (leaseHeld) {
     // This worker may be the valid successor once the lease holder exits.
     _stopHeartbeat();
@@ -1175,7 +1275,11 @@ async function handleCommand(type, payload) {
         if (sel) {
           const el = document.querySelector(sel);
           if (!el) return null;
-          return el.value !== undefined && el.value !== "" ? el.value.substring(0, maxLen) : (el.innerText || el.textContent || "").substring(0, maxLen);
+          if (el.value === undefined || el.value === "") return (el.innerText || el.textContent || "").substring(0, maxLen);
+          // A password, one-time-code or card field: say it is filled, never what it holds
+          // (sensitive-fields.js is the definition; Safari runs this function on its own).
+          const secret = (el) => (el.tagName === "INPUT" && el.type === "password") || /(?:^|\s)(?:current-password|new-password|one-time-code|cc-\S*)(?:\s|$)/i.test(el.getAttribute("autocomplete") || "");
+          return secret(el) ? `[redacted ${String(el.value).length} chars]` : el.value.substring(0, maxLen);
         }
         const bodyText = document.body?.innerText || document.body?.textContent || "";
         return JSON.stringify({ title: document.title, url: location.href, text: bodyText.substring(0, maxLen) });
@@ -2107,6 +2211,9 @@ async function handleCommand(type, payload) {
         // Shared by both walk() and the child-frame wrapper below. Keeping this in
         // walk() made every non-empty child frame throw when its URL was escaped.
         const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        // A password, one-time-code or card field shows only that it is filled
+        // (sensitive-fields.js is the definition; Safari runs this function on its own).
+        const secret = (el) => (el.tagName === "INPUT" && el.type === "password") || /(?:^|\s)(?:current-password|new-password|one-time-code|cc-\S*)(?:\s|$)/i.test(el.getAttribute("autocomplete") || "");
         // Refs must be unique across child frames because click/fill later search all
         // frames for the exact data attribute.  Keep the historical top-frame format
         // and give each child document a stable per-document namespace.
@@ -2191,7 +2298,7 @@ async function handleCommand(type, payload) {
           const title = el.getAttribute("title");
           if (title) attrs += ` title="${esc(title.substring(0, 80))}"`;
           if (el.value && ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName)) {
-            attrs += ` value="${esc(String(el.value).substring(0, 50))}"`;
+            attrs += ` value="${secret(el) ? `[redacted ${String(el.value).length} chars]` : esc(String(el.value).substring(0, 50))}"`;
           }
           if (el.type && el.tagName === "INPUT") attrs += ` type="${esc(el.type)}"`;
           if (el.href && el.tagName === "A") {
@@ -2645,11 +2752,16 @@ async function handleCommand(type, payload) {
         const r = el.getBoundingClientRect();
         const attrs = {};
         for (const a of el.attributes) attrs[a.name] = a.value;
+        // A password, one-time-code or card field: its value and value attribute are masked
+        // (sensitive-fields.js is the definition; Safari runs this function on its own).
+        const secret = (el) => (el.tagName === "INPUT" && el.type === "password") || /(?:^|\s)(?:current-password|new-password|one-time-code|cc-\S*)(?:\s|$)/i.test(el.getAttribute("autocomplete") || "");
+        const mask = (v) => (v && secret(el) ? `[redacted ${String(v).length} chars]` : v);
+        if (attrs.value) attrs.value = mask(attrs.value);
         return JSON.stringify({
           tag: el.tagName, text: (el.innerText || el.textContent || "").substring(0, 200),
           rect: { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) },
           visible: cs.display !== "none" && cs.visibility !== "hidden" && r.width > 0,
-          attrs, value: el.value, checked: el.checked, disabled: el.disabled,
+          attrs, value: mask(el.value), checked: el.checked, disabled: el.disabled,
         });
       }, [payload.selector], tabId);
       return result || "Element not found: " + payload.selector;
@@ -2659,6 +2771,9 @@ async function handleCommand(type, payload) {
     case "query_all": {
       const queryFn = (selector, limit) => {
         const els = (window.__mcpDeepQueryAll || document.querySelectorAll.bind(document))(selector, limit);
+        // A password, one-time-code or card field: its value is masked
+        // (sensitive-fields.js is the definition; Safari runs this function on its own).
+        const secret = (el) => (el.tagName === "INPUT" && el.type === "password") || /(?:^|\s)(?:current-password|new-password|one-time-code|cc-\S*)(?:\s|$)/i.test(el.getAttribute("autocomplete") || "");
         const results = [];
         for (let i = 0; i < Math.min(els.length, limit); i++) {
           const el = els[i];
@@ -2666,7 +2781,7 @@ async function handleCommand(type, payload) {
           results.push({
             index: i, tag: el.tagName,
             text: (el.innerText || "").substring(0, 100),
-            href: el.href || "", value: el.value || "",
+            href: el.href || "", value: el.value && secret(el) ? `[redacted ${String(el.value).length} chars]` : el.value || "",
             id: el.id || "", name: el.name || "", type: el.type || "",
             placeholder: el.getAttribute("placeholder") || "",
             ariaLabel: el.getAttribute("aria-label") || "",

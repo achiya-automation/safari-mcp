@@ -7,12 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
+### Security
+- **`ws` 8.23.0 and `cross-spawn` 7.1.2.** `npm audit` flagged two production dependencies: `ws` below 8.22.2 lets a peer exhaust memory through unbounded automatic pong replies ([GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr)), and `cross-spawn` 7.0.x, pulled in by `@modelcontextprotocol/sdk`, allows command and argument injection when spawning on Windows ([GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m)). The `ws` range now starts at 8.23.0, so a fresh install cannot resolve an affected version. The lockfile pins both fixes.
 
-- **A profile no longer loses its extension for good after the Mac sleeps.** On waking, the daemon's stale timer saw a poll older than the timeout, dropped the profile's worker with no successor, and woke the worker's own open `/poll`. That poll's check compared the worker against an empty lease holder and answered `423 Worker superseded`, which tells a worker that a replacement verified, so it went dormant until Safari reloads it. In a profile with open pages the content-script keepalive pings that worker every few seconds, so Safari never recycled it: on 2026-10-26 the automation profile answered every tool call with `Safari profile extension unavailable` from 00:03 until the extension was reloaded, its heartbeat frozen at the last tick before sleep, while `safari_doctor` showed only other profiles' workers. An open poll whose worker was dropped with no successor now answers `409 Worker reconnect required`, as the `/poll` gate already does, and the worker reconnects. `test/poll-wake.test.mjs` checks the order. Manifest 2.10.27 — rebuilding the extension app makes Safari reload the extension, which also releases a worker already stuck this way.
+## [2.24.2] - 2026-11-24
+
+### Security
+- **No read tool returns what a password, one-time-code or payment-card field holds.** `safari_snapshot` printed `value="…"` for every filled input, so on a sign-up form it returned the password the user had just typed, and the password reached the agent's transcript. A field is sensitive when it is `type="password"` or its `autocomplete` names `current-password`, `new-password`, `one-time-code` or a `cc-*` token. Its value is now reported as `[redacted N chars]`, so an agent still sees that the field is filled and how long the value is. This covers `safari_snapshot` (also with `selector` and `diff`), `safari_read_page` with a selector, `safari_get_element` (its `value` and its `value` attribute), `safari_query_all`, `safari_get_source`, `safari_accessibility_snapshot`, `safari_detect_forms`, `safari_verify_state`, the result of `safari_fill`, and the label a native click reports. Other fields keep their values. The server also masks every extension reply (`sensitive-fields.js`), so an extension app built before this release is already covered in `safari_get_element`, `safari_get_source` and `safari_read_page` with a selector (there the server asks `get_element` what the field is, and masks the value when it cannot tell), and for password fields in `safari_snapshot` and `safari_query_all`. One-time-code and card fields in that app's snapshots and `safari_query_all` results are masked once the extension app is rebuilt. `test/sensitive-field-values.test.mjs`. Manifest 2.10.35.
+
+## [2.24.1] - 2026-11-15
+
+### Fixed
+- **Native input no longer takes the user's focus.** `safari_native_click`, and `safari_click`'s native fallback, used to activate Safari, raise its window and move the cursor. They now go through WebKit's accessibility tree (the helper's new `axDom` command, by DOM id): `press` fires a trusted `mousedown`/`mouseup`/`click`, and `value` fires a trusted `beforeinput`/`input` without touching the clipboard. Safari is never activated and the cursor does not move. `safari_native_type` sets inputs and textareas the same way; rich editors keep the paste, sent to the Safari window without activating it. Native keystrokes are refused when another Safari window is in front, and the native file-dialog escalation in `safari_upload_file` runs only when Safari is already in front.
+- **`pbcopy`/`pbpaste` run with a UTF-8 locale.** Under launchd they fell back to MacRoman, so non-ASCII text (Hebrew) was pasted, and the user's clipboard restored, as mojibake.
+
+## [2.24.0] - 2026-11-15
+
+### Added
+- **The Safari extension pairs with `npx safari-mcp pair` instead of carrying your bridge token from the build.** A local Xcode build bakes this Mac's bridge token into the extension, so one signed app could not serve everyone. Now `npx safari-mcp pair` prints an 8-character code. It works once, expires after 10 minutes, burns after 5 wrong tries, and is stored only as a SHA-256 in `~/.safari-mcp-pairing`. The user enters it in the extension popup. The bridge's new `POST /pair` endpoint answers only an extension origin and returns the token, which the extension keeps in `browser.storage.local`. The token never appears in a URL or a log. Until the extension is paired, the toolbar badge reads **PAIR** and the popup shows the two steps. The same happens when the bridge stops accepting the token. A local build still embeds the token and connects without pairing; a paired token takes precedence. `test/pairing.test.mjs`. Manifest 2.10.34.
+- **`scripts/release-app.sh` builds the downloadable app.** It archives with no bridge token inside (`SAFARI_MCP_EMBED_BRIDGE_TOKEN=NO`), exports with a Developer ID, notarizes with `notarytool`, staples, checks Gatekeeper, and attaches `Safari-MCP.app.zip` to the GitHub release. The README now installs the extension from `releases/latest/download/Safari-MCP.app.zip`, and building from source is the contributor path. A release cut without a new build gets the newest zip from an older release (`release.yml`), so the link keeps working. Xcode registers each copy it builds with LaunchServices, so the script unregisters them as they appear: a Mac that already runs Safari MCP keeps using its installed extension.
+
+### Fixed
 
 - **`safari_click` opens menus when the tab's content bridge does not answer.** The recovery path in `sendContentCommand` sent only a focus and a `click`, and answered `Scheduled mcp-content-click` as if it had worked. Radix dropdowns and anything else that opens on `pointerdown` stayed shut (reproduced with `@radix-ui/react-dropdown-menu` 2.1.6 on Safari 27.2). The recovery path now sends the same pointer and mouse sequence as the bridge. `rel="dialog"` links keep their bare click. The Safari extension has to be rebuilt to get this.
 - **`safari_press_key` sends the key names it documents.** With the extension, `down` or `enter` reached the page as the literal strings `"down"` and `"enter"`, which pages ignore. Only `ArrowDown` and `Enter` worked. The server now translates the short names before sending them.
+
+### Changed
+- **The macOS app's `MARKETING_VERSION` matches the extension manifest again (2.10.34).** It had stayed at 2.10.27 while the manifest moved on, so the app and the extension inside it reported different versions from the bundled manifest.
+- **The npm `bin` is `cli.js`.** It runs `safari-mcp pair` without starting the server, and otherwise loads `index.js` as before.
 
 ## [2.23.0] - 2026-10-28
 
