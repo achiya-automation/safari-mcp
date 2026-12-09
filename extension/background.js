@@ -1594,20 +1594,41 @@ async function handleCommand(type, payload) {
         const anchorTarget = anchor ? (anchor.getAttribute("target") || "") : "";
         // One click only. Calling `.click()` and then dispatching another click used to
         // toggle custom comboboxes open and immediately closed. Dispatch from the leaf so
-        // event.target/currentTarget match a real click; explicit navigation/form handling
-        // below supplies the native defaults synthetic dispatch does not guarantee.
-        const clickEvent = new MouseEvent("click", { ...s, buttons: 0 });
-        const notPrevented = from.dispatchEvent(clickEvent);
+        // event.target/currentTarget match a real click. That click also submits a submit
+        // button's form, and preventDefault cancels the submit, so the fallback below runs
+        // only when the click did neither (#208: the form went out twice, and a cancelled
+        // submit went out anyway). This function runs serialized in the page, so the
+        // checks are inline.
+        let form = null;
+        if (!el.disabled) {
+          if ((el.tagName === "BUTTON" || el.tagName === "INPUT") && (el.type === "submit" || el.type === "image")) form = el.form || null;
+          else if (el.type === "submit" && el.closest) form = el.closest("form");
+        }
+        let submitSeen = false;
+        const onSubmit = (event) => { if (form && event.target === form) submitSeen = true; };
+        const onInvalid = (event) => {
+          const field = event.target;
+          if (form && field && (field.form === form || form.contains(field))) submitSeen = true;
+        };
+        window.addEventListener("submit", onSubmit, true);
+        window.addEventListener("invalid", onInvalid, true);
+        let notPrevented;
+        try {
+          notPrevented = from.dispatchEvent(new MouseEvent("click", { ...s, buttons: 0 }));
+        } finally {
+          window.removeEventListener("submit", onSubmit, true);
+          window.removeEventListener("invalid", onInvalid, true);
+        }
         if (href && notPrevented && location.href === beforeUrl && (!anchorTarget || anchorTarget === "_self")) {
           return "__MCP_NAVIGATE__:" + href;
         }
 
-        // Form submit fallback — use requestSubmit to fire submit event + validation
-        const form = el.closest ? el.closest("form") : null;
-        if (form && (el.type === "submit" || (el.tagName === "BUTTON" && el.type !== "button" && el.type !== "reset"))) {
+        // Form submit fallback — requestSubmit fires the submit event and validation
+        if (form && notPrevented && !submitSeen) {
+          const submitter = el.tagName === "BUTTON" || el.tagName === "INPUT" ? el : undefined;
           try {
             if (form.requestSubmit) {
-              form.requestSubmit(el.type === "submit" ? el : undefined);
+              form.requestSubmit(submitter);
             } else {
               form.submit();
             }

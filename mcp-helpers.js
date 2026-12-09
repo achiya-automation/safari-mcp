@@ -3,8 +3,8 @@
 // It is also used by the extension's execInTab for the AppleScript fallback path.
 // IMPORTANT: Keep compatible with all browsers — no ES6+ modules, use var where possible.
 
-if (window.__mcpVersion !== 7) {
-  window.__mcpVersion = 7;
+if (window.__mcpVersion !== 8) {
+  window.__mcpVersion = 8;
   window.__mcpRefs = window.__mcpRefs || {};
   window.__mcpCachedRoots = null;
   window.__mcpRootsDirty = true;
@@ -185,45 +185,75 @@ if (window.__mcpVersion !== 7) {
     if (target.focus) { try { target.focus({ preventScroll: true }); } catch (e) { try { target.focus(); } catch (_) {} } }
     from.dispatchEvent(new PointerEvent('pointerup', { ...p, buttons: 0, pressure: 0 }));
     from.dispatchEvent(new MouseEvent('mouseup', { ...s, buttons: 0 }));
-    // .click() on an anchor (or a node inside one) triggers the browser's own navigation
-    // with target === the anchor, which is the exact shape the gate rejects. For anchors,
-    // let the dispatched event below carry the default action instead.
-    // A checkbox, a radio or a label bound to one toggles on the dispatched click below too,
-    // so .click() first toggled it twice and left it as it was. The extension path already
-    // dispatches a single click.
-    var toggles = (target.tagName === 'INPUT' && (target.type === 'checkbox' || target.type === 'radio')) ||
-      (target.tagName === 'LABEL' && !!target.control);
+    // Exactly one click (#208). A dispatched click runs the element's own activation
+    // behaviour, as a real click does: it follows a link, toggles a checkbox with one
+    // `input` and one `change`, and submits the form of a submit button; preventDefault
+    // cancels all of it. A `.click()` used to run before it, so every click handler ran
+    // twice: a counter went up by two and a toggle switched on and straight back off.
+    // Watch what the click itself did, so the fallbacks below never repeat it.
+    var form = window.mcpSubmitsForm(target);
+    var seen = window.mcpWatchActivation(target, form);
+    var notPrevented;
     try {
-      if (!href && !toggles && typeof from.click === 'function') from.click();
-    } catch (e) {}
-    var clickEv = new MouseEvent('click', { ...s, buttons: 0 });
-    var notPrevented = from.dispatchEvent(clickEv);
+      notPrevented = from.dispatchEvent(new MouseEvent('click', { ...s, buttons: 0 }));
+    } finally {
+      seen.stop();
+    }
     // Navigate only if nothing claimed the click. A handler that called preventDefault owns
     // it — it just opened a dialog or pushed an SPA route, and forcing location.href here
     // would tear that down. (dispatchEvent returns false iff preventDefault was called.)
     if (href && notPrevented && location.href === beforeUrl) {
       location.href = href;
     }
-    // Vue v-model / Lit @change / framework-agnostic toggle sync — for checkbox/radio,
-    // Vue 3 listens for `change` via v-model; some Vue components subscribe to `input` instead.
-    // Native target.click() fires both, but in production-stripped Vue apps (no fiber/proxy
-    // visible), the reactivity sometimes misses the events when fired in the same microtask
-    // as a synthetic click. Belt-and-suspenders: re-dispatch input+change with composed:true
-    // and reset React's _valueTracker so subsequent submits see the new value.
+    // Checkbox/radio sync for Vue v-model and Lit @change. The click above already fired
+    // `input` and `change` once; these were added when the old sequence toggled the box
+    // twice and left it unchanged. Fire them only if the click did not, so a change
+    // handler never runs twice. Resetting React's _valueTracker lets a later submit see
+    // the new value.
     if (target.tagName === 'INPUT' && (target.type === 'checkbox' || target.type === 'radio')) {
       try { if (target._valueTracker && typeof target._valueTracker.setValue === 'function') target._valueTracker.setValue(''); } catch (_e) {}
-      var toggleOpts = { bubbles: true, cancelable: true, composed: true };
-      target.dispatchEvent(new Event('input', toggleOpts));
-      target.dispatchEvent(new Event('change', toggleOpts));
+      if (notPrevented && !seen.change) {
+        var toggleOpts = { bubbles: true, cancelable: true, composed: true };
+        target.dispatchEvent(new Event('input', toggleOpts));
+        target.dispatchEvent(new Event('change', toggleOpts));
+      }
     }
     // (Navigation is handled above, gated on notPrevented. A second unconditional
     // `location.href = href` used to live here and fired even when a handler had called
     // preventDefault — tearing down the dialog/route it had just opened.)
-    var form = target.closest ? target.closest('form') : null;
-    if (form && (target.type === 'submit' || (target.tagName === 'BUTTON' && target.type !== 'button' && target.type !== 'reset'))) {
-      try { form.requestSubmit ? form.requestSubmit(target.type === 'submit' ? target : undefined) : form.submit(); } catch (e) {}
+    // Submit only if the click did not already (or validated the form and stopped), and
+    // only if no handler cancelled it: a handler that called preventDefault owns it.
+    if (form && notPrevented && !seen.submit) {
+      var nativeSubmitter = (target.tagName === 'BUTTON' || target.tagName === 'INPUT') ? target : undefined;
+      try { form.requestSubmit ? form.requestSubmit(nativeSubmitter) : form.submit(); } catch (e) {}
     }
     return true;
+  };
+  // The form a click on `el` submits, or null. `el.form` follows a form= attribute;
+  // closest('form') covers custom elements that act as submit buttons.
+  window.mcpSubmitsForm = function(el) {
+    if (!el || el.disabled) return null;
+    if ((el.tagName === 'BUTTON' || el.tagName === 'INPUT') && (el.type === 'submit' || el.type === 'image')) return el.form || null;
+    if (el.type === 'submit' && el.closest) return el.closest('form');
+    return null;
+  };
+  // Records, while a click is dispatched, whether it submitted `form` (or ran its
+  // validation, which stops a submit with an `invalid` event) and whether `target` fired
+  // `change`. Capture listeners on window see these first, non-bubbling `invalid` included.
+  window.mcpWatchActivation = function(target, form) {
+    var seen = { submit: false, change: false };
+    var onSubmit = function(e) { if (form && e.target === form) seen.submit = true; };
+    var onInvalid = function(e) { if (form && e.target && (e.target.form === form || form.contains(e.target))) seen.submit = true; };
+    var onChange = function(e) { if (e.target === target) seen.change = true; };
+    window.addEventListener('submit', onSubmit, true);
+    window.addEventListener('invalid', onInvalid, true);
+    window.addEventListener('change', onChange, true);
+    seen.stop = function() {
+      window.removeEventListener('submit', onSubmit, true);
+      window.removeEventListener('invalid', onInvalid, true);
+      window.removeEventListener('change', onChange, true);
+    };
+    return seen;
   };
   window.mcpReactClick = function(el) {
     var startNode = window.mcpResolveTarget(el) || el;
