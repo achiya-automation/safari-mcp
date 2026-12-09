@@ -2475,6 +2475,9 @@ export async function getPageSource({ maxLength = 200000 } = {}) {
 // Includes: mcpClick (full event sequence), mcpReactClick (React Fiber), mcpFindText (fast TreeWalker)
 // Loaded from mcp-helpers.js at startup — enables syntax highlighting, linting, and easier maintenance
 const INJECT_MCP_HELPERS = readFileSync(join(__dirname, 'mcp-helpers.js'), 'utf8');
+// The version the file sets on window.__mcpVersion. ensureHelpers compares it, so a tab
+// that still holds an older copy (injected before an upgrade) gets the current one.
+export const MCP_HELPERS_VERSION = Number((INJECT_MCP_HELPERS.match(/window\.__mcpVersion !== (\d+)\)/) || [])[1]) || 0;
 
 // NOTE: ~300 lines of legacy inline helpers were here — now in mcp-helpers.js (deleted in v2.4.0)
 
@@ -2526,8 +2529,9 @@ async function ensureHelpers() {
   const now = Date.now();
   if (_st().activeTabURL && _helpersInjectedForUrl === _st().activeTabURL && (now - _helpersInjectedAt) < HELPERS_CACHE_MS) return;
 
-  // Check if helpers are actually present (not just version flag)
-  const check = await runJS("(typeof mcpClickWithReact==='function'&&typeof mcpFindText==='function'&&typeof mcpReactSelectSet==='function')?'ok':'missing'").catch(() => 'missing');
+  // Check that helpers are present and current: functions alone would keep an older copy
+  // (for example the one that clicked twice, #208) alive in a tab opened before an upgrade.
+  const check = await runJS(`(window.__mcpVersion===${MCP_HELPERS_VERSION}&&typeof mcpClickWithReact==='function'&&typeof mcpFindText==='function'&&typeof mcpReactSelectSet==='function')?'ok':'missing'`).catch(() => 'missing');
   if (check === 'ok') {
     _helpersInjectedForUrl = _st().activeTabURL;
     _helpersInjectedAt = now;
