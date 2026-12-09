@@ -698,15 +698,25 @@ function handleClick(payload) {
     safeDispatch(from, new PointerEvent("pointerup", { ...pointer, buttons: 0, pressure: 0 }));
     safeDispatch(from, new MouseEvent("mouseup", { ...common, buttons: 0 }));
 
-    const notPrevented = from.dispatchEvent(new MouseEvent("click", { ...common, buttons: 0 }));
+    // The one click also submits a submit button's form, and preventDefault cancels that.
+    // Submit here only when it did neither (#208: the form went out twice, and a cancelled
+    // submit went out anyway).
+    const form = submitsForm(el);
+    const submitted = watchSubmit(form);
+    let notPrevented;
+    try {
+      notPrevented = from.dispatchEvent(new MouseEvent("click", { ...common, buttons: 0 }));
+    } finally {
+      submitted.stop();
+    }
     const target = anchor ? (anchor.getAttribute("target") || "") : "";
     if (href && notPrevented && location.href === beforeUrl && (!target || target === "_self")) {
       return { ok: true, result: "__MCP_NAVIGATE__:" + href };
     }
 
-    const form = el.closest ? el.closest("form") : null;
-    if (form && (el.type === "submit" || (el.tagName === "BUTTON" && el.type !== "button" && el.type !== "reset"))) {
-      try { form.requestSubmit ? form.requestSubmit(el.type === "submit" ? el : undefined) : form.submit(); } catch (_) {}
+    if (form && notPrevented && !submitted.seen) {
+      const submitter = el.tagName === "BUTTON" || el.tagName === "INPUT" ? el : undefined;
+      try { form.requestSubmit ? form.requestSubmit(submitter) : form.submit(); } catch (_) {}
     }
 
     return {
@@ -782,6 +792,34 @@ function isVisible(el) {
 
 function safeDispatch(el, event) {
   try { return el.dispatchEvent(event); } catch (_) { return true; }
+}
+
+// The form a click on `el` submits, or null. `el.form` follows a form= attribute;
+// closest("form") covers custom elements that act as submit buttons.
+function submitsForm(el) {
+  if (!el || el.disabled) return null;
+  if ((el.tagName === "BUTTON" || el.tagName === "INPUT") && (el.type === "submit" || el.type === "image")) return el.form || null;
+  if (el.type === "submit" && el.closest) return el.closest("form");
+  return null;
+}
+
+// Records whether `form` was submitted (or stopped by validation, which fires `invalid`)
+// until stop() is called. Capture listeners on window run first and see `invalid`, which
+// does not bubble.
+function watchSubmit(form) {
+  const state = { seen: false };
+  const onSubmit = (event) => { if (form && event.target === form) state.seen = true; };
+  const onInvalid = (event) => {
+    const field = event.target;
+    if (form && field && (field.form === form || form.contains(field))) state.seen = true;
+  };
+  window.addEventListener("submit", onSubmit, true);
+  window.addEventListener("invalid", onInvalid, true);
+  state.stop = () => {
+    window.removeEventListener("submit", onSubmit, true);
+    window.removeEventListener("invalid", onInvalid, true);
+  };
+  return state;
 }
 
 // Expose only to this extension's isolated world. The background worker uses these

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **One `safari_click` activates the page once** ([#208](https://github.com/achiya-automation/safari-mcp/issues/208)). The AppleScript engine's `mcpClick` called `.click()` and then dispatched a second `click`, so every handler on a plain button ran twice: a counter went up by two and a toggle switched on and straight back off. A submit button sent its form three times (`.click()`, the dispatched click, then `requestSubmit()`), and a submit whose click handler called `preventDefault` was sent anyway. A checkbox's `change` handler ran twice. Both extension click paths sent a form twice and also ignored a cancelled submit. Now one click is dispatched from the node under the pointer, and it does what a real click does: it follows a link, toggles a checkbox, and submits a form once. The explicit submit runs only when that click neither submitted nor validated the form and no handler cancelled it, so a custom element acting as a submit button still works. Disabled buttons get no click. A tab that already holds older helpers gets the new ones on its next click (helpers version 8). Measured in Safari 27.2 on the issue's page: before, one click gave counter 2, form sent 3 times, cancelled form sent once; after, 1, 1 and 0. `test/click-once.test.mjs`. The extension app has to be rebuilt for the extension paths. Manifest 2.10.36.
+
 ## [2.24.2] - 2026-11-24
 
 ### Security
