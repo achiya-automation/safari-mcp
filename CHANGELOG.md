@@ -7,14 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.24.3] - 2026-12-10
+
 ### Fixed
 - **One `safari_click` activates the page once** ([#208](https://github.com/achiya-automation/safari-mcp/issues/208)). The AppleScript engine's `mcpClick` called `.click()` and then dispatched a second `click`, so every handler on a plain button ran twice: a counter went up by two and a toggle switched on and straight back off. A submit button sent its form three times (`.click()`, the dispatched click, then `requestSubmit()`), and a submit whose click handler called `preventDefault` was sent anyway. A checkbox's `change` handler ran twice. Both extension click paths sent a form twice and also ignored a cancelled submit. Now one click is dispatched from the node under the pointer, and it does what a real click does: it follows a link, toggles a checkbox, and submits a form once. The explicit submit runs only when that click neither submitted nor validated the form and no handler cancelled it, so a custom element acting as a submit button still works. Disabled buttons get no click. A tab that already holds older helpers gets the new ones on its next click (helpers version 8). Measured in Safari 27.2 on the issue's page: before, one click gave counter 2, form sent 3 times, cancelled form sent once; after, 1, 1 and 0. `test/click-once.test.mjs`. The extension app has to be rebuilt for the extension paths. Manifest 2.10.36.
+- **`safari_screenshot` works on a locked Mac.** With the screen locked, `screencapture` returned the lock screen and ScreenCaptureKit refused to start (-3811), so the tool could only refuse. Now, when the screen is locked, the tab draws its own page with html2canvas-pro and the tool returns that JPEG: 7 to 10 seconds a shot, measured on a locked Mac. Icon fonts can show as squares, and video frames and cross-origin images served without CORS are missing. html2canvas-pro is pinned to 1.5.8, because 2.6.4 throws "Error parsing CSS component value" on a real Chatwoot page.
+- **The data-extraction example passes `script` to `safari_evaluate`.** It passed `expression`, which the tool does not take (spotted in [#216](https://github.com/achiya-automation/safari-mcp/pull/216)). Every tool call in `examples/` now uses argument names the tools accept.
 
 ### Security
 - **`ws` 8.23.0 and `cross-spawn` 7.1.2.** `npm audit` flagged two production dependencies: `ws` below 8.22.2 lets a peer exhaust memory through unbounded automatic pong replies ([GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr)), and `cross-spawn` 7.0.x, pulled in by `@modelcontextprotocol/sdk`, allows command and argument injection when spawning on Windows ([GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m)). The `ws` range now starts at 8.23.0, so a fresh install cannot resolve an affected version. The lockfile pins both fixes.
-
-### Fixed
-- **`safari_screenshot` works on a locked Mac.** With the screen locked, `screencapture` returned the lock screen and ScreenCaptureKit refused to start (-3811), so the tool could only refuse. Now, when the screen is locked, the tab draws its own page with html2canvas-pro and the tool returns that JPEG: 7 to 10 seconds a shot, measured on a locked Mac. Icon fonts can show as squares, and video frames and cross-origin images served without CORS are missing. html2canvas-pro is pinned to 1.5.8, because 2.6.4 throws "Error parsing CSS component value" on a real Chatwoot page.
 
 ## [2.24.2] - 2026-11-24
 
