@@ -716,6 +716,9 @@ test("OFF→ON during connect starts one fresh generation after prior command ex
      let _reconnectTimer = null;
      const _BRIDGE_RELOAD_HANDOFF_KEY = "reload";
      let _commandExecutionTail = new Promise((resolve) => { globalThis.__releaseOldCommand = resolve; });
+     let _bridgeAuthProblem = "";
+     const _bridgeAuthToken = async () => "0".repeat(64);
+     const _showPairingNeeded = (problem) => { _bridgeAuthProblem = problem; };
      ${connectSource}
      return {
        connect,
@@ -909,7 +912,8 @@ test("same-tab link clicks navigate from the worker without losing the command r
   assert.match(clickCase, /await browser\.tabs\.update\(tabId, \{ url: href \}\)/);
   assert.match(clickCase, /await waitForTabLoad\(tabId/);
   assert.match(clickCase, /let from = document\.elementFromPoint\(cx, cy\)/);
-  assert.match(clickCase, /const notPrevented = from\.dispatchEvent\(clickEvent\)/);
+  // One click from the leaf; its result gates navigation (behaviour: test/click-once.test.mjs).
+  assert.match(clickCase, /notPrevented = from\.dispatchEvent\(new MouseEvent\("click", \{ \.\.\.s, buttons: 0 \}\)\)/);
   assert.match(clickCase, /if \(href && notPrevented && location\.href === beforeUrl/);
   assert.doesNotMatch(clickCase, /location\.href = href/);
   assert.match(background, /world: "ISOLATED"/);

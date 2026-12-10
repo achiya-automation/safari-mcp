@@ -42,6 +42,8 @@ import {
 } from "./worker-ledger.js";
 import { Socket } from "node:net";
 import { ignoreTypeOfServiceEinval } from "./node-compat.js";
+import { consumePairingCode } from "./pairing.js";
+import { redactFieldValues, redactReadPage } from "./sensitive-fields.js";
 
 // Before the first fetch: a secondary's /proxy-check to a primary that just went away
 // must reject, not end the process (#140).
@@ -64,9 +66,10 @@ function _getProxyToken() {
 }
 const PROXY_TOKEN = _getProxyToken();
 
-// The Safari extension bridge uses a separate per-install secret. The signed
-// extension bundle receives the same value as a private resource at build time;
-// it never travels in a URL or page state. Keeping this separate from the proxy
+// The Safari extension bridge uses a separate per-install secret. A locally built
+// extension receives the same value as a private resource at build time; a downloaded
+// one gets it once through POST /pair. It never travels in a URL or page state, and is
+// never logged. Keeping this separate from the proxy
 // token prevents a compromised extension transport from authenticating as a
 // secondary MCP process.
 const BRIDGE_TOKEN_FILE = join(homedir(), ".safari-mcp-bridge-token");
@@ -1124,6 +1127,41 @@ try {
       return;
     }
 
+    // POST /pair — `safari-mcp pair` printed a one-time code; the extension's popup trades
+    // it here for the bridge token, so a downloaded app needs none built in. Unlike the
+    // routes below, a missing Origin is refused too: only an extension page may ask, and a
+    // web page cannot send an extension origin. The token goes only into this response body.
+    if (req.method === "POST" && req.url === "/pair") {
+      if (!_isExtensionSchemeOrigin(origin)) {
+        res.writeHead(403);
+        res.end("Forbidden");
+        return;
+      }
+      let body = "";
+      let bodyTooLarge = false;
+      req.on("data", (chunk) => {
+        if (bodyTooLarge) return;
+        body += chunk;
+        if (body.length > 1024) { bodyTooLarge = true; res.writeHead(413); res.end(); req.destroy(); }
+      });
+      req.on("end", () => {
+        if (bodyTooLarge) return;
+        let code = "";
+        try { code = String(JSON.parse(body)?.code ?? ""); } catch {}
+        const verdict = consumePairingCode(code);
+        const reply = {
+          ok: [200, { token: BRIDGE_TOKEN }],
+          invalid: [401, { error: "That pairing code is not valid. Check it, or run npx safari-mcp pair for a new one." }],
+          missing: [401, { error: "No pairing code is waiting. Run npx safari-mcp pair first." }],
+          expired: [410, { error: "That pairing code has expired. Run npx safari-mcp pair for a new one." }],
+        }[verdict];
+        if (verdict === "ok") console.error("[Safari MCP] A Safari extension paired with this bridge.");
+        res.writeHead(reply[0], { "Content-Type": "application/json", "Cache-Control": "no-store" });
+        res.end(JSON.stringify(reply[1]));
+      });
+      return;
+    }
+
     // Every Safari-extension HTTP endpoint is authenticated in addition to its
     // CORS check. Origin alone is not authority: another extension has its own
     // extension-scheme origin, and a local process can forge or omit Origin.
@@ -1144,8 +1182,9 @@ try {
         _rejectedWorkerIdsLogged.add(rejectedId);
         console.error(
           `[Safari MCP] ⚠️ Extension worker ${rejectedId.slice(0, 8)} rejected (401) on ${req.method} ${req.url.split("?")[0]}: ` +
-          `its bridge token does not match extension/bridge-auth-token as this host read it — a worker started ` +
-          `before the app was rebuilt, or two checkouts with different tokens. Relaunch Safari (or reinstall the app).`
+          `its bridge token does not match ~/.safari-mcp-bridge-token as this host read it — a worker started ` +
+          `before the app was rebuilt, two checkouts with different tokens, or a pairing older than the token file. ` +
+          `Pair again (npx safari-mcp pair) or relaunch Safari (or reinstall the app).`
         );
       }
       res.writeHead(401);
@@ -1785,8 +1824,14 @@ async function _thermalGate(type) {
 }
 
 function sendToExtension(type, payload = {}, timeoutMs = 30000) {
-  if (!_THERMAL_FILE || _THERMAL_FREE.has(type)) return _sendToExtension(type, payload, timeoutMs);
-  return _thermalGate(type).then(() => _sendToExtension(type, payload, timeoutMs));
+  const reply = !_THERMAL_FILE || _THERMAL_FREE.has(type)
+    ? _sendToExtension(type, payload, timeoutMs)
+    : _thermalGate(type).then(() => _sendToExtension(type, payload, timeoutMs));
+  // A password, one-time-code or card field is reported masked even by an extension built
+  // before its page functions masked them (an installed app updates later than this server).
+  return reply.then((result) => type === "read_page" && payload.selector
+    ? redactReadPage(result, () => _sendToExtension("get_element", payload, timeoutMs))
+    : redactFieldValues(type, result));
 }
 
 function _sendToExtension(type, payload = {}, timeoutMs = 30000) {
@@ -2453,7 +2498,7 @@ async function _runExtensionBatchAction(action, args = {}) {
 
     case "pressKey":
       return await extensionOrFallback(
-        "press_key", { key: args.key, modifiers: args.modifiers },
+        "press_key", { key: safari.domKeyName(args.key), modifiers: args.modifiers },
         () => safari.pressKey(args)
       );
 
@@ -3049,8 +3094,9 @@ server.tool(
 
 server.tool(
   "safari_native_click",
-  "OS-level mouse click via macOS CGEvent — produces isTrusted: true events that pass WAF/bot detection (G2, Cloudflare, etc.). Use when regular safari_click fails with 405/403 errors or form submissions are blocked. Trade-off: physically moves the mouse cursor and requires Safari window to be visible. Use ref (from snapshot), selector, text, or x/y. When using ref, always take a FRESH safari_snapshot first.",
+  "Real click performed by WebKit through the macOS accessibility tree — mousedown/mouseup/click arrive with isTrusted: true, so WAF/bot-gated and isTrusted-checking handlers accept it (G2, Cloudflare, Google editors). Runs in the background: Safari is never activated, no window is raised and the mouse does not move. Use when regular safari_click has no effect or is rejected. Use ref (from snapshot), selector, text, or x/y. When using ref, always take a FRESH safari_snapshot first. Needs an unlocked screen.",
   {
+    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
     ref: z.string().optional().describe("Ref ID from safari_snapshot (e.g. '0_5')"),
     selector: z.string().optional().describe("CSS selector"),
     text: z.string().optional().describe("Visible text to find and click"),
@@ -3062,7 +3108,7 @@ server.tool(
     // Native click always uses AppleScript path (no extension) — it needs OS-level access.
     // Bypasses extensionOrFallback, so assert tab-ownership explicitly — an OS-level click
     // on the user's front window would otherwise slip past the safety guard.
-    _assertTabOwnership("native_click");
+    _assertTabOwnership("native_click", _explicitReceipt(args));
     // A profile can hold SEVERAL windows (measured: four "אוטומציות" at once), and the
     // AppleScript side picks the first by name — so coordinates were computed against
     // one window and the event delivered to another, a silent no-op. The extension is
@@ -3098,6 +3144,7 @@ server.tool(
   "safari_native_hover",
   "OS-level mouse hover via macOS CGEvent — moves the real cursor to an element to trigger native :hover / mouseenter handlers. Use for obfuscated UIs where JS-dispatched mouseenter isn't enough, like Discord server sidebars (tooltips only appear on real hover) or portal-rendered tooltips. After hover, call safari_wait_for or safari_evaluate to read the tooltip. Dwells for dwellMs to let tooltips render, then restores the original cursor position by default. Requires Safari window to be visible.",
   {
+    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
     ref: z.string().optional().describe("Ref ID from safari_snapshot"),
     selector: z.string().optional().describe("CSS selector"),
     text: z.string().optional().describe("Visible text to find and hover"),
@@ -3107,7 +3154,7 @@ server.tool(
     restoreMouse: z.boolean().optional().default(true).describe("Restore cursor to original position after dwell"),
   },
   async (args) => {
-    _assertTabOwnership("native_hover");
+    _assertTabOwnership("native_hover", _explicitReceipt(args));
     const result = await safari.nativeHover(args);
     return textResult(result);
   }
@@ -3117,11 +3164,12 @@ server.tool(
   "safari_native_keyboard",
   "OS-level keyboard event via macOS CGEvent — sends a real keypress (with optional modifiers) to the Safari window WITHOUT activating Safari or stealing focus. Use when safari_press_key's JS path doesn't reach React trust-gated handlers (Discord ProseMirror Enter, Slack send, virtualized editors). Keys: enter, return, tab, escape, space, delete, backspace, up/down/left/right, home, end, pageup, pagedown, f1-f6, a-z, 0-9 and common punctuation. Modifiers: cmd, shift, alt, ctrl. Produces isTrusted:true events. Never activates Safari — runs entirely in the background.",
   {
+    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
     key: z.string().describe("Key name: enter, escape, tab, space, arrow keys, letters, digits, etc."),
     modifiers: z.array(z.string()).optional().default([]).describe("Modifier keys: cmd, shift, alt, ctrl"),
   },
   async (args) => {
-    _assertTabOwnership("native_keyboard");
+    _assertTabOwnership("native_keyboard", _explicitReceipt(args));
     const result = await safari.nativeKeyboard(args);
     return textResult(result);
   }
@@ -3129,14 +3177,15 @@ server.tool(
 
 server.tool(
   "safari_native_type",
-  "Insert text into ANY editor via OS-level clipboard paste (CGEvent Cmd+V targeted to Safari window). Unlike safari_fill which manipulates DOM directly (breaking React/ProseMirror state), this goes through the real paste pipeline — ProseMirror/Slate/Draft.js process the paste event natively and update their internal model. After native_type, pressing Enter (via safari_native_keyboard) will actually submit the form because the framework state matches the DOM. Saves and restores the user's clipboard. No focus stealing. Use for Discord, Slack, and any editor where safari_fill works visually but the content isn't 'really there' when you try to submit.",
+  "Insert text as real input, in the background (Safari is never activated). Inputs and textareas get it through the macOS accessibility tree (isTrusted beforeinput/input, any language, clipboard untouched); rich editors (contenteditable) get a real paste (Cmd+V to the Safari window). Unlike safari_fill which manipulates DOM directly (breaking React/ProseMirror state), this goes through the real paste pipeline — ProseMirror/Slate/Draft.js process the paste event natively and update their internal model. After native_type, pressing Enter (via safari_native_keyboard) will actually submit the form because the framework state matches the DOM. Saves and restores the user's clipboard. No focus stealing. Use for Discord, Slack, and any editor where safari_fill works visually but the content isn't 'really there' when you try to submit.",
   {
+    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
     value: z.string().describe("Text to insert via clipboard paste"),
     selector: z.string().optional().describe("CSS selector of the editor element to focus first"),
     ref: z.string().optional().describe("Ref ID from safari_snapshot to focus first"),
   },
   async (args) => {
-    _assertTabOwnership("native_type");
+    _assertTabOwnership("native_type", _explicitReceipt(args));
     const result = await safari.nativeType(args);
     return textResult(result);
   }
@@ -3284,7 +3333,7 @@ server.tool(
   },
   async (args) => {
     const result = await extensionOrFallback(
-      "press_key", { key: args.key, modifiers: args.modifiers, ..._explicitReceipt(args) },
+      "press_key", { key: safari.domKeyName(args.key), modifiers: args.modifiers, ..._explicitReceipt(args) },
       () => safari.pressKey(args)
     );
     return textResult(result);
