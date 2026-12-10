@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.24.4] - 2026-12-10
+
 ### Added
 - **The HTTP daemon can require a bearer token** ([#229](https://github.com/achiya-automation/safari-mcp/pull/229), thanks [@nnemirovsky](https://github.com/nnemirovsky)). `SAFARI_MCP_HTTP_TOKEN`, or `SAFARI_MCP_HTTP_TOKEN_FILE` for a token kept in a file, makes every request to the shared daemon carry `Authorization: Bearer <token>`; anything else gets `401`. The loopback bind and the Host/Origin check already keep other machines and web pages out, but any local process could open the port and drive the logged-in Safari under the daemon's Automation grant. Unset, nothing changes. A token file that is missing or empty stops the daemon at startup.
 
