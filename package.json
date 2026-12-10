@@ -1,12 +1,12 @@
 {
   "name": "safari-mcp",
-  "version": "2.23.0",
+  "version": "2.24.3",
   "mcpName": "io.github.achiya-automation/safari-mcp",
   "description": "Safari browser automation for AI agents — native macOS, zero Chrome overhead. 98 tools via AppleScript + JavaScript.",
   "type": "module",
   "main": "index.js",
   "bin": {
-    "safari-mcp": "index.js"
+    "safari-mcp": "cli.js"
   },
   "scripts": {
     "start": "node index.js",
@@ -62,7 +62,9 @@
     "darwin"
   ],
   "files": [
+    "cli.js",
     "index.js",
+    "pairing.js",
     "transport.js",
     "response.js",
     "safari.js",
@@ -78,6 +80,7 @@
     "mcp-helpers.js",
     "injected-validators.js",
     "injected-escape.js",
+    "sensitive-fields.js",
     "safari-helper",
     "safari-helper.entitlements",
     "safari-helper.swift",
@@ -89,12 +92,14 @@
   ],
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
-    "ws": "^8.19.0",
+    "html2canvas-pro": "1.5.8",
+    "ws": "^8.23.0",
     "zod": "^3.25 || ^4.0"
   },
   "overrides": {
     "hono": "^4.12.21",
-    "@hono/node-server": "^2.0.5"
+    "@hono/node-server": "^2.0.5",
+    "minimatch": "^11.0.10"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
