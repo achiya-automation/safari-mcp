@@ -871,6 +871,8 @@ That call registers the Terminal app in the Automation database and then trigger
 
 | Issue | Fix |
 |-------|-----|
+| Safari MCP won't start / the MCP client shows it as failed | Run the `safari_doctor` MCP tool (the `safari-mcp` CLI does not support `--doctor`). Check that `node --version` is 20 or newer. If the doctor warns that its Node path no longer exists, restart the server with the current Node binary and re-grant permissions to that binary if macOS asks. |
+| `safari_switch_tab` or screenshots stop working despite permissions | Run `safari_doctor`. For screenshots, grant Screen & System Audio Recording to the parent IDE/Terminal that launched the MCP server, or to the `node` binary when it runs as a LaunchAgent; fully quit and reopen the host after changing the grant. For Apple Events/tab switching, grant Automation → Safari to that host. After updating safari-mcp, re-issue the Automation grant using the `osascript` command above. |
 | "AppleScript error" | Enable "Allow JavaScript from Apple Events" in Safari → Settings → Developer |
 | "Not authorized to send Apple events to Safari" | Grant Automation → Safari to your IDE (see above) |
 | "Not authorized" after `npm update` | Updating changes the binary's cdhash — macOS silently revokes Automation permission. Re-run the `osascript` one-liner above to re-grant it |
