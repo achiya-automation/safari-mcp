@@ -141,3 +141,12 @@ test("safari_new_tab closes and refuses a tab from an extension that ignored pri
   assert.match(handler.slice(guard), /^[^]*?_closeTrackedTab\([^]*?throw new Error/, "the stray tab is closed, then refused");
   assert.ok(guard < handler.indexOf("_trackTab("), "before the tab is tracked or made current");
 });
+
+test("the caller sees private:true on a private tab's result, and never on a normal one", () => {
+  const source = index.slice(index.indexOf("function _originOf("), index.indexOf("\nfunction _isBatchSemanticFailure"));
+  const sanitize = Function(`${source}; return _sanitizeTabResult;`)();
+  const receipt = "Receipt_ABCDEF123456789012345678";
+  assert.equal(sanitize({ tabIndex: 1, url: "https://example.test/", receipt, private: true }).private, true);
+  assert.equal(Object.hasOwn(sanitize({ tabIndex: 1, url: "https://example.test/", receipt }), "private"), false);
+  assert.equal(Object.hasOwn(sanitize({ tabIndex: 1, receipt, private: "yes" }), "private"), false, "only a real true counts");
+});

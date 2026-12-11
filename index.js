@@ -2120,6 +2120,8 @@ function _sanitizeTabResult(value) {
     ...(receipt ? { receipt } : {}),
     ...(normalized.active ? { active: true } : {}),
     ...(normalized.owned !== undefined ? { owned: !!normalized.owned } : {}),
+    // Echoed by the extension only for a tab it opened in a private window; lets the caller confirm it.
+    ...(normalized.private === true ? { private: true } : {}),
     ...(normalized.clicked !== undefined ? { clicked: !!normalized.clicked } : {}),
     ...(normalized.popupOpened !== undefined ? { popupOpened: !!normalized.popupOpened } : {}),
   };
