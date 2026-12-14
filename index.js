@@ -47,6 +47,7 @@ import {
 import { Socket } from "node:net";
 import { ignoreTypeOfServiceEinval } from "./node-compat.js";
 import { consumePairingCode } from "./pairing.js";
+import { CHALLENGE_PATH, createChallengeStore, issueChallenge, verifyRequest } from "./bridge-challenge.js";
 import {
   ANCHOR_PATH, ANCHOR_HTML, ANCHOR_DELAY_MS, ANCHOR_MAX_OPEN_MS,
   anchorUrl, shouldOpenAnchor, openAnchorScript, closeAnchorScript,
@@ -136,6 +137,34 @@ function _bridgeTokenMatches(given) {
   const a = Buffer.from(given, "utf8");
   const b = Buffer.from(BRIDGE_TOKEN, "utf8");
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+// Bridge requests prove the token with an HMAC over a host nonce (bridge-challenge.js), so
+// the token itself never crosses the socket. Extensions up to 2.10.35 still send the raw
+// token; SAFARI_MCP_BRIDGE_LEGACY_TOKEN=0 refuses them once every Safari runs a newer one.
+const _bridgeChallenges = createChallengeStore();
+const _ACCEPT_LEGACY_BRIDGE_TOKEN = process.env.SAFARI_MCP_BRIDGE_LEGACY_TOKEN !== "0";
+function _bridgeRequestAuthentic(req, port) {
+  const nonce = req.headers["x-safari-mcp-nonce"];
+  const proof = req.headers["x-safari-mcp-proof"];
+  if (typeof nonce === "string" || typeof proof === "string") {
+    return verifyRequest(_bridgeChallenges, BRIDGE_TOKEN, {
+      nonce, proof,
+      workerId: req.headers["x-safari-mcp-worker"],
+      port,
+      method: req.method,
+      path: String(req.url || "").split("?")[0],
+    });
+  }
+  return _ACCEPT_LEGACY_BRIDGE_TOKEN && _bridgeTokenMatches(req.headers["x-safari-mcp-token"]);
+}
+
+// DNS rebinding: a web page whose own hostname resolves to 127.0.0.1 reaches this port
+// with its hostname in Host, and the browser treats the reply as same-origin. Every
+// legitimate caller (the extension, a sibling instance, the CLI) names the loopback.
+function _isLoopbackHost(host, port) {
+  const value = String(host || "").toLowerCase();
+  return value === `127.0.0.1:${port}` || value === `localhost:${port}` || value === `[::1]:${port}`;
 }
 
 function _contentWakeTokenMatches(given) {
@@ -716,6 +745,11 @@ const _allowedWebSocketOrigins = new Set(
 function _isAllowedWebSocketOrigin(origin) {
   return _allowedWebSocketOrigins.has(String(origin || ""));
 }
+function _webSocketClientAuthentic(req) {
+  if (_bridgeTokenMatches(req?.headers?.["x-safari-mcp-token"])) return true;
+  const offered = String(req?.headers?.["sec-websocket-protocol"] || "").split(",").map((p) => p.trim());
+  return offered.some((p) => p.startsWith("safari-mcp-token.") && _bridgeTokenMatches(p.slice("safari-mcp-token.".length)));
+}
 let _extensionWs = null;
 let _extensionConnected = false;
 let _activeHttpWorkerId = "";
@@ -1022,7 +1056,14 @@ try {
   wss = new WebSocketServer({
     host: "127.0.0.1",
     port: WS_PORT,
-    verifyClient: ({ origin }) => _isAllowedWebSocketOrigin(origin),
+    // An allowed origin alone is not authority (any local process can claim one). A client
+    // proves the bridge token too: in an X-Safari-MCP-Token header, or, from a browser that
+    // cannot set headers, as the subprotocol "safari-mcp-token.<token>".
+    verifyClient: ({ origin, req }) => _isAllowedWebSocketOrigin(origin) && _webSocketClientAuthentic(req),
+    handleProtocols: (protocols) => {
+      for (const protocol of protocols) if (protocol.startsWith("safari-mcp-token.")) return protocol;
+      return false;
+    },
     // A reply is a page's text or a screenshot; the library's default allows 100 MB a message.
     maxPayload: 64 * 1024 * 1024,
   });
@@ -1168,6 +1209,11 @@ let _listenAsExtensionHost = null;
 
 try {
   const httpServer = createServer((req, res) => {
+    if (!_isLoopbackHost(req.headers.host, HTTP_PORT)) {
+      res.writeHead(403);
+      res.end("Forbidden: unexpected Host");
+      return;
+    }
     if (_handleContentWakeRequest(req, res)) return;
 
     // CORS headers — restricted to browser extension origin only.
@@ -1175,20 +1221,32 @@ try {
     // "*" was a security risk: any webpage could POST to the localhost bridge and execute MCP commands.
     const origin = req.headers.origin || "";
     const isSafeOrigin = !origin || _isExtensionSchemeOrigin(origin);
-    if (isSafeOrigin) {
-      res.setHeader("Access-Control-Allow-Origin", origin || "*");
-    } else {
+    if (!isSafeOrigin) {
       // Block cross-origin requests from web pages
       res.writeHead(403);
       res.end("Forbidden: cross-origin request blocked");
       return;
     }
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Safari-MCP-Token, X-Safari-MCP-Worker, X-Safari-MCP-Reload-Handoff");
+    // CORS names only an extension origin, never "*": a request without Origin is not a
+    // browser's cross-origin request and needs no grant. Methods and headers are granted
+    // on the preflight alone.
+    if (origin) res.setHeader("Access-Control-Allow-Origin", origin);
 
     if (req.method === "OPTIONS") {
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Safari-MCP-Token, X-Safari-MCP-Worker, X-Safari-MCP-Reload-Handoff, X-Safari-MCP-Nonce, X-Safari-MCP-Proof");
       res.writeHead(204);
       res.end();
+      return;
+    }
+
+    // GET /challenge?c=<nonce> — opens the challenge-response handshake (bridge-challenge.js).
+    // Answers with a host nonce and the host's own proof of the token; reveals nothing else.
+    if (req.method === "GET" && req.url.split("?")[0] === CHALLENGE_PATH) {
+      const clientNonce = new URL(req.url, `http://127.0.0.1:${HTTP_PORT}`).searchParams.get("c") || "";
+      const challenge = issueChallenge(_bridgeChallenges, BRIDGE_TOKEN, clientNonce, HTTP_PORT);
+      res.writeHead(challenge ? 200 : 400, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      res.end(JSON.stringify(challenge || { error: "bad challenge" }));
       return;
     }
 
@@ -1257,7 +1315,7 @@ try {
         req.url === "/extension-verified" ||
         req.url === "/verify-profile"
       ));
-    if (extensionBridgeEndpoint && !_bridgeTokenMatches(req.headers["x-safari-mcp-token"])) {
+    if (extensionBridgeEndpoint && !_bridgeRequestAuthentic(req, HTTP_PORT)) {
       // Silent until 20.9.26: a worker whose bundled token no longer matches this host's
       // retries forever and never shows up in the ledger. Name it once.
       const rejectedId = _httpWorkerId(req) || "(no worker id)";

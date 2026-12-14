@@ -133,11 +133,78 @@ async function _pairWithBridge(code) {
   return { ok: false, error: "No Safari MCP server is running. Start your MCP client (it starts safari-mcp), then try again." };
 }
 
+// Challenge-response with the host (bridge-challenge.js on the server). The token itself
+// never goes on the wire: whatever listens on a bridge port could otherwise read it, and a
+// host that cannot prove the token is never trusted with this worker's commands.
+const _BRIDGE_PROOF_LABEL = "safari-mcp-bridge-v1";
+const _bridgeSessions = new Map(); // origin -> { nonce, expiresAt }
+let _bridgeHmacKey = null; // { token, key }
+async function _bridgeHmacHex(message) {
+  const token = await _bridgeAuthToken();
+  if (!_bridgeHmacKey || _bridgeHmacKey.token !== token) {
+    const key = await crypto.subtle.importKey(
+      "raw", new TextEncoder().encode(token), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
+    );
+    _bridgeHmacKey = { token, key };
+  }
+  const signature = await crypto.subtle.sign("HMAC", _bridgeHmacKey.key, new TextEncoder().encode(message));
+  return Array.from(new Uint8Array(signature), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+function _bridgeError(code, message) {
+  const error = new Error(message);
+  error.code = code;
+  return error;
+}
+async function _bridgeSession(origin) {
+  const cached = _bridgeSessions.get(origin);
+  if (cached && cached.expiresAt > Date.now()) return cached;
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  const clientNonce = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const response = await fetch(`${origin}/challenge?c=${clientNonce}`, {
+    cache: "no-store",
+    headers: { "X-Safari-MCP-Worker": _bridgeWorkerId },
+    signal: AbortSignal.timeout(1500),
+  });
+  if (response.status === 404) throw _bridgeError("host-too-old", "The Safari MCP server on this port predates challenge authentication");
+  const reply = await response.json().catch(() => ({}));
+  const nonce = String(reply?.nonce || "");
+  const port = Number(new URL(origin).port);
+  if (!response.ok || !/^[0-9a-f]{48}$/.test(nonce)) throw _bridgeError("bad-challenge", "Bridge challenge failed");
+  const expected = await _bridgeHmacHex(`${_BRIDGE_PROOF_LABEL}|server|${clientNonce}|${nonce}|${port}`);
+  if (String(reply?.proof || "") !== expected) {
+    // This host does not hold this worker's token: a stale pairing, or not a Safari MCP host.
+    throw _bridgeError("token-mismatch", "The bridge host could not prove the shared token");
+  }
+  // Renewed well before the host's 10-minute expiry.
+  const session = { nonce, expiresAt: Date.now() + 5 * 60 * 1000 };
+  _bridgeSessions.set(origin, session);
+  return session;
+}
+
 async function _bridgeFetch(url, init = {}) {
+  const target = new URL(url);
   const headers = new Headers(init.headers || {});
-  headers.set("X-Safari-MCP-Token", await _bridgeAuthToken());
-  headers.set("X-Safari-MCP-Worker", _bridgeWorkerId);
-  const response = await fetch(url, { ...init, headers });
+  const sign = async () => {
+    const session = await _bridgeSession(target.origin);
+    const method = String(init.method || "GET").toUpperCase();
+    headers.set("X-Safari-MCP-Worker", _bridgeWorkerId);
+    headers.set("X-Safari-MCP-Nonce", session.nonce);
+    headers.set("X-Safari-MCP-Proof", await _bridgeHmacHex(
+      `${_BRIDGE_PROOF_LABEL}|client|${session.nonce}|${_bridgeWorkerId}|${Number(target.port)}|${method}|${target.pathname}`
+    ));
+  };
+  await sign();
+  let response = await fetch(url, { ...init, headers });
+  if (response.status === 401 && (!init.body || typeof init.body === "string")) {
+    // The host restarted and forgot its nonces: one fresh handshake, once (a body stream
+    // could not be sent twice; every body here is a string).
+    _bridgeSessions.delete(target.origin);
+    await sign();
+    response = await fetch(url, { ...init, headers });
+  } else if (response.status === 401) {
+    _bridgeSessions.delete(target.origin);
+  }
   // The daemon names the browser session on every authenticated response (#143). Adopt it
   // before the caller acts on the body, so a command never resolves a receipt under an
   // epoch that this response has already replaced.
@@ -783,7 +850,9 @@ async function connect() {
       _connecting = false;
       pollForCommands(pollGeneration);
       return;
-    } catch {}
+    } catch (error) {
+      if (error?.code === "token-mismatch") tokenRejected = true;
+    }
   }
 
   // No matching server available — retry with exponential backoff.
