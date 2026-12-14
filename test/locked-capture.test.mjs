@@ -65,7 +65,8 @@ function loadDomShotScript() {
   assert.ok(start >= 0, "domShotScript not found in safari.js");
   const end = src.indexOf("\n}\n", start) + 3;
   const fn = src.slice(start, end).replace("export function", "function");
-  return new Function("_DOM_SHOT_ONCLONE", "escJsSingleQuote", `${fn}; return domShotScript;`)(oncloneSource(), escJsSingleQuote);
+  const build = new Function("_DOM_SHOT_ONCLONE", "escJsSingleQuote", "_SHOT_KEY", "_SHOT_SECRET", `${fn}; return domShotScript;`)(oncloneSource(), escJsSingleQuote, "K", "S");
+  return (options) => build({ ...options, key: "K", secret: "S" });
 }
 
 function fakePage(elements) {
@@ -75,7 +76,13 @@ function fakePage(elements) {
   let fontsDone = false;
   const page = {
     calls,
-    window: { html2canvas: (el, o) => { calls.push({ el, o, fontsDone }); return Promise.resolve({ toDataURL: () => "data:image/jpeg;base64,QUJD" }); } },
+    shot: null,
+    window: {
+      K: {
+        draw: (el, o) => { calls.push({ el, o, fontsDone }); return Promise.resolve({ toDataURL: () => "data:image/jpeg;base64,QUJD" }); },
+        put: (secret, value) => { if (secret === "S") page.shot = value; },
+      },
+    },
     document: {
       documentElement: Object.assign(new HTMLElement(), { name: "html", scrollHeight: 5000 }),
       fonts: { ready: Promise.resolve().then(() => { fontsDone = true; }) },
@@ -101,7 +108,7 @@ test("the page script draws an HTML element as it is, after the web fonts, with 
   assert.equal(page.calls[0].fontsDone, true, "drawing starts only once the web fonts are ready");
   assert.equal(typeof page.calls[0].o.onclone, "function", "the icon fix goes with every drawing");
   assert.equal(page.calls[0].o.x, undefined, "an HTML element is drawn whole");
-  assert.deepEqual(page.window.__safariMcpShot, { state: "done", data: "QUJD" });
+  assert.deepEqual(page.shot, { state: "done", data: "QUJD" });
 });
 
 test("the page script draws an SVG icon as its HTML parent cropped to the icon's box", async () => {

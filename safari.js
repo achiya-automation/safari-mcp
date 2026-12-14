@@ -11,7 +11,7 @@ import { readFile, writeFile, unlink, appendFile, mkdir } from "node:fs/promises
 import { existsSync, readFileSync, realpathSync, statSync, openSync, readSync, closeSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
-import { randomUUID } from "node:crypto";
+import { randomUUID, randomBytes } from "node:crypto";
 import { VIEWPORT_SCRIPT, SAFE_AREA_SCRIPT, PWA_SCRIPT, WEBKIT_COMPAT_SCRIPT, ALL_SHEETS_FN } from "./injected-validators.js";
 import { escJsSingleQuote, escAppleScriptString } from "./injected-escape.js";
 import { PAGE_FIELD_JS, redactMarkupFieldValues } from "./sensitive-fields.js";
@@ -4060,6 +4060,26 @@ export async function screenshot({ fullPage = false } = {}) {
 }
 
 let _html2canvasSource = null;
+// The page draws itself through our own copy of html2canvas, kept under a property no page
+// script can overwrite, and the result is handed back only to a caller that knows this
+// process's secret. Before, both were plain globals (window.html2canvas, then
+// window.__safariMcpShot) that any page could define first or overwrite, and the agent
+// would have been shown the page's forged image as the screenshot.
+const _SHOT_KEY = `__mcpShot_${randomBytes(8).toString("hex")}`;
+const _SHOT_SECRET = randomBytes(16).toString("hex");
+
+// Installs html2canvas once per page, from its UMD source, without touching window: the
+// `module` and `define` it sees are ours. The installed object is frozen and its property
+// non-writable and non-configurable.
+export function domShotLoaderScript(source, { key = _SHOT_KEY, secret = _SHOT_SECRET } = {}) {
+  const k = JSON.stringify(key);
+  return `(function(){if(window[${k}])return 'loaded';var module={exports:{}},exports=module.exports,define=undefined;\n` +
+    `${source}\n;var h=module.exports,f=typeof h==='function'?h:h&&h.default;if(typeof f!=='function')return 'failed';` +
+    `var st=null;Object.defineProperty(window,${k},{value:Object.freeze({draw:f,` +
+    `put:function(s,v){if(s===${JSON.stringify(secret)})st=v},` +
+    `take:function(){var o=JSON.stringify(st||{});if(!st||st.state!=='running')st=null;return o}}),` +
+    `configurable:false,writable:false,enumerable:false});return 'loaded'})()`;
+}
 
 // Icons came out as squares (16.11.26): html2canvas draws no CSS mask, so an icon made of a
 // solid box seen through a mask painted as the whole box, and it draws an <svg> on its own, so a
@@ -4151,30 +4171,32 @@ const _DOM_SHOT_ONCLONE = _domShotOnclone.toString();
 
 /**
  * The page script domScreenshot runs. It starts the drawing and returns at once: 'started', or
- * 'missing' when the selector matches nothing. The image lands in window.__safariMcpShot.
+ * 'missing' when the selector matches nothing. The image is handed back through window[_SHOT_KEY].take().
  * html2canvas takes only an HTML element as the root of a drawing ("Unable to find element in
  * cloned iframe" otherwise), so an SVG element, an icon say, is drawn as its nearest HTML
  * ancestor cropped to the icon's own box.
  */
-export function domShotScript({ fullPage = false, selector = null } = {}) {
+export function domShotScript({ fullPage = false, selector = null, key = _SHOT_KEY, secret = _SHOT_SECRET } = {}) {
+  const k = JSON.stringify(key);
+  const put = (state) => `api.put(${JSON.stringify(secret)},${state})`;
   const base = `scale:1,useCORS:true,logging:false,backgroundColor:'#ffffff',onclone:${_DOM_SHOT_ONCLONE}`;
   // One element (screenshot_element) is drawn on its own; otherwise the viewport or the page.
   const options = selector
     ? `{${base}}`
     : `{x:full?0:scrollX,y:full?0:scrollY,width:w,height:Math.min(ht,8000),windowWidth:w,windowHeight:innerHeight,${base}}`;
-  return `(function(){var h=window.html2canvas,f=typeof h==='function'?h:h&&h.default;` +
+  return `(function(){var api=window[${k}];if(!api)return 'missing-draw';var f=api.draw;` +
     `var el=${selector ? `document.querySelector('${escJsSingleQuote(selector)}')` : "document.documentElement"};` +
     `if(!el)return 'missing';var crop=null;` +
     `if(!(el instanceof HTMLElement)){var r=el.getBoundingClientRect(),a=el.parentElement;` +
     `while(a&&!(a instanceof HTMLElement))a=a.parentElement;if(!a)return 'missing';var ar=a.getBoundingClientRect();` +
     `crop={x:r.left-ar.left,y:r.top-ar.top,width:Math.max(1,Math.ceil(r.width)),height:Math.max(1,Math.ceil(r.height))};el=a;}` +
-    `window.__safariMcpShot={state:'running'};var full=${fullPage ? "true" : "false"};` +
+    `${put("{state:'running'}")};var full=${fullPage ? "true" : "false"};` +
     `var w=innerWidth,ht=full?document.documentElement.scrollHeight:innerHeight;var o=${options};` +
     `if(crop){o.x=crop.x;o.y=crop.y;o.width=crop.width;o.height=crop.height;}` +
     // Web fonts first: an icon font that has not loaded draws as boxes or as its ligature text.
     `Promise.resolve(document.fonts&&document.fonts.ready).then(function(){return f(el,o)})` +
-    `.then(function(c){window.__safariMcpShot={state:'done',data:c.toDataURL('image/jpeg',0.8).split(',')[1]}},` +
-    `function(e){window.__safariMcpShot={state:'error',error:String(e&&e.message||e)}});return 'started'})()`;
+    `.then(function(c){${put("{state:'done',data:c.toDataURL('image/jpeg',0.8).split(',')[1]}")}},` +
+    `function(e){${put("{state:'error',error:String(e&&e.message||e)}")}});return 'started'})()`;
 }
 
 // The tab draws its own DOM onto a canvas with html2canvas-pro (a re-implementation of
@@ -4183,7 +4205,7 @@ export function domShotScript({ fullPage = false, selector = null } = {}) {
 // cross-origin images without CORS). Start-then-poll so it also works on the AppleScript
 // path, where `do JavaScript` cannot await a Promise.
 export async function domScreenshot({ fullPage = false, selector = null, timeoutMs = 45000 } = {}) {
-  const ready = await runJS("(function(){var h=window.html2canvas;return typeof h==='function'||!!(h&&h.default)})()");
+  const ready = await runJS(`(function(){return !!window[${JSON.stringify(_SHOT_KEY)}]})()`);
   if (String(ready) !== "true") {
     if (!_html2canvasSource) {
       const require = createRequire(import.meta.url);
@@ -4191,7 +4213,8 @@ export async function domScreenshot({ fullPage = false, selector = null, timeout
       const dist = dirname(require.resolve("html2canvas-pro"));
       _html2canvasSource = await readFile(join(dist, "html2canvas-pro.min.js"), "utf8");
     }
-    await runJSLarge(`${_html2canvasSource};'loaded'`);
+    const loaded = await runJSLarge(domShotLoaderScript(_html2canvasSource));
+    if (String(loaded) !== "loaded") throw new Error("screen is locked and the page could not load its drawing code");
   }
   const started = await runJS(domShotScript({ fullPage, selector }));
   if (String(started) === "missing") return `Element not found: ${selector}`;
@@ -4202,7 +4225,7 @@ export async function domScreenshot({ fullPage = false, selector = null, timeout
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, waits.shift() ?? 1000));
     const raw = await runJS(
-      "(function(){var s=window.__safariMcpShot||{};var out=JSON.stringify(s);if(s.state!=='running')window.__safariMcpShot=null;return out})()",
+      `(function(){var api=window[${JSON.stringify(_SHOT_KEY)}];return api?api.take():'{}'})()`,
       { timeout: 30000 }
     );
     const shot = JSON.parse(String(raw || "{}"));
