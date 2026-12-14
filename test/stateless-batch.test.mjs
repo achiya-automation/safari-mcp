@@ -2,6 +2,7 @@
 import assert from "node:assert";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
+import { redactPath } from "../url-redact.js";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
@@ -86,7 +87,7 @@ test("partial form misses and zero-effect mutations stop a batch", () => {
 
 test("new/list/switch/getReceipt results strip query and hash while preserving the opaque receipt", () => {
   const source = extract(index, "function _originOf(", "\nfunction _isBatchSemanticFailure");
-  const sanitize = Function(`${source}; return _sanitizeTabResult;`)();
+  const sanitize = Function("redactPath", `${source}; return _sanitizeTabResult;`)(redactPath);
   const receipt = "Receipt_ABCDEF123456789012345678";
   const value = sanitize({
     index: 3,

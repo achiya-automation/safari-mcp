@@ -33,6 +33,8 @@ const tmpHome = mkdtempSync(join(tmpdir(), "smcp-marker-"));
 process.env.HOME = tmpHome;
 const own = await import("../ownership-state.js");
 const { textResult, errorResult } = await import("../response.js");
+const { redactPath, redactUrlFields, redactRequestList } = await import("../url-redact.js");
+const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../text-window.js");
 after(() => rmSync(tmpHome, { recursive: true, force: true }));
 beforeEach(() => {
   own._openedTabs.clear();
@@ -162,7 +164,7 @@ function toolHandler(name) {
 function loadServer(safari, extensionOrFallback) {
   return new Function(
     "safari", "extensionOrFallback", "SESSION_ID", "currentSessionId", "process", "console",
-    "textResult", "errorResult", "_evictOldestTab", "_trackTab", "_untrackTab", "_openedTabs",
+    "textResult", "errorResult", "redactPath", "redactUrlFields", "redactRequestList", "pageTextWindow", "compactLinks", "READ_DEFAULT_CHARS", "READ_FETCH_CHARS", "_evictOldestTab", "_trackTab", "_untrackTab", "_openedTabs",
     "_ownedTabURLs", "_addOwnedURL", "_markBlankTabOpened", "_isURLOwned", "_trackedAtIndex",
     "BLANK_TAB_SENTINEL", "allowUserTabs",
     `${indexParts}
@@ -175,7 +177,7 @@ function loadServer(safari, extensionOrFallback) {
     };`
   )(
     safari, extensionOrFallback, "daemon", () => "s1", { env: {} }, { error() {} },
-    textResult, errorResult, async () => null, own._trackTab, own._untrackTab, own._openedTabs,
+    textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS, async () => null, own._trackTab, own._untrackTab, own._openedTabs,
     own._ownedTabURLs, own._addOwnedURL, own._markBlankTabOpened, own._isURLOwned,
     own._trackedAtIndex, own.BLANK_TAB_SENTINEL, own.allowUserTabs
   );

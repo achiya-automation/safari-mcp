@@ -44,6 +44,8 @@ const tmpHome = mkdtempSync(join(tmpdir(), "smcp-fresh-"));
 process.env.HOME = tmpHome;
 const own = await import("../ownership-state.js");
 const { textResult, errorResult, evalResult } = await import("../response.js");
+const { redactPath, redactUrlFields, redactRequestList } = await import("../url-redact.js");
+const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../text-window.js");
 const { escJsSingleQuote, escAppleScriptString } = await import("../injected-escape.js");
 after(() => rmSync(tmpHome, { recursive: true, force: true }));
 
@@ -277,7 +279,7 @@ function loadServer(safari, extension = NO_EXTENSION) {
   const commands = [];
   const deps = {
     safari, SESSION_ID: "daemon", currentSessionId: () => sid,
-    process: { env: {} }, console: { error() {} }, textResult, errorResult, evalResult,
+    process: { env: {} }, console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS, evalResult,
     sendToExtension: async (type, payload) => {
       commands.push({ type, payload });
       return extension.send(type, payload);

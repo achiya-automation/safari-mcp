@@ -38,6 +38,8 @@ const tmpHome = mkdtempSync(join(tmpdir(), "smcp-close-receipt-"));
 process.env.HOME = tmpHome;
 const own = await import("../ownership-state.js");
 const { textResult, errorResult } = await import("../response.js");
+const { redactPath, redactUrlFields, redactRequestList } = await import("../url-redact.js");
+const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../text-window.js");
 after(() => rmSync(tmpHome, { recursive: true, force: true }));
 beforeEach(() => {
   own._openedTabs.clear();
@@ -226,7 +228,7 @@ function setup(mode) {
   const deps = {
     safari: fakeSafari(), SESSION_ID: "daemon", currentSessionId: () => "agent",
     process: { env: mode.profile ? { SAFARI_PROFILE: mode.profile } : {} },
-    console: { error() {} }, textResult, errorResult,
+    console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS,
     sendToExtension: (type, payload) => extension.send(type, payload),
     _evictOldestTab: async () => null, _evictionReport: () => ({}),
     _trackTab: own._trackTab, _untrackTab: own._untrackTab, _openedTabs: own._openedTabs,

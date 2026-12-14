@@ -13,10 +13,10 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { request } from "node:http";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startTransport, isLoopbackRequest, resolveHttpToken, isAuthorized } from "../transport.js";
+import { startTransport, isLoopbackRequest, resolveHttpToken, isAuthorized, MAX_HTTP_BODY_BYTES } from "../transport.js";
 
 function makeStubServer() {
   const server = new McpServer({ name: "safari-mcp-test", version: "0.0.0" });
@@ -215,21 +215,54 @@ test("http mode: a positive SAFARI_MCP_SESSION_IDLE_MIN ends only the idle sessi
   }
 });
 
+// Tokens long enough for resolveHttpToken (32+ characters).
+const TOKEN = "s3cret-0123456789abcdef0123456789abcdef";
+const FILE_TOKEN = "from-file-0123456789abcdef0123456789abcdef";
+
 test("resolveHttpToken: unset means no auth, and a token file wins over the variable", () => {
   assert.equal(resolveHttpToken({}), null);
   assert.equal(resolveHttpToken({ SAFARI_MCP_HTTP_TOKEN: "" }), null);
-  assert.equal(resolveHttpToken({ SAFARI_MCP_HTTP_TOKEN: " s3cret \n" }), "s3cret");
+  assert.equal(resolveHttpToken({ SAFARI_MCP_HTTP_TOKEN: ` ${TOKEN} \n` }), TOKEN);
   const dir = mkdtempSync(join(tmpdir(), "safari-mcp-token-"));
   try {
     const file = join(dir, "token");
-    writeFileSync(file, "from-file\n");
-    assert.equal(resolveHttpToken({ SAFARI_MCP_HTTP_TOKEN_FILE: file, SAFARI_MCP_HTTP_TOKEN: "from-env" }), "from-file");
+    writeFileSync(file, `${FILE_TOKEN}\n`, { mode: 0o600 });
+    assert.equal(resolveHttpToken({ SAFARI_MCP_HTTP_TOKEN_FILE: file, SAFARI_MCP_HTTP_TOKEN: TOKEN }), FILE_TOKEN);
     // A token source that was asked for but cannot be used must stop the daemon, not open the port.
     writeFileSync(file, " \n");
     assert.throws(() => resolveHttpToken({ SAFARI_MCP_HTTP_TOKEN_FILE: file }), /empty/);
     assert.throws(() => resolveHttpToken({ SAFARI_MCP_HTTP_TOKEN_FILE: join(dir, "missing") }), /ENOENT/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolveHttpToken refuses a token other accounts can read, and one short enough to guess", () => {
+  assert.throws(() => resolveHttpToken({ SAFARI_MCP_HTTP_TOKEN: "s3cret" }), /at least 32/);
+  const dir = mkdtempSync(join(tmpdir(), "safari-mcp-token-"));
+  try {
+    const file = join(dir, "token");
+    writeFileSync(file, FILE_TOKEN, { mode: 0o644 });
+    chmodSync(file, 0o644); // writeFileSync's mode is masked by the umask
+    assert.throws(() => resolveHttpToken({ SAFARI_MCP_HTTP_TOKEN_FILE: file }), /chmod 600/);
+    chmodSync(file, 0o600);
+    assert.equal(resolveHttpToken({ SAFARI_MCP_HTTP_TOKEN_FILE: file }), FILE_TOKEN);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("http mode: a request body over the cap gets 413 and is not buffered", async () => {
+  const handle = await startTransport(makeStubServer, httpEnv(9328));
+  try {
+    const res = await fetch("http://127.0.0.1:9328/mcp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+      body: "x".repeat(MAX_HTTP_BODY_BYTES + 1),
+    }).catch((err) => ({ status: err.cause?.code === "ECONNRESET" || err.cause?.code === "EPIPE" ? 413 : err }));
+    assert.equal(res.status, 413);
+  } finally {
+    await handle.close();
   }
 });
 
@@ -244,7 +277,7 @@ test("isAuthorized: only a Bearer header that carries the exact token", () => {
 });
 
 test("http mode: with a token set, a request without it gets 401 and an MCP client with it works", async () => {
-  const handle = await startTransport(makeStubServer, httpEnv(9326, { SAFARI_MCP_HTTP_TOKEN: "s3cret" }));
+  const handle = await startTransport(makeStubServer, httpEnv(9326, { SAFARI_MCP_HTTP_TOKEN: TOKEN }));
   try {
     const initialize = (headers) =>
       fetch("http://127.0.0.1:9326/mcp", {
@@ -261,12 +294,12 @@ test("http mode: with a token set, a request without it gets 401 and an MCP clie
     assert.equal(missing.status, 401);
     assert.equal(missing.headers.get("www-authenticate"), "Bearer");
     assert.equal((await initialize({ Authorization: "Bearer wrong" })).status, 401);
-    assert.equal((await initialize({ Authorization: "Bearer s3cret" })).status, 200);
+    assert.equal((await initialize({ Authorization: `Bearer ${TOKEN}` })).status, 200);
 
     const client = new Client({ name: "test-client", version: "0.0.0" });
     await client.connect(
       new StreamableHTTPClientTransport(new URL("http://127.0.0.1:9326/mcp"), {
-        requestInit: { headers: { Authorization: "Bearer s3cret" } },
+        requestInit: { headers: { Authorization: `Bearer ${TOKEN}` } },
       })
     );
     const res = await client.callTool({ name: "ping", arguments: {} });

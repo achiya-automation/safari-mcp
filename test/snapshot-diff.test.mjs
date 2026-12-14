@@ -53,5 +53,6 @@ test("safari_snapshot remembers every string snapshot and diffs only when asked"
   const source = readFileSync(new URL("../index.js", import.meta.url), "utf8");
   const begin = source.indexOf('  "safari_snapshot",');
   const handler = source.slice(begin, source.indexOf("server.tool(", begin));
-  assert.match(handler, /const previous = _lastSnapshots\.swap\([^;]+;\s*if \(!args\.diff\) return textResult\(result\);/);
+  // Remembered before any early return: a find or a capped reply is still the base of the next diff.
+  assert.match(handler, /const previous = _lastSnapshots\.swap\([^;]+;[\s\S]*?if \(args\.find\) return [^;]+;\s*if \(!args\.diff\) return cap\(result\);/);
 });

@@ -22,6 +22,7 @@ test("DOM values and single characters pass through unchanged", () => {
 test("every path to the extension's press_key translates the name", () => {
   const source = readFileSync(new URL("../index.js", import.meta.url), "utf8");
   const sends = source.match(/"press_key", \{ key: [^,]+,/g);
-  assert.equal(sends.length, 2);
+  // safari_press_key, run_script's pressKey, and safari_native_keyboard on a locked screen.
+  assert.equal(sends.length, 3);
   for (const send of sends) assert.match(send, /key: safari\.domKeyName\(args\.key\),/);
 });

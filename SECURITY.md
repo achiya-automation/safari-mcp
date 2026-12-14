@@ -39,12 +39,19 @@ We follow a coordinated disclosure policy: we ask that you give us reasonable ti
 
 ## Security Model
 
-safari-mcp is a **local-only** tool designed for developer use on macOS:
+safari-mcp is a **local-only** tool for macOS. Everything it does happens on your Mac, in the Safari you are signed in to, so the model is about which local processes may drive that Safari and what reaches the agent's transcript.
 
-- **No network access required** -- the server communicates with its MCP client via stdio. No ports are opened and no HTTP server is exposed.
-- **No data leaves the machine** -- all browser automation happens locally through AppleScript and JavaScript for Automation (JXA). Page content, cookies, and form data stay on the local machine.
-- **AppleScript sandbox** -- browser interactions are constrained by macOS AppleScript permissions. The user must explicitly grant Accessibility and Automation permissions in System Settings.
-- **No credentials stored** -- safari-mcp does not store, transmit, or log any authentication tokens, passwords, or session data.
+- **Transports.** By default the server talks to its MCP client over stdio and opens no MCP port. With `SAFARI_MCP_HTTP=1` it runs one shared HTTP daemon instead: bound to 127.0.0.1, rejecting a `Host` or `Origin` that is not loopback, and refusing request bodies over 10 MB.
+- **HTTP token.** `SAFARI_MCP_HTTP_TOKEN_FILE` (or `SAFARI_MCP_HTTP_TOKEN`) makes every request carry `Authorization: Bearer <token>`; anything else gets `401`. The daemon refuses to start when the token file is missing or empty, readable by group or others (it must be `chmod 600`), or holds fewer than 32 characters. Without a token the daemon starts and prints a warning: any process running as you can then use it.
+- **Extension bridge.** The Safari extension talks to one loopback port per profile (9224, 9228, 9232, 9236), authenticated by a per-install bridge token. A downloaded extension gets that token once through `npx safari-mcp pair`: an 8-character code that works once, expires after 10 minutes and burns after 5 wrong tries, stored only as a SHA-256.
+- **Between server instances.** A second instance forwards commands to the first over `/proxy-command`, authenticated by a token in `~/.safari-mcp-proxy-token`. `/proxy-check`, where it asks whether the first instance's extension is connected, takes the same token, so it cannot be used to guess which Safari profile an instance drives.
+- **macOS permissions.** Browser control is bounded by what you grant in System Settings: Automation for Safari, Accessibility for native input, and Safari's "Allow JavaScript from Apple Events".
+- **Secrets on disk.** The bridge token (`~/.safari-mcp-bridge-token`), the proxy token and the pairing hash (`~/.safari-mcp-pairing`) are files with mode `600` in your home folder. A token file that is empty or not 64 hex characters is replaced with a fresh token at startup and never accepted as it is; a valid one that other accounts can read is made private (`600`) and kept. Tokens are compared in constant time and never written to a log or a URL.
+- **What replies leave out.** Read tools report a password, one-time-code or payment-card field as `[redacted N chars]`. A page URL in a reply has its credentials replaced by `[redacted]`: parameters such as `token`, `code`, `state` or `rapt` in the query or the fragment (a single-page app's `#/route?…` included), a value under any other name that is a JWT or a long random code, and path segments that look like a token (a signing or reset link, a JWT, a UUID); the rest of the URL is kept. `safari_network` and `safari_network_details` mask the same parameters in request URLs and in headers that hold a URL (`Location`, `Refresh`), and the headers that carry cookies, tokens, keys or sessions.
+- **Files the tools may read.** `safari_upload_file`, `safari_paste_image`, `safari_save_pdf` and `safari_eval_file` accept paths under `/Users/`, `/tmp/` and `/var/folders/` only, and refuse this server's token files and LaunchAgents, SSH, GnuPG and cloud credentials, the folders where command-line tools and AI clients keep their tokens, the Keychains, browsers' password, card, cookie and history stores, the Messages history, key stores, and any file that begins with a private key whatever its name. A symlink, or a symlinked folder above a file not yet written, is judged by where it really leads. `safari_eval_file` runs only `.js`, `.mjs` and `.cjs` files of up to 1 MB.
+- **Tool annotations.** Read-only tools are marked `readOnlyHint` so a client may run them without asking twice. Tools that read session secrets (cookies, storage, clipboard, captured request headers) are deliberately left unmarked, so no client eases their approval.
+- **Locked screen.** OS-level input (`safari_native_*`) is never sent while the screen is locked; the lock probe fails closed. Those tools fall back to page events and say so, or fail with `requireTrusted: true`.
+- **No telemetry.** Nothing is sent anywhere. Page content, cookies and form data stay on the machine.
 
 ## Known Considerations
 
@@ -63,3 +70,10 @@ safari-mcp implements a tab ownership model to protect the user's browsing sessi
 ### Extension Permissions
 
 The Safari Web Extension requests permission to access page content for automation purposes. It communicates exclusively with the local MCP server via HTTP on localhost and does not make any external network requests.
+
+### Known Limits
+
+- **Run the HTTP daemon with a token.** Without `SAFARI_MCP_HTTP_TOKEN_FILE` the daemon only warns, so existing setups keep working, and any process running as you can then drive your signed-in Safari through it. Create the file with `(umask 077; openssl rand -hex 32 > ~/.config/safari-mcp-token)`, so it is never readable by others even for a moment, and give each MCP client the `Authorization: Bearer` header (README, "Requiring a token").
+- **A locked-screen screenshot is drawn by the page.** While the Mac is locked, macOS shows the lock screen to every capture API, so `safari_screenshot`, `safari_screenshot_element` and `safari_save_pdf` have the page draw itself with html2canvas-pro. That script runs in the page, and a hostile page can change what it draws. Treat such a picture as what the page chose to show; on an unlocked screen the picture comes from the window itself.
+- **Page content is not masked.** Masking covers URLs and credential headers. A token that a page prints in its text, its title, its source or a response body reaches the agent as it is.
+- **Masking and the file list are patterns, not a sandbox.** A credential under an innocent parameter name with a short or all-letter value is not recognised, and a secret file that is not on the list can still be uploaded if the agent is told to. Both catch the common cases; neither replaces reviewing what an agent is asked to do.

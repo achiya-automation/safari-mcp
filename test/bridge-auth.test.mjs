@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, unlinkSync, mkdtempSync, rmSync, statSync, chmodSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const server = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const worker = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
@@ -63,8 +66,76 @@ test("both signed extension targets embed a private per-install token resource",
 
 test("an empty or malformed bridge-token file can never authenticate", () => {
   assert.match(server, /!\/\^\[0-9a-f\]\{64\}\$\/\.test\(given\)/);
-  assert.match(server, /renameSync\(temporaryFile, BRIDGE_TOKEN_FILE\)/);
-  assert.match(server, /throw new Error\(`Could not create a valid Safari MCP bridge token/);
+  // The bridge and the proxy token come from one loader, which writes a whole file or refuses to start.
+  assert.match(server, /const BRIDGE_TOKEN = _loadOrCreateToken\(BRIDGE_TOKEN_FILE, "bridge"\);/);
+  assert.match(server, /const PROXY_TOKEN = _loadOrCreateToken\(PROXY_TOKEN_FILE, "proxy"\);/);
+  assert.match(server, /renameSync\(temporaryFile, file\)/);
+  assert.match(server, /throw new Error\(`Could not create a valid Safari MCP \$\{label\} token/);
+});
+
+function tokenLoader({ stat = statSync, chmod = chmodSync } = {}) {
+  const source = server.slice(server.indexOf("const _HEX_TOKEN = "), server.indexOf("const PROXY_TOKEN = "));
+  return Function(
+    "readFileSync", "writeFileSync", "renameSync", "unlinkSync", "randomBytes", "statSync", "chmodSync",
+    `${source}; return _loadOrCreateToken;`
+  )(readFileSync, writeFileSync, renameSync, unlinkSync, randomBytes, stat, chmod);
+}
+
+test("the token loader keeps a valid file and replaces an empty or malformed one with a fresh token", () => {
+  const load = tokenLoader();
+  const dir = mkdtempSync(join(tmpdir(), "safari-mcp-token-"));
+  try {
+    const file = join(dir, "token");
+    const valid = "a1".repeat(32);
+    writeFileSync(file, `${valid}\n`, { mode: 0o600 });
+    assert.equal(load(file, "test"), valid, "a valid token is kept");
+    for (const bad of ["", "   ", "short", "Z".repeat(64), `${valid}0`]) {
+      writeFileSync(file, bad);
+      const fresh = load(file, "test");
+      assert.match(fresh, /^[0-9a-f]{64}$/, `${JSON.stringify(bad)} was accepted`);
+      assert.equal(readFileSync(file, "utf8"), fresh, "the fresh token is what the file now holds");
+      assert.equal(statSync(file).mode & 0o777, 0o600, "the new file is private");
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a valid token file other accounts can read is made private and kept, and a failed check never replaces it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "safari-mcp-token-"));
+  const quiet = console.error;
+  console.error = () => {};
+  try {
+    const file = join(dir, "token");
+    const valid = "b2".repeat(32);
+    writeFileSync(file, valid);
+    chmodSync(file, 0o644);
+    assert.equal(tokenLoader()(file, "test"), valid, "the token is kept");
+    assert.equal(statSync(file).mode & 0o777, 0o600, "the file is now private");
+
+    // The extension was signed with this token: neither a failed stat nor a failed chmod may swap it.
+    chmodSync(file, 0o644);
+    const failingStat = () => { throw new Error("EIO"); };
+    assert.equal(tokenLoader({ stat: failingStat })(file, "test"), valid);
+    const failingChmod = () => { throw new Error("EPERM"); };
+    assert.equal(tokenLoader({ chmod: failingChmod })(file, "test"), valid);
+    assert.equal(readFileSync(file, "utf8"), valid, "the file still holds the same token");
+  } finally {
+    console.error = quiet;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("/proxy-check answers only a caller with the local token, and a secondary instance sends it", () => {
+  const start = server.indexOf("// GET /proxy-check");
+  assert.ok(start > 0, "the /proxy-check handler was not found");
+  const handler = server.slice(start, server.indexOf("return;\n    }", server.indexOf("res.end(JSON.stringify({ extensionConnected", start)));
+  const gate = handler.indexOf('if (!_tokenMatches(req.headers["x-local-token"]))');
+  assert.ok(gate > 0, "/proxy-check does not check the local token");
+  assert.ok(gate < handler.indexOf('searchParams.get("profile")'), "the token is checked before the profile is read");
+  assert.match(handler.slice(gate, gate + 200), /res\.writeHead\(403/);
+  const check = server.slice(server.indexOf("async function _checkPrimaryExtension()"));
+  assert.match(check.slice(0, 600), /proxy-check\?profile=\$\{profile\}`, \{[\s\S]{0,60}headers: \{ "x-local-token": PROXY_TOKEN \}/);
 });
 
 test("the derived wake capability compares only one exact fixed-length token", () => {

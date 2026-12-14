@@ -23,12 +23,15 @@ import { WebSocketServer } from "ws";
 import { createServer } from "node:http";
 import { randomUUID, randomBytes, timingSafeEqual, createHmac, createHash } from "node:crypto";
 import { execFile, execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync, renameSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync, renameSync, statSync, chmodSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { jpegSize } from "./image-size.js";
-import { diffSnapshots, lastSnapshots as _lastSnapshots } from "./snapshot-diff.js";
+import { diffSnapshots, findInSnapshot, capSnapshot, SNAPSHOT_DEFAULT_MAX_CHARS, lastSnapshots as _lastSnapshots } from "./snapshot-diff.js";
+import { SERVER_INSTRUCTIONS, annotationsFor } from "./agent-guide.js";
+import { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } from "./text-window.js";
+import { redactUrl, redactPath, redactUrlFields, redactRequestList } from "./url-redact.js";
 import { createSafariSessionHintReader } from "./safari-session-hint.js";
 import { createStaleWorkerPolicy, leaseBuildVerdict, LEASE_BUILD_PREFERENCE_MS, HOME_CONTEXT_ALIVE_MS } from "./worker-upgrade.js";
 import {
@@ -55,16 +58,49 @@ const MAX_BODY_SIZE = 10 * 1024 * 1024; // 10 MB cap on POST body — prevents D
 // (e.g. a malicious npm postinstall) from driving the browser through this bridge.
 // Read/created once with mode 600; all instances share it.
 const PROXY_TOKEN_FILE = join(homedir(), ".safari-mcp-proxy-token");
-function _getProxyToken() {
-  try { return readFileSync(PROXY_TOKEN_FILE, "utf8").trim(); }
-  catch {
-    const tok = randomBytes(32).toString("hex");
-    try { writeFileSync(PROXY_TOKEN_FILE, tok, { mode: 0o600 }); }
-    catch (err) { console.error(`[Safari MCP] Could not persist proxy token: ${err.message} — secondary instances will get 403 on /proxy-command until the file is writable.`); }
+// A token file holds 64 hex characters, written whole (temporary file, then rename) so a sibling
+// that starts at the same moment never reads it half written. The proxy token used to accept any
+// content: an empty file made an empty token, and an empty header then matched it.
+const _HEX_TOKEN = /^[0-9a-f]{64}$/;
+function _loadOrCreateToken(file, label) {
+  try {
+    const existing = readFileSync(file, "utf8").trim();
+    if (_HEX_TOKEN.test(existing)) {
+      // A token file another account can read is no secret: made private before it is used.
+      // A failed check never replaces the token: the signed extension was built with it.
+      let readableByOthers = false;
+      try { readableByOthers = (statSync(file).mode & 0o077) !== 0; } catch {}
+      if (readableByOthers) {
+        try {
+          chmodSync(file, 0o600);
+          console.error(`[Safari MCP] The ${label} token file could be read by other accounts; it is now private (600)`);
+        } catch (err) {
+          console.error(`[Safari MCP] The ${label} token file can be read by other accounts and could not be made private: ${err.message}`);
+        }
+      }
+      return existing;
+    }
+  } catch {}
+
+  const tok = randomBytes(32).toString("hex");
+  const temporaryFile = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  try {
+    writeFileSync(temporaryFile, tok, { mode: 0o600, flag: "wx" });
+    renameSync(temporaryFile, file);
     return tok;
+  } catch (err) {
+    try { unlinkSync(temporaryFile); } catch {}
+    // Another starting process may have repaired the file first. Accept only a
+    // complete valid value; otherwise refuse startup instead of authenticating
+    // an empty or partially written token.
+    try {
+      const repaired = readFileSync(file, "utf8").trim();
+      if (_HEX_TOKEN.test(repaired)) return repaired;
+    } catch {}
+    throw new Error(`Could not create a valid Safari MCP ${label} token: ${err.message}`);
   }
 }
-const PROXY_TOKEN = _getProxyToken();
+const PROXY_TOKEN = _loadOrCreateToken(PROXY_TOKEN_FILE, "proxy");
 
 // The Safari extension bridge uses a separate per-install secret. A locally built
 // extension receives the same value as a private resource at build time; a downloaded
@@ -73,31 +109,7 @@ const PROXY_TOKEN = _getProxyToken();
 // token prevents a compromised extension transport from authenticating as a
 // secondary MCP process.
 const BRIDGE_TOKEN_FILE = join(homedir(), ".safari-mcp-bridge-token");
-function _getBridgeToken() {
-  try {
-    const existing = readFileSync(BRIDGE_TOKEN_FILE, "utf8").trim();
-    if (/^[0-9a-f]{64}$/.test(existing)) return existing;
-  } catch {}
-
-  const tok = randomBytes(32).toString("hex");
-  const temporaryFile = `${BRIDGE_TOKEN_FILE}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-  try {
-    writeFileSync(temporaryFile, tok, { mode: 0o600, flag: "wx" });
-    renameSync(temporaryFile, BRIDGE_TOKEN_FILE);
-    return tok;
-  } catch (err) {
-    try { unlinkSync(temporaryFile); } catch {}
-    // Another starting process may have repaired the file first. Accept only a
-    // complete valid value; otherwise refuse startup instead of authenticating
-    // an empty or partially written token.
-    try {
-      const repaired = readFileSync(BRIDGE_TOKEN_FILE, "utf8").trim();
-      if (/^[0-9a-f]{64}$/.test(repaired)) return repaired;
-    } catch {}
-    throw new Error(`Could not create a valid Safari MCP bridge token: ${err.message}`);
-  }
-}
-const BRIDGE_TOKEN = _getBridgeToken();
+const BRIDGE_TOKEN = _loadOrCreateToken(BRIDGE_TOKEN_FILE, "bridge");
 const CONTENT_WAKE_LABEL = "safari-mcp-content-wakeup-v1";
 const CONTENT_WAKE_TOKEN = createHmac("sha256", BRIDGE_TOKEN)
   .update(CONTENT_WAKE_LABEL)
@@ -108,7 +120,7 @@ const CONTENT_WAKE_TOKEN = createHmac("sha256", BRIDGE_TOKEN)
 // a byte-at-a-time oracle that recovers the whole token over enough local requests.
 // A non-string header (absent, or sent twice so Node yields an array) fails closed.
 function _tokenMatches(given) {
-  if (typeof given !== "string") return false;
+  if (typeof given !== "string" || !_HEX_TOKEN.test(given) || !_HEX_TOKEN.test(PROXY_TOKEN)) return false;
   const a = Buffer.from(given, "utf8");
   const b = Buffer.from(PROXY_TOKEN, "utf8");
   return a.length === b.length && timingSafeEqual(a, b);
@@ -808,6 +820,13 @@ function _prepareReloadHttpWorkerHandoff() {
   return handoff;
 }
 
+// Two secrets compared in constant time (as digests: equal length, and no throw on odd input).
+function _sameSecret(given, expected) {
+  if (typeof given !== "string" || typeof expected !== "string" || !given || !expected) return false;
+  const digest = (value) => createHash("sha256").update(value).digest();
+  return timingSafeEqual(digest(given), digest(expected));
+}
+
 function _armReloadHttpWorkerHandoff(handoff) {
   if (_reloadHttpWorkerHandoff !== handoff) return false;
   handoff.armed = true;
@@ -874,7 +893,7 @@ function _mayReplaceActiveHttpWorker(workerId, presentedToken, now = Date.now(),
       return !_activeHttpWorkerIsFresh(now);
     }
     if (handoff.expiresAt >= now) {
-      return handoff.fromWorkerId === _activeHttpWorkerId && presentedToken === handoff.token;
+      return handoff.fromWorkerId === _activeHttpWorkerId && _sameSecret(presentedToken, handoff.token);
     }
     // An armed successor token is one-shot and short-lived. Once it expires, return
     // to the ordinary healthy-worker lease instead of leaving a permanent blockade.
@@ -950,6 +969,8 @@ try {
     host: "127.0.0.1",
     port: WS_PORT,
     verifyClient: ({ origin }) => _isAllowedWebSocketOrigin(origin),
+    // A reply is a page's text or a screenshot; the library's default allows 100 MB a message.
+    maxPayload: 64 * 1024 * 1024,
   });
   wss.on("connection", (ws) => {
     _extensionWs = ws;
@@ -1179,6 +1200,8 @@ try {
       // retries forever and never shows up in the ledger. Name it once.
       const rejectedId = _httpWorkerId(req) || "(no worker id)";
       if (!_rejectedWorkerIdsLogged.has(rejectedId)) {
+        // The id is the caller's own header: a stream of new ones must not grow this set forever.
+        if (_rejectedWorkerIdsLogged.size >= 200) _rejectedWorkerIdsLogged.clear();
         _rejectedWorkerIdsLogged.add(rejectedId);
         console.error(
           `[Safari MCP] ⚠️ Extension worker ${rejectedId.slice(0, 8)} rejected (401) on ${req.method} ${req.url.split("?")[0]}: ` +
@@ -1453,7 +1476,7 @@ try {
           const { nonce, expectedProfile } = JSON.parse(body);
           // Use AppleScript to find which window contains the nonce in a tab title
           const safeNonce = String(nonce).replace(/[^0-9]/g, '');  // nonce is numeric only
-          const safeProfile = (expectedProfile || "").replace(/[^\p{L}\p{N}\s\-_]/gu, '');  // whitelist: letters, numbers, spaces, hyphens, underscores
+          const safeProfile = (expectedProfile || "").replace(/[^\p{L}\p{N} \-_]/gu, '');  // whitelist: letters, numbers, spaces, hyphens, underscores (a newline is not a space here)
           // Check via AppleScript — look for the nonce in the profile window
           const { execFile: execFileCb } = await import("node:child_process");
           const { promisify: pfy } = await import("node:util");
@@ -1507,6 +1530,13 @@ try {
 
     // GET /proxy-check — secondary instances check if extension is connected
     if (req.method === "GET" && req.url.startsWith("/proxy-check")) {
+      // The local token, as for /proxy-command: without it any local process could ask which
+      // Safari profile this instance drives, one guess at a time.
+      if (!_tokenMatches(req.headers["x-local-token"])) {
+        res.writeHead(403, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Forbidden: invalid local token" }));
+        return;
+      }
       const requestUrl = new URL(req.url, `http://127.0.0.1:${HTTP_PORT}`);
       const requestedProfile = requestUrl.searchParams.get("profile") || "";
       const hostProfile = process.env.SAFARI_PROFILE || "";
@@ -1631,6 +1661,7 @@ async function _checkPrimaryExtension() {
     const profile = encodeURIComponent(process.env.SAFARI_PROFILE || "");
     const res = await fetch(`http://127.0.0.1:${HTTP_PORT}/proxy-check?profile=${profile}`, {
       method: "GET",
+      headers: { "x-local-token": PROXY_TOKEN },
       signal: AbortSignal.timeout(2000),
     });
     if (res.ok) {
@@ -1989,13 +2020,13 @@ const _noOwnershipCheck = new Set([
   "read_page", "get_source", "snapshot", "accessibility_snapshot",
   "list_frames",
   "get_element", "query_all", "screenshot", "screenshot_element",
-  "get_console", "list_console_messages", "start_console",
-  "get_network", "list_network_requests", "start_network_capture",
-  "network", "network_details", "console_filter",
+  // Console, network and IndexedDB reads are not here: they return what the page logged, the
+  // URLs it fetched and what it stored (often signed URLs and refresh tokens), and their start_*
+  // tools install hooks in the page. On a tab this session did not open, that is the user's own.
   "performance_metrics", "css_coverage", "get_computed_style",
   "extract_images", "extract_links", "extract_meta", "extract_tables",
   "get_cookies", "local_storage", "session_storage",
-  "get_indexed_db", "list_indexed_dbs", "detect_forms",
+  "detect_forms",
   "save_pdf", "analyze_page",
 ]);
 
@@ -2050,7 +2081,8 @@ function _originOf(url) {
   try { return new URL(String(url || "")).origin; } catch { return ""; }
 }
 
-function _safeUrlForOutput(rawUrl) {
+// A tab's URL without its query and fragment: what the tab state of this server keys on.
+function _tabUrlKey(rawUrl) {
   const raw = String(rawUrl || "");
   if (!raw) return "unknown";
   if (raw === "about:blank" || raw === "missing value") return raw;
@@ -2061,6 +2093,24 @@ function _safeUrlForOutput(rawUrl) {
   } catch {
     return "unknown";
   }
+}
+
+// What a tool result or a log line shows of a tab's URL: _tabUrlKey with every path segment that
+// looks like a credential masked (a signing link, a reset link, a document's capability id).
+function _safeUrlForOutput(rawUrl) {
+  const key = _tabUrlKey(rawUrl);
+  if (!/^https?:\/\//.test(key)) return key;
+  const origin = _originOf(key);
+  return origin + redactPath(key.slice(origin.length));
+}
+
+// The URL a tab result reports: origin and path (`safeUrl`, the extension) or the whole URL (`url`).
+function _tabResultUrl(value) {
+  let v = value;
+  if (typeof v === "string") {
+    try { v = JSON.parse(v); } catch { return ""; }
+  }
+  return v && typeof v === "object" ? String(v.safeUrl || v.url || v.requestedUrl || "") : "";
 }
 
 // Receipts this daemon rotated on the caller's behalf (a cross-origin safari_navigate) stay
@@ -2468,7 +2518,7 @@ async function _runExtensionBatchAction(action, args = {}) {
 
     case "fill":
       return await extensionOrFallback(
-        "fill", { selector: args.ref ? `[data-mcp-ref="${args.ref}"]` : args.selector, value: args.value },
+        "fill", { selector: args.ref ? safari.refSelector(args.ref) : args.selector, value: args.value },
         () => safari.fill(args)
       );
 
@@ -2486,13 +2536,13 @@ async function _runExtensionBatchAction(action, args = {}) {
 
     case "typeText":
       return await extensionOrFallback(
-        "type_text", { text: args.text, selector: args.ref ? `[data-mcp-ref="${args.ref}"]` : args.selector },
+        "type_text", { text: args.text, selector: args.ref ? safari.refSelector(args.ref) : args.selector },
         () => safari.typeText(args)
       );
 
     case "selectOption":
       return await extensionOrFallback(
-        "select_option", { selector: args.ref ? `[data-mcp-ref="${args.ref}"]` : args.selector, value: args.value },
+        "select_option", { selector: args.ref ? safari.refSelector(args.ref) : args.selector, value: args.value },
         () => safari.selectOption(args)
       );
 
@@ -2522,7 +2572,7 @@ async function _runExtensionBatchAction(action, args = {}) {
 
     case "hover":
       return await extensionOrFallback(
-        "hover", { selector: args.ref ? `[data-mcp-ref="${args.ref}"]` : args.selector },
+        "hover", { selector: args.ref ? safari.refSelector(args.ref) : args.selector },
         () => safari.hover(args)
       );
 
@@ -2547,6 +2597,25 @@ async function _runExtensionBatchAction(action, args = {}) {
     default:
       throw new Error(`Unsupported extension batch action: ${action}`);
   }
+}
+
+// The run_script steps whose result names the page a tab is on: that URL is masked as the
+// tools mask it (url-redact.js). Other steps return what the batch asked to read.
+const _PAGE_URL_STEPS = new Set([
+  "navigate", "navigateAndRead", "readPage", "reload", "goBack", "goForward",
+  "newTab", "switchTab", "listTabs", "getReceipt", "clickAndOpenPopup",
+]);
+function _redactStepResult(action, result) {
+  return _PAGE_URL_STEPS.has(action) ? redactUrlFields(result) : result;
+}
+// The legacy runScript answers with JSON text: [{action, result}…].
+function _redactScriptSteps(text) {
+  let steps;
+  try { steps = JSON.parse(text); } catch { return text; }
+  if (!Array.isArray(steps)) return text;
+  return JSON.stringify(steps.map((step) => step && step.result !== undefined
+    ? { ...step, result: _redactStepResult(step.action, step.result) }
+    : step));
 }
 
 // Tab-ownership assertion — shared by extensionOrFallback AND the tools that bypass it
@@ -2838,14 +2907,25 @@ const _pkgVersion = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.me
 // unchanged; they close over the module-global safari state, which stays shared across sessions
 // (correct: one physical Safari window). See docs/http-transport-design.md.
 function buildServer() {
-const server = new McpServer({
-  name: "safari-mcp",
-  version: _pkgVersion,
-  description: "Safari browser automation - lightweight, keeps logins",
-});
-if (_registeredTools) {
+const server = new McpServer(
+  {
+    name: "safari-mcp",
+    version: _pkgVersion,
+    description: "Safari browser automation - lightweight, keeps logins",
+  },
+  { instructions: SERVER_INSTRUCTIONS },
+);
+{
+  // Every tool gets its annotations here, by name (agent-guide.js), and a SAFARI_MCP_TOOLS
+  // profile leaves out the tools it does not list.
   const register = server.tool.bind(server);
-  server.tool = (name, ...rest) => (_registeredTools.has(name) ? register(name, ...rest) : undefined);
+  server.tool = (name, ...rest) => {
+    if (_registeredTools && !_registeredTools.has(name)) return undefined;
+    const tool = register(name, ...rest);
+    const annotations = annotationsFor(name);
+    if (annotations) tool.update({ annotations });
+    return tool;
+  };
 }
 
 // ========== NAVIGATION ==========
@@ -2875,7 +2955,7 @@ server.tool(
     // Tab kept its identity, just changed URL — drop the stale old URL from ownership.
     if (oldUrl && oldUrl !== url && oldUrl !== 'about:blank') _removeOwnedURL(oldUrl);
     _pinNavigatedUrl(url, usedReceipt);
-    return textResult(await _rotateReceiptAfterNavigate(result, usedReceipt, oldUrl));
+    return textResult(redactUrlFields(await _rotateReceiptAfterNavigate(result, usedReceipt, oldUrl)));
   }
 );
 
@@ -2885,7 +2965,7 @@ server.tool(
   { receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"), },
   async ({ receipt }) => {
     const result = await extensionOrFallback("go_back", { ..._explicitReceipt({ receipt }) }, () => safari.goBack());
-    return { content: [{ type: "text", text: JSON.stringify(result) }] };
+    return textResult(redactUrlFields(result));
   }
 );
 
@@ -2895,7 +2975,7 @@ server.tool(
   { receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"), },
   async ({ receipt }) => {
     const result = await extensionOrFallback("go_forward", { ..._explicitReceipt({ receipt }) }, () => safari.goForward());
-    return { content: [{ type: "text", text: JSON.stringify(result) }] };
+    return textResult(redactUrlFields(result));
   }
 );
 
@@ -2905,7 +2985,7 @@ server.tool(
   { hard: z.boolean().optional().describe("Hard reload (bypass cache)"), receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"), },
   async ({ hard, receipt }) => {
     const result = await extensionOrFallback("reload", { hard, ..._explicitReceipt({ receipt }) }, () => safari.reload(hard));
-    return { content: [{ type: "text", text: JSON.stringify(result) }] };
+    return textResult(redactUrlFields(result));
   }
 );
 
@@ -2913,18 +2993,19 @@ server.tool(
 
 server.tool(
   "safari_read_page",
-  "Read page text content (title, URL, body text). Use for reading article text or page content. For interacting with elements, prefer safari_snapshot (gives ref IDs). Use selector to read specific element. Use maxLength to limit output.",
+  "Read page text content (title, URL, body text). Use for reading article text or page content. For interacting with elements, prefer safari_snapshot (gives ref IDs). Use selector to read specific element. Long text comes in parts: the reply's `part` says which characters it holds and the offset of the next part.",
   {
     receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
     selector: z.string().optional().describe("CSS selector to read specific element"),
-    maxLength: z.coerce.number().optional().describe("Max chars to return (default: 50000)"),
+    maxLength: z.coerce.number().optional().describe(`Max chars to return (default: ${READ_DEFAULT_CHARS})`),
+    offset: z.coerce.number().optional().describe("Start at this character, to read the next part of a long page (default: 0)"),
   },
-  async ({ selector, maxLength, receipt }) => {
+  async ({ selector, maxLength, offset, receipt }) => {
     const result = await extensionOrFallback(
-      "read_page", { selector, maxLength, ..._explicitReceipt({ receipt }) },
-      () => safari.readPage({ selector, maxLength })
+      "read_page", { selector, maxLength: READ_FETCH_CHARS, ..._explicitReceipt({ receipt }) },
+      () => safari.readPage({ selector, maxLength: READ_FETCH_CHARS })
     );
-    return textResult(result);
+    return textResult(pageTextWindow(redactUrlFields(result), { offset, maxLength, selector }));
   }
 );
 
@@ -2950,6 +3031,8 @@ server.tool(
     selector: z.string().optional().describe("CSS selector for subtree (default: full page)"),
     receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
     diff: z.boolean().optional().describe("Return only the lines that changed since this tab's previous snapshot (+ added, with fresh refs; - removed). Much smaller after a click or a fill"),
+    find: z.string().optional().describe("Return only the lines that contain these words (case-insensitive; 'a|b' for either), each with its refs — a few hundred characters instead of the whole page. Ignores diff"),
+    maxChars: z.coerce.number().optional().describe(`Cut a longer reply at a line break and say so (default: ${SNAPSHOT_DEFAULT_MAX_CHARS}; 0 = no cut)`),
   },
   async (args) => {
     const gen = safari.getNextSnapshotGen();
@@ -2962,9 +3045,11 @@ server.tool(
     if (typeof result !== "string") return textResult(result);
     // Every snapshot is remembered, so the first diff:true after a plain snapshot has a base.
     const previous = _lastSnapshots.swap(`${_receiptSessionKey()}|${tab}|${args.selector || ""}`, result);
-    if (!args.diff) return textResult(result);
-    if (previous === undefined) return textResult(`(No earlier snapshot of this tab to compare with, so this is the full snapshot.)\n${result}`);
-    return textResult(diffSnapshots(previous, result));
+    const cap = (text) => textResult(capSnapshot(text, args.maxChars ?? SNAPSHOT_DEFAULT_MAX_CHARS));
+    if (args.find) return textResult(findInSnapshot(result, args.find));
+    if (!args.diff) return cap(result);
+    if (previous === undefined) return cap(`(No earlier snapshot of this tab to compare with, so this is the full snapshot.)\n${result}`);
+    return cap(diffSnapshots(previous, result));
   }
 );
 
@@ -2974,7 +3059,7 @@ server.tool(
   {
     receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
     url: z.string().describe("URL to navigate to"),
-    maxLength: z.coerce.number().optional().describe("Max chars to return (default: 50000)"),
+    maxLength: z.coerce.number().optional().describe(`Max chars to return (default: ${READ_DEFAULT_CHARS}; read the rest with safari_read_page offset)`),
     timeout: z.coerce.number().optional().describe("Load timeout in ms (default: 30000)"),
   },
   async ({ url, maxLength, timeout, receipt }) => {
@@ -2982,15 +3067,15 @@ server.tool(
     // Read before anything waits, as safari_navigate does: the rotation names the tab that navigated.
     const usedReceipt = _receiptToken(receipt || _getActiveReceipt());
     const result = await extensionOrFallback(
-      "navigate_and_read", { url, maxLength, timeout, ..._explicitReceipt({ receipt: usedReceipt }) },
+      "navigate_and_read", { url, maxLength: READ_FETCH_CHARS, timeout, ..._explicitReceipt({ receipt: usedReceipt }) },
       async () => {
         await safari.navigate(url);
-        return safari.readPage({ maxLength });
+        return safari.readPage({ maxLength: READ_FETCH_CHARS });
       }
     );
     if (oldUrl && oldUrl !== url && oldUrl !== 'about:blank') _removeOwnedURL(oldUrl);
     _pinNavigatedUrl(url, usedReceipt);
-    return textResult(await _rotateReceiptAfterNavigate(result, usedReceipt, oldUrl));
+    return textResult(pageTextWindow(redactUrlFields(await _rotateReceiptAfterNavigate(result, usedReceipt, oldUrl)), { maxLength }));
   }
 );
 
@@ -3012,7 +3097,8 @@ server.tool(
       "click", { ref: args.ref, selector: args.selector, text: args.text, x: args.x, y: args.y, ..._explicitReceipt(args) },
       () => safari.click(args)
     );
-    return textResult(result);
+    // A followed link comes back as "Navigated to: <url>": a location, masked like navigate's.
+    return textResult(typeof result === "string" ? result.replace(/^(Navigated to: )(\S+)/, (_, lead, url) => lead + redactUrl(url)) : result);
   }
 );
 
@@ -3026,12 +3112,12 @@ server.tool(
     x: z.coerce.number().optional().describe("X coordinate"),
     y: z.coerce.number().optional().describe("Y coordinate"),
     wait: z.coerce.number().optional().describe("Ms to wait after click (default: auto-detect navigation)"),
-    maxLength: z.coerce.number().optional().describe("Max chars to return (default: 50000)"),
+    maxLength: z.coerce.number().optional().describe(`Max chars to return (default: ${READ_DEFAULT_CHARS}; read the rest with safari_read_page offset)`),
   },
   async (args) => {
     const result = await extensionOrFallback(
       "click_and_read",
-      { selector: args.selector, text: args.text, x: args.x, y: args.y, wait: args.wait, maxLength: args.maxLength, ..._explicitReceipt(args) },
+      { selector: args.selector, text: args.text, x: args.x, y: args.y, wait: args.wait, maxLength: READ_FETCH_CHARS, ..._explicitReceipt(args) },
       async () => {
         await safari.click(args);
         if (args.wait) {
@@ -3047,10 +3133,10 @@ server.tool(
             await new Promise(r => setTimeout(r, 100)); // SPA settle time
           }
         }
-        return safari.readPage({ maxLength: args.maxLength });
+        return safari.readPage({ maxLength: READ_FETCH_CHARS });
       }
     );
-    return textResult(result);
+    return textResult(pageTextWindow(redactUrlFields(result), { maxLength: args.maxLength }));
   }
 );
 
@@ -3092,9 +3178,25 @@ server.tool(
 
 // ========== NATIVE CLICK (OS-level, isTrusted: true) ==========
 
+// Native input goes through the OS, and a locked screen takes it (keys would land in the lock
+// screen's password field), so the native tools refuse there (safari.js, SCREEN LOCK GATE). The
+// in-page tools keep working while locked: rather than fail, a native call on a locked screen
+// does the same thing with page events and says so. requireTrusted keeps the refusal, for a
+// page that ignores events a script made (isTrusted=false).
+async function _nativeOrPageEvents(args, native, pageEvents) {
+  try {
+    return textResult(await native());
+  } catch (err) {
+    if (args.requireTrusted || !String(err?.message || "").startsWith("SCREEN_LOCKED")) throw err;
+    const result = await pageEvents(err);
+    const text = typeof result === "string" ? result : JSON.stringify(result);
+    return textResult(`${text}\n[Screen locked: done with page events (isTrusted=false), not native input. requireTrusted:true fails instead.]`);
+  }
+}
+
 server.tool(
   "safari_native_click",
-  "Real click performed by WebKit through the macOS accessibility tree — mousedown/mouseup/click arrive with isTrusted: true, so WAF/bot-gated and isTrusted-checking handlers accept it (G2, Cloudflare, Google editors). Runs in the background: Safari is never activated, no window is raised and the mouse does not move. Use when regular safari_click has no effect or is rejected. Use ref (from snapshot), selector, text, or x/y. When using ref, always take a FRESH safari_snapshot first. Needs an unlocked screen.",
+  "Real click performed by WebKit through the macOS accessibility tree — mousedown/mouseup/click arrive with isTrusted: true, so WAF/bot-gated and isTrusted-checking handlers accept it (G2, Cloudflare, Google editors). Runs in the background: Safari is never activated, no window is raised and the mouse does not move. Use when regular safari_click has no effect or is rejected. Use ref (from snapshot), selector, text, or x/y. When using ref, always take a FRESH safari_snapshot first. On a locked screen it clicks with page events instead.",
   {
     receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
     ref: z.string().optional().describe("Ref ID from safari_snapshot (e.g. '0_5')"),
@@ -3103,6 +3205,7 @@ server.tool(
     x: z.coerce.number().optional().describe("Viewport X coordinate"),
     y: z.coerce.number().optional().describe("Viewport Y coordinate"),
     doubleClick: z.boolean().optional().default(false).describe("Double-click instead of single click"),
+    requireTrusted: z.boolean().optional().describe("On a locked screen, fail instead of falling back to page events"),
   },
   async (args) => {
     // Native click always uses AppleScript path (no extension) — it needs OS-level access.
@@ -3115,10 +3218,17 @@ server.tool(
     // the only party that knows which window holds this session's tab; ask it, and pin
     // both the geometry read and the click to that window. Falls back to the old
     // behaviour when the extension is unavailable.
-    let locus = null;
-    try { locus = await _tabLocusFromExtension(); } catch (_e) { /* AppleScript-only mode */ }
-    const result = await safari.nativeClick({ ...args, locus });
-    return textResult(result);
+    return _nativeOrPageEvents(args, async () => {
+      let locus = null;
+      try { locus = await _tabLocusFromExtension(); } catch (_e) { /* AppleScript-only mode */ }
+      return safari.nativeClick({ ...args, locus });
+    }, () => args.doubleClick
+      ? extensionOrFallback("double_click", {
+          selector: args.ref ? safari.refSelector(args.ref) : args.selector, x: args.x, y: args.y, ..._explicitReceipt(args),
+        }, () => safari.doubleClick({ ...args, selector: args.ref ? safari.refSelector(args.ref) : args.selector }))
+      : extensionOrFallback("click", {
+          ref: args.ref, selector: args.selector, text: args.text, x: args.x, y: args.y, ..._explicitReceipt(args),
+        }, () => safari.click(args)));
   }
 );
 
@@ -3142,7 +3252,7 @@ async function _tabLocusFromExtension() {
 
 server.tool(
   "safari_native_hover",
-  "OS-level mouse hover via macOS CGEvent — moves the real cursor to an element to trigger native :hover / mouseenter handlers. Use for obfuscated UIs where JS-dispatched mouseenter isn't enough, like Discord server sidebars (tooltips only appear on real hover) or portal-rendered tooltips. After hover, call safari_wait_for or safari_evaluate to read the tooltip. Dwells for dwellMs to let tooltips render, then restores the original cursor position by default. Requires Safari window to be visible.",
+  "OS-level mouse hover via macOS CGEvent — moves the real cursor to an element to trigger native :hover / mouseenter handlers. Use for obfuscated UIs where JS-dispatched mouseenter isn't enough, like Discord server sidebars (tooltips only appear on real hover) or portal-rendered tooltips. After hover, call safari_wait_for or safari_evaluate to read the tooltip. Dwells for dwellMs to let tooltips render, then restores the original cursor position by default. Requires Safari window to be visible. On a locked screen it hovers with page events instead.",
   {
     receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
     ref: z.string().optional().describe("Ref ID from safari_snapshot"),
@@ -3152,42 +3262,56 @@ server.tool(
     y: z.coerce.number().optional().describe("Viewport Y coordinate"),
     dwellMs: z.coerce.number().optional().default(500).describe("Milliseconds to dwell over the element so tooltips render (clamped 0-5000)"),
     restoreMouse: z.boolean().optional().default(true).describe("Restore cursor to original position after dwell"),
+    requireTrusted: z.boolean().optional().describe("On a locked screen, fail instead of falling back to page events"),
   },
   async (args) => {
     _assertTabOwnership("native_hover", _explicitReceipt(args));
-    const result = await safari.nativeHover(args);
-    return textResult(result);
+    return _nativeOrPageEvents(args, () => safari.nativeHover(args), (locked) => {
+      // Page events hover an element named by ref or selector; text and x/y have no page equivalent here.
+      if (!args.ref && !args.selector) throw locked;
+      const selector = args.ref ? safari.refSelector(args.ref) : args.selector;
+      return extensionOrFallback("hover", { selector, ..._explicitReceipt(args) }, () => safari.hover({ selector }));
+    });
   }
 );
 
 server.tool(
   "safari_native_keyboard",
-  "OS-level keyboard event via macOS CGEvent — sends a real keypress (with optional modifiers) to the Safari window WITHOUT activating Safari or stealing focus. Use when safari_press_key's JS path doesn't reach React trust-gated handlers (Discord ProseMirror Enter, Slack send, virtualized editors). Keys: enter, return, tab, escape, space, delete, backspace, up/down/left/right, home, end, pageup, pagedown, f1-f6, a-z, 0-9 and common punctuation. Modifiers: cmd, shift, alt, ctrl. Produces isTrusted:true events. Never activates Safari — runs entirely in the background.",
+  "OS-level keyboard event via macOS CGEvent — sends a real keypress (with optional modifiers) to the Safari window WITHOUT activating Safari or stealing focus. Use when safari_press_key's JS path doesn't reach React trust-gated handlers (Discord ProseMirror Enter, Slack send, virtualized editors). Keys: enter, return, tab, escape, space, delete, backspace, up/down/left/right, home, end, pageup, pagedown, f1-f6, a-z, 0-9 and common punctuation. Modifiers: cmd, shift, alt, ctrl. Produces isTrusted:true events. Never activates Safari — runs entirely in the background. On a locked screen it sends page key events instead.",
   {
     receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
     key: z.string().describe("Key name: enter, escape, tab, space, arrow keys, letters, digits, etc."),
     modifiers: z.array(z.string()).optional().default([]).describe("Modifier keys: cmd, shift, alt, ctrl"),
+    requireTrusted: z.boolean().optional().describe("On a locked screen, fail instead of falling back to page events"),
   },
   async (args) => {
     _assertTabOwnership("native_keyboard", _explicitReceipt(args));
-    const result = await safari.nativeKeyboard(args);
-    return textResult(result);
+    return _nativeOrPageEvents(args, () => safari.nativeKeyboard(args), () => extensionOrFallback(
+      "press_key", { key: safari.domKeyName(args.key), modifiers: args.modifiers, ..._explicitReceipt(args) },
+      () => safari.pressKey(args)
+    ));
   }
 );
 
 server.tool(
   "safari_native_type",
-  "Insert text as real input, in the background (Safari is never activated). Inputs and textareas get it through the macOS accessibility tree (isTrusted beforeinput/input, any language, clipboard untouched); rich editors (contenteditable) get a real paste (Cmd+V to the Safari window). Unlike safari_fill which manipulates DOM directly (breaking React/ProseMirror state), this goes through the real paste pipeline — ProseMirror/Slate/Draft.js process the paste event natively and update their internal model. After native_type, pressing Enter (via safari_native_keyboard) will actually submit the form because the framework state matches the DOM. Saves and restores the user's clipboard. No focus stealing. Use for Discord, Slack, and any editor where safari_fill works visually but the content isn't 'really there' when you try to submit.",
+  "Insert text as real input, in the background (Safari is never activated). Inputs and textareas get it through the macOS accessibility tree (isTrusted beforeinput/input, any language, clipboard untouched); rich editors (contenteditable) get a real paste (Cmd+V to the Safari window). Unlike safari_fill which manipulates DOM directly (breaking React/ProseMirror state), this goes through the real paste pipeline — ProseMirror/Slate/Draft.js process the paste event natively and update their internal model. After native_type, pressing Enter (via safari_native_keyboard) will actually submit the form because the framework state matches the DOM. Saves and restores the user's clipboard. No focus stealing. Use for Discord, Slack, and any editor where safari_fill works visually but the content isn't 'really there' when you try to submit. On a locked screen it types with page events instead, clipboard untouched.",
   {
     receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
     value: z.string().describe("Text to insert via clipboard paste"),
     selector: z.string().optional().describe("CSS selector of the editor element to focus first"),
     ref: z.string().optional().describe("Ref ID from safari_snapshot to focus first"),
+    requireTrusted: z.boolean().optional().describe("On a locked screen, fail instead of falling back to page events"),
   },
   async (args) => {
     _assertTabOwnership("native_type", _explicitReceipt(args));
-    const result = await safari.nativeType(args);
-    return textResult(result);
+    return _nativeOrPageEvents(args, () => safari.nativeType(args), () => {
+      const selector = args.ref ? safari.refSelector(args.ref) : args.selector;
+      return extensionOrFallback(
+        "type_text", { text: args.value, selector, ..._explicitReceipt(args) },
+        () => safari.typeText({ text: args.value, selector })
+      );
+    });
   }
 );
 
@@ -3203,7 +3327,7 @@ server.tool(
     value: z.string().describe("Value to fill"),
   },
   async (args) => {
-    const selector = args.ref ? `[data-mcp-ref="${args.ref}"]` : args.selector;
+    const selector = args.ref ? safari.refSelector(args.ref) : args.selector;
     const result = await extensionOrFallback(
       "fill", { selector, value: args.value, ..._explicitReceipt(args) },
       () => safari.fill(args)
@@ -3351,7 +3475,7 @@ server.tool(
   },
   async (args) => {
     const result = await extensionOrFallback(
-      "type_text", { text: args.text, selector: args.ref ? `[data-mcp-ref="${args.ref}"]` : args.selector, ..._explicitReceipt(args) },
+      "type_text", { text: args.text, selector: args.ref ? safari.refSelector(args.ref) : args.selector, ..._explicitReceipt(args) },
       () => safari.typeText(args)
     );
     return textResult(result);
@@ -3380,7 +3504,7 @@ server.tool(
 
 server.tool(
   "safari_screenshot",
-  "Take a visual screenshot (base64 JPEG). EXPENSIVE — use safari_snapshot instead for most tasks. Only use screenshot when you need to verify visual layout, styling, images, or colors that snapshot can't show. Pass maxWidth (e.g. 1024) for layout checks — far fewer tokens.",
+  "Take a visual screenshot (base64 JPEG). EXPENSIVE — use safari_snapshot instead for most tasks. Only use screenshot when you need to verify visual layout, styling, images, or colors that snapshot can't show. Pass maxWidth (e.g. 1024) for layout checks — far fewer tokens. On a locked screen the page draws itself (html2canvas).",
   {
     receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
     fullPage: z.boolean().optional().describe("Capture full page (not just viewport)"),
@@ -3412,7 +3536,7 @@ server.tool(
 
 server.tool(
   "safari_screenshot_element",
-  "Take a screenshot of a specific element (by CSS selector). Returns a base64 image.",
+  "Take a screenshot of a specific element (by CSS selector). Returns a base64 image. On a locked screen the element draws itself.",
   { selector: z.string().describe("CSS selector of the element to capture"), receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"), },
   async ({ selector, receipt }) => {
     // The extension crops to JPEG, the AppleScript path to PNG; a miss comes back as text.
@@ -3470,8 +3594,8 @@ server.tool(
       "list_tabs", {},
       () => safari.listTabs()
     );
-    const safeResult = _sanitizeTabResult(result);
-    return { content: [{ type: "text", text: typeof safeResult === 'string' ? safeResult : JSON.stringify(safeResult, null, 2) }] };
+    // Compact JSON: the indentation added about a fifth to the reply (2,816 vs 2,323 characters on one live tab list).
+    return textResult(_sanitizeTabResult(result));
   }
 );
 
@@ -3696,7 +3820,8 @@ server.tool(
     // Sync safari.js state so AppleScript fallback targets the correct tab
     const resolvedIndex = safeResult?.tabIndex || index;
     if (resolvedIndex) safari.setActiveTabIndex(resolvedIndex);
-    if (viaAppleScript && safeResult?.safeUrl) safari.setActiveTabURL(safeResult.safeUrl);
+    // The real path, not the one masked for output: AppleScript finds the tab by URL prefix.
+    if (viaAppleScript && safeResult?.safeUrl) safari.setActiveTabURL(_tabUrlKey(_tabResultUrl(result)));
     // …including the marker, which still names the last tab AppleScript claimed. The URL is left
     // unknown, as run_script's switchTab leaves it: the extension reports where the tab is now,
     // which after a redirect or a login bounce is a page this session never registered, and the
@@ -3782,13 +3907,16 @@ server.tool(
         if (!win) throw new Error("Tab safety: AppleScript did not say which window it listed, so it cannot tell which tab opened, and this session claimed none. The tab stays open, and another safari_wait_for_new_tab will not report it: that call starts from a listing that already has it.");
         switched = _sanitizeTabResult(await safari.switchTab(t.index, { claim: true, win, expectUrl: t.url }));
       } else {
-        switched = _sanitizeTabResult(await extensionOrFallback("switch_tab", { index: t.index }, () => {
+        const raw = await extensionOrFallback("switch_tab", { index: t.index }, () => {
           throw new Error("Tab safety: a new tab opened, but the Safari extension could not switch to it and AppleScript cannot tell which tab of its own window that is, so this session did not claim it. The tab stays open, and another safari_wait_for_new_tab will not report it: that call starts from a listing that already has it. Check the extension with safari_doctor.");
-        }));
+        });
+        switched = _sanitizeTabResult(raw);
         // The extension switches to whatever tab sits at the index when it runs the command, and
         // answers "Tab not found" as if it had switched: a tab that closed or moved in between
         // handed the session another tab of its own, or none, under the new tab's name.
-        if (switched?.safeUrl !== _safeUrlForOutput(urlOf(t))) {
+        // Compared unmasked: two documents whose ids are masked would look like one tab.
+        const landed = _tabUrlKey(_tabResultUrl(raw));
+        if (landed === "unknown" || landed !== _tabUrlKey(urlOf(t))) {
           throw Object.assign(new Error("Tab safety: the Safari extension switched to another tab than the one the listing saw (a tab closed or moved in between), so this session did not claim it."), { moved: true });
         }
       }
@@ -3802,7 +3930,7 @@ server.tool(
         _trackTab(t.index, t.url, `${SESSION_ID}:${currentSessionId()}`, viaAppleScript ? safari.getActiveTabMarker() : "", switched?.receipt);
       }
       _setActiveReceipt(switched?.receipt);
-      return { content: [{ type: "text", text: `Found new tab: ${t.title} (${urlOf(t)})` }] };
+      return { content: [{ type: "text", text: `Found new tab: ${t.title} (${_safeUrlForOutput(urlOf(t))})` }] };
     };
     // Whether every tab of `was` is still there on its URL, in order, in `is`: only then can a tab
     // `is` added be told from the old ones. The first `index:url` pair not seen before was often a
@@ -3914,7 +4042,7 @@ server.tool(
       "list_frames", { ..._explicitReceipt(args) },
       () => { throw new Error("safari_list_frames needs the extension — AppleScript cannot enumerate frames. Check safari_doctor."); }
     );
-    return { content: [{ type: "text", text: typeof result === "string" ? result : JSON.stringify(result, null, 2) }] };
+    return textResult(redactUrlFields(result));
   }
 );
 
@@ -3951,7 +4079,7 @@ server.tool(
     receipt: z.string().optional().describe("Opaque extension-issued tab receipt — pass the one safari_new_tab returned to keep targeting that tab after an MCP reconnect"),
   },
   async (args) => {
-    const script = readFileSync(args.path, "utf8");
+    const script = safari.readScriptFile(args.path);
     const result = await extensionOrFallback(
       "evaluate", { script, ..._explicitReceipt(args) }, () => safari.evaluate({ script })
     );
@@ -3983,10 +4111,11 @@ server.tool(
     receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
   },
   async (args) => {
-    const result = await extensionOrFallback(
+    // Each match names its frame by URL ("frame"); masked as a tab's URL is.
+    const result = redactUrlFields(await extensionOrFallback(
       "query_all", { selector: args.selector, limit: args.limit, ..._explicitReceipt(args) },
       () => safari.querySelectorAll(args)
-    );
+    ));
     // The matches live inside a child frame, so their x/y are that frame's viewport
     // coordinates while safari_click and friends take page coordinates. Warn in the
     // result text, which is the only part of this an agent actually reads.
@@ -4013,7 +4142,7 @@ server.tool(
     y: z.coerce.number().optional().describe("Y coordinate"),
   },
   async (args) => {
-    const sel = args.ref ? `[data-mcp-ref="${args.ref}"]` : args.selector;
+    const sel = args.ref ? safari.refSelector(args.ref) : args.selector;
     const result = await extensionOrFallback(
       "hover", { selector: sel, ..._explicitReceipt(args) },
       () => safari.hover(args)
@@ -4173,8 +4302,9 @@ server.tool(
   "Quick network overview via Performance API (no setup needed). Shows URLs and timing for resources loaded by the page. For detailed request/response info (headers, status codes, POST bodies), use safari_start_network_capture + safari_network_details instead.",
   { limit: z.coerce.number().optional().describe("Max requests to return (default: 50)") },
   async ({ limit }) => {
+    _assertTabOwnership("network"); // reads or changes the page: an unowned tab is the user's own
     const result = await safari.getNetworkRequests({ limit });
-    return textResult(result);
+    return textResult(redactRequestList(result));
   }
 );
 
@@ -4274,7 +4404,7 @@ server.tool(
         }
         return _runExtensionBatchAction("getReceipt", stepArgs);
       };
-      return textResult(await safari.runScript({ steps, onStep, actions: { switchTab, newTab, closeTab, getReceipt } }));
+      return textResult(_redactScriptSteps(await safari.runScript({ steps, onStep, actions: { switchTab, newTab, closeTab, getReceipt } })));
     }
 
     // Keep every step in one MCP request/session and route it through
@@ -4296,7 +4426,7 @@ server.tool(
           results.push({ action: step.action, error: result });
           break;
         }
-        results.push({ action: step.action, result });
+        results.push({ action: step.action, result: _redactStepResult(step.action, result) });
       } catch (err) {
         results.push({ action: step.action, error: err?.message || String(err) });
         break;
@@ -4313,6 +4443,7 @@ server.tool(
   "Start capturing console messages (log, warn, error, info). Call once per page.",
   {},
   async () => {
+    _assertTabOwnership("start_console"); // reads or changes the page: an unowned tab is the user's own
     const result = await safari.startConsoleCapture();
     return textResult(result);
   }
@@ -4323,6 +4454,7 @@ server.tool(
   "Get captured console messages (must call safari_start_console first)",
   {},
   async () => {
+    _assertTabOwnership("get_console"); // reads or changes the page: an unowned tab is the user's own
     const result = await safari.getConsoleMessages();
     return textResult(result);
   }
@@ -4333,6 +4465,7 @@ server.tool(
   "Clear all captured console messages",
   {},
   async () => {
+    _assertTabOwnership("clear_console"); // reads or changes the page: an unowned tab is the user's own
     const result = await safari.clearConsoleCapture();
     return textResult(result);
   }
@@ -4342,7 +4475,7 @@ server.tool(
 
 server.tool(
   "safari_save_pdf",
-  "Save the current page as a PDF file. Uses screencapture + PDF rendering (no Safari UI interaction needed).",
+  "Save the current page as a PDF file (an image of the whole page). Uses screencapture, or on a locked screen the page draws itself; no Safari UI interaction needed.",
   { path: z.string().describe("Absolute file path to save the PDF (e.g. /Users/am/Downloads/page.pdf)") },
   async (args) => {
     const result = await safari.savePDF(args);
@@ -4559,6 +4692,7 @@ server.tool(
   "Start capturing detailed network requests (fetch + XHR) with headers, status, timing. Call once per page. Intercepts fetch/XHR — captures requests AFTER this call only. For quick overview of already-loaded resources, use safari_network instead.",
   {},
   async () => {
+    _assertTabOwnership("start_network_capture"); // reads or changes the page: an unowned tab is the user's own
     const result = await safari.startNetworkCapture();
     return textResult(result);
   }
@@ -4573,8 +4707,9 @@ server.tool(
     filter: z.string().optional().describe("Filter by URL substring"),
   },
   async (args) => {
+    _assertTabOwnership("network_details"); // reads or changes the page: an unowned tab is the user's own
     const result = await safari.getNetworkDetails(args);
-    return textResult(result);
+    return textResult(redactRequestList(result));
   }
 );
 
@@ -4583,6 +4718,7 @@ server.tool(
   "Clear all captured network requests",
   {},
   async () => {
+    _assertTabOwnership("clear_network"); // reads or changes the page: an unowned tab is the user's own
     const result = await safari.clearNetworkCapture();
     return textResult(result);
   }
@@ -4624,6 +4760,7 @@ server.tool(
   "Get console messages filtered by level (must call safari_start_console first)",
   { level: z.enum(["log", "warn", "error", "info"]).describe("Console level to filter") },
   async (args) => {
+    _assertTabOwnership("console_filter"); // reads or changes the page: an unowned tab is the user's own
     const result = await safari.getConsoleByLevel(args);
     return textResult(result);
   }
@@ -4673,7 +4810,7 @@ server.tool(
   },
   async (args) => {
     const result = await safari.extractLinks(args);
-    return textResult(result);
+    return textResult(compactLinks(result));
   }
 );
 
@@ -4716,6 +4853,7 @@ server.tool(
   "List all IndexedDB databases on the current page",
   {},
   async () => {
+    _assertTabOwnership("list_indexed_dbs"); // reads or changes the page: an unowned tab is the user's own
     const result = await safari.listIndexedDBs();
     return textResult(result);
   }
@@ -4730,6 +4868,7 @@ server.tool(
     limit: z.coerce.number().optional().describe("Max records (default: 20)"),
   },
   async (args) => {
+    _assertTabOwnership("get_indexed_db"); // reads or changes the page: an unowned tab is the user's own
     const result = await safari.getIndexedDB(args);
     return textResult(result);
   }
@@ -4851,7 +4990,7 @@ server.tool(
   async (args) => {
     _assertTabOwnership("click_and_wait");
     const result = await safari.clickAndWait(args);
-    return textResult(result);
+    return textResult(redactUrlFields(result));
   }
 );
 
@@ -4868,7 +5007,7 @@ server.tool(
   async (args) => {
     _assertTabOwnership("fill_and_submit");
     const result = await safari.fillAndSubmit(args);
-    return textResult(result);
+    return textResult(redactUrlFields(result));
   }
 );
 
@@ -4878,7 +5017,7 @@ server.tool(
   {},
   async () => {
     const result = await safari.analyzePage();
-    return textResult(result);
+    return textResult(redactUrlFields(result));
   }
 );
 

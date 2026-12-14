@@ -42,6 +42,58 @@ export function diffSnapshots(previous, current) {
   return `Changes since the previous snapshot (${added.length} added, ${removed.length} removed):\n${[...added, ...shown].join("\n")}`;
 }
 
+// --- What a snapshot reply holds -------------------------------------------------------------
+// A content page snapshots to 20-35K characters (Wikipedia: 32,676), most of it text the agent
+// does not act on. Two ways to get less: `find` returns only the lines that mention what the
+// agent is looking for, and a cap cuts a long reply at a line break and says so.
+
+export const SNAPSHOT_DEFAULT_MAX_CHARS = 25000;
+const FIND_MAX_LINES = 40;
+const FIND_LINE_CHARS = 500;
+
+function _around(line, at) {
+  if (line.length <= FIND_LINE_CHARS) return line;
+  const from = Math.max(0, Math.min(at - 200, line.length - FIND_LINE_CHARS));
+  const to = from + FIND_LINE_CHARS;
+  return `${from > 0 ? "…" : ""}${line.slice(from, to)}${to < line.length ? "…" : ""}`;
+}
+
+/**
+ * The snapshot lines that contain `query` (case-insensitive; `a|b` matches either), each with its
+ * refs, so an agent that knows what it wants skips the rest of the page.
+ */
+export function findInSnapshot(text, query) {
+  const needles = String(query).split("|").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (!needles.length) return String(text);
+  const found = [];
+  let total = 0;
+  for (const line of snapshotLines(text)) {
+    const lower = line.toLowerCase();
+    let at = -1;
+    for (const needle of needles) {
+      const i = lower.indexOf(needle);
+      if (i >= 0 && (at < 0 || i < at)) at = i;
+    }
+    if (at < 0) continue;
+    total++;
+    if (found.length < FIND_MAX_LINES) found.push(_around(line, at));
+  }
+  const shown = needles.join('" or "');
+  if (!total) return `No line of the snapshot contains "${shown}". Try other words, or take the snapshot without find.`;
+  const more = total > found.length ? ` (first ${found.length} shown; narrow the words or add selector)` : "";
+  return `${total} line${total === 1 ? " contains" : "s contain"} "${shown}"${more}:\n${found.join("\n")}`;
+}
+
+/** `text` cut at a line break before `maxChars`, with a note saying what was left out and how to get it. */
+export function capSnapshot(text, maxChars = SNAPSHOT_DEFAULT_MAX_CHARS) {
+  const s = String(text);
+  const limit = Math.floor(Number(maxChars));
+  if (!Number.isFinite(limit) || limit <= 0 || s.length <= limit) return s;
+  const lineEnd = s.lastIndexOf("\n", limit);
+  const cut = lineEnd >= limit / 2 ? lineEnd : limit;
+  return `${s.slice(0, cut)}\n[Snapshot cut at ${cut} of ${s.length} characters. Refs further down still work but are not shown here: narrow with selector, look one up with find, or raise maxChars.]`;
+}
+
 // The last snapshot of each (session, tab, selector), newest kept, so a diff has a base.
 export function createSnapshotMemory(limit = MAX_TABS_REMEMBERED) {
   const last = new Map();

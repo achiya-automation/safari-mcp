@@ -35,6 +35,8 @@ const tmpHome = mkdtempSync(join(tmpdir(), "smcp-failclosed-"));
 process.env.HOME = tmpHome;
 const own = await import("../ownership-state.js");
 const { textResult, errorResult } = await import("../response.js");
+const { redactPath, redactUrlFields, redactRequestList } = await import("../url-redact.js");
+const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../text-window.js");
 after(() => rmSync(tmpHome, { recursive: true, force: true }));
 beforeEach(() => {
   own._openedTabs.clear();
@@ -179,7 +181,7 @@ function toolHandler(name) {
 function loadServer(safari, sendToExtension) {
   const deps = {
     safari, sendToExtension, SESSION_ID: "daemon", currentSessionId: () => "s1",
-    process: { env: {} }, console: { error() {} }, textResult, errorResult,
+    process: { env: {} }, console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS,
     _evictOldestTab: async () => null, _trackTab: own._trackTab, _untrackTab: own._untrackTab,
     _openedTabs: own._openedTabs, _ownedTabURLs: own._ownedTabURLs, _addOwnedURL: own._addOwnedURL,
     _markBlankTabOpened: own._markBlankTabOpened, _isURLOwned: own._isURLOwned,
