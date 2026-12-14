@@ -1629,9 +1629,17 @@ try {
           // opens a *new window* in any profile that has none (the personal profile popping up).
           // 1s pgrep + 2.5s osascript = 3.5s worst case, and the catch below still answers 200.
           const { stdout } = await execFileAsync("osascript", ["-e", script], { timeout: 2500 });
-          const out = stdout.trim();
+          let out = stdout.trim();
+          // A window whose name reads back as the bare app name (or nothing) did not tell us
+          // its profile: Safari answers that way while the screen is locked. Passing it on as
+          // "wrong:Safari" made the worker store "Safari" as its identity and rule itself out
+          // of every host for good. Report it as inconclusive so the worker simply retries.
+          if (/^wrong:\s*(Safari)?\s*$/.test(out)) out = "inconclusive:window name unreadable";
           _logProfileVerdict(workerId, out);
-          if (out === "match") {
+          if (out.startsWith("inconclusive:")) {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ match: false, inconclusive: true, error: out.slice("inconclusive:".length) }));
+          } else if (out === "match") {
             res.writeHead(200, { "Content-Type": "application/json" });
             res.end(JSON.stringify({ match: true }));
           } else {

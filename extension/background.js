@@ -584,6 +584,10 @@ function _canonicalProfileName(value) {
   let name = String(value || "").normalize("NFC").trim();
   if (!name || name === "notfound" || name === "__personal__") return "";
   name = name.replace(/^wrong:/, "").trim();
+  // A locked screen makes Safari read a window name back as just "Safari". That is not a
+  // profile, and an older host passed it on as one: drop it, here and when an identity
+  // stored that way is migrated, so the worker probes again instead of ruling itself out.
+  if (name === "Safari") return "";
   // The separator is written as an escape on purpose. Safari loads this file in the
   // system's legacy text encoding, not UTF-8 (20.9.26, #109: on a Hebrew Mac the raw
   // " \u2014 " literal arrived as U+05D2 U+20AC U+201D), so a raw em dash here never
