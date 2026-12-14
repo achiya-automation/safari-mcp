@@ -74,6 +74,8 @@
     "image-size.js",
     "snapshot-diff.js",
     "worker-ledger.js",
+    "profile-anchor.js",
+    "bridge-challenge.js",
     "safari-session-hint.js",
     "worker-upgrade.js",
     "node-compat.js",

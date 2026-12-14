@@ -92,7 +92,7 @@ function fakePage({ injection = "answers", mainBridge = true, evalRefused = fals
   const document = new EventTarget();
 
   const world = (name, globals) => {
-    const w = vm.createContext({ Event, EventTarget, setTimeout, clearTimeout, crypto, console, ...globals });
+    const w = vm.createContext({ Event, EventTarget, MessageChannel, setTimeout, clearTimeout, crypto, console, ...globals });
     // Inside the context `window` is the context's own global, not the sandbox object.
     const self = vm.runInContext("globalThis", w);
     w.window = w;
@@ -104,10 +104,19 @@ function fakePage({ injection = "answers", mainBridge = true, evalRefused = fals
       const i = messageListeners.findIndex((l) => l.self === self && l.fn === fn);
       if (i >= 0) messageListeners.splice(i, 1);
     };
-    w.postMessage = (data) => {
+    // Transferred ports go with the event (the eval bridge answers over one), and a listener
+    // that stops the event keeps it from every listener after it.
+    w.postMessage = (data, _origin, transfer = []) => {
       const sent = structuredClone(data);
       setTimeout(() => {
-        for (const l of [...messageListeners]) l.fn({ source: l.self, data: structuredClone(sent) });
+        let stopped = false;
+        for (const l of [...messageListeners]) {
+          if (stopped) break;
+          l.fn({
+            source: l.self, data: structuredClone(sent), ports: transfer,
+            stopImmediatePropagation() { stopped = true; }, stopPropagation() {},
+          });
+        }
       }, 0);
     };
     if (evalRefused) {

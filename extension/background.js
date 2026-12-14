@@ -123,7 +123,8 @@ async function _pairWithBridge(code) {
       if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
       _reconnectDelay = 3000;
       updateBadge("");
-      connect(); // a connect already in flight retries in 3 s with the new token
+      // A fresh pairing is a reason to look now, orphan pause or not.
+      connect({ fresh: true }); // a connect already in flight retries in 3 s with the new token
     }
     return { ok: true };
   }
@@ -133,11 +134,78 @@ async function _pairWithBridge(code) {
   return { ok: false, error: "No Safari MCP server is running. Start your MCP client (it starts safari-mcp), then try again." };
 }
 
+// Challenge-response with the host (bridge-challenge.js on the server). The token itself
+// never goes on the wire: whatever listens on a bridge port could otherwise read it, and a
+// host that cannot prove the token is never trusted with this worker's commands.
+const _BRIDGE_PROOF_LABEL = "safari-mcp-bridge-v1";
+const _bridgeSessions = new Map(); // origin -> { nonce, expiresAt }
+let _bridgeHmacKey = null; // { token, key }
+async function _bridgeHmacHex(message) {
+  const token = await _bridgeAuthToken();
+  if (!_bridgeHmacKey || _bridgeHmacKey.token !== token) {
+    const key = await crypto.subtle.importKey(
+      "raw", new TextEncoder().encode(token), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
+    );
+    _bridgeHmacKey = { token, key };
+  }
+  const signature = await crypto.subtle.sign("HMAC", _bridgeHmacKey.key, new TextEncoder().encode(message));
+  return Array.from(new Uint8Array(signature), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+function _bridgeError(code, message) {
+  const error = new Error(message);
+  error.code = code;
+  return error;
+}
+async function _bridgeSession(origin) {
+  const cached = _bridgeSessions.get(origin);
+  if (cached && cached.expiresAt > Date.now()) return cached;
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  const clientNonce = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const response = await fetch(`${origin}/challenge?c=${clientNonce}`, {
+    cache: "no-store",
+    headers: { "X-Safari-MCP-Worker": _bridgeWorkerId },
+    signal: AbortSignal.timeout(1500),
+  });
+  if (response.status === 404) throw _bridgeError("host-too-old", "The Safari MCP server on this port predates challenge authentication");
+  const reply = await response.json().catch(() => ({}));
+  const nonce = String(reply?.nonce || "");
+  const port = Number(new URL(origin).port);
+  if (!response.ok || !/^[0-9a-f]{48}$/.test(nonce)) throw _bridgeError("bad-challenge", "Bridge challenge failed");
+  const expected = await _bridgeHmacHex(`${_BRIDGE_PROOF_LABEL}|server|${clientNonce}|${nonce}|${port}`);
+  if (String(reply?.proof || "") !== expected) {
+    // This host does not hold this worker's token: a stale pairing, or not a Safari MCP host.
+    throw _bridgeError("token-mismatch", "The bridge host could not prove the shared token");
+  }
+  // Renewed well before the host's 10-minute expiry.
+  const session = { nonce, expiresAt: Date.now() + 5 * 60 * 1000 };
+  _bridgeSessions.set(origin, session);
+  return session;
+}
+
 async function _bridgeFetch(url, init = {}) {
+  const target = new URL(url);
   const headers = new Headers(init.headers || {});
-  headers.set("X-Safari-MCP-Token", await _bridgeAuthToken());
-  headers.set("X-Safari-MCP-Worker", _bridgeWorkerId);
-  const response = await fetch(url, { ...init, headers });
+  const sign = async () => {
+    const session = await _bridgeSession(target.origin);
+    const method = String(init.method || "GET").toUpperCase();
+    headers.set("X-Safari-MCP-Worker", _bridgeWorkerId);
+    headers.set("X-Safari-MCP-Nonce", session.nonce);
+    headers.set("X-Safari-MCP-Proof", await _bridgeHmacHex(
+      `${_BRIDGE_PROOF_LABEL}|client|${session.nonce}|${_bridgeWorkerId}|${Number(target.port)}|${method}|${target.pathname}`
+    ));
+  };
+  await sign();
+  let response = await fetch(url, { ...init, headers });
+  if (response.status === 401 && (!init.body || typeof init.body === "string")) {
+    // The host restarted and forgot its nonces: one fresh handshake, once (a body stream
+    // could not be sent twice; every body here is a string).
+    _bridgeSessions.delete(target.origin);
+    await sign();
+    response = await fetch(url, { ...init, headers });
+  } else if (response.status === 401) {
+    _bridgeSessions.delete(target.origin);
+  }
   // The daemon names the browser session on every authenticated response (#143). Adopt it
   // before the caller acts on the body, so a command never resolves a receipt under an
   // epoch that this response has already replaced.
@@ -516,6 +584,10 @@ function _canonicalProfileName(value) {
   let name = String(value || "").normalize("NFC").trim();
   if (!name || name === "notfound" || name === "__personal__") return "";
   name = name.replace(/^wrong:/, "").trim();
+  // A locked screen makes Safari read a window name back as just "Safari". That is not a
+  // profile, and an older host passed it on as one: drop it, here and when an identity
+  // stored that way is migrated, so the worker probes again instead of ruling itself out.
+  if (name === "Safari") return "";
   // The separator is written as an escape on purpose. Safari loads this file in the
   // system's legacy text encoding, not UTF-8 (20.9.26, #109: on a Hebrew Mac the raw
   // " \u2014 " literal arrived as U+05D2 U+20AC U+201D), so a raw em dash here never
@@ -591,7 +663,8 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       updateBadge("OFF");
     } else {
       updateBadge("");
-      connect();
+      // Switching the bridge on by hand is a reason to look now, orphan pause or not.
+      connect({ fresh: true });
     }
     sendResponse({ ok: true });
     return false;
@@ -670,8 +743,50 @@ function _restartInvalidatedConnect(pollGeneration) {
   return true;
 }
 
-async function connect() {
+// A worker whose stored profile matches no running host (an orphan: a profile whose daemon is
+// not running, or one nobody automates) used to rescan every bridge port at once on each
+// wake. Safari restarts a parked worker every minute, each restart starting the backoff over
+// at 3s, so every host saw three /connect attempts a minute from it, forever (14.12.26: ten
+// such workers in an hour). Count consecutive scans where a host answered but none took this
+// profile, and keep the next scan away for a growing pause, in storage so a restart keeps it.
+const _ORPHAN_UNTIL_KEY = "mcpOrphanUntilV1";
+const _ORPHAN_STREAK_KEY = "mcpOrphanStreakV1";
+// The first scans keep the normal 3s/6s retry: a daemon restart closes its own port for a
+// few seconds, and the hosts still up then turn this (correct) worker away. Only a third
+// orphan scan in a row starts the pause.
+const _ORPHAN_GRACE_SCANS = 2;
+function _orphanBackoffMs(streak) {
+  if (streak <= _ORPHAN_GRACE_SCANS) return 0;
+  // 1, 2, 4 minutes, then 5 at most: a daemon started later is found within five minutes.
+  return Math.min(60000 * 2 ** (streak - _ORPHAN_GRACE_SCANS - 1), 5 * 60000);
+}
+async function _orphanPauseActive(now = Date.now()) {
+  const stored = await browser.storage.local.get(_ORPHAN_UNTIL_KEY).catch(() => ({}));
+  return Number(stored?.[_ORPHAN_UNTIL_KEY] || 0) > now;
+}
+async function _noteOrphanScan(now = Date.now()) {
+  const stored = await browser.storage.local.get(_ORPHAN_STREAK_KEY).catch(() => ({}));
+  const streak = Math.min(Number(stored?.[_ORPHAN_STREAK_KEY] || 0) + 1, 20);
+  const pauseMs = _orphanBackoffMs(streak);
+  await browser.storage.local.set({
+    [_ORPHAN_STREAK_KEY]: streak,
+    [_ORPHAN_UNTIL_KEY]: pauseMs ? now + pauseMs : 0,
+  }).catch(() => {});
+  return pauseMs;
+}
+async function _clearOrphanPause() {
+  await browser.storage.local.remove([_ORPHAN_STREAK_KEY, _ORPHAN_UNTIL_KEY]).catch(() => {});
+}
+
+// `fresh`: the user just paired or switched the bridge on, a reason to look now.
+async function connect({ fresh = false } = {}) {
   if (!_enabled || _bridgeWorkerSuperseded || _bridgeWorkerRetiring) return;
+  if (fresh) {
+    await _clearOrphanPause();
+  } else if (await _orphanPauseActive()) {
+    // The keepalive alarm looks again in a minute; nothing is scanned meanwhile.
+    return;
+  }
   // One connect at a time: two near-simultaneous calls (cold start + alarm wake)
   // could each spawn a poll loop before the other assigned pollAbort.
   if (_connecting) return;
@@ -708,6 +823,7 @@ async function connect() {
   // candidate takes this worker.
   let leaseHeld = false;
   let tokenRejected = false;
+  let identityRejected = false;
   for (const candidate of candidates) {
     try {
       HTTP_URL = candidate;
@@ -740,6 +856,7 @@ async function connect() {
         const isCorrectProfile = await _verifyProfileMatch(data.profile);
         if (!isCorrectProfile) {
           console.log(`Safari MCP: bridge ${candidate} wants profile "${data.profile}" \u2014 trying next bridge`);
+          identityRejected = true;
           continue;
         }
         const verifiedResponse = await _bridgeFetch(`${HTTP_URL}/extension-verified`, {
@@ -778,12 +895,15 @@ async function connect() {
       // backoff) would run connect() again seconds later, invalidate this healthy loop and
       // drop the command it had just been handed (15.9.26: every keepalive list_tabs).
       if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
+      _clearOrphanPause();
       updateBadge("ON");
       _startHeartbeat(); // Keep service worker alive between polls
       _connecting = false;
       pollForCommands(pollGeneration);
       return;
-    } catch {}
+    } catch (error) {
+      if (error?.code === "token-mismatch") tokenRejected = true;
+    }
   }
 
   // No matching server available — retry with exponential backoff.
@@ -801,6 +921,9 @@ async function connect() {
     // This worker may be the valid successor once the lease holder exits.
     _stopHeartbeat();
     scheduleReconnect(3000);
+  } else if (identityRejected && !tokenRejected) {
+    // Hosts answered, none is this profile's: pause instead of rescanning every few seconds.
+    if (!(await _noteOrphanScan())) scheduleReconnect();
   } else {
     scheduleReconnect();
   }
@@ -1946,6 +2069,14 @@ async function handleCommand(type, payload) {
           if (!el || el.ownerDocument !== document) return "Element not found: " + selector;
           el.focus();
         }
+        // Focus inside a frame: this document's activeElement is the <iframe> itself, and
+        // execCommand here types nothing while the strategies below would still report
+        // "Typed N chars". Hand the text to the frame fallback, which runs in the frame
+        // that holds the focused field (cross-origin included).
+        if (!selector) {
+          const focused = document.activeElement;
+          if (focused && /^(IFRAME|FRAME)$/.test(focused.tagName)) return "__MCP_FOCUS_IN_FRAME__";
+        }
 
         // === Strategy 1: ProseMirror native API ===
         // ProseMirror stores the EditorView on .ProseMirror element via pmViewDesc
@@ -2029,7 +2160,11 @@ async function handleCommand(type, payload) {
 
         // === Strategy 3: execCommand (works for simple contenteditable + some frameworks) ===
         var beforeLen = ae.isContentEditable ? ae.textContent.length : -1;
-        document.execCommand("insertText", false, text);
+        var editable = ae.isContentEditable || (/^(INPUT|TEXTAREA)$/.test(ae.tagName) && !ae.readOnly && !ae.disabled);
+        var inserted = document.execCommand("insertText", false, text);
+        // Nothing focused that takes text: say so (and let the frame fallback look) instead of
+        // claiming the characters went somewhere.
+        if (!inserted && !editable) return "Typed 0 chars";
         // Deduplication check: if text was added twice (editor + execCommand), undo one copy
         if (beforeLen >= 0 && ae.textContent.length > beforeLen + text.length * 1.5) {
           document.execCommand("undo", false, null);
@@ -2039,7 +2174,7 @@ async function handleCommand(type, payload) {
       }, [payload.text, payload.selector], tabId);
 
       // Fallback: if typing failed in main frame, try all frames (cross-origin iframes)
-      if (result === "Typed 0 chars" || !result || result.startsWith("Element not found")) {
+      if (result === "__MCP_FOCUS_IN_FRAME__" || result === "Typed 0 chars" || !result || result.startsWith("Element not found")) {
         const iframeResult = await execInFirstMatchingFrameMutating((selector) => {
           if (selector) {
             const deepQuery = (query, root = document) => {
@@ -2054,8 +2189,10 @@ async function handleCommand(type, payload) {
             };
             return !!deepQuery(selector);
           }
+          // The frame that holds the focused field, not a parent whose activeElement is the
+          // <iframe> on the way to it.
           const active = document.activeElement;
-          return !!active && active !== document.body;
+          return !!active && active !== document.body && !/^(IFRAME|FRAME)$/.test(active.tagName);
         }, [payload.selector], (text, selector) => {
           const deepQuery = (query, root = document) => {
             const direct = root.querySelector(query);
@@ -2088,8 +2225,28 @@ async function handleCommand(type, payload) {
           return null;
         }, [payload.text, payload.selector], tabId);
         if (iframeResult) return iframeResult;
+        if (result === "__MCP_FOCUS_IN_FRAME__") {
+          return "Typed 0 chars: the focused field is inside a frame the extension could not reach";
+        }
       }
       return result;
+    }
+
+    case "extract_links": {
+      // Same shape as safari.js extractLinks (the AppleScript path), read in the receipt's tab.
+      return await execInTab((limit, filter) => {
+        const needle = filter ? String(filter) : "";
+        const links = Array.from(document.querySelectorAll("a[href]"))
+          .filter((a) => !needle || a.href.includes(needle) || a.textContent.includes(needle))
+          .slice(0, Number(limit) > 0 ? Number(limit) : 100)
+          .map((a) => ({
+            href: a.href, text: a.textContent.trim().substring(0, 100),
+            rel: a.rel || "", target: a.target || "",
+            isExternal: a.hostname !== location.hostname,
+            isNofollow: String(a.rel || "").includes("nofollow"),
+          }));
+        return JSON.stringify(links);
+      }, [payload.limit, payload.filter], tabId);
     }
 
     case "press_key": {
@@ -2111,10 +2268,116 @@ async function handleCommand(type, payload) {
           if (modifiers.includes("shift")) opts.shiftKey = true;
           if (modifiers.includes("alt")) opts.altKey = true;
         }
-        el.dispatchEvent(new KeyboardEvent("keydown", opts));
-        el.dispatchEvent(new KeyboardEvent("keypress", opts));
-        el.dispatchEvent(new KeyboardEvent("keyup", opts));
-        return "Pressed: " + key;
+        const printable = opts.key.length === 1;
+        // As in a browser, a cancelled keydown sends no keypress, and a cancelled keypress
+        // keeps the key from typing or submitting.
+        const notPrevented = el.dispatchEvent(new KeyboardEvent("keydown", opts));
+        const pressed = notPrevented && (printable || opts.key === "Enter")
+          ? el.dispatchEvent(new KeyboardEvent("keypress", opts))
+          : notPrevented;
+        // A synthetic key event does nothing by itself: the browser runs a key's default
+        // action only for real input. Without one, Enter submitted no form, Tab moved no focus
+        // and Backspace deleted nothing, while the reply still said "Pressed" (and on a locked
+        // screen native keys are not an option). Run the default the page did not cancel, and
+        // only the one a real key has: nothing on a div acting as a button, no edit in a
+        // read-only field or past its maxlength.
+        let effect = "";
+        let onRelease = null; // Space works a button or a checkbox on key release, as in a browser
+        const plain = !opts.metaKey && !opts.ctrlKey && !opts.altKey;
+        if (pressed && plain) {
+          const tag = el.tagName;
+          const type = String(el.type || "").toLowerCase();
+          const textInput = (tag === "INPUT" && !/^(button|submit|reset|checkbox|radio|file|image|range|color|hidden)$/.test(type)) || tag === "TEXTAREA";
+          const editable = textInput || el.isContentEditable;
+          const buttonLike = tag === "BUTTON" || (tag === "INPUT" && /^(button|submit|reset|image)$/.test(type));
+          const checkable = tag === "INPUT" && /^(checkbox|radio)$/.test(type);
+          const notify = () => el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText" }));
+          const editRange = (insert, back) => {
+            if (el.readOnly || el.disabled) return false;
+            const start = el.selectionStart, end = el.selectionEnd;
+            if (start == null) return false;
+            const from = start !== end ? start : Math.max(0, start - (back ? 1 : 0));
+            const to = start !== end ? end : Math.min(el.value.length, end + (back === false ? 1 : 0));
+            let text = insert;
+            const max = Number(el.maxLength);
+            if (text && max >= 0) text = text.slice(0, Math.max(0, max - (el.value.length - (to - from))));
+            if (!text && from === to) return false;
+            el.setRangeText(text, from, to, "end");
+            notify();
+            return true;
+          };
+          // Enter in a form follows HTML's implicit submission: it clicks the form's default
+          // button (and does nothing when that button is disabled); a form without one is
+          // submitted only when it has no more than one field that blocks implicit submission.
+          const implicitSubmit = (form) => {
+            const controls = Array.from(form.elements);
+            const byDefault = controls.find((c) => (c.tagName === "BUTTON" && c.type === "submit") || (c.tagName === "INPUT" && /^(submit|image)$/i.test(c.type)));
+            if (byDefault) {
+              if (byDefault.disabled) return "";
+              byDefault.click();
+              return "submitted the form";
+            }
+            const blocking = controls.filter((c) => c.tagName === "INPUT" && /^(text|search|url|tel|email|password|date|month|week|time|datetime-local|number)$/i.test(c.type));
+            if (blocking.length > 1) return "";
+            if (typeof form.requestSubmit === "function") form.requestSubmit(); else form.submit();
+            return "submitted the form";
+          };
+          if (opts.key === "Enter") {
+            if ((tag === "INPUT" && textInput) || checkable) {
+              if (el.form) effect = implicitSubmit(el.form);
+            } else if (tag === "TEXTAREA") {
+              if (editRange("\n")) effect = "inserted a line break";
+            } else if (el.isContentEditable) {
+              if (document.execCommand("insertParagraph")) effect = "inserted a paragraph";
+            } else if (buttonLike || (tag === "A" && el.hasAttribute("href"))) {
+              el.click();
+              effect = "activated " + tag.toLowerCase();
+            }
+          } else if (opts.key === "Tab") {
+            const candidates = Array.from(document.querySelectorAll('a[href],button,input,select,textarea,iframe,[tabindex],[contenteditable="true"]'))
+              .filter((c) => !c.disabled && c.tabIndex >= 0 && c.getClientRects().length > 0);
+            const at = candidates.indexOf(el);
+            let next = null;
+            if (at >= 0) {
+              next = candidates[(at + (opts.shiftKey ? -1 : 1) + candidates.length) % candidates.length];
+            } else if (candidates.length) {
+              // Focus sits on something that is not in the list (inside a frame, in a shadow
+              // root): move from its place in the document, not from the top of the page.
+              const after = (c) => !!(el.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING);
+              next = opts.shiftKey
+                ? candidates.filter((c) => !after(c)).pop() || candidates[candidates.length - 1]
+                : candidates.find(after) || candidates[0];
+            }
+            if (next && next !== el) { next.focus(); effect = "moved focus to " + next.tagName.toLowerCase(); }
+          } else if ((opts.key === "Backspace" || opts.key === "Delete") && editable) {
+            if (textInput) { if (editRange("", opts.key === "Backspace")) effect = "deleted"; }
+            else if (document.execCommand(opts.key === "Backspace" ? "delete" : "forwardDelete")) effect = "deleted";
+          } else if (printable && editable) {
+            if (textInput) { if (editRange(opts.key)) effect = "typed"; }
+            else if (document.execCommand("insertText", false, opts.key)) effect = "typed";
+          } else if (opts.key === " " && (buttonLike || checkable)) {
+            onRelease = () => {
+              el.click();
+              effect = checkable ? (el.checked ? "checked it" : "unchecked it") : "activated " + tag.toLowerCase();
+            };
+          } else if (type === "radio" && tag === "INPUT" && /^Arrow(Up|Down|Left|Right)$/.test(opts.key) && el.name) {
+            const scope = el.form ? Array.from(el.form.elements) : Array.from(document.querySelectorAll('input[type="radio"]')).filter((r) => !r.form);
+            const group = scope.filter((r) => r.tagName === "INPUT" && r.type === "radio" && r.name === el.name && (!r.disabled || r === el));
+            const step = opts.key === "ArrowDown" || opts.key === "ArrowRight" ? 1 : -1;
+            const next = group[(group.indexOf(el) + step + group.length) % group.length];
+            if (next && next !== el) { next.focus(); next.click(); effect = "checked the next option"; }
+          } else if (!editable && tag !== "SELECT" && !(tag === "INPUT" && type === "range")) {
+            const page = window.innerHeight * 0.875;
+            const scrolls = { ArrowDown: 40, ArrowUp: -40, PageDown: page, PageUp: -page, " ": opts.shiftKey ? -page : page };
+            if (opts.key in scrolls) { window.scrollBy(0, scrolls[opts.key]); effect = "scrolled"; }
+            else if (opts.key === "Home") { window.scrollTo(0, 0); effect = "scrolled to the top"; }
+            else if (opts.key === "End") { window.scrollTo(0, document.documentElement.scrollHeight); effect = "scrolled to the end"; }
+          }
+        }
+        const released = el.dispatchEvent(new KeyboardEvent("keyup", opts));
+        if (onRelease && released) onRelease();
+        if (!pressed) return "Pressed: " + key + " (the page handled it)";
+        return "Pressed: " + key + (effect ? " (" + effect + ")" : "");
       }, [payload.key, payload.modifiers], tabId);
     }
 
@@ -2226,8 +2489,19 @@ async function handleCommand(type, payload) {
 
         const getSR = window.__mcpGetShadowRoot || function(e) { return e.shadowRoot; };
         let id = 0;
-        const MAX_ELEMENTS = 800;
-        const MAX_DEPTH = 20;
+        // Budgets. The server cuts a reply to maxChars (25,000 by default) and its find /
+        // interactiveOnly filters read the whole tree, so the walk itself may go further than
+        // one reply: 800 visited elements ended the Wikipedia article a third of the way in.
+        // MAX_ELEMENTS bounds the work (each visit is a style lookup), MAX_OUTPUT_CHARS what
+        // travels back, and depth counts only elements that appear in the output: GitHub
+        // nests its README and file list some 30 bare <div>s deep, past the old 20 levels.
+        const MAX_ELEMENTS = 6000;
+        const MAX_OUTPUT_CHARS = 400000;
+        const MAX_DEPTH = 40;       // levels of elements that are written out
+        const MAX_RAW_DEPTH = 400;  // any element, so a pathological page cannot blow the stack
+        let outputChars = 0;
+        let depthCuts = 0;
+        let outputCut = false;
         const refs = {};
         // Shared by both walk() and the child-frame wrapper below. Keeping this in
         // walk() made every non-empty child frame throw when its URL was escaped.
@@ -2273,11 +2547,28 @@ async function handleCommand(type, payload) {
           return false;
         }
 
-        function walk(node, depth) {
-          if (id >= MAX_ELEMENTS || depth > MAX_DEPTH) return "";
+        // Same-page links ("#cite_note-12") are written as their fragment: a long article
+        // repeats its own path on hundreds of footnote links.
+        const pagePathAndQuery = location.pathname + location.search;
+        // Tags written out even with no attributes of their own; any other bare tag is
+        // replaced by its content.
+        const KEPT_TAGS = ["body", "main", "nav", "header", "footer", "section", "article", "aside", "form", "ul", "ol", "li", "table", "tr", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6", "p", "div", "span", "label"];
+        function walk(node, depth, rawDepth) {
+          rawDepth = rawDepth || 0;
+          if (id >= MAX_ELEMENTS || outputChars >= MAX_OUTPUT_CHARS) {
+            if (outputChars >= MAX_OUTPUT_CHARS) outputCut = true;
+            return "";
+          }
+          if (depth > MAX_DEPTH || rawDepth > MAX_RAW_DEPTH) {
+            if (node.nodeType === 1) depthCuts++;
+            return "";
+          }
           if (node.nodeType === 3) {
             const t = node.textContent.trim();
-            return t ? t.substring(0, 100) : "";
+            if (!t) return "";
+            const text = t.substring(0, 100);
+            outputChars += text.length;
+            return text;
           }
           if (node.nodeType !== 1) return "";
           if (!isVisible(node)) return "";
@@ -2326,41 +2617,51 @@ async function handleCommand(type, payload) {
             // A link on this page's origin is shown as its path: the origin repeated on every
             // link was a large share of a snapshot.
             const sameOrigin = el.href.startsWith(location.origin + "/");
-            const href = sameOrigin ? el.href.slice(location.origin.length) : el.href;
+            let href = sameOrigin ? el.href.slice(location.origin.length) : el.href;
+            const hashAt = href.indexOf("#");
+            if (sameOrigin && hashAt > 0 && href.slice(0, hashAt) === pagePathAndQuery) href = href.slice(hashAt);
             attrs += ` href="${esc(href.substring(0, 100))}"`;
           }
           if (el.disabled) attrs += " disabled";
           const ph = el.getAttribute("placeholder");
           if (ph) attrs += ` placeholder="${esc(ph)}"`;
-          // For interactive elements with no visible text — show alt/aria-describedby hint
-          if (interactive && el.tagName === "IMG" && el.alt) attrs += ` alt="${esc(el.alt.substring(0, 80))}"`;
+          // An image's alt is often the only text it carries (logos, icons, charts).
+          if (el.tagName === "IMG" && el.alt && el.alt.trim()) attrs += ` alt="${esc(el.alt.trim().substring(0, 80))}"`;
           const ariaDesc = el.getAttribute("aria-describedby");
           if (ariaDesc) {
             const descEl = document.getElementById(ariaDesc);
             if (descEl) attrs += ` described="${esc(descEl.textContent.trim().substring(0, 80))}"`;
           }
 
-          // Self-closing for some tags
+          // Self-closing for some tags. An image with nothing to say is left out.
           if (["img", "input", "br", "hr"].includes(tag)) {
-            return `<${tag}${attrs}/>`;
+            if (tag === "img" && !attrs) return "";
+            const selfClosing = `<${tag}${attrs}/>`;
+            outputChars += selfClosing.length;
+            return selfClosing;
           }
 
+          // Only an element that is written out as a tag adds a level: a bare layout
+          // <div>/<span>/table cell (no ref, role, id, label or title) is replaced by its
+          // content below, so it costs no depth.
+          const bareLayout = !attrs && (["div", "span", "table", "tr", "td", "th"].includes(tag) || !KEPT_TAGS.includes(tag));
+          const childDepth = bareLayout ? depth : depth + 1;
           let children = "";
           // Enter shadow root INLINE — critical for Reddit/custom elements with closed shadow DOM
           const sr = getSR(el);
           if (sr) {
             // Shadow root replaces light DOM children in rendering
             for (const child of sr.childNodes) {
-              children += walk(child, depth + 1);
+              children += walk(child, childDepth, rawDepth + 1);
             }
           } else {
             for (const child of el.childNodes) {
-              children += walk(child, depth + 1);
+              children += walk(child, childDepth, rawDepth + 1);
             }
           }
 
           // Skip wrapper-only non-interactive elements
-          if (!interactive && !attrs && children && !["body", "main", "nav", "header", "footer", "section", "article", "aside", "form", "ul", "ol", "li", "table", "tr", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6", "p", "div", "span", "label"].includes(tag)) {
+          if (!interactive && !attrs && children && !KEPT_TAGS.includes(tag)) {
             return children;
           }
 
@@ -2373,6 +2674,7 @@ async function handleCommand(type, payload) {
             return children.trim() + (["span", "td", "th"].includes(tag) ? " " : "\n");
           }
 
+          outputChars += tag.length * 2 + attrs.length + 5;
           return `<${tag}${attrs}>${children}</${tag}>`;
         }
 
@@ -2451,9 +2753,14 @@ async function handleCommand(type, payload) {
         // Store refs globally for ref-based click/fill, with generation timestamp
         window.__mcpRefs = refs;
         window.__mcpRefsTime = Date.now();
-        // Warn if truncated
-        if (id >= MAX_ELEMENTS) {
-          tree += "\n[WARNING: Snapshot truncated at " + MAX_ELEMENTS + " elements. Use selector parameter to focus on a specific section.]";
+        // Say so when a budget cut the walk. The note goes first: the server keeps the start
+        // of a long snapshot, so a note at the end would be cut away with the rest.
+        const cuts = [];
+        if (id >= MAX_ELEMENTS) cuts.push("stopped after " + MAX_ELEMENTS + " elements");
+        if (outputCut) cuts.push("stopped at " + MAX_OUTPUT_CHARS + " characters");
+        if (depthCuts) cuts.push(depthCuts + " element(s) nested deeper than " + MAX_DEPTH + " levels left out");
+        if (cuts.length) {
+          tree = "[Snapshot incomplete: " + cuts.join("; ") + ". Pass selector to walk one section, or find to look a ref up.]\n" + tree;
         }
         if (window !== top && tree) {
           // Never expose query/hash values from OAuth, payment, or partner frames.
@@ -4684,10 +4991,13 @@ async function _evalRunner(runId, script, keepMs) {
     // Strategy 1: indirect eval, where the page's CSP allows unsafe-eval. The "0" probe tells
     // a refused eval (nothing ran) from a script that throws by itself: that one ran, and
     // must not run again through a later strategy.
+    // The browser's own eval as content.js took it at document_start, before the page could
+    // replace window.eval to read the script (only a tab that predates the extension lacks it).
+    const nativeEval = typeof window.__mcpNativeEval === "function" ? window.__mcpNativeEval : eval;
     let evalAllowed = true;
-    try { (0, eval)("0"); } catch (_) { evalAllowed = false; }
+    try { nativeEval("0"); } catch (_) { evalAllowed = false; }
     if (evalAllowed) {
-      try { return { ok: true, value: text(await (0, eval)(script)) }; } catch (e) { return fail(e); }
+      try { return { ok: true, value: text(await nativeEval(script)) }; } catch (e) { return fail(e); }
     }
     // Strategy 2: an inline <script>, for pages that refuse eval but accept the Trusted Types
     // policy content.js registered at document_start, or the page's own nonce: a nonce-based

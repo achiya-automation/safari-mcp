@@ -108,6 +108,8 @@ export function canonicalProfileName(value) {
     .trim();
   if (!name || name === "notfound" || name === "__personal__") return "";
   name = name.replace(/^wrong:/, "").trim();
+  // A locked screen reads a window name back as just "Safari": not a profile.
+  if (name === "Safari") return "";
   const titleSeparator = name.indexOf(" — ");
   if (titleSeparator > 0) name = name.slice(0, titleSeparator);
   return name.normalize("NFC").trim();

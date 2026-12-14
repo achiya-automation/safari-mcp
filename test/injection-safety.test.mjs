@@ -13,6 +13,7 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { timingSafeEqual } from "node:crypto";
 import { escJsSingleQuote, escAppleScriptString, refSelector } from "../safari.js";
+import { profileWindowTest } from "../injected-escape.js";
 
 // Quote/backslash breakout vectors (the real JS-injection risk). Raw newlines are NOT here:
 // they can't execute code (just truncate the literal) and are flattened to spaces by runJS
@@ -178,9 +179,12 @@ test("refSelector takes only a snapshot ref, so a ref cannot carry a selector or
 
 test("AppleScript strings from the profile name, a tracked tab's URL and an upload path are escaped whole", () => {
   const safariSrc = readFileSync(new URL("../safari.js", import.meta.url), "utf8");
+  // The profile window is found through profileWindowTest, which escapes the name itself.
+  assert.equal((safariSrc.match(/profileWindowTest\(SAFARI_PROFILE, "w", "isProfileWindow"\)/g) || []).length, 2);
+  assert.doesNotMatch(safariSrc, /name of w starts with/);
+  const script = profileWindowTest('Work\\" & (do shell script "x") & "', "w", "ok");
+  assert.ok(script.includes('"Work\\\\\\" & (do shell script \\"x\\") & \\" — "'), script);
   for (const site of [
-    /const safeProfile = escAppleScriptString\(SAFARI_PROFILE\)/,
-    /const p = escAppleScriptString\(SAFARI_PROFILE\)/,
     /const safeUrl = escAppleScriptString\(_st\(\)\.activeTabURL\)/,
     /const domain = escAppleScriptString\(_st\(\)\.activeTabURL/,
     /const pathEsc = escAppleScriptString\(absPath\)/,

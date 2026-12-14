@@ -47,6 +47,12 @@ import {
 import { Socket } from "node:net";
 import { ignoreTypeOfServiceEinval } from "./node-compat.js";
 import { consumePairingCode } from "./pairing.js";
+import { CHALLENGE_PATH, createChallengeStore, issueChallenge, verifyRequest } from "./bridge-challenge.js";
+import { profileWindowTest } from "./injected-escape.js";
+import {
+  ANCHOR_PATH, ANCHOR_HTML, ANCHOR_DELAY_MS, ANCHOR_MAX_OPEN_MS,
+  anchorUrl, shouldOpenAnchor, openAnchorScript, closeAnchorScript,
+} from "./profile-anchor.js";
 import { redactFieldValues, redactReadPage } from "./sensitive-fields.js";
 
 // Before the first fetch: a secondary's /proxy-check to a primary that just went away
@@ -132,6 +138,34 @@ function _bridgeTokenMatches(given) {
   const a = Buffer.from(given, "utf8");
   const b = Buffer.from(BRIDGE_TOKEN, "utf8");
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+// Bridge requests prove the token with an HMAC over a host nonce (bridge-challenge.js), so
+// the token itself never crosses the socket. Extensions up to 2.10.35 still send the raw
+// token; SAFARI_MCP_BRIDGE_LEGACY_TOKEN=0 refuses them once every Safari runs a newer one.
+const _bridgeChallenges = createChallengeStore();
+const _ACCEPT_LEGACY_BRIDGE_TOKEN = process.env.SAFARI_MCP_BRIDGE_LEGACY_TOKEN !== "0";
+function _bridgeRequestAuthentic(req, port) {
+  const nonce = req.headers["x-safari-mcp-nonce"];
+  const proof = req.headers["x-safari-mcp-proof"];
+  if (typeof nonce === "string" || typeof proof === "string") {
+    return verifyRequest(_bridgeChallenges, BRIDGE_TOKEN, {
+      nonce, proof,
+      workerId: req.headers["x-safari-mcp-worker"],
+      port,
+      method: req.method,
+      path: String(req.url || "").split("?")[0],
+    });
+  }
+  return _ACCEPT_LEGACY_BRIDGE_TOKEN && _bridgeTokenMatches(req.headers["x-safari-mcp-token"]);
+}
+
+// DNS rebinding: a web page whose own hostname resolves to 127.0.0.1 reaches this port
+// with its hostname in Host, and the browser treats the reply as same-origin. Every
+// legitimate caller (the extension, a sibling instance, the CLI) names the loopback.
+function _isLoopbackHost(host, port) {
+  const value = String(host || "").toLowerCase();
+  return value === `127.0.0.1:${port}` || value === `localhost:${port}` || value === `[::1]:${port}`;
 }
 
 function _contentWakeTokenMatches(given) {
@@ -560,6 +594,7 @@ const _rejectedWorkerIdsLogged = new Set();
 function _noteUnverifiedWorker(workerId) {
   if (!process.env.SAFARI_PROFILE || _profileExtensionVerified || !workerId) return;
   _unverifiedWorkerIds.add(workerId);
+  _scheduleProfileAnchor();
   if (_staleWorkerAdviceShown || _unverifiedWorkerIds.size < 3) return;
   _staleWorkerAdviceShown = true;
   // 20.9.26 (#109): the old text prescribed a sqlite write for a "poisoned" stored identity.
@@ -584,6 +619,54 @@ function _noteUnverifiedWorker(workerId) {
 function _logProfileVerdict(workerId, verdict) {
   if (!ledgerNoteVerdict(_workerLedger, workerId, verdict)) return;
   console.error(`[Safari MCP] Profile probe from worker ${workerId.slice(0, 8)} for "${process.env.SAFARI_PROFILE}": ${verdict}`);
+}
+
+// ========== PROFILE ANCHOR (profile-anchor.js) ==========
+// A worker proves its profile only through a page it can script in that profile's window.
+// When the window shows nothing but Favorites, this host opens its own local page there
+// (never anywhere else), and closes it once a worker proved the profile.
+let _anchorTimer = null;
+let _anchorLastAttemptAt = 0;
+let _anchorOpenedAt = 0;
+function _anchorOsascript(script) {
+  return new Promise((resolve, reject) => {
+    execFile("osascript", ["-e", script], { timeout: 5000 }, (err, stdout) =>
+      err ? reject(err) : resolve(String(stdout || "").trim()));
+  });
+}
+function _scheduleProfileAnchor(delayMs = ANCHOR_DELAY_MS) {
+  if (_anchorTimer || !process.env.SAFARI_PROFILE || _profileExtensionVerified) return;
+  _anchorTimer = setTimeout(() => { _anchorTimer = null; void _openProfileAnchor(); }, delayMs);
+  _anchorTimer.unref?.();
+}
+async function _openProfileAnchor() {
+  const now = Date.now();
+  if (!shouldOpenAnchor({
+    profile: process.env.SAFARI_PROFILE, verified: _profileExtensionVerified,
+    isExtensionHost: _isExtensionHost, now, lastAttemptAt: _anchorLastAttemptAt,
+  })) return;
+  _anchorLastAttemptAt = now;
+  try {
+    const verdict = await _anchorOsascript(openAnchorScript(process.env.SAFARI_PROFILE, anchorUrl(HTTP_PORT)));
+    if (verdict === "opened") {
+      _anchorOpenedAt = Date.now();
+      console.error(`[Safari MCP] Profile "${process.env.SAFARI_PROFILE}" had no page its extension could prove itself on — opened a local check tab in its window`);
+      const t = setTimeout(() => { if (_anchorOpenedAt) void _closeProfileAnchor("not verified in time"); }, ANCHOR_MAX_OPEN_MS);
+      t.unref?.();
+    }
+  } catch (err) {
+    console.error(`[Safari MCP] profile check tab skipped: ${String(err.message || err).slice(0, 80)}`);
+  }
+}
+async function _closeProfileAnchor(reason = "profile verified") {
+  if (!_anchorOpenedAt) return;
+  _anchorOpenedAt = 0;
+  try {
+    const closed = await _anchorOsascript(closeAnchorScript(process.env.SAFARI_PROFILE, anchorUrl(HTTP_PORT)));
+    if (closed !== "0") console.error(`[Safari MCP] closed the profile check tab (${reason})`);
+  } catch (err) {
+    console.error(`[Safari MCP] profile check tab close failed: ${String(err.message || err).slice(0, 80)}`);
+  }
 }
 
 // What safari_doctor appends about the bridge: this host's role, the lease holder, the
@@ -662,6 +745,31 @@ const _allowedWebSocketOrigins = new Set(
 );
 function _isAllowedWebSocketOrigin(origin) {
   return _allowedWebSocketOrigins.has(String(origin || ""));
+}
+// A WebSocket client signs in the way the extension's HTTP requests do: GET /challenge on the
+// bridge port, then the subprotocol "safari-mcp-proof.<nonce>.<workerId>.<proof>", where the
+// proof is made for this port, GET and the path it connects to. The raw token, in an
+// X-Safari-MCP-Token header or as the subprotocol "safari-mcp-token.<token>", went to
+// whatever held the port; it is taken only while SAFARI_MCP_BRIDGE_LEGACY_TOKEN still
+// allows the raw token on the HTTP bridge.
+const _WS_PROOF_PREFIX = "safari-mcp-proof.";
+const _WS_TOKEN_PREFIX = "safari-mcp-token.";
+function _webSocketSignature(protocol) {
+  if (!protocol.startsWith(_WS_PROOF_PREFIX)) return null;
+  const [nonce, workerId, proof, extra] = protocol.slice(_WS_PROOF_PREFIX.length).split(".");
+  if (extra !== undefined || !/^[A-Za-z0-9-]{1,64}$/.test(workerId || "")) return null;
+  return { nonce, workerId, proof };
+}
+function _webSocketClientAuthentic(req) {
+  const offered = String(req?.headers?.["sec-websocket-protocol"] || "").split(",").map((p) => p.trim());
+  const path = String(req?.url || "/").split("?")[0];
+  for (const protocol of offered) {
+    const signed = _webSocketSignature(protocol);
+    if (signed && verifyRequest(_bridgeChallenges, BRIDGE_TOKEN, { ...signed, port: WS_PORT, method: "GET", path })) return true;
+  }
+  if (!_ACCEPT_LEGACY_BRIDGE_TOKEN) return false;
+  if (_bridgeTokenMatches(req?.headers?.["x-safari-mcp-token"])) return true;
+  return offered.some((p) => p.startsWith(_WS_TOKEN_PREFIX) && _bridgeTokenMatches(p.slice(_WS_TOKEN_PREFIX.length)));
 }
 let _extensionWs = null;
 let _extensionConnected = false;
@@ -969,7 +1077,14 @@ try {
   wss = new WebSocketServer({
     host: "127.0.0.1",
     port: WS_PORT,
-    verifyClient: ({ origin }) => _isAllowedWebSocketOrigin(origin),
+    // An allowed origin alone is not authority (any local process can claim one). A client
+    // proves the bridge token too, with a signed subprotocol (_webSocketClientAuthentic).
+    verifyClient: ({ origin, req }) => _isAllowedWebSocketOrigin(origin) && _webSocketClientAuthentic(req),
+    handleProtocols: (protocols) => {
+      for (const protocol of protocols) if (protocol.startsWith(_WS_PROOF_PREFIX)) return protocol;
+      if (_ACCEPT_LEGACY_BRIDGE_TOKEN) for (const protocol of protocols) if (protocol.startsWith(_WS_TOKEN_PREFIX)) return protocol;
+      return false;
+    },
     // A reply is a page's text or a screenshot; the library's default allows 100 MB a message.
     maxPayload: 64 * 1024 * 1024,
   });
@@ -1115,6 +1230,11 @@ let _listenAsExtensionHost = null;
 
 try {
   const httpServer = createServer((req, res) => {
+    if (!_isLoopbackHost(req.headers.host, HTTP_PORT)) {
+      res.writeHead(403);
+      res.end("Forbidden: unexpected Host");
+      return;
+    }
     if (_handleContentWakeRequest(req, res)) return;
 
     // CORS headers — restricted to browser extension origin only.
@@ -1122,20 +1242,32 @@ try {
     // "*" was a security risk: any webpage could POST to the localhost bridge and execute MCP commands.
     const origin = req.headers.origin || "";
     const isSafeOrigin = !origin || _isExtensionSchemeOrigin(origin);
-    if (isSafeOrigin) {
-      res.setHeader("Access-Control-Allow-Origin", origin || "*");
-    } else {
+    if (!isSafeOrigin) {
       // Block cross-origin requests from web pages
       res.writeHead(403);
       res.end("Forbidden: cross-origin request blocked");
       return;
     }
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Safari-MCP-Token, X-Safari-MCP-Worker, X-Safari-MCP-Reload-Handoff");
+    // CORS names only an extension origin, never "*": a request without Origin is not a
+    // browser's cross-origin request and needs no grant. Methods and headers are granted
+    // on the preflight alone.
+    if (origin) res.setHeader("Access-Control-Allow-Origin", origin);
 
     if (req.method === "OPTIONS") {
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Safari-MCP-Token, X-Safari-MCP-Worker, X-Safari-MCP-Reload-Handoff, X-Safari-MCP-Nonce, X-Safari-MCP-Proof");
       res.writeHead(204);
       res.end();
+      return;
+    }
+
+    // GET /challenge?c=<nonce> — opens the challenge-response handshake (bridge-challenge.js).
+    // Answers with a host nonce and the host's own proof of the token; reveals nothing else.
+    if (req.method === "GET" && req.url.split("?")[0] === CHALLENGE_PATH) {
+      const clientNonce = new URL(req.url, `http://127.0.0.1:${HTTP_PORT}`).searchParams.get("c") || "";
+      const challenge = issueChallenge(_bridgeChallenges, BRIDGE_TOKEN, clientNonce, HTTP_PORT);
+      res.writeHead(challenge ? 200 : 400, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      res.end(JSON.stringify(challenge || { error: "bad challenge" }));
       return;
     }
 
@@ -1143,6 +1275,14 @@ try {
     // Any http(s) page of the profile hosts the content script, whose wake long-poll and
     // runtime pings are what keep Safari's MV3 worker from parking; this page exists so
     // there is always one, even after every owned tab was closed or Safari was relaunched.
+    // GET /profile-anchor — the local page profile-anchor.js opens so a worker has
+    // something to stamp its profile nonce on. Static text, no data.
+    if (req.method === "GET" && req.url.split("?")[0].split("#")[0] === ANCHOR_PATH) {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(ANCHOR_HTML);
+      return;
+    }
+
     if (req.method === "GET" && req.url.split("?")[0].split("#")[0] === "/keepalive") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
       res.end(KEEPALIVE_HTML);
@@ -1196,7 +1336,7 @@ try {
         req.url === "/extension-verified" ||
         req.url === "/verify-profile"
       ));
-    if (extensionBridgeEndpoint && !_bridgeTokenMatches(req.headers["x-safari-mcp-token"])) {
+    if (extensionBridgeEndpoint && !_bridgeRequestAuthentic(req, HTTP_PORT)) {
       // Silent until 20.9.26: a worker whose bundled token no longer matches this host's
       // retries forever and never shows up in the ledger. Name it once.
       const rejectedId = _httpWorkerId(req) || "(no worker id)";
@@ -1448,6 +1588,7 @@ try {
       }
       _profileExtensionVerified = true;
       ledgerNoteVerified(_workerLedger, workerId);
+      void _closeProfileAnchor();
       if (workerChanged) _extensionConnectionGeneration += 1;
       if (!_extensionConnected) {
         _extensionConnected = true;
@@ -1494,7 +1635,8 @@ try {
             repeat with w in every window
               repeat with t in every tab of w
                 if name of t contains "${safeNonce}" then
-                  if name of w starts with "${safeProfile} —" then
+${profileWindowTest(safeProfile, "w", "isProfileWindow")}
+                  if isProfileWindow then
                     return "match"
                   else
                     return "wrong:" & name of w
@@ -1509,9 +1651,17 @@ try {
           // opens a *new window* in any profile that has none (the personal profile popping up).
           // 1s pgrep + 2.5s osascript = 3.5s worst case, and the catch below still answers 200.
           const { stdout } = await execFileAsync("osascript", ["-e", script], { timeout: 2500 });
-          const out = stdout.trim();
+          let out = stdout.trim();
+          // A window whose name reads back as the bare app name (or nothing) did not tell us
+          // its profile: Safari answers that way while the screen is locked. Passing it on as
+          // "wrong:Safari" made the worker store "Safari" as its identity and rule itself out
+          // of every host for good. Report it as inconclusive so the worker simply retries.
+          if (/^wrong:\s*(Safari)?\s*$/.test(out)) out = "inconclusive:window name unreadable";
           _logProfileVerdict(workerId, out);
-          if (out === "match") {
+          if (out.startsWith("inconclusive:")) {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ match: false, inconclusive: true, error: out.slice("inconclusive:".length) }));
+          } else if (out === "match") {
             res.writeHead(200, { "Content-Type": "application/json" });
             res.end(JSON.stringify({ match: true }));
           } else {
@@ -2675,7 +2825,9 @@ function _assertTabOwnership(opType, extensionPayload = {}) {
 
 // Try the profile-verified extension first. Named profiles are extension-only:
 // crossing to AppleScript would lose the extension's profile and tab-id proof.
-async function extensionOrFallback(extensionType, extensionPayload, fallbackFn) {
+// `options.drawInPage(sentPayload)`: a profile session's stand-in when the extension could
+// not capture the tab (captureVisibleTab fails on a locked screen) and AppleScript is refused.
+async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, options = {}) {
   _refuseUnnamedTab(extensionType, extensionPayload);
   // Tab-ownership guard — extracted to _assertTabOwnership so run_script / native_* share it.
   _assertTabOwnership(extensionType, extensionPayload);
@@ -2717,6 +2869,8 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn) 
   // refused. It announces itself as "Falling back to AppleScript", so the caller must
   // never be handed an empty value as if the script had simply returned nothing (#106).
   let hardCspBlock = false;
+  let permissionDenied = false;
+  let sentPayload = null;
   try {
     if (_extensionConnected && (!_preferAppleScript || _profileExtensionVerified)) {
       try {
@@ -2743,6 +2897,7 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn) 
           sessionId: `${SESSION_ID}:${currentSessionId()}`,
         };
         const timeout = _commandTimeouts[extensionType] || 30000;
+        sentPayload = payload;
         try {
           result = await sendToExtension(extensionType, payload, timeout);
         } catch (error) {
@@ -2759,6 +2914,7 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn) 
         // command's failure arrives as a rejection, never as its result.
         hardCspBlock = extensionType === "evaluate" && typeof result === 'string' && result.startsWith('Error: CSP blocked all strategies');
         const isPermissionDenied = result === '__SCREENSHOT_PERMISSION_DENIED__';
+        permissionDenied = isPermissionDenied;
         const isElementMiss = typeof result === 'string' && result.startsWith('Element not found');
         const isFailed = result === null || isElementMiss;
         if (isPermissionDenied) {
@@ -2805,6 +2961,12 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn) 
       }
     }
     if (usedExtension) extensionOrFallback.servedAt = Date.now();
+    if (!usedExtension && _preferAppleScript && permissionDenied && options.drawInPage) {
+      const t0 = Date.now();
+      result = await options.drawInPage(sentPayload);
+      usedExtension = true;
+      console.error(`[Safari MCP] ${extensionType} drawn by the page through the extension (${Date.now() - t0}ms)`);
+    }
     if (!usedExtension) {
       if (_preferAppleScript) {
         // The extension answered here, so naming it unavailable sent callers after a bridge
@@ -3552,6 +3714,19 @@ server.tool(
 
 // ========== SCREENSHOT ==========
 
+// The page draws itself (html2canvas, loaded privately) through the extension's evaluate, in
+// the very tab the capture was sent to: same receipt, same session.
+function _drawInPageViaExtension({ fullPage = false, selector = null } = {}) {
+  return (sent) => {
+    const pin = {
+      ...(sent?.receipt ? { receipt: sent.receipt } : {}),
+      ...(sent?.sessionId ? { sessionId: sent.sessionId } : {}),
+    };
+    const run = (script) => sendToExtension("evaluate", { ...pin, script }, _commandTimeouts.evaluate || 30000);
+    return safari.domScreenshot({ fullPage, selector, run, runLarge: run });
+  };
+}
+
 server.tool(
   "safari_screenshot",
   "Take a visual screenshot (base64 JPEG). EXPENSIVE — use safari_snapshot instead for most tasks. Only use screenshot when you need to verify visual layout, styling, images, or colors that snapshot can't show. Pass maxWidth (e.g. 1024) for layout checks — far fewer tokens. On a locked screen the page draws itself (html2canvas).",
@@ -3565,7 +3740,8 @@ server.tool(
     try {
       base64 = await extensionOrFallback(
         "screenshot", { fullPage, ..._explicitReceipt({ receipt }) },
-        () => safari.screenshot({ fullPage })
+        () => safari.screenshot({ fullPage }),
+        { drawInPage: _drawInPageViaExtension({ fullPage }) }
       );
     } catch (err) {
       // If AppleScript screenshot failed (permission lost), retry via extension only
@@ -3592,7 +3768,8 @@ server.tool(
     // The extension crops to JPEG, the AppleScript path to PNG; a miss comes back as text.
     return imageResult(await extensionOrFallback(
       "screenshot_element", { selector, ..._explicitReceipt({ receipt }) },
-      () => safari.screenshotElement({ selector })
+      () => safari.screenshotElement({ selector }),
+      { drawInPage: _drawInPageViaExtension({ selector }) }
     ));
   }
 );
@@ -4857,9 +5034,15 @@ server.tool(
   {
     limit: z.coerce.number().optional().describe("Max links (default: 100)"),
     filter: z.string().optional().describe("Filter by URL or text substring"),
+    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
   },
   async (args) => {
-    const result = await safari.extractLinks(args);
+    // Through the extension first: it pins the receipt's tab, works on a locked screen and
+    // under a strict CSP, and a profile session never needed AppleScript for a read.
+    const result = await extensionOrFallback(
+      "extract_links", { limit: args.limit, filter: args.filter, ..._explicitReceipt(args) },
+      () => safari.extractLinks(args)
+    );
     return textResult(compactLinks(result));
   }
 );

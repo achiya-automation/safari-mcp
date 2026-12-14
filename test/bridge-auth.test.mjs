@@ -14,14 +14,15 @@ test("every Safari polling endpoint is behind the shared bridge token", () => {
   for (const endpoint of ["/poll", "/result", "/connect", "/heartbeat", "/extension-verified", "/verify-profile"]) {
     assert.match(server, new RegExp(endpoint.replace("/", "\\/")));
   }
-  assert.match(server, /extensionBridgeEndpoint\s*&&\s*!_bridgeTokenMatches/);
-  assert.match(server, /req\.headers\["x-safari-mcp-token"\]/);
-  assert.match(server, /Access-Control-Allow-Headers[^\n]*X-Safari-MCP-Token/);
+  assert.match(server, /extensionBridgeEndpoint\s*&&\s*!_bridgeRequestAuthentic/);
+  // Extensions up to 2.10.35 still send the raw token; newer ones sign with a nonce.
+  assert.match(server, /_bridgeTokenMatches\(req\.headers\["x-safari-mcp-token"\]\)/);
+  assert.match(server, /Access-Control-Allow-Headers[^\n]*X-Safari-MCP-Nonce, X-Safari-MCP-Proof/);
 });
 
 test("the Safari worker authenticates every localhost bridge request", () => {
   assert.match(worker, /browser\.runtime\.getURL\("bridge-auth-token"\)/);
-  assert.match(worker, /headers\.set\("X-Safari-MCP-Token"/);
+  assert.match(worker, /headers\.set\("X-Safari-MCP-Proof"/);
   assert.match(worker, /headers\.set\("X-Safari-MCP-Worker"/);
   // POST /pair is the one bridge request without a token: it is how a downloaded app gets one.
   const pairingRequests = worker.split("\n").filter((line) => line.includes("${bridgeUrl}/pair`"));

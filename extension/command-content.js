@@ -519,18 +519,19 @@ function handleEval(payload) {
     const id = String(payload.id || "");
     const source = String(payload.source || "");
     let settled = false;
+    // The answer comes back only over this request's own port (see content.js).
+    const channel = new MessageChannel();
     const finish = (result) => {
       if (settled) return;
       settled = true;
-      window.removeEventListener("message", onReply);
+      try { channel.port1.close(); } catch (_) {}
       clearTimeout(fallback);
       clearTimeout(bound);
       resolve(result);
     };
     function onReply(ev) {
-      if (ev.source !== window) return;
       const d = ev.data;
-      if (!d || d.__mcp !== "eval_once_res" || d.id !== id) return;
+      if (!d || d.id !== id) return;
       finish(d.result && typeof d.result === "object"
         ? d.result
         : { ok: false, error: "malformed bridge reply" });
@@ -563,8 +564,8 @@ function handleEval(payload) {
     const bound = setTimeout(() => finish({ pending: true }), (Number(payload.budgetMs) || 25000) + 1000);
     // postMessage, not CustomEvent: a CustomEvent's detail arrives as null in the MAIN
     // world, so the listener there fired with nothing to run.
-    window.addEventListener("message", onReply);
-    window.postMessage({ __mcp: "eval_once", id, source, keepMs: payload.keepMs }, "*");
+    channel.port1.onmessage = onReply;
+    window.postMessage({ __mcp: "eval_once", id, source, keepMs: payload.keepMs }, "*", [channel.port2]);
   });
 }
 
