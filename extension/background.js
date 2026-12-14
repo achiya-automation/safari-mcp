@@ -2226,8 +2226,19 @@ async function handleCommand(type, payload) {
 
         const getSR = window.__mcpGetShadowRoot || function(e) { return e.shadowRoot; };
         let id = 0;
-        const MAX_ELEMENTS = 800;
-        const MAX_DEPTH = 20;
+        // Budgets. The server cuts a reply to maxChars (25,000 by default) and its find /
+        // interactiveOnly filters read the whole tree, so the walk itself may go further than
+        // one reply: 800 visited elements ended the Wikipedia article a third of the way in.
+        // MAX_ELEMENTS bounds the work (each visit is a style lookup), MAX_OUTPUT_CHARS what
+        // travels back, and depth counts only elements that appear in the output: GitHub
+        // nests its README and file list some 30 bare <div>s deep, past the old 20 levels.
+        const MAX_ELEMENTS = 6000;
+        const MAX_OUTPUT_CHARS = 400000;
+        const MAX_DEPTH = 40;       // levels of elements that are written out
+        const MAX_RAW_DEPTH = 400;  // any element, so a pathological page cannot blow the stack
+        let outputChars = 0;
+        let depthCuts = 0;
+        let outputCut = false;
         const refs = {};
         // Shared by both walk() and the child-frame wrapper below. Keeping this in
         // walk() made every non-empty child frame throw when its URL was escaped.
@@ -2273,11 +2284,28 @@ async function handleCommand(type, payload) {
           return false;
         }
 
-        function walk(node, depth) {
-          if (id >= MAX_ELEMENTS || depth > MAX_DEPTH) return "";
+        // Same-page links ("#cite_note-12") are written as their fragment: a long article
+        // repeats its own path on hundreds of footnote links.
+        const pagePathAndQuery = location.pathname + location.search;
+        // Tags written out even with no attributes of their own; any other bare tag is
+        // replaced by its content.
+        const KEPT_TAGS = ["body", "main", "nav", "header", "footer", "section", "article", "aside", "form", "ul", "ol", "li", "table", "tr", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6", "p", "div", "span", "label"];
+        function walk(node, depth, rawDepth) {
+          rawDepth = rawDepth || 0;
+          if (id >= MAX_ELEMENTS || outputChars >= MAX_OUTPUT_CHARS) {
+            if (outputChars >= MAX_OUTPUT_CHARS) outputCut = true;
+            return "";
+          }
+          if (depth > MAX_DEPTH || rawDepth > MAX_RAW_DEPTH) {
+            if (node.nodeType === 1) depthCuts++;
+            return "";
+          }
           if (node.nodeType === 3) {
             const t = node.textContent.trim();
-            return t ? t.substring(0, 100) : "";
+            if (!t) return "";
+            const text = t.substring(0, 100);
+            outputChars += text.length;
+            return text;
           }
           if (node.nodeType !== 1) return "";
           if (!isVisible(node)) return "";
@@ -2326,41 +2354,51 @@ async function handleCommand(type, payload) {
             // A link on this page's origin is shown as its path: the origin repeated on every
             // link was a large share of a snapshot.
             const sameOrigin = el.href.startsWith(location.origin + "/");
-            const href = sameOrigin ? el.href.slice(location.origin.length) : el.href;
+            let href = sameOrigin ? el.href.slice(location.origin.length) : el.href;
+            const hashAt = href.indexOf("#");
+            if (sameOrigin && hashAt > 0 && href.slice(0, hashAt) === pagePathAndQuery) href = href.slice(hashAt);
             attrs += ` href="${esc(href.substring(0, 100))}"`;
           }
           if (el.disabled) attrs += " disabled";
           const ph = el.getAttribute("placeholder");
           if (ph) attrs += ` placeholder="${esc(ph)}"`;
-          // For interactive elements with no visible text — show alt/aria-describedby hint
-          if (interactive && el.tagName === "IMG" && el.alt) attrs += ` alt="${esc(el.alt.substring(0, 80))}"`;
+          // An image's alt is often the only text it carries (logos, icons, charts).
+          if (el.tagName === "IMG" && el.alt && el.alt.trim()) attrs += ` alt="${esc(el.alt.trim().substring(0, 80))}"`;
           const ariaDesc = el.getAttribute("aria-describedby");
           if (ariaDesc) {
             const descEl = document.getElementById(ariaDesc);
             if (descEl) attrs += ` described="${esc(descEl.textContent.trim().substring(0, 80))}"`;
           }
 
-          // Self-closing for some tags
+          // Self-closing for some tags. An image with nothing to say is left out.
           if (["img", "input", "br", "hr"].includes(tag)) {
-            return `<${tag}${attrs}/>`;
+            if (tag === "img" && !attrs) return "";
+            const selfClosing = `<${tag}${attrs}/>`;
+            outputChars += selfClosing.length;
+            return selfClosing;
           }
 
+          // Only an element that is written out as a tag adds a level: a bare layout
+          // <div>/<span>/table cell (no ref, role, id, label or title) is replaced by its
+          // content below, so it costs no depth.
+          const bareLayout = !attrs && (["div", "span", "table", "tr", "td", "th"].includes(tag) || !KEPT_TAGS.includes(tag));
+          const childDepth = bareLayout ? depth : depth + 1;
           let children = "";
           // Enter shadow root INLINE — critical for Reddit/custom elements with closed shadow DOM
           const sr = getSR(el);
           if (sr) {
             // Shadow root replaces light DOM children in rendering
             for (const child of sr.childNodes) {
-              children += walk(child, depth + 1);
+              children += walk(child, childDepth, rawDepth + 1);
             }
           } else {
             for (const child of el.childNodes) {
-              children += walk(child, depth + 1);
+              children += walk(child, childDepth, rawDepth + 1);
             }
           }
 
           // Skip wrapper-only non-interactive elements
-          if (!interactive && !attrs && children && !["body", "main", "nav", "header", "footer", "section", "article", "aside", "form", "ul", "ol", "li", "table", "tr", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6", "p", "div", "span", "label"].includes(tag)) {
+          if (!interactive && !attrs && children && !KEPT_TAGS.includes(tag)) {
             return children;
           }
 
@@ -2373,6 +2411,7 @@ async function handleCommand(type, payload) {
             return children.trim() + (["span", "td", "th"].includes(tag) ? " " : "\n");
           }
 
+          outputChars += tag.length * 2 + attrs.length + 5;
           return `<${tag}${attrs}>${children}</${tag}>`;
         }
 
@@ -2451,9 +2490,14 @@ async function handleCommand(type, payload) {
         // Store refs globally for ref-based click/fill, with generation timestamp
         window.__mcpRefs = refs;
         window.__mcpRefsTime = Date.now();
-        // Warn if truncated
-        if (id >= MAX_ELEMENTS) {
-          tree += "\n[WARNING: Snapshot truncated at " + MAX_ELEMENTS + " elements. Use selector parameter to focus on a specific section.]";
+        // Say so when a budget cut the walk. The note goes first: the server keeps the start
+        // of a long snapshot, so a note at the end would be cut away with the rest.
+        const cuts = [];
+        if (id >= MAX_ELEMENTS) cuts.push("stopped after " + MAX_ELEMENTS + " elements");
+        if (outputCut) cuts.push("stopped at " + MAX_OUTPUT_CHARS + " characters");
+        if (depthCuts) cuts.push(depthCuts + " element(s) nested deeper than " + MAX_DEPTH + " levels left out");
+        if (cuts.length) {
+          tree = "[Snapshot incomplete: " + cuts.join("; ") + ". Pass selector to walk one section, or find to look a ref up.]\n" + tree;
         }
         if (window !== top && tree) {
           // Never expose query/hash values from OAuth, payment, or partner frames.
