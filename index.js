@@ -47,6 +47,10 @@ import {
 import { Socket } from "node:net";
 import { ignoreTypeOfServiceEinval } from "./node-compat.js";
 import { consumePairingCode } from "./pairing.js";
+import {
+  ANCHOR_PATH, ANCHOR_HTML, ANCHOR_DELAY_MS, ANCHOR_MAX_OPEN_MS,
+  anchorUrl, shouldOpenAnchor, openAnchorScript, closeAnchorScript,
+} from "./profile-anchor.js";
 import { redactFieldValues, redactReadPage } from "./sensitive-fields.js";
 
 // Before the first fetch: a secondary's /proxy-check to a primary that just went away
@@ -560,6 +564,7 @@ const _rejectedWorkerIdsLogged = new Set();
 function _noteUnverifiedWorker(workerId) {
   if (!process.env.SAFARI_PROFILE || _profileExtensionVerified || !workerId) return;
   _unverifiedWorkerIds.add(workerId);
+  _scheduleProfileAnchor();
   if (_staleWorkerAdviceShown || _unverifiedWorkerIds.size < 3) return;
   _staleWorkerAdviceShown = true;
   // 20.9.26 (#109): the old text prescribed a sqlite write for a "poisoned" stored identity.
@@ -584,6 +589,54 @@ function _noteUnverifiedWorker(workerId) {
 function _logProfileVerdict(workerId, verdict) {
   if (!ledgerNoteVerdict(_workerLedger, workerId, verdict)) return;
   console.error(`[Safari MCP] Profile probe from worker ${workerId.slice(0, 8)} for "${process.env.SAFARI_PROFILE}": ${verdict}`);
+}
+
+// ========== PROFILE ANCHOR (profile-anchor.js) ==========
+// A worker proves its profile only through a page it can script in that profile's window.
+// When the window shows nothing but Favorites, this host opens its own local page there
+// (never anywhere else), and closes it once a worker proved the profile.
+let _anchorTimer = null;
+let _anchorLastAttemptAt = 0;
+let _anchorOpenedAt = 0;
+function _anchorOsascript(script) {
+  return new Promise((resolve, reject) => {
+    execFile("osascript", ["-e", script], { timeout: 5000 }, (err, stdout) =>
+      err ? reject(err) : resolve(String(stdout || "").trim()));
+  });
+}
+function _scheduleProfileAnchor(delayMs = ANCHOR_DELAY_MS) {
+  if (_anchorTimer || !process.env.SAFARI_PROFILE || _profileExtensionVerified) return;
+  _anchorTimer = setTimeout(() => { _anchorTimer = null; void _openProfileAnchor(); }, delayMs);
+  _anchorTimer.unref?.();
+}
+async function _openProfileAnchor() {
+  const now = Date.now();
+  if (!shouldOpenAnchor({
+    profile: process.env.SAFARI_PROFILE, verified: _profileExtensionVerified,
+    isExtensionHost: _isExtensionHost, now, lastAttemptAt: _anchorLastAttemptAt,
+  })) return;
+  _anchorLastAttemptAt = now;
+  try {
+    const verdict = await _anchorOsascript(openAnchorScript(process.env.SAFARI_PROFILE, anchorUrl(HTTP_PORT)));
+    if (verdict === "opened") {
+      _anchorOpenedAt = Date.now();
+      console.error(`[Safari MCP] Profile "${process.env.SAFARI_PROFILE}" had no page its extension could prove itself on — opened a local check tab in its window`);
+      const t = setTimeout(() => { if (_anchorOpenedAt) void _closeProfileAnchor("not verified in time"); }, ANCHOR_MAX_OPEN_MS);
+      t.unref?.();
+    }
+  } catch (err) {
+    console.error(`[Safari MCP] profile check tab skipped: ${String(err.message || err).slice(0, 80)}`);
+  }
+}
+async function _closeProfileAnchor(reason = "profile verified") {
+  if (!_anchorOpenedAt) return;
+  _anchorOpenedAt = 0;
+  try {
+    const closed = await _anchorOsascript(closeAnchorScript(process.env.SAFARI_PROFILE, anchorUrl(HTTP_PORT)));
+    if (closed !== "0") console.error(`[Safari MCP] closed the profile check tab (${reason})`);
+  } catch (err) {
+    console.error(`[Safari MCP] profile check tab close failed: ${String(err.message || err).slice(0, 80)}`);
+  }
 }
 
 // What safari_doctor appends about the bridge: this host's role, the lease holder, the
@@ -1143,6 +1196,14 @@ try {
     // Any http(s) page of the profile hosts the content script, whose wake long-poll and
     // runtime pings are what keep Safari's MV3 worker from parking; this page exists so
     // there is always one, even after every owned tab was closed or Safari was relaunched.
+    // GET /profile-anchor — the local page profile-anchor.js opens so a worker has
+    // something to stamp its profile nonce on. Static text, no data.
+    if (req.method === "GET" && req.url.split("?")[0].split("#")[0] === ANCHOR_PATH) {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(ANCHOR_HTML);
+      return;
+    }
+
     if (req.method === "GET" && req.url.split("?")[0].split("#")[0] === "/keepalive") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
       res.end(KEEPALIVE_HTML);
@@ -1448,6 +1509,7 @@ try {
       }
       _profileExtensionVerified = true;
       ledgerNoteVerified(_workerLedger, workerId);
+      void _closeProfileAnchor();
       if (workerChanged) _extensionConnectionGeneration += 1;
       if (!_extensionConnected) {
         _extensionConnected = true;
