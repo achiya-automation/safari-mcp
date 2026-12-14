@@ -42,7 +42,7 @@ test("savePDF renders through the page on a locked screen and fronts/resizes onl
 test("domScreenshot runs the page script for its selector and reports a missing element", () => {
   const body = fnBody("domScreenshot");
   assert.match(body, /selector = null/);
-  assert.match(body, /await runJS\(domShotScript\(\{ fullPage, selector \}\)\)/);
+  assert.match(body, /await run\(domShotScript\(\{ fullPage, selector \}\)\)/);
   assert.match(body, /return `Element not found: \$\{selector\}`/);
   assert.match(body, /const waits = \[250, 500\];[\s\S]*setTimeout\(r, waits\.shift\(\) \?\? 1000\)/, "the first looks come sooner than once a second");
 });

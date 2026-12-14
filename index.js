@@ -2803,7 +2803,9 @@ function _assertTabOwnership(opType, extensionPayload = {}) {
 
 // Try the profile-verified extension first. Named profiles are extension-only:
 // crossing to AppleScript would lose the extension's profile and tab-id proof.
-async function extensionOrFallback(extensionType, extensionPayload, fallbackFn) {
+// `options.drawInPage(sentPayload)`: a profile session's stand-in when the extension could
+// not capture the tab (captureVisibleTab fails on a locked screen) and AppleScript is refused.
+async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, options = {}) {
   _refuseUnnamedTab(extensionType, extensionPayload);
   // Tab-ownership guard — extracted to _assertTabOwnership so run_script / native_* share it.
   _assertTabOwnership(extensionType, extensionPayload);
@@ -2845,6 +2847,8 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn) 
   // refused. It announces itself as "Falling back to AppleScript", so the caller must
   // never be handed an empty value as if the script had simply returned nothing (#106).
   let hardCspBlock = false;
+  let permissionDenied = false;
+  let sentPayload = null;
   try {
     if (_extensionConnected && (!_preferAppleScript || _profileExtensionVerified)) {
       try {
@@ -2871,6 +2875,7 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn) 
           sessionId: `${SESSION_ID}:${currentSessionId()}`,
         };
         const timeout = _commandTimeouts[extensionType] || 30000;
+        sentPayload = payload;
         try {
           result = await sendToExtension(extensionType, payload, timeout);
         } catch (error) {
@@ -2887,6 +2892,7 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn) 
         // command's failure arrives as a rejection, never as its result.
         hardCspBlock = extensionType === "evaluate" && typeof result === 'string' && result.startsWith('Error: CSP blocked all strategies');
         const isPermissionDenied = result === '__SCREENSHOT_PERMISSION_DENIED__';
+        permissionDenied = isPermissionDenied;
         const isElementMiss = typeof result === 'string' && result.startsWith('Element not found');
         const isFailed = result === null || isElementMiss;
         if (isPermissionDenied) {
@@ -2933,6 +2939,12 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn) 
       }
     }
     if (usedExtension) extensionOrFallback.servedAt = Date.now();
+    if (!usedExtension && _preferAppleScript && permissionDenied && options.drawInPage) {
+      const t0 = Date.now();
+      result = await options.drawInPage(sentPayload);
+      usedExtension = true;
+      console.error(`[Safari MCP] ${extensionType} drawn by the page through the extension (${Date.now() - t0}ms)`);
+    }
     if (!usedExtension) {
       if (_preferAppleScript) {
         // The extension answered here, so naming it unavailable sent callers after a bridge
@@ -3680,6 +3692,19 @@ server.tool(
 
 // ========== SCREENSHOT ==========
 
+// The page draws itself (html2canvas, loaded privately) through the extension's evaluate, in
+// the very tab the capture was sent to: same receipt, same session.
+function _drawInPageViaExtension({ fullPage = false, selector = null } = {}) {
+  return (sent) => {
+    const pin = {
+      ...(sent?.receipt ? { receipt: sent.receipt } : {}),
+      ...(sent?.sessionId ? { sessionId: sent.sessionId } : {}),
+    };
+    const run = (script) => sendToExtension("evaluate", { ...pin, script }, _commandTimeouts.evaluate || 30000);
+    return safari.domScreenshot({ fullPage, selector, run, runLarge: run });
+  };
+}
+
 server.tool(
   "safari_screenshot",
   "Take a visual screenshot (base64 JPEG). EXPENSIVE — use safari_snapshot instead for most tasks. Only use screenshot when you need to verify visual layout, styling, images, or colors that snapshot can't show. Pass maxWidth (e.g. 1024) for layout checks — far fewer tokens. On a locked screen the page draws itself (html2canvas).",
@@ -3693,7 +3718,8 @@ server.tool(
     try {
       base64 = await extensionOrFallback(
         "screenshot", { fullPage, ..._explicitReceipt({ receipt }) },
-        () => safari.screenshot({ fullPage })
+        () => safari.screenshot({ fullPage }),
+        { drawInPage: _drawInPageViaExtension({ fullPage }) }
       );
     } catch (err) {
       // If AppleScript screenshot failed (permission lost), retry via extension only
@@ -3720,7 +3746,8 @@ server.tool(
     // The extension crops to JPEG, the AppleScript path to PNG; a miss comes back as text.
     return imageResult(await extensionOrFallback(
       "screenshot_element", { selector, ..._explicitReceipt({ receipt }) },
-      () => safari.screenshotElement({ selector })
+      () => safari.screenshotElement({ selector }),
+      { drawInPage: _drawInPageViaExtension({ selector }) }
     ));
   }
 );

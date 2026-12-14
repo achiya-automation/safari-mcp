@@ -4235,8 +4235,10 @@ export function domShotScript({ fullPage = false, selector = null, key = _SHOT_K
 // no screen at all; fidelity is a little below a real capture (no video frames, plugins or
 // cross-origin images without CORS). Start-then-poll so it also works on the AppleScript
 // path, where `do JavaScript` cannot await a Promise.
-export async function domScreenshot({ fullPage = false, selector = null, timeoutMs = 45000 } = {}) {
-  const ready = await runJS(`(function(){return !!window[${JSON.stringify(_SHOT_KEY)}]})()`);
+// `run`/`runLarge` take one script and return its value. They default to AppleScript; a
+// profile session passes the extension's evaluate instead, pinned to the receipt's tab.
+export async function domScreenshot({ fullPage = false, selector = null, timeoutMs = 45000, run = runJS, runLarge = runJSLarge } = {}) {
+  const ready = await run(`(function(){return !!window[${JSON.stringify(_SHOT_KEY)}]})()`);
   if (String(ready) !== "true") {
     if (!_html2canvasSource) {
       const require = createRequire(import.meta.url);
@@ -4244,10 +4246,10 @@ export async function domScreenshot({ fullPage = false, selector = null, timeout
       const dist = dirname(require.resolve("html2canvas-pro"));
       _html2canvasSource = await readFile(join(dist, "html2canvas-pro.min.js"), "utf8");
     }
-    const loaded = await runJSLarge(domShotLoaderScript(_html2canvasSource));
+    const loaded = await runLarge(domShotLoaderScript(_html2canvasSource));
     if (String(loaded) !== "loaded") throw new Error("screen is locked and the page could not load its drawing code");
   }
-  const started = await runJS(domShotScript({ fullPage, selector }));
+  const started = await run(domShotScript({ fullPage, selector }));
   if (String(started) === "missing") return `Element not found: ${selector}`;
   const deadline = Date.now() + timeoutMs;
   // An element usually draws in under a second (0.16-0.7 s per icon in Safari 27.2): look again
@@ -4255,7 +4257,7 @@ export async function domScreenshot({ fullPage = false, selector = null, timeout
   const waits = [250, 500];
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, waits.shift() ?? 1000));
-    const raw = await runJS(
+    const raw = await run(
       `(function(){var api=window[${JSON.stringify(_SHOT_KEY)}];return api?api.take():'{}'})()`,
       { timeout: 30000 }
     );
