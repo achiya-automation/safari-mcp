@@ -3212,7 +3212,8 @@ export async function fill({ selector, value, ref }) {
 // but the browser's own editing commands still run. Select the field's content and replace
 // it with insertText, which goes through the editor's input pipeline (beforeinput/input
 // that ProseMirror, Lexical and React read) without a blur that would close a dialog and
-// without touching the clipboard. Answers 'ok', 'not-found' or 'mismatch:<what is there>'.
+// without touching the clipboard. Answers 'ok', 'not-found' or 'mismatch' (never the field's
+// content: it may be a password or a one-time code).
 export function lockedEditorPasteScript(selector, value) {
   return `(function(){var el=document.querySelector(${JSON.stringify(String(selector))});` +
     `if(!el)return 'not-found';var want=${JSON.stringify(String(value))};` +
@@ -3223,7 +3224,7 @@ export function lockedEditorPasteScript(selector, value) {
     `var now=el.isContentEditable?(el.innerText||el.textContent||''):(el.value||'');` +
     `var probe=want.slice(0,20);` +
     `if(now.indexOf(probe)>=0)return 'ok';` +
-    `return 'mismatch:'+now.slice(0,80);})()`;
+    `return 'mismatch';})()`;
 }
 function _lockedPasteResult(out, failure) {
   if (out === "ok") return "Filled (screen locked: page editing commands, not native paste; clipboard untouched)";

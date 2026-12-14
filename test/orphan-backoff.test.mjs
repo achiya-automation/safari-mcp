@@ -14,7 +14,7 @@ const SOURCE = readFileSync(new URL("../extension/background.js", import.meta.ur
 
 function helpers() {
   const begin = SOURCE.indexOf("const _ORPHAN_UNTIL_KEY");
-  const end = SOURCE.indexOf("async function connect()");
+  const end = SOURCE.indexOf("async function connect(");
   assert.ok(begin > 0 && end > begin, "orphan helpers sit before connect()");
   const data = {};
   const browser = {
@@ -63,8 +63,9 @@ test("the pause lives in storage, so a restarted worker keeps it, and a connecti
 });
 
 test("connect() honours the pause and only a profile refusal counts as an orphan scan", () => {
-  const body = SOURCE.slice(SOURCE.indexOf("async function connect()"), SOURCE.indexOf("function scheduleReconnect("));
-  assert.match(body, /if \(await _orphanPauseActive\(\)\)/);
+  const body = SOURCE.slice(SOURCE.indexOf("async function connect("), SOURCE.indexOf("function scheduleReconnect("));
+  assert.match(body, /if \(fresh\) \{\s*await _clearOrphanPause\(\);\s*\} else if \(await _orphanPauseActive\(\)\)/);
+  assert.equal((SOURCE.match(/connect\(\{ fresh: true \}\)/g) || []).length, 2, "pairing and switching on look at once");
   assert.match(body, /identityRejected = true;/);
   assert.match(body, /identityRejected && !tokenRejected[\s\S]*_noteOrphanScan\(\)/);
   assert.match(body, /_clearOrphanPause\(\);/, "a successful connect clears the pause");

@@ -124,7 +124,7 @@ async function _pairWithBridge(code) {
       _reconnectDelay = 3000;
       updateBadge("");
       // A fresh pairing is a reason to look now, orphan pause or not.
-      _clearOrphanPause().then(() => connect()); // a connect already in flight retries in 3 s with the new token
+      connect({ fresh: true }); // a connect already in flight retries in 3 s with the new token
     }
     return { ok: true };
   }
@@ -664,7 +664,7 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     } else {
       updateBadge("");
       // Switching the bridge on by hand is a reason to look now, orphan pause or not.
-      _clearOrphanPause().then(() => connect());
+      connect({ fresh: true });
     }
     sendResponse({ ok: true });
     return false;
@@ -778,9 +778,12 @@ async function _clearOrphanPause() {
   await browser.storage.local.remove([_ORPHAN_STREAK_KEY, _ORPHAN_UNTIL_KEY]).catch(() => {});
 }
 
-async function connect() {
+// `fresh`: the user just paired or switched the bridge on, a reason to look now.
+async function connect({ fresh = false } = {}) {
   if (!_enabled || _bridgeWorkerSuperseded || _bridgeWorkerRetiring) return;
-  if (await _orphanPauseActive()) {
+  if (fresh) {
+    await _clearOrphanPause();
+  } else if (await _orphanPauseActive()) {
     // The keepalive alarm looks again in a minute; nothing is scanned meanwhile.
     return;
   }

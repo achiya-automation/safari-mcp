@@ -170,10 +170,27 @@ test("safari_fill reports a sensitive field's value masked, also when the page k
   const fill = safariFn("fill", {
     runJS: runJSIn(window),
     _nativeTypeViaClipboard: async () => { throw new Error("no clipboard in this test"); },
+    isScreenLocked: async () => false,
   });
   const out = await fill({ selector: "#otp", value: "123456" });
   assert.match(out, /^__FILL_VALUE_MISMATCH__:/);
   assertMasked(out, "fill mismatch");
+});
+
+test("the locked-screen fill fallback never reports what a field holds", async () => {
+  const window = page();
+  Object.defineProperty(window.document.getElementById("otp"), "value", { get: () => "kept-SECRET", set() {} });
+  window.document.execCommand = () => true;
+  const fill = safariFn("fill", {
+    runJS: runJSIn(window),
+    isScreenLocked: async () => true,
+    lockedEditorPasteScript: safariFn("lockedEditorPasteScript", {}),
+    _lockedPasteResult: safariFn("_lockedPasteResult", {}),
+  });
+  const out = await fill({ selector: "#otp", value: "123456" });
+  assert.match(out, /screen locked, page-event fallback: mismatch\)$/);
+  assertMasked(out, "locked fill mismatch");
+  assert.doesNotMatch(out, /kept-SECRET/);
 });
 
 test("the label of a native click on a sensitive field is masked", async () => {
