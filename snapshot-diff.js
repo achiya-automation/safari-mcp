@@ -84,6 +84,65 @@ export function findInSnapshot(text, query) {
   return `${total} line${total === 1 ? " contains" : "s contain"} "${shown}"${more}:\n${found.join("\n")}`;
 }
 
+// --- interactiveOnly: what the agent can act on ----------------------------------------------
+// Most of a content page's snapshot is prose around its links. An agent that wants to act needs
+// each element that carries a ref with its own label, and the headings that place them.
+// Two formats: the extension's markup (<a ref="3_5" href="/x">Text</a>) and the AppleScript
+// fallback's lines (ref=3_5 link "Text" href="…"), where text and headings carry refs too.
+const _REF_ELEMENT = /<([a-z][\w-]*) ref=("[^"]*"|[^\s>]+)([^>]*)>([^<]*)/gi;
+const _HEADING_TAG = /^<h[1-6]\b[^>]*>/i;
+const _FALLBACK_LINE = /^ref=\S+ (\S+)/;
+const _FALLBACK_NOT_ACTIONABLE = new Set(["text", "paragraph", "generic", "img", "image", "listitem", "list", "presentation", "none"]);
+const INTERACTIVE_LABEL_CHARS = 80;
+
+// The value of attribute `name` in the attribute text of a snapshot tag, or undefined.
+function _attr(attrs, name) {
+  const m = attrs.match(new RegExp(` ${name}="([^"]*)"`));
+  return m ? m[1] : undefined;
+}
+
+function _dropAttr(attrs, name) {
+  return attrs.replace(new RegExp(` ${name}="[^"]*"`), "");
+}
+
+export function interactiveOnly(text) {
+  const out = [];
+  let elements = 0;
+  for (const line of snapshotLines(text)) {
+    const fallback = line.match(_FALLBACK_LINE);
+    if (fallback) {
+      if (_FALLBACK_NOT_ACTIONABLE.has(fallback[1])) continue;
+      if (fallback[1] !== "heading") elements++;
+      out.push(line.length > 300 ? `${line.slice(0, 300)}…` : line);
+      continue;
+    }
+    // A heading line with no control of its own stays, cut short, to say where things are.
+    if (_HEADING_TAG.test(line) && !/ ref=/.test(line)) {
+      const words = line.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+      if (words) out.push(`# ${words.slice(0, INTERACTIVE_LABEL_CHARS)}`);
+      continue;
+    }
+    for (const m of line.matchAll(_REF_ELEMENT)) {
+      elements++;
+      const label = m[4].replace(/\s+/g, " ").trim();
+      let attrs = m[3].replace(/\/$/, "");
+      const aria = _attr(attrs, "aria-label");
+      // A title repeats a name the control already has; with no other name, it is the name.
+      if (label || aria !== undefined) attrs = _dropAttr(attrs, "title");
+      const named = Boolean(label) || aria !== undefined || _attr(attrs, "title") !== undefined;
+      // A control with a name of its own is clicked by its ref: its address was half of these
+      // lines (Wikipedia 17,920 characters with it, 10,695 without).
+      if (named) attrs = _dropAttr(attrs, "href");
+      // Next to a name or an address, an id (Wikipedia's "mwCg") adds nothing.
+      if (named || _attr(attrs, "href") !== undefined) attrs = _dropAttr(attrs, "id");
+      if (aria !== undefined && _attr(attrs, "placeholder") === aria) attrs = _dropAttr(attrs, "placeholder");
+      out.push(`<${m[1]} ref=${m[2]}${attrs}>${label.length > INTERACTIVE_LABEL_CHARS ? `${label.slice(0, INTERACTIVE_LABEL_CHARS)}…` : label}`);
+    }
+  }
+  if (!elements) return "No element on this part of the page can be clicked or typed into. Take the snapshot without interactiveOnly to read it.";
+  return `${elements} element${elements === 1 ? "" : "s"} you can act on, by ref (a named link's address is left out: find shows it; # lines are headings):\n${out.join("\n")}`;
+}
+
 /** `text` cut at a line break before `maxChars`, with a note saying what was left out and how to get it. */
 export function capSnapshot(text, maxChars = SNAPSHOT_DEFAULT_MAX_CHARS) {
   const s = String(text);

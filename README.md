@@ -315,13 +315,17 @@ The recommended pattern for AI agents using Safari MCP:
 
 After a click or a fill, `safari_snapshot` with `diff: true` returns only the lines that changed since that tab's previous snapshot: `+` lines are new and carry fresh refs, `-` lines are gone. The first call for a tab returns the full snapshot.
 
+`safari_click`, `safari_fill` and `safari_type_text` wait up to 3 seconds for a `selector` or `text` that is not on the page yet, as a single-page app draws a form a moment after its URL changes; `timeout` changes the wait and `0` fails at once. A `ref` is not waited for: it names an element of one snapshot.
+
 **Keeping replies small.** Every reply an agent reads is paid for in tokens, and Claude Code moves a reply over 50,000 characters out of the conversation into a file. So:
 
 - `safari_snapshot` with `find: "Sign in"` returns only the lines that contain those words, each with its refs (`"a|b"` matches either). A snapshot longer than 25,000 characters is cut at a line break and says so; `selector`, `find` or `maxChars` get the rest.
+- `safari_snapshot` with `interactiveOnly: true` returns only what can be clicked or typed into, each with its ref and name, and the headings that place them: 7,908 characters instead of 32,120 for the whole Wikipedia article on Safari, and 8,091 instead of 18,052 for the Hacker News front page.
+- `toFile: true` on `safari_snapshot`, `safari_read_page` and `safari_get_source` writes the whole reply to a private file (`~/.safari-mcp/output`, readable by your account only, deleted after an hour) and returns just its path and size, for an agent that searches files with its own tools.
 - `safari_read_page`, `safari_navigate_and_read` and `safari_click_and_read` return 20,000 characters at a time. A longer page ends with where the part stopped and the `offset` that reads the next one.
 - `safari_extract_links` leaves out the fields that say nothing (empty `rel` and `target`, `false` flags).
 
-The server also tells the agent these habits up front (MCP `instructions`, about 1,300 characters), and marks 65 of its 98 tools with MCP annotations: read-only tools carry `readOnlyHint`, so a client such as Claude Code can run them side by side, and tools that change a page without destroying anything carry `destructiveHint: false`. Tools that click, submit or delete keep the cautious defaults, and tools that read session secrets (cookies, storage, clipboard, captured request headers) are deliberately left unmarked.
+The server also tells the agent these habits up front (MCP `instructions`, about 1,600 characters), and marks 65 of its 98 tools with MCP annotations: read-only tools carry `readOnlyHint`, so a client such as Claude Code can run them side by side, and tools that change a page without destroying anything carry `destructiveHint: false`. Tools that click, submit or delete keep the cautious defaults, and tools that read session secrets (cookies, storage, clipboard, captured request headers) are deliberately left unmarked.
 
 ---
 
@@ -645,7 +649,7 @@ Safari MCP runs locally on your Mac with minimal attack surface:
 | Extension | Communicates only with the local profile bridges (`localhost:9224/9228/9232/9236`), validated by Safari |
 | Pairing | The bridge token never leaves your Mac and is not in the app. `npx safari-mcp pair` prints a one-time 8-character code (10 minutes, 5 tries); the bridge hands its token only to an extension origin that presents it |
 | Form secrets | Read tools never return what a password, one-time-code or card field holds (`type="password"`, or `autocomplete` of `current-password`, `new-password`, `one-time-code` or `cc-*`). They report `[redacted N chars]` instead |
-| URLs in replies | A page's URL in a reply (navigate, read, history, frames, batch steps) has its credentials replaced by `[redacted]`: parameters such as `token`, `code`, `state` or `rapt` in the query or the fragment, and path segments that look like a token (a signing or reset link, a JWT, a UUID). The rest of the URL is kept. `safari_network` and `safari_network_details` mask the same parameters in request URLs, and the headers that carry cookies, tokens, keys or sessions |
+| URLs in replies | A page's URL in a reply (navigate, read, history, frames, batch steps) has its credentials replaced by `[redacted]`: parameters such as `token`, `code`, `state` or `rapt` in the query or the fragment, and path segments that look like a token (a signing or reset link, a JWT, a UUID). The rest of the URL is kept. Link and image addresses in a snapshot or the accessibility tree are masked the same way (a vote or logout link's `auth=`); the link is still clicked by its ref. `safari_network` and `safari_network_details` mask the same parameters in request URLs, and the headers that carry cookies, tokens, keys or sessions |
 | HTTP daemon | Loopback only, `Host`/`Origin` checked, optional bearer token (private file, 32+ characters), 10 MB body cap |
 | Code | Fully open source (MIT) — audit every line |
 

@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { redactUrl, redactPath, redactUrlFields, redactRequestList } from "../url-redact.js";
+import { redactUrl, redactPath, redactUrlFields, redactRequestList, redactLinks } from "../url-redact.js";
 
 test("secret query and fragment parameters are masked, their names and the other parameters kept", () => {
   assert.equal(
@@ -151,4 +151,62 @@ test("every tool that reports where a tab is masks the URL before answering", ()
   assert.match(src, /function _safeUrlForOutput[\s\S]{0,300}redactPath\(/);
   // The unmasked path still drives AppleScript's tab lookup (it matches tabs by URL prefix).
   assert.match(src, /setActiveTabURL\(_tabUrlKey\(_tabResultUrl\(result\)\)\)/);
+});
+
+// Fake values, shaped like the real ones.
+const HN_AUTH = "0123456789abcdef0123456789abcdef01234567";
+
+test("a snapshot's link addresses lose their secret parts: relative, &amp;-encoded, src too", () => {
+  const snapshot = [
+    `<tr>1. <a ref="8_39" id="up_1" href="/vote?id=50894458&amp;how=up&amp;auth=${HN_AUTH}&amp;goto=news"></a>`,
+    `<a ref="8_28" id="logout" href="/logout?auth=${HN_AUTH}&amp;goto=news">logout</a>`,
+    `<a ref="8_40" href="vote?id=1&amp;auth=${HN_AUTH}">up</a>`,
+    `<img src="https://b.s3.amazonaws.com/x.jpg?X-Amz-Signature=abc123&amp;X-Amz-Credential=AKIA2026"/>`,
+    `<a ref="8_41" href="https://app.documenso.com/sign/kq7Hd93LxPz0aWv2Rt5m">Sign</a>`,
+    `<a ref="8_42" href="//cdn.example.com/f.js?sig=abc">cdn</a>`,
+    `<a ref="8_43" href="#access_token=ya29.a0Af&amp;expires_in=3599">back</a>`,
+  ].join("\n");
+  const out = redactLinks(snapshot);
+  assert.ok(!out.includes(HN_AUTH), "no auth value is left");
+  assert.match(out, /href="\/vote\?id=50894458&amp;how=up&amp;auth=\[redacted\]&amp;goto=news"/);
+  assert.match(out, /href="\/logout\?auth=\[redacted\]&amp;goto=news">logout/);
+  assert.match(out, /href="vote\?id=1&amp;auth=\[redacted\]">up/);
+  assert.match(out, /src="https:\/\/b\.s3\.amazonaws\.com\/x\.jpg\?X-Amz-Signature=\[redacted\]&amp;X-Amz-Credential=\[redacted\]"/);
+  assert.match(out, /href="https:\/\/app\.documenso\.com\/sign\/\[redacted\]">Sign/);
+  assert.match(out, /href="\/\/cdn\.example\.com\/f\.js\?sig=\[redacted\]">cdn/);
+  assert.match(out, /href="#access_token=\[redacted\]&amp;expires_in=3599">back/);
+});
+
+test("a snapshot's ordinary links come back exactly as they were", () => {
+  const snapshot = [
+    `<a ref="1_10" href="/wiki/Main_Page"></a><a ref="1_11" href="/item?id=50894458">4 comments</a>`,
+    `<a ref="1_12" href="/wiki/ישראל">ישראל</a><a ref="1_13" href="mailto:a@example.com">mail</a>`,
+    `<a ref="1_14" href="#section-2">2</a><a ref="1_15" href="https://www.youtube.com/watch?v=dQw4w9WgXcQ">v</a>`,
+    `ref=4_4 link "Forgot password?" href="https://example.com/help/forgot-password"`,
+    `<p>Read https://x.example/?token=abc in the text</p>`,
+  ].join("\n");
+  assert.equal(redactLinks(snapshot), snapshot);
+  assert.equal(redactLinks(undefined), undefined);
+});
+
+test("the accessibility tree's JSON has its href and src masked, and its text kept", () => {
+  const tree = JSON.stringify({
+    role: "a", href: `https://news.ycombinator.com/vote?id=1&how=up&auth=${HN_AUTH}`, name: "see https://x.example/?token=abc",
+    children: [{ role: "img", alt: "x", src: "https://b.s3.amazonaws.com/x.jpg?X-Amz-Signature=abc" }],
+  });
+  const out = JSON.parse(redactLinks(tree));
+  assert.equal(out.href, "https://news.ycombinator.com/vote?id=1&how=up&auth=[redacted]");
+  assert.equal(out.children[0].src, "https://b.s3.amazonaws.com/x.jpg?X-Amz-Signature=[redacted]");
+  assert.equal(out.name, "see https://x.example/?token=abc", "page text is what the agent asked to read");
+});
+
+test("every route that returns a snapshot masks its links before anything else sees it", () => {
+  const src = readFileSync(new URL("../index.js", import.meta.url), "utf8");
+  const at = src.indexOf('  "safari_snapshot",');
+  const snapshot = src.slice(at, src.indexOf("\n);\n", at));
+  // Masked before it is remembered: a diff or a find never shows the address whole.
+  assert.match(snapshot, /const result = redactLinks\(await extensionOrFallback\([\s\S]*?_lastSnapshots\.swap\(/);
+  assert.match(src, /case "snapshot": \{[\s\S]{0,120}return redactLinks\(await extensionOrFallback\(/, "run_script's snapshot step");
+  const a11y = src.indexOf('  "safari_accessibility_snapshot",');
+  assert.match(src.slice(a11y, src.indexOf("\n);\n", a11y)), /redactLinks\(await safari\.getAccessibilityTree\(args\)\)/);
 });

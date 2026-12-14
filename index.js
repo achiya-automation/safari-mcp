@@ -28,10 +28,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { jpegSize } from "./image-size.js";
-import { diffSnapshots, findInSnapshot, capSnapshot, SNAPSHOT_DEFAULT_MAX_CHARS, lastSnapshots as _lastSnapshots } from "./snapshot-diff.js";
+import { diffSnapshots, findInSnapshot, interactiveOnly, capSnapshot, SNAPSHOT_DEFAULT_MAX_CHARS, lastSnapshots as _lastSnapshots } from "./snapshot-diff.js";
+import { saveOutput, pageAsText } from "./output-file.js";
 import { SERVER_INSTRUCTIONS, annotationsFor } from "./agent-guide.js";
 import { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } from "./text-window.js";
-import { redactUrl, redactPath, redactUrlFields, redactRequestList } from "./url-redact.js";
+import { redactUrl, redactPath, redactUrlFields, redactRequestList, redactLinks } from "./url-redact.js";
 import { createSafariSessionHintReader } from "./safari-session-hint.js";
 import { createStaleWorkerPolicy, leaseBuildVerdict, LEASE_BUILD_PREFERENCE_MS, HOME_CONTEXT_ALIVE_MS } from "./worker-upgrade.js";
 import {
@@ -2467,10 +2468,10 @@ async function _runExtensionBatchAction(action, args = {}) {
 
     case "snapshot": {
       const gen = safari.getNextSnapshotGen();
-      return await extensionOrFallback(
+      return redactLinks(await extensionOrFallback(
         "snapshot", { selector: args.selector, gen },
         () => safari.takeSnapshot({ selector: args.selector, _gen: gen })
-      );
+      ));
     }
 
     case "getElementInfo":
@@ -2906,6 +2907,39 @@ const _pkgVersion = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.me
 // stdio mode calls this exactly once, identical to the historical inline server. Tool bodies are
 // unchanged; they close over the module-global safari state, which stays shared across sessions
 // (correct: one physical Safari window). See docs/http-transport-design.md.
+// ========== AUTO-WAIT ==========
+// A single-page app draws a form a moment after its URL changes, so a click right after a
+// navigation often found nothing and cost the agent a turn on safari_wait_for. As Playwright
+// does, a selector or a text that is not on the page yet is looked for again until it appears
+// or the wait runs out. Trying again is safe: "not found" means nothing was clicked or typed.
+// A ref is not waited for: it names an element of one snapshot, and time does not bring a
+// stale one back.
+const AUTO_WAIT_DEFAULT_MS = 3000;
+const AUTO_WAIT_MAX_MS = 30000;
+const AUTO_WAIT_INTERVAL_MS = 250;
+const _ELEMENT_MISSING = /^(Element not found|No click target)/;
+const _sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function _autoWait(args, attempt, clock = { now: Date.now, sleep: _sleep }) {
+  let result = await attempt();
+  const missing = () => typeof result === "string" && _ELEMENT_MISSING.test(result);
+  if (!missing()) return result;
+  if (args.ref) return `${result} (a ref expires with the next snapshot: take a fresh safari_snapshot)`;
+  if (args.selector == null && args.text == null) return result;
+  const waitMs = Math.max(0, Math.min(Number(args.timeout ?? AUTO_WAIT_DEFAULT_MS) || 0, AUTO_WAIT_MAX_MS));
+  const deadline = clock.now() + waitMs;
+  while (missing() && clock.now() < deadline) {
+    await clock.sleep(Math.min(AUTO_WAIT_INTERVAL_MS, deadline - clock.now()));
+    result = await attempt();
+  }
+  return missing() && waitMs
+    ? `${result} (looked for it for ${waitMs / 1000} s: check the selector or the text, or look it up with safari_snapshot find)`
+    : result;
+}
+
+const _TO_FILE_PARAM = z.boolean().optional().describe("Save the whole reply to a private file on this Mac and return only its path, to search with your own tools (deleted after an hour)");
+const _AUTO_WAIT_PARAM = z.coerce.number().optional().describe(`Ms to wait for a selector or text that is not on the page yet (default: ${AUTO_WAIT_DEFAULT_MS}; 0 = fail at once)`);
+
 function buildServer() {
 const server = new McpServer(
   {
@@ -2999,25 +3033,33 @@ server.tool(
     selector: z.string().optional().describe("CSS selector to read specific element"),
     maxLength: z.coerce.number().optional().describe(`Max chars to return (default: ${READ_DEFAULT_CHARS})`),
     offset: z.coerce.number().optional().describe("Start at this character, to read the next part of a long page (default: 0)"),
+    toFile: _TO_FILE_PARAM,
   },
-  async ({ selector, maxLength, offset, receipt }) => {
+  async ({ selector, maxLength, offset, receipt, toFile }) => {
     const result = await extensionOrFallback(
       "read_page", { selector, maxLength: READ_FETCH_CHARS, ..._explicitReceipt({ receipt }) },
       () => safari.readPage({ selector, maxLength: READ_FETCH_CHARS })
     );
+    if (toFile) return textResult(saveOutput(pageAsText(redactUrlFields(result)), "page"));
     return textResult(pageTextWindow(redactUrlFields(result), { offset, maxLength, selector }));
   }
 );
 
 server.tool(
   "safari_get_source",
-  "Get HTML source of current page",
-  { maxLength: z.coerce.number().optional().describe("Max chars (default: 200000)") },
-  async ({ maxLength }) => {
+  "Get HTML source of current page. A whole page's source is long: with toFile:true it goes to a file you search instead.",
+  {
+    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    maxLength: z.coerce.number().optional().describe("Max chars (default: 200000; with toFile: 1000000)"),
+    toFile: _TO_FILE_PARAM,
+  },
+  async ({ maxLength, receipt, toFile }) => {
+    const length = maxLength ?? (toFile ? READ_FETCH_CHARS : undefined);
     const result = await extensionOrFallback(
-      "get_source", { maxLength },
-      () => safari.getPageSource({ maxLength })
+      "get_source", { maxLength: length, ..._explicitReceipt({ receipt }) },
+      () => safari.getPageSource({ maxLength: length })
     );
+    if (toFile && typeof result === "string") return textResult(saveOutput(result, "source"));
     return textResult(result);
   }
 );
@@ -3026,27 +3068,31 @@ server.tool(
 
 server.tool(
   "safari_snapshot",
-  "PREFERRED way to see page state. Returns accessibility tree with ref IDs for every interactive element. Use refs with click/fill/type instead of CSS selectors. Workflow: snapshot → see refs → click({ref:'0_5'}). PREFER THIS over safari_screenshot (cheaper, structured text vs heavy image) and over safari_read_page (includes interactive refs). Use safari_screenshot only when you need to see visual layout/styling.",
+  "PREFERRED way to see page state: the page as compact text with a ref for every element you can act on, so click/fill/type take {ref:'0_5'} instead of a CSS selector. Cheaper than safari_screenshot (use that only to see layout) and, unlike safari_read_page, gives refs. The secret part of a link's address (a token, a signature) shows as [redacted]: click the link by its ref.",
   {
     selector: z.string().optional().describe("CSS selector for subtree (default: full page)"),
     receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
-    diff: z.boolean().optional().describe("Return only the lines that changed since this tab's previous snapshot (+ added, with fresh refs; - removed). Much smaller after a click or a fill"),
-    find: z.string().optional().describe("Return only the lines that contain these words (case-insensitive; 'a|b' for either), each with its refs — a few hundred characters instead of the whole page. Ignores diff"),
+    diff: z.boolean().optional().describe("Only the lines that changed since this tab's last snapshot (+ added, with fresh refs; - removed): small after a click or a fill"),
+    find: z.string().optional().describe("Only the lines with these words (case-insensitive; 'a|b' for either), with their refs: a few hundred characters. Ignores diff"),
+    interactiveOnly: z.boolean().optional().describe("Only what can be clicked or typed into, with refs and names, and the headings: about a third of the page. Ignores diff"),
     maxChars: z.coerce.number().optional().describe(`Cut a longer reply at a line break and say so (default: ${SNAPSHOT_DEFAULT_MAX_CHARS}; 0 = no cut)`),
+    toFile: _TO_FILE_PARAM,
   },
   async (args) => {
     const gen = safari.getNextSnapshotGen();
     // Read before the call: a reply can make another tab the session's current one.
     const tab = _receiptToken(args.receipt) || _getActiveReceipt() || "";
-    const result = await extensionOrFallback(
+    // A link in a snapshot is clicked by its ref: the secret parts of its address stay out.
+    const result = redactLinks(await extensionOrFallback(
       "snapshot", { selector: args.selector, gen, ..._explicitReceipt(args) },
       () => safari.takeSnapshot({ ...args, _gen: gen })
-    );
+    ));
     if (typeof result !== "string") return textResult(result);
     // Every snapshot is remembered, so the first diff:true after a plain snapshot has a base.
     const previous = _lastSnapshots.swap(`${_receiptSessionKey()}|${tab}|${args.selector || ""}`, result);
-    const cap = (text) => textResult(capSnapshot(text, args.maxChars ?? SNAPSHOT_DEFAULT_MAX_CHARS));
-    if (args.find) return textResult(findInSnapshot(result, args.find));
+    const cap = (text) => textResult(args.toFile ? saveOutput(text, "snapshot") : capSnapshot(text, args.maxChars ?? SNAPSHOT_DEFAULT_MAX_CHARS));
+    if (args.find) return args.toFile ? cap(findInSnapshot(result, args.find)) : textResult(findInSnapshot(result, args.find));
+    if (args.interactiveOnly) return cap(interactiveOnly(result));
     if (!args.diff) return cap(result);
     if (previous === undefined) return cap(`(No earlier snapshot of this tab to compare with, so this is the full snapshot.)\n${result}`);
     return cap(diffSnapshots(previous, result));
@@ -3091,12 +3137,13 @@ server.tool(
     text: z.string().optional().describe("Visible text to find and click"),
     x: z.coerce.number().optional().describe("X coordinate"),
     y: z.coerce.number().optional().describe("Y coordinate"),
+    timeout: _AUTO_WAIT_PARAM,
   },
   async (args) => {
-    const result = await extensionOrFallback(
+    const result = await _autoWait(args, () => extensionOrFallback(
       "click", { ref: args.ref, selector: args.selector, text: args.text, x: args.x, y: args.y, ..._explicitReceipt(args) },
       () => safari.click(args)
-    );
+    ));
     // A followed link comes back as "Navigated to: <url>": a location, masked like navigate's.
     return textResult(typeof result === "string" ? result.replace(/^(Navigated to: )(\S+)/, (_, lead, url) => lead + redactUrl(url)) : result);
   }
@@ -3325,13 +3372,14 @@ server.tool(
     ref: z.string().optional().describe("Ref ID from safari_snapshot"),
     selector: z.string().optional().describe("CSS selector"),
     value: z.string().describe("Value to fill"),
+    timeout: _AUTO_WAIT_PARAM,
   },
   async (args) => {
     const selector = args.ref ? safari.refSelector(args.ref) : args.selector;
-    const result = await extensionOrFallback(
+    const result = await _autoWait(args, () => extensionOrFallback(
       "fill", { selector, value: args.value, ..._explicitReceipt(args) },
       () => safari.fill(args)
-    );
+    ));
     return textResult(result);
   }
 );
@@ -3472,12 +3520,14 @@ server.tool(
     text: z.string().describe("Text to type"),
     ref: z.string().optional().describe("Ref ID from safari_snapshot"),
     selector: z.string().optional().describe("CSS selector to focus"),
+    timeout: _AUTO_WAIT_PARAM,
   },
   async (args) => {
-    const result = await extensionOrFallback(
+    // "text" here is what to type, not what to find: only the selector is waited for.
+    const result = await _autoWait({ ref: args.ref, selector: args.selector, timeout: args.timeout }, () => extensionOrFallback(
       "type_text", { text: args.text, selector: args.ref ? safari.refSelector(args.ref) : args.selector, ..._explicitReceipt(args) },
       () => safari.typeText(args)
-    );
+    ));
     return textResult(result);
   }
 );
@@ -4494,7 +4544,7 @@ server.tool(
     maxDepth: z.coerce.number().optional().describe("Max tree depth (default: 5)"),
   },
   async (args) => {
-    const result = await safari.getAccessibilityTree(args);
+    const result = redactLinks(await safari.getAccessibilityTree(args));
     return textResult(result);
   }
 );

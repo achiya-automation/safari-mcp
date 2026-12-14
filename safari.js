@@ -3723,7 +3723,10 @@ export async function typeText({ text, selector, ref }) {
   if (ref) selector = refSelector(ref);
   if (selector) {
     const sel = escJsSingleQuote(selector);
-    await runJS(`document.querySelector('${sel}')?.focus()`);
+    // A field that is not there must not pass the text to whatever has focus: that could be
+    // a chat box or another form. The extension's type_text refuses the same way.
+    const focused = await runJS(`(function(){var el=document.querySelector('${sel}');if(!el)return 'missing';el.focus();return 'ok';})()`);
+    if (focused === 'missing') return `Element not found: ${selector}`;
     // Quick poll for focus to settle (was 200ms fixed sleep)
     await new Promise((r) => setTimeout(r, 30));
   }

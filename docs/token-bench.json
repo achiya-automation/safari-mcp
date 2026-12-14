@@ -1,0 +1,89 @@
+{
+  "version": "2.24.4",
+  "at": "2026-12-14T18:58:49.333Z",
+  "results": [
+    {
+      "call": "tools/list (all tool definitions)",
+      "chars": 63955
+    },
+    {
+      "call": "server instructions",
+      "chars": 1639
+    },
+    {
+      "page": "wikipedia",
+      "call": "snapshot, whole page",
+      "chars": 32120
+    },
+    {
+      "page": "wikipedia",
+      "call": "snapshot, default",
+      "chars": 22077
+    },
+    {
+      "page": "wikipedia",
+      "call": "snapshot, interactiveOnly",
+      "chars": 7908
+    },
+    {
+      "page": "wikipedia",
+      "call": "snapshot, find \"WebKit\"",
+      "chars": 2610
+    },
+    {
+      "page": "wikipedia",
+      "call": "read_page, default",
+      "chars": 20413
+    },
+    {
+      "page": "github",
+      "call": "snapshot, whole page",
+      "chars": 2988
+    },
+    {
+      "page": "github",
+      "call": "snapshot, default",
+      "chars": 2988
+    },
+    {
+      "page": "github",
+      "call": "snapshot, interactiveOnly",
+      "chars": 1164
+    },
+    {
+      "page": "github",
+      "call": "snapshot, find \"star\"",
+      "chars": 116
+    },
+    {
+      "page": "github",
+      "call": "read_page, default",
+      "chars": 21059
+    },
+    {
+      "page": "hackernews",
+      "call": "snapshot, whole page",
+      "chars": 18052
+    },
+    {
+      "page": "hackernews",
+      "call": "snapshot, default",
+      "chars": 18052
+    },
+    {
+      "page": "hackernews",
+      "call": "snapshot, interactiveOnly",
+      "chars": 8091
+    },
+    {
+      "page": "hackernews",
+      "call": "snapshot, find \"comments\"",
+      "chars": 14467
+    },
+    {
+      "page": "hackernews",
+      "call": "read_page, default",
+      "chars": 4162
+    }
+  ]
+}

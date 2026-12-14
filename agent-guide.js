@@ -14,9 +14,10 @@
 
 export const SERVER_INSTRUCTIONS = [
   "Safari MCP drives the user's own Safari, signed in as them. Habits that keep it fast and cheap:",
+  "- Where tools load on demand (Claude Code), load the usual set in one ToolSearch \"select:\" call: safari_new_tab, safari_snapshot, safari_click, safari_fill, safari_read_page and safari_close_tab, spelled as your tool list spells them.",
   "- Open a tab with safari_new_tab and pass its receipt on every later call, so you never act on another tab. Close it with safari_close_tab when done.",
-  "- See a page with safari_snapshot (text with refs), not a screenshot. Act by ref: safari_click {ref}, safari_fill {ref, value}. Refs expire with the next snapshot.",
-  "- After an action, safari_snapshot {diff:true} returns only what changed. To find one control, safari_snapshot {find:\"Sign in\"} returns just the matching lines. A long page is cut short; narrow it with selector or find.",
+  "- See a page with safari_snapshot (text with refs), not a screenshot. Act by ref: safari_click {ref}, safari_fill {ref, value}. Refs expire with the next snapshot. A selector or text not on the page yet is waited for up to 3 seconds.",
+  "- After an action, safari_snapshot {diff:true} returns only what changed. {find:\"Sign in\"} returns just the matching lines, and {interactiveOnly:true} only what can be clicked or typed into. A long page is cut short; narrow it with selector or find.",
   "- For article text use safari_read_page or safari_navigate_and_read. Long text arrives in parts: the reply says where it stopped; call again with offset.",
   "- Take safari_screenshot only for visual checks, with maxWidth 800 when layout is enough.",
   "- safari_evaluate runs JavaScript in the page for anything the tools miss.",

@@ -84,6 +84,7 @@
     "agent-guide.js",
     "text-window.js",
     "url-redact.js",
+    "output-file.js",
     "safari-helper",
     "safari-helper.entitlements",
     "safari-helper.swift",

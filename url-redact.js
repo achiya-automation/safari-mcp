@@ -6,8 +6,10 @@
 // CloudFront link, or a capability in the path (a signing link such as `/sign/<token>`, a magic
 // login link, a password-reset link). The agent asked where the tab is, not for the credential.
 //
-// Page content (read_page text, extract_links, evaluate) is what the agent asked to read and is
-// not touched here.
+// Page content the agent asked to read (read_page text, extract_links, get_source, evaluate) is
+// not touched here. A snapshot is different: it is a map to act on, a link in it is clicked by its
+// ref, and the address of each link in it is masked like a tab's (redactLinks). On Hacker News
+// every vote, hide and logout link carries a value tied to the signed-in user (`auth=`).
 
 const SECRET_PARAM_EXACT = new Set([
   "code", "state", "rapt", "key", "sig", "sid", "otp", "ticket", "jwt", "hash", "auth",
@@ -116,6 +118,44 @@ export function redactUrl(url, { paths = true } = {}) {
   // Nothing secret: the URL as it came, not as URL() re-serializes it.
   if (path === parsed.pathname && search === parsed.search && hash === parsed.hash && !userinfo) return url;
   return `${parsed.protocol}//${userinfo}${parsed.host}${path}${search}${hash}`;
+}
+
+// A link's address as a snapshot gives it: absolute, or a path, "?query" or "#fragment" of the
+// page (the extension writes same-origin links as paths), with "&" written "&amp;".
+function _redactLink(href) {
+  if (/^https?:\/\//i.test(href)) return redactUrl(href);
+  if (href.startsWith("//")) {
+    const masked = redactUrl(`https:${href}`);
+    return masked.startsWith("https://") ? masked.slice("https:".length) : href;
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(href)) return href; // mailto:, tel:, javascript:
+  const base = href.startsWith("/") ? "http://h" : "http://h/";
+  const masked = redactUrl(base + href);
+  return masked.startsWith(base) && masked !== base + href ? masked.slice(base.length) : href;
+}
+
+const _LINK_ATTR = / (href|src)="([^"]*)"/g;
+const _LINK_FIELD = /"(href|src)":"((?:[^"\\]|\\.)*)"/g;
+
+/**
+ * A snapshot (markup, or the accessibility tree's JSON) with the secret parts of every link and
+ * image address in it masked, the rest as it came. Anything else passes through.
+ */
+export function redactLinks(text) {
+  if (typeof text !== "string") return text;
+  let out = text.replace(_LINK_ATTR, (whole, name, value) => {
+    const masked = _redactLink(value);
+    return masked === value ? whole : ` ${name}="${masked}"`;
+  });
+  if (/^\s*[[{]/.test(out)) {
+    out = out.replace(_LINK_FIELD, (whole, name, encoded) => {
+      let value;
+      try { value = JSON.parse(`"${encoded}"`); } catch { return whole; }
+      const masked = _redactLink(value);
+      return masked === value ? whole : `"${name}":${JSON.stringify(masked)}`;
+    });
+  }
+  return out;
 }
 
 // A key that names a page location, at any depth of a JSON text. A quote inside a JSON string
