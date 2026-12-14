@@ -123,7 +123,8 @@ async function _pairWithBridge(code) {
       if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
       _reconnectDelay = 3000;
       updateBadge("");
-      connect(); // a connect already in flight retries in 3 s with the new token
+      // A fresh pairing is a reason to look now, orphan pause or not.
+      _clearOrphanPause().then(() => connect()); // a connect already in flight retries in 3 s with the new token
     }
     return { ok: true };
   }
@@ -658,7 +659,8 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       updateBadge("OFF");
     } else {
       updateBadge("");
-      connect();
+      // Switching the bridge on by hand is a reason to look now, orphan pause or not.
+      _clearOrphanPause().then(() => connect());
     }
     sendResponse({ ok: true });
     return false;
@@ -737,8 +739,47 @@ function _restartInvalidatedConnect(pollGeneration) {
   return true;
 }
 
+// A worker whose stored profile matches no running host (an orphan: a profile whose daemon is
+// not running, or one nobody automates) used to rescan every bridge port at once on each
+// wake. Safari restarts a parked worker every minute, each restart starting the backoff over
+// at 3s, so every host saw three /connect attempts a minute from it, forever (14.12.26: ten
+// such workers in an hour). Count consecutive scans where a host answered but none took this
+// profile, and keep the next scan away for a growing pause, in storage so a restart keeps it.
+const _ORPHAN_UNTIL_KEY = "mcpOrphanUntilV1";
+const _ORPHAN_STREAK_KEY = "mcpOrphanStreakV1";
+// The first scans keep the normal 3s/6s retry: a daemon restart closes its own port for a
+// few seconds, and the hosts still up then turn this (correct) worker away. Only a third
+// orphan scan in a row starts the pause.
+const _ORPHAN_GRACE_SCANS = 2;
+function _orphanBackoffMs(streak) {
+  if (streak <= _ORPHAN_GRACE_SCANS) return 0;
+  // 1, 2, 4 minutes, then 5 at most: a daemon started later is found within five minutes.
+  return Math.min(60000 * 2 ** (streak - _ORPHAN_GRACE_SCANS - 1), 5 * 60000);
+}
+async function _orphanPauseActive(now = Date.now()) {
+  const stored = await browser.storage.local.get(_ORPHAN_UNTIL_KEY).catch(() => ({}));
+  return Number(stored?.[_ORPHAN_UNTIL_KEY] || 0) > now;
+}
+async function _noteOrphanScan(now = Date.now()) {
+  const stored = await browser.storage.local.get(_ORPHAN_STREAK_KEY).catch(() => ({}));
+  const streak = Math.min(Number(stored?.[_ORPHAN_STREAK_KEY] || 0) + 1, 20);
+  const pauseMs = _orphanBackoffMs(streak);
+  await browser.storage.local.set({
+    [_ORPHAN_STREAK_KEY]: streak,
+    [_ORPHAN_UNTIL_KEY]: pauseMs ? now + pauseMs : 0,
+  }).catch(() => {});
+  return pauseMs;
+}
+async function _clearOrphanPause() {
+  await browser.storage.local.remove([_ORPHAN_STREAK_KEY, _ORPHAN_UNTIL_KEY]).catch(() => {});
+}
+
 async function connect() {
   if (!_enabled || _bridgeWorkerSuperseded || _bridgeWorkerRetiring) return;
+  if (await _orphanPauseActive()) {
+    // The keepalive alarm looks again in a minute; nothing is scanned meanwhile.
+    return;
+  }
   // One connect at a time: two near-simultaneous calls (cold start + alarm wake)
   // could each spawn a poll loop before the other assigned pollAbort.
   if (_connecting) return;
@@ -775,6 +816,7 @@ async function connect() {
   // candidate takes this worker.
   let leaseHeld = false;
   let tokenRejected = false;
+  let identityRejected = false;
   for (const candidate of candidates) {
     try {
       HTTP_URL = candidate;
@@ -807,6 +849,7 @@ async function connect() {
         const isCorrectProfile = await _verifyProfileMatch(data.profile);
         if (!isCorrectProfile) {
           console.log(`Safari MCP: bridge ${candidate} wants profile "${data.profile}" \u2014 trying next bridge`);
+          identityRejected = true;
           continue;
         }
         const verifiedResponse = await _bridgeFetch(`${HTTP_URL}/extension-verified`, {
@@ -845,6 +888,7 @@ async function connect() {
       // backoff) would run connect() again seconds later, invalidate this healthy loop and
       // drop the command it had just been handed (15.9.26: every keepalive list_tabs).
       if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
+      _clearOrphanPause();
       updateBadge("ON");
       _startHeartbeat(); // Keep service worker alive between polls
       _connecting = false;
@@ -870,6 +914,9 @@ async function connect() {
     // This worker may be the valid successor once the lease holder exits.
     _stopHeartbeat();
     scheduleReconnect(3000);
+  } else if (identityRejected && !tokenRejected) {
+    // Hosts answered, none is this profile's: pause instead of rescanning every few seconds.
+    if (!(await _noteOrphanScan())) scheduleReconnect();
   } else {
     scheduleReconnect();
   }
