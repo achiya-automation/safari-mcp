@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.25.0] - 2026-12-14
+
 ### Added
 - **The server tells the agent how to use it.** `initialize` now returns MCP `instructions` (1,639 characters, `agent-guide.js`): load the usual tools in one `ToolSearch` call where tools load on demand, pin every call to a tab with its receipt, see a page with `safari_snapshot` and act by ref, ask for a `diff` after an action, `find` for one control and `interactiveOnly` for the controls alone, read long text in parts, keep screenshots for visual checks, and what changes on a locked screen. Claude Code puts the instructions in its system prompt even while the tools themselves are deferred. `test/agent-guide.test.mjs` keeps them under 2,000 characters and checks that every tool they name exists.
 - **65 of the 98 tools carry MCP tool annotations.** 32 are `readOnlyHint`, which Claude Code runs side by side and lists as read-only; 21 are `destructiveHint: false` and 24 are `idempotentHint`. Clicks, submits and deletes keep the cautious defaults. Tools that read session secrets (cookies, storage, the clipboard, captured request headers) are left unannotated on purpose, so a client that eases approval for read-only tools does not ease it for them. `safari_wait_for_new_tab` is not read-only: it changes which tab the session acts on.
