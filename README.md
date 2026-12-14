@@ -315,6 +315,18 @@ The recommended pattern for AI agents using Safari MCP:
 
 After a click or a fill, `safari_snapshot` with `diff: true` returns only the lines that changed since that tab's previous snapshot: `+` lines are new and carry fresh refs, `-` lines are gone. The first call for a tab returns the full snapshot.
 
+`safari_click`, `safari_fill` and `safari_type_text` wait up to 3 seconds for a `selector` or `text` that is not on the page yet, as a single-page app draws a form a moment after its URL changes; `timeout` changes the wait and `0` fails at once. A `ref` is not waited for: it names an element of one snapshot.
+
+**Keeping replies small.** Every reply an agent reads is paid for in tokens, and Claude Code moves a reply over 50,000 characters out of the conversation into a file. So:
+
+- `safari_snapshot` with `find: "Sign in"` returns only the lines that contain those words, each with its refs (`"a|b"` matches either). A snapshot longer than 25,000 characters is cut at a line break and says so; `selector`, `find` or `maxChars` get the rest.
+- `safari_snapshot` with `interactiveOnly: true` returns only what can be clicked or typed into, each with its ref and name, and the headings that place them: 7,908 characters instead of 32,120 for the whole Wikipedia article on Safari, and 8,091 instead of 18,052 for the Hacker News front page.
+- `toFile: true` on `safari_snapshot`, `safari_read_page` and `safari_get_source` writes the whole reply to a private file (`~/.safari-mcp/output`, readable by your account only, deleted after an hour) and returns just its path and size, for an agent that searches files with its own tools.
+- `safari_read_page`, `safari_navigate_and_read` and `safari_click_and_read` return 20,000 characters at a time. A longer page ends with where the part stopped and the `offset` that reads the next one.
+- `safari_extract_links` leaves out the fields that say nothing (empty `rel` and `target`, `false` flags).
+
+The server also tells the agent these habits up front (MCP `instructions`, about 1,600 characters), and marks 65 of its 98 tools with MCP annotations: read-only tools carry `readOnlyHint`, so a client such as Claude Code can run them side by side, and tools that change a page without destroying anything carry `destructiveHint: false`. Tools that click, submit or delete keep the cautious defaults, and tools that read session secrets (cookies, storage, clipboard, captured request headers) are deliberately left unmarked.
+
 ---
 
 ## Running several agents at once
@@ -348,7 +360,7 @@ Two properties make this safe rather than merely tidy:
 The daemon listens on loopback only and rejects requests whose `Host` or `Origin` is not loopback, so other machines and web pages cannot reach it. Any process on your Mac still can, and every tool runs in your logged-in Safari. To close that, give the daemon a bearer token:
 
 ```bash
-openssl rand -hex 32 > ~/.config/safari-mcp-token && chmod 600 ~/.config/safari-mcp-token
+mkdir -p ~/.config && (umask 077; openssl rand -hex 32 > ~/.config/safari-mcp-token)
 SAFARI_MCP_HTTP=1 SAFARI_MCP_HTTP_TOKEN_FILE=~/.config/safari-mcp-token npx safari-mcp
 ```
 
@@ -358,7 +370,7 @@ Every request must then carry the token, and anything else gets `401`:
 { "mcpServers": { "safari-mcp": { "type": "http", "url": "http://127.0.0.1:9225/mcp", "headers": { "Authorization": "Bearer <token>" } } } }
 ```
 
-`SAFARI_MCP_HTTP_TOKEN` takes the token itself instead of a file. A token file that is missing or empty stops the daemon at startup rather than leaving the port open. The token keeps out processes that cannot read it, such as sandboxed apps and other user accounts; a process running as you can read the file.
+`SAFARI_MCP_HTTP_TOKEN` takes the token itself instead of a file. The daemon refuses to start, rather than leave the port open, when the token file is missing or empty, when the token is shorter than 32 characters, or when the file can be read by anyone but you (`chmod 600` it). The token keeps out processes that cannot read it, such as sandboxed apps and other user accounts; a process running as you can read the file. Without a token the daemon starts as before and prints a warning. A request body over 10 MB is refused with `413`.
 
 This also drops process count sharply: ~17 node processes for 17 concurrent sessions becomes 1.
 
@@ -430,7 +442,7 @@ What the flag deliberately does *not* do:
 ### Page Reading (3)
 | Tool | Description |
 |------|-------------|
-| `safari_read_page` | Get title, URL, and text content |
+| `safari_read_page` | Get title, URL, and text content, 20,000 characters at a time (`offset` reads the next part) |
 | `safari_get_source` | Get full HTML source |
 | `safari_navigate_and_read` | Navigate + read in one call |
 
@@ -465,6 +477,8 @@ What the flag deliberately does *not* do:
 | `safari_screenshot` | Screenshot as PNG (viewport or full page) |
 | `safari_screenshot_element` | Screenshot a specific element |
 | `safari_save_pdf` | Export page as PDF |
+
+All three work on a locked Mac: the page draws itself with html2canvas-pro instead of being captured (no video frames, and cross-origin images without CORS are left out). Icons drawn with a CSS mask or an SVG `<use>` keep their own colour and size, and an SVG element is drawn inside its nearest HTML parent, cropped to its box.
 
 ### Scroll (3)
 | Tool | Description |
@@ -609,6 +623,8 @@ What the flag deliberately does *not* do:
 | `safari_native_type` | Insert text via the real paste pipeline — ProseMirror/Slate/Draft.js process it natively so Submit sends real data |
 | `safari_native_keyboard` | OS-level keypress + modifiers to Safari, no focus steal — reaches React trust-gated handlers (Discord/Slack send) |
 
+macOS does not deliver OS-level input to a locked screen, so the native tools check the lock first and send nothing native while it is locked. They then do the same thing with page events (`isTrusted: false`) and say so in the reply; pass `requireTrusted: true` to get an error instead. A few in-page tools reach for native input on their own: typing into a cross-origin iframe, a rich editor that ignores a scripted paste, and `safari_upload_file` with `forceNative`. On a locked screen those stop with `SCREEN_LOCKED` and send nothing.
+
 ### iOS & WebKit Validation (4)
 | Tool | Description |
 |------|-------------|
@@ -633,6 +649,8 @@ Safari MCP runs locally on your Mac with minimal attack surface:
 | Extension | Communicates only with the local profile bridges (`localhost:9224/9228/9232/9236`), validated by Safari |
 | Pairing | The bridge token never leaves your Mac and is not in the app. `npx safari-mcp pair` prints a one-time 8-character code (10 minutes, 5 tries); the bridge hands its token only to an extension origin that presents it |
 | Form secrets | Read tools never return what a password, one-time-code or card field holds (`type="password"`, or `autocomplete` of `current-password`, `new-password`, `one-time-code` or `cc-*`). They report `[redacted N chars]` instead |
+| URLs in replies | A page's URL in a reply (navigate, read, history, frames, batch steps) has its credentials replaced by `[redacted]`: parameters such as `token`, `code`, `state` or `rapt` in the query or the fragment, and path segments that look like a token (a signing or reset link, a JWT, a UUID). The rest of the URL is kept. Link and image addresses in a snapshot or the accessibility tree are masked the same way (a vote or logout link's `auth=`); the link is still clicked by its ref. `safari_network` and `safari_network_details` mask the same parameters in request URLs, and the headers that carry cookies, tokens, keys or sessions |
+| HTTP daemon | Loopback only, `Host`/`Origin` checked, optional bearer token (private file, 32+ characters), 10 MB body cap |
 | Code | Fully open source (MIT) — audit every line |
 
 ---

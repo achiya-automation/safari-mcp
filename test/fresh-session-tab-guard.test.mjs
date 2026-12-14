@@ -32,6 +32,7 @@
 import assert from "node:assert/strict";
 import { test, beforeEach, after } from "node:test";
 import { readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { autoWaitFrom } from "./auto-wait-harness.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import vm from "node:vm";
@@ -44,6 +45,8 @@ const tmpHome = mkdtempSync(join(tmpdir(), "smcp-fresh-"));
 process.env.HOME = tmpHome;
 const own = await import("../ownership-state.js");
 const { textResult, errorResult, evalResult } = await import("../response.js");
+const { redactPath, redactUrlFields, redactRequestList } = await import("../url-redact.js");
+const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../text-window.js");
 const { escJsSingleQuote, escAppleScriptString } = await import("../injected-escape.js");
 after(() => rmSync(tmpHome, { recursive: true, force: true }));
 
@@ -59,6 +62,8 @@ beforeEach(() => {
 
 const safariSource = readFileSync(new URL("../safari.js", import.meta.url), "utf8");
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
+// _autoWait lives outside buildServer, so it is built from the source and handed in.
+const _autoWait = autoWaitFrom(index);
 
 function between(source, start, end) {
   const from = source.indexOf(start);
@@ -277,7 +282,7 @@ function loadServer(safari, extension = NO_EXTENSION) {
   const commands = [];
   const deps = {
     safari, SESSION_ID: "daemon", currentSessionId: () => sid,
-    process: { env: {} }, console: { error() {} }, textResult, errorResult, evalResult,
+    process: { env: {} }, console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS, evalResult,
     sendToExtension: async (type, payload) => {
       commands.push({ type, payload });
       return extension.send(type, payload);
@@ -289,7 +294,7 @@ function loadServer(safari, extension = NO_EXTENSION) {
     allowUserTabs: own.allowUserTabs, BLANK_TAB_SENTINEL: own.BLANK_TAB_SENTINEL,
     // The default mode.
     _preferAppleScript: false, _extensionConnected: extension.connected, _profileExtensionVerified: false,
-    _commandTimeouts: {}, _nullMeansFailure: new Set(),
+    _commandTimeouts: {}, _nullMeansFailure: new Set(), _autoWait,
   };
   const server = new Function(
     ...Object.keys(deps),

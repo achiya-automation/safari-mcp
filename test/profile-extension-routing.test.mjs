@@ -9,6 +9,7 @@
 import assert from "node:assert";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { leaseBuildVerdict } from "../worker-upgrade.js";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
@@ -100,7 +101,7 @@ test("a healthy HTTP worker keeps its lease unless reload grants an exact one-sh
     index.indexOf("function _prepareReloadHttpWorkerHandoff("),
     index.indexOf("function _requireActiveHttpWorker(")
   );
-  const harness = Function("randomBytes", "leaseBuildVerdict", `
+  const harness = Function("randomBytes", "leaseBuildVerdict", "createHash", "timingSafeEqual", `
     const baseNow = Date.now();
     let _activeHttpWorkerId = "worker-a";
     let _extensionConnected = true;
@@ -128,7 +129,7 @@ test("a healthy HTTP worker keeps its lease unless reload grants an exact one-sh
       trackDispatched: () => _pendingRequests.set("click", { dispatchedWorkerId: "worker-a" }),
       untrack: () => _pendingRequests.clear(),
     };
-  `)(() => ({ toString: () => "handoff_token_abcdefghijklmnop" }), leaseBuildVerdict);
+  `)(() => ({ toString: () => "handoff_token_abcdefghijklmnop" }), leaseBuildVerdict, createHash, timingSafeEqual);
 
   assert.equal(harness.mayReplace("worker-b", "", harness.now + 1), false);
   const handoff = harness.prepare();
@@ -215,7 +216,7 @@ test("a reload the parked worker never received moves to its successor", () => {
     index.indexOf("function _prepareReloadHttpWorkerHandoff("),
     index.indexOf("function _requireActiveHttpWorker(")
   );
-  const harness = Function("randomBytes", "leaseBuildVerdict", `
+  const harness = Function("randomBytes", "leaseBuildVerdict", "createHash", "timingSafeEqual", `
     const baseNow = Date.now();
     let _activeHttpWorkerId = "worker-a";
     let _extensionConnected = true;
@@ -243,7 +244,7 @@ test("a reload the parked worker never received moves to its successor", () => {
       answer: () => { _pendingRequests.delete("reload"); },
       now: baseNow,
     };
-  `)(() => ({ toString: () => "handoff_token_abcdefghijklmnop" }), leaseBuildVerdict);
+  `)(() => ({ toString: () => "handoff_token_abcdefghijklmnop" }), leaseBuildVerdict, createHash, timingSafeEqual);
 
   const handoff = harness.prepare();
   harness.queue(handoff);

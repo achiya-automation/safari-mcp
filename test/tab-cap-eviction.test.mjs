@@ -22,6 +22,7 @@ import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { redactPath } from "../url-redact.js";
 
 // ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-evict-"));
@@ -179,6 +180,8 @@ function makeProfile(userUrls = []) {
 
 const serverSource = [
   between(index, "const _receiptAliases", "// A caller-supplied receipt is the documented way"),
+  /function _originOf\(url\) \{[\s\S]*?\n\}/.exec(index)[0],
+  /function _tabUrlKey\(rawUrl\) \{[\s\S]*?\n\}/.exec(index)[0],
   /function _safeUrlForOutput\(rawUrl\) \{[\s\S]*?\n\}/.exec(index)[0],
   between(index, "async function _closeTrackedTab(info) {", "\n// Close all MCP-opened tabs on process exit"),
 ].join("\n");
@@ -197,6 +200,7 @@ function makeServer({ send, profile = true, extension = true, safari = {}, maxTa
     _openedTabs: own._openedTabs,
     _untrackTab: own._untrackTab,
     _sessionTabs: own._sessionTabs,
+    redactPath,
   };
   return Function(
     ...Object.keys(deps),

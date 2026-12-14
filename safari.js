@@ -6,9 +6,9 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import { tmpdir, homedir } from "node:os";
-import { join, dirname, resolve as resolvePath } from "node:path";
+import { join, dirname, basename, resolve as resolvePath } from "node:path";
 import { readFile, writeFile, unlink, appendFile, mkdir } from "node:fs/promises";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync, openSync, readSync, closeSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
@@ -356,7 +356,7 @@ async function refreshTargetWindow(force = false) {
   if (!SAFARI_PROFILE) return;
   const now = Date.now();
   if (!force && _targetWindowRef && (now - _targetWindowCacheTime) < TARGET_WINDOW_CACHE_MS) return;
-  const safeProfile = SAFARI_PROFILE.replace(/"/g, '\\"');
+  const safeProfile = escAppleScriptString(SAFARI_PROFILE);
   // Find profile window by name AND verify the window ID still matches
   const detectScript = `tell application "Safari"\n  repeat with w in every window\n    if name of w starts with "${safeProfile} \u2014" then return (id of w as text) & "|" & name of w\n  end repeat\n  return "0|"\nend tell`;
   let result = await osascriptFast(detectScript).catch(() => '0|');
@@ -1025,7 +1025,7 @@ function _windowById(id) {
 // they refused a tab four windows had made invisible to them. Without a profile: none.
 async function _otherProfileWindows() {
   if (!SAFARI_PROFILE) return [];
-  const p = SAFARI_PROFILE.replace(/"/g, '\\"');
+  const p = escAppleScriptString(SAFARI_PROFILE);
   const raw = await osascriptFast(`tell application "Safari"
   set out to ""
   repeat with w in every window
@@ -1227,8 +1227,9 @@ async function _resolveTrackedTab(s) {
   if (!s.activeTabURL) return s.activeTabIndex;
 
   try {
-    const safeUrl = _st().activeTabURL.replace(/"/g, '\\"');
-    const domain = _st().activeTabURL.replace(/^https?:\/\//, '').split('/')[0].replace(/"/g, '\\"');
+    // Backslash and line breaks too, not only the quote: the URL can be one a caller asked for.
+    const safeUrl = escAppleScriptString(_st().activeTabURL);
+    const domain = escAppleScriptString(_st().activeTabURL.replace(/^https?:\/\//, '').split('/')[0]);
     // Single AppleScript call: verify current index, then search by URL, then by domain
     // Also returns tabCount so we can clamp stale indices
     const result = await osascriptFast(
@@ -2677,6 +2678,9 @@ export async function rightClick({ selector, x, y }) {
 // Safari and moved the cursor — stealing the user's focus on every call.)
 
 export async function nativeClick(args) {
+  // Locked: refuse before anything else runs. Fronting the tab and finding the element are
+  // changes the user would see, made for an input that cannot arrive (see SCREEN LOCK GATE).
+  await assertScreenUnlocked();
   // Helpers are only needed to LOCATE an element (ref/selector/text). With explicit
   // x/y there is nothing to look up, and demanding injection anyway made native_click
   // unusable on exactly the pages that need it: business.facebook.com stalls injection,
@@ -2854,6 +2858,7 @@ async function _nativeClickImpl({ selector, text, x, y, ref, doubleClick = false
 // moves the physical cursor to the target, dwells for tooltips to render,
 // then optionally restores the cursor to its original position.
 export async function nativeHover(args) {
+  await assertScreenUnlocked();
   await ensureHelpers();
   return await _withTargetTabFronted(() => _nativeHoverImpl(args));
 }
@@ -3447,6 +3452,8 @@ const macKeyCodeMap = {
 // model state, so subsequent operations (like pressing Enter to submit in Discord)
 // see the text as "really there".
 export async function nativeType(args) {
+  // Before the probe focuses the field, and before any text reaches the clipboard.
+  await assertScreenUnlocked();
   await ensureHelpers();
   if (!args || !args.value) throw new Error("nativeType requires 'value'");
   return await _withTargetTabFronted(() => _nativeTypeImpl(args));
@@ -3489,6 +3496,7 @@ async function _nativeTypeImpl({ value, selector, ref }) {
 }
 
 export async function nativeKeyboard(args) {
+  await assertScreenUnlocked();
   await ensureHelpers();
   if (!args || !args.key) throw new Error("nativeKeyboard requires 'key'");
   return await _withTargetTabFronted(() => _nativeKeyboardImpl(args));
@@ -3680,6 +3688,8 @@ export async function pressKey({ key, modifiers = [] }) {
 // state, not DOM, so Enter submits empty. This function fixes that by going through the
 // real paste pipeline.
 async function _nativeTypeViaClipboard(text) {
+  // The text would sit on the clipboard (and Universal Clipboard) for an input that cannot land.
+  await assertScreenUnlocked();
   await _acquireClipboardLock();
   let savedClipboard;
   try {
@@ -3713,7 +3723,10 @@ export async function typeText({ text, selector, ref }) {
   if (ref) selector = refSelector(ref);
   if (selector) {
     const sel = escJsSingleQuote(selector);
-    await runJS(`document.querySelector('${sel}')?.focus()`);
+    // A field that is not there must not pass the text to whatever has focus: that could be
+    // a chat box or another form. The extension's type_text refuses the same way.
+    const focused = await runJS(`(function(){var el=document.querySelector('${sel}');if(!el)return 'missing';el.focus();return 'ok';})()`);
+    if (focused === 'missing') return `Element not found: ${selector}`;
     // Quick poll for focus to settle (was 200ms fixed sleep)
     await new Promise((r) => setTimeout(r, 30));
   }
@@ -4048,12 +4061,128 @@ export async function screenshot({ fullPage = false } = {}) {
 
 let _html2canvasSource = null;
 
+// Icons came out as squares (16.11.26): html2canvas draws no CSS mask, so an icon made of a
+// solid box seen through a mask painted as the whole box, and it draws an <svg> on its own, so a
+// <use> pointing at a sprite elsewhere in the page drew nothing. This runs on the copy of the
+// page that html2canvas paints (the page itself is not changed): each mask icon is drawn on a
+// small canvas, in the box's own colour, and becomes the box's background; each <use> gets the
+// symbol's content inline. Measured in Safari 27.2: a plain mask image as the background drew an
+// icon without its own size (an SVG with only a viewBox) as a speck in the corner, in black.
+// Only the icon pattern is touched: a solid box of at most 128px with no background image. A
+// mask over a photo, over text or over a larger box is left alone, and html2canvas draws that box
+// without its mask. An image that does not load in 3 seconds falls back to the plain mask image.
+// A page sets these values itself, so they are bounded: at most 500 icons per shot, and a mask is
+// drawn no larger than 4096px, whatever mask-size it claims.
+// No line comments inside: the function travels as one line of page script.
+/* global Image -- _domShotOnclone runs in the page, where Image is the page's own. */
+function _domShotOnclone(doc) {
+  var win = doc.defaultView, jobs = [];
+  doc.querySelectorAll("*").forEach(function (el) {
+    if (jobs.length >= 500) return;
+    var cs = win.getComputedStyle(el);
+    var m = cs.webkitMaskImage || cs.maskImage;
+    if (!m || m.indexOf("url(") !== 0 || m.indexOf("url(", 4) > 0) return;
+    if (/^(img|video|canvas|iframe|svg|picture|object|embed)$/i.test(el.tagName) || cs.backgroundImage !== "none") return;
+    var color = cs.backgroundColor;
+    var alpha = /^rgba\([^,]*,[^,]*,[^,]*,\s*([\d.]+)\s*\)$|\/\s*([\d.]+)%?\s*\)$/.exec(color || "");
+    if (!color || color === "transparent" || (alpha && parseFloat(alpha[1] || alpha[2]) === 0)) return;
+    var b = el.getBoundingClientRect();
+    if (!b.width || !b.height || b.width > 128 || b.height > 128) return;
+    var q = m.charAt(4);
+    var src = q === "\"" || q === "'" ? m.slice(5, m.lastIndexOf(q + ")")).replace(/\\(.)/g, "$1") : m.slice(4, m.lastIndexOf(")"));
+    var w = Math.ceil(b.width), h = Math.ceil(b.height);
+    var size = (cs.webkitMaskSize || cs.maskSize || "auto").split(" ");
+    var pos = (cs.webkitMaskPosition || cs.maskPosition || "50% 50%").split(" ");
+    el.style.webkitMaskImage = "none";
+    el.style.maskImage = "none";
+    el.style.backgroundRepeat = "no-repeat";
+    el.style.backgroundPosition = "0 0";
+    el.style.backgroundSize = "100% 100%";
+    el.style.backgroundColor = "transparent";
+    jobs.push(new Promise(function (done) {
+      var img = new Image(), finished = false;
+      var end = function (url) { if (finished) return; finished = true; el.style.backgroundImage = url; done(); };
+      setTimeout(function () { end(m); }, 3000);
+      img.onerror = function () { end(m); };
+      img.onload = function () {
+        try {
+          var dw = w, dh = h, nw = img.naturalWidth, nh = img.naturalHeight;
+          if (/px$/.test(size[0])) {
+            dw = parseFloat(size[0]);
+            dh = /px$/.test(size[1] || "") ? parseFloat(size[1]) : (nw && nh ? dw * nh / nw : dw);
+          } else if (size[0] === "contain" && nw && nh) {
+            var k = Math.min(w / nw, h / nh);
+            dw = nw * k;
+            dh = nh * k;
+          }
+          dw = Math.min(dw, 4096);
+          dh = Math.min(dh, 4096);
+          var at = function (v, free) { return /%$/.test(v) ? free * parseFloat(v) / 100 : /px$/.test(v) ? parseFloat(v) : free / 2; };
+          var c = doc.createElement("canvas");
+          c.width = w;
+          c.height = h;
+          var g = c.getContext("2d");
+          g.drawImage(img, at(pos[0], w - dw), at(pos[1] || pos[0], h - dh), dw, dh);
+          g.globalCompositeOperation = "source-in";
+          g.fillStyle = color;
+          g.fillRect(0, 0, w, h);
+          end("url(" + c.toDataURL() + ")");
+        } catch (e) {
+          end(m);
+        }
+      };
+      img.src = src;
+    }));
+  });
+  doc.querySelectorAll("svg use").forEach(function (u) {
+    var ref = u.getAttribute("href") || u.getAttribute("xlink:href") || "";
+    if (ref.charAt(0) !== "#") return;
+    var sym = doc.getElementById(ref.slice(1));
+    if (!sym) return;
+    var g = doc.createElementNS("http://www.w3.org/2000/svg", "g");
+    for (var i = 0; i < sym.childNodes.length; i++) g.appendChild(sym.childNodes[i].cloneNode(true));
+    var svg = u.ownerSVGElement;
+    if (svg && !svg.getAttribute("viewBox") && sym.getAttribute("viewBox")) svg.setAttribute("viewBox", sym.getAttribute("viewBox"));
+    u.parentNode.replaceChild(g, u);
+  });
+  return Promise.all(jobs);
+}
+const _DOM_SHOT_ONCLONE = _domShotOnclone.toString();
+
+/**
+ * The page script domScreenshot runs. It starts the drawing and returns at once: 'started', or
+ * 'missing' when the selector matches nothing. The image lands in window.__safariMcpShot.
+ * html2canvas takes only an HTML element as the root of a drawing ("Unable to find element in
+ * cloned iframe" otherwise), so an SVG element, an icon say, is drawn as its nearest HTML
+ * ancestor cropped to the icon's own box.
+ */
+export function domShotScript({ fullPage = false, selector = null } = {}) {
+  const base = `scale:1,useCORS:true,logging:false,backgroundColor:'#ffffff',onclone:${_DOM_SHOT_ONCLONE}`;
+  // One element (screenshot_element) is drawn on its own; otherwise the viewport or the page.
+  const options = selector
+    ? `{${base}}`
+    : `{x:full?0:scrollX,y:full?0:scrollY,width:w,height:Math.min(ht,8000),windowWidth:w,windowHeight:innerHeight,${base}}`;
+  return `(function(){var h=window.html2canvas,f=typeof h==='function'?h:h&&h.default;` +
+    `var el=${selector ? `document.querySelector('${escJsSingleQuote(selector)}')` : "document.documentElement"};` +
+    `if(!el)return 'missing';var crop=null;` +
+    `if(!(el instanceof HTMLElement)){var r=el.getBoundingClientRect(),a=el.parentElement;` +
+    `while(a&&!(a instanceof HTMLElement))a=a.parentElement;if(!a)return 'missing';var ar=a.getBoundingClientRect();` +
+    `crop={x:r.left-ar.left,y:r.top-ar.top,width:Math.max(1,Math.ceil(r.width)),height:Math.max(1,Math.ceil(r.height))};el=a;}` +
+    `window.__safariMcpShot={state:'running'};var full=${fullPage ? "true" : "false"};` +
+    `var w=innerWidth,ht=full?document.documentElement.scrollHeight:innerHeight;var o=${options};` +
+    `if(crop){o.x=crop.x;o.y=crop.y;o.width=crop.width;o.height=crop.height;}` +
+    // Web fonts first: an icon font that has not loaded draws as boxes or as its ligature text.
+    `Promise.resolve(document.fonts&&document.fonts.ready).then(function(){return f(el,o)})` +
+    `.then(function(c){window.__safariMcpShot={state:'done',data:c.toDataURL('image/jpeg',0.8).split(',')[1]}},` +
+    `function(e){window.__safariMcpShot={state:'error',error:String(e&&e.message||e)}});return 'started'})()`;
+}
+
 // The tab draws its own DOM onto a canvas with html2canvas-pro (a re-implementation of
 // painting, not an SVG foreignObject, which WebKit taints so toDataURL throws). Works with
 // no screen at all; fidelity is a little below a real capture (no video frames, plugins or
 // cross-origin images without CORS). Start-then-poll so it also works on the AppleScript
 // path, where `do JavaScript` cannot await a Promise.
-export async function domScreenshot({ fullPage = false, timeoutMs = 45000 } = {}) {
+export async function domScreenshot({ fullPage = false, selector = null, timeoutMs = 45000 } = {}) {
   const ready = await runJS("(function(){var h=window.html2canvas;return typeof h==='function'||!!(h&&h.default)})()");
   if (String(ready) !== "true") {
     if (!_html2canvasSource) {
@@ -4064,18 +4193,14 @@ export async function domScreenshot({ fullPage = false, timeoutMs = 45000 } = {}
     }
     await runJSLarge(`${_html2canvasSource};'loaded'`);
   }
-  await runJS(
-    `(function(){var h=window.html2canvas,f=typeof h==='function'?h:h&&h.default;` +
-    `window.__safariMcpShot={state:'running'};var full=${fullPage ? "true" : "false"};` +
-    `var w=innerWidth,ht=full?document.documentElement.scrollHeight:innerHeight;` +
-    `f(document.documentElement,{x:full?0:scrollX,y:full?0:scrollY,width:w,height:Math.min(ht,8000),` +
-    `windowWidth:w,windowHeight:innerHeight,scale:1,useCORS:true,logging:false,backgroundColor:'#ffffff'})` +
-    `.then(function(c){window.__safariMcpShot={state:'done',data:c.toDataURL('image/jpeg',0.8).split(',')[1]}},` +
-    `function(e){window.__safariMcpShot={state:'error',error:String(e&&e.message||e)}});return 'started'})()`
-  );
+  const started = await runJS(domShotScript({ fullPage, selector }));
+  if (String(started) === "missing") return `Element not found: ${selector}`;
   const deadline = Date.now() + timeoutMs;
+  // An element usually draws in under a second (0.16-0.7 s per icon in Safari 27.2): look again
+  // soon at first, then once a second, each look being one AppleScript call.
+  const waits = [250, 500];
   while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 1000));
+    await new Promise((r) => setTimeout(r, waits.shift() ?? 1000));
     const raw = await runJS(
       "(function(){var s=window.__safariMcpShot||{};var out=JSON.stringify(s);if(s.state!=='running')window.__safariMcpShot=null;return out})()",
       { timeout: 30000 }
@@ -4268,6 +4393,9 @@ async function _screenshotFronted({ fullPage }) {
 
 export async function screenshotElement({ selector }) {
   await refreshTargetWindow();
+  // Locked: no capture shows the page (and fronting the tab would be for nothing), but the
+  // element can still draw itself, as safari_screenshot's page does.
+  if (await isScreenLocked()) return domScreenshot({ selector });
   return _withTargetTabFronted(() => _screenshotElementFronted({ selector }));
 }
 
@@ -5190,18 +5318,68 @@ export async function drag({ sourceSelector, targetSelector, sourceX, sourceY, t
 
 // ========== FILE PATH SAFETY ==========
 // Prevent reading sensitive system files via upload/paste tools
+
+// A key store, or a private key whatever its file name: a page that receives one owns the key.
+// So does a browser's password, card or cookie store, in any Chromium or Mozilla profile folder.
+const _SECRET_FILE = /(\.(p12|pfx|jks|keystore|kdbx|ppk)|\/(cookies|login data|login data for account|web data|logins\.json|key4\.db|cookies\.sqlite)(-journal|-wal|-shm)?)$/i;
+const _PRIVATE_KEY_HEAD = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----|PuTTY-User-Key-File-/;
+
+function _startsLikePrivateKey(path) {
+  let fd;
+  try {
+    if (!statSync(path).isFile()) return false;
+    fd = openSync(path, "r");
+    // openssl can put "Bag Attributes" lines before the key: the first 4 KB, not the first line.
+    const head = Buffer.alloc(4096);
+    const length = readSync(fd, head, 0, head.length, 0);
+    return _PRIVATE_KEY_HEAD.test(head.subarray(0, length).toString("latin1"));
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) try { closeSync(fd); } catch { /* already closed */ }
+  }
+}
+
+// The real path of `path`: its own when it exists, else its nearest existing folder's real path
+// with the rest appended, so a new file under a symlinked folder (/tmp/x -> ~/.ssh) is judged by
+// where it would land.
+function _realPathOrNearest(path) {
+  const rest = [];
+  let current = path;
+  for (;;) {
+    try {
+      return join(realpathSync(current), ...rest);
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) return path;
+      rest.unshift(basename(current));
+      current = parent;
+    }
+  }
+}
+
 function _validateFilePath(filePath) {
   const resolved = resolvePath(filePath);
   // resolve() already collapses "..", so checking the RESOLVED path for it is a dead no-op.
   // Reject traversal sequences in the RAW input instead; the allowlist below is the real guard.
   if (/(^|[/\\])\.\.([/\\]|$)/.test(filePath)) throw new Error("Path traversal not allowed: " + filePath);
-  const blocked = ['.ssh', '.gnupg', '.aws', '.config/gcloud', 'credentials', '.env', '.npmrc', '.netrc', 'id_rsa', 'id_ed25519', '.keychain'];
-  // Resolve symlinks when the target exists, so a symlink under /Users/ pointing at /etc
-  // can't slip past the allowlist. Falls back to the lexical path when the file doesn't
-  // exist yet (e.g. savePDF's output path).
-  let real = resolved;
-  try { real = realpathSync(resolved); } catch { /* not created yet — keep lexical path */ }
+  // This server's own token files and LaunchAgents (a plist can hold the HTTP token) are as
+  // secret as an SSH key: a page that received one could drive the logged-in browser. So are the
+  // folders where command-line tools and AI clients keep their tokens (~/.config, ~/.claude*,
+  // ~/.wrangler…), a browser's saved passwords, cookies and site storage, and the Messages history.
+  const blocked = ['.ssh', '.gnupg', '.aws', '.azure/', '.oci/', '/.config/', 'credentials', '.env', '.npmrc', '.netrc', '.pypirc',
+    'id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa', '.keychain', '/.claude', '.wrangler/', '.cloudflared/', '.mcp-auth/', '.vault-token',
+    '.private_keys/', '.appstoreconnect/', '.boto', '.my.cnf',
+    '.safari-mcp', 'library/launchagents', 'library/keychains', 'library/cookies', 'library/messages/', 'library/safari/', 'library/webkit/',
+    'library/application support/google/chrome/', 'library/application support/bravesoftware/', 'library/application support/microsoft edge/',
+    'library/application support/arc/', 'library/application support/firefox/', 'library/application support/claude',
+    '.docker/', '.kube/',
+    '.git-credentials', '.pgpass', '.zsh_history', '.bash_history', '.python_history', '.node_repl_history', '.psql_history', '.mysql_history'];
+  // Resolve symlinks, so a symlink under /Users/ pointing at /etc can't slip past the allowlist.
+  // A path that does not exist yet (savePDF's output) is judged by its nearest existing folder.
+  const real = _realPathOrNearest(resolved);
   for (const checkPath of new Set([resolved, real])) {
+    if (_SECRET_FILE.test(checkPath)) throw new Error("Blocked: sensitive path " + filePath);
     const lower = checkPath.toLowerCase();
     for (const b of blocked) {
       if (lower.includes(b)) throw new Error("Blocked: sensitive path " + filePath);
@@ -5212,6 +5390,19 @@ function _validateFilePath(filePath) {
       throw new Error("File path must be under /Users/, /tmp/, or /var/folders/: " + filePath);
     }
   }
+  if (_startsLikePrivateKey(real)) throw new Error("Blocked: sensitive path (a private key) " + filePath);
+}
+
+// safari_eval_file reads a script from disk and runs it in the page. Without the path policy any
+// file this account can read (an SSH key, this server's own token) could be handed to a web page.
+const SCRIPT_FILE_MAX_BYTES = 1024 * 1024;
+export function readScriptFile(filePath) {
+  _validateFilePath(filePath);
+  if (!/\.[mc]?js$/i.test(filePath)) throw new Error("safari_eval_file runs .js, .mjs or .cjs files only: " + filePath);
+  const resolved = resolvePath(filePath);
+  const { size } = statSync(resolved);
+  if (size > SCRIPT_FILE_MAX_BYTES) throw new Error(`Script file is ${size} bytes; safari_eval_file reads at most ${SCRIPT_FILE_MAX_BYTES}`);
+  return readFileSync(resolved, "utf8");
 }
 
 // ========== UPLOAD FILE ==========
@@ -5512,7 +5703,7 @@ async function _clickInputAndDriveDialog(c, absPath) {
   await _helperNativeClick(screenX, screenY, false, 0);
 
   // 3. Drive the NSOpenPanel: wait for the sheet, Cmd+Shift+G, type the absolute path, confirm.
-  const pathEsc = absPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  const pathEsc = escAppleScriptString(absPath);
   // Activate + drive the dialog in ONE osascript so Safari stays frontmost throughout (a
   // separate activate call would be undone by osascript()'s focus-guard restore). Generous
   // timeout: the sheet-wait + Cmd+Shift+G + typing a long path can exceed the 10s default.
@@ -5739,49 +5930,56 @@ export async function savePDF({ path: pdfPath }) {
   // NO app focus stealing — tab selection, window resize and screencapture all stay
   // inside our window; the user's frontmost app is never activated.
 
-  const tmpPng = join(tmpdir(), `safari-mcp-pdf-${Date.now()}.png`);
-  // screencapture -l grabs the window's SELECTED tab — front ours for the duration
-  // (selection restored by _withTargetTabFronted), otherwise the PDF shows whatever
-  // tab the user last left selected in that window.
-  await _withTargetTabFronted(async () => {
-    // Step 1: Get full page dimensions
-    const dims = await runJS("JSON.stringify({h:document.documentElement.scrollHeight,w:document.documentElement.scrollWidth})");
-    const { h, w } = JSON.parse(dims);
+  // Locked: screencapture shows the lock screen, not the window, so the page draws itself
+  // (as safari_screenshot does) and that image becomes the PDF. No resize, no fronting.
+  const locked = await isScreenLocked();
+  const tmpPng = join(tmpdir(), `safari-mcp-pdf-${Date.now()}.${locked ? "jpg" : "png"}`);
+  if (locked) {
+    await writeFile(tmpPng, Buffer.from(await domScreenshot({ fullPage: true }), "base64"), { mode: 0o600 });
+  } else {
+    // screencapture -l grabs the window's SELECTED tab — front ours for the duration
+    // (selection restored by _withTargetTabFronted), otherwise the PDF shows whatever
+    // tab the user last left selected in that window.
+    await _withTargetTabFronted(async () => {
+      // Step 1: Get full page dimensions
+      const dims = await runJS("JSON.stringify({h:document.documentElement.scrollHeight,w:document.documentElement.scrollWidth})");
+      const { h, w } = JSON.parse(dims);
 
-    // Step 2: Save current bounds and resize to capture full page
-    const origBounds = await osascript(
-      `tell application "Safari" to return bounds of ${getTargetWindowRef()}`
-    );
-    const captureHeight = Math.min(Number(h) + 100, 16000);
-    await osascript(
-      `tell application "Safari" to set bounds of ${getTargetWindowRef()} to {0, 0, ${Number(w)}, ${captureHeight}}`
-    );
-    await new Promise(r => setTimeout(r, 500)); // Let page reflow
-
-    // Step 3: Take screenshot via screencapture -l (window-targeted, NO focus steal)
-    const windowIdRaw = await osascript(
-      `tell application "Safari" to return id of ${getTargetWindowRef()}`
-    );
-    const windowId = windowIdRaw != null && /^\d+$/.test(String(windowIdRaw).trim()) ? String(windowIdRaw).trim() : null;
-    if (!windowId) throw new Error("Cannot get Safari window ID for PDF capture");
-    try {
-      // Route capture through the TCC-granted helper (NSAppleScript → do shell script):
-      // under the launchd daemon, node has no Screen Recording grant — the helper does.
-      await osascriptFast(
-        `do shell script "/usr/sbin/screencapture -l${windowId} -o -x '${tmpPng}'"`,
-        { timeout: 15000 }
+      // Step 2: Save current bounds and resize to capture full page
+      const origBounds = await osascript(
+        `tell application "Safari" to return bounds of ${getTargetWindowRef()}`
       );
-    } catch (err) {
-      // Restore bounds on failure
-      await osascript(`tell application "Safari" to set bounds of ${getTargetWindowRef()} to {${origBounds}}`).catch(() => {});
-      throw new Error(`PDF screenshot capture failed: ${err.message}`);
-    }
+      const captureHeight = Math.min(Number(h) + 100, 16000);
+      await osascript(
+        `tell application "Safari" to set bounds of ${getTargetWindowRef()} to {0, 0, ${Number(w)}, ${captureHeight}}`
+      );
+      await new Promise(r => setTimeout(r, 500)); // Let page reflow
 
-    // Step 4: Restore original bounds
-    await osascript(
-      `tell application "Safari" to set bounds of ${getTargetWindowRef()} to {${origBounds}}`
-    ).catch(() => {});
-  });
+      // Step 3: Take screenshot via screencapture -l (window-targeted, NO focus steal)
+      const windowIdRaw = await osascript(
+        `tell application "Safari" to return id of ${getTargetWindowRef()}`
+      );
+      const windowId = windowIdRaw != null && /^\d+$/.test(String(windowIdRaw).trim()) ? String(windowIdRaw).trim() : null;
+      if (!windowId) throw new Error("Cannot get Safari window ID for PDF capture");
+      try {
+        // Route capture through the TCC-granted helper (NSAppleScript → do shell script):
+        // under the launchd daemon, node has no Screen Recording grant — the helper does.
+        await osascriptFast(
+          `do shell script "/usr/sbin/screencapture -l${windowId} -o -x '${tmpPng}'"`,
+          { timeout: 15000 }
+        );
+      } catch (err) {
+        // Restore bounds on failure
+        await osascript(`tell application "Safari" to set bounds of ${getTargetWindowRef()} to {${origBounds}}`).catch(() => {});
+        throw new Error(`PDF screenshot capture failed: ${err.message}`);
+      }
+
+      // Step 4: Restore original bounds
+      await osascript(
+        `tell application "Safari" to set bounds of ${getTargetWindowRef()} to {${origBounds}}`
+      ).catch(() => {});
+    });
+  }
 
   // Step 5: Convert screenshot to PDF with sips (macOS built-in). Replaces the previous
   // python3+Quartz converter: current macOS ships pyobjc for neither the system nor the
@@ -5794,7 +5992,9 @@ export async function savePDF({ path: pdfPath }) {
     unlink(tmpPng).catch(() => {});
   }
 
-  return `PDF saved to: ${pdfPath} (image-based, no focus stealing)`;
+  return locked
+    ? `PDF saved to: ${pdfPath} (image-based, drawn by the page itself because the screen is locked)`
+    : `PDF saved to: ${pdfPath} (image-based, no focus stealing)`;
 }
 
 // ========== SNAPSHOT — ref-based interaction (like Chrome DevTools MCP) ==========
@@ -5980,8 +6180,14 @@ export async function takeSnapshot({ selector, _gen } = {}) {
 }
 
 // Click/fill/type by ref — resolves data-mcp-ref attribute
+// A snapshot ref ("164_21", or "164_k3j9x2a_21" in a child frame) as a CSS selector. The ref goes
+// into an attribute selector, so anything that is not one is refused rather than spliced in.
 export function refSelector(ref) {
-  return `[data-mcp-ref="${ref}"]`;
+  const id = String(ref ?? "").trim();
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
+    throw new Error(`Not a snapshot ref: "${id.slice(0, 40)}". Refs look like 164_21: take a fresh safari_snapshot and use one of its refs.`);
+  }
+  return `[data-mcp-ref="${id}"]`;
 }
 
 // ========== RUN SCRIPT (multi-step automation in one call) ==========
@@ -6858,6 +7064,14 @@ export async function doctor() {
     allowUserTabs()
       ? "ℹ️ Tab adoption (SAFARI_MCP_ALLOW_USER_TABS): ON — safari_switch_tab may adopt a tab you already had open. safari_close_tab still refuses an adopted tab."
       : "ℹ️ Tab adoption (SAFARI_MCP_ALLOW_USER_TABS): off (default) — the session acts only on tabs it opened itself.",
+    "",
+  );
+  // Also not pass/fail: whether the screen is locked decides which path several tools take
+  // right now, and "why did native_click answer with page events" should be answerable here.
+  lines.push(
+    (await isScreenLocked())
+      ? "🔒 Screen: locked — page tools keep working, screenshots and safari_save_pdf are drawn by the page itself, safari_native_* fall back to page events (isTrusted=false) unless requireTrusted:true."
+      : "🔓 Screen: unlocked — every tool, native input and screen captures included.",
     "",
   );
   for (const c of checks) {

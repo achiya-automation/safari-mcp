@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { timingSafeEqual } from "node:crypto";
-import { escJsSingleQuote, escAppleScriptString } from "../safari.js";
+import { escJsSingleQuote, escAppleScriptString, refSelector } from "../safari.js";
 
 // Quote/backslash breakout vectors (the real JS-injection risk). Raw newlines are NOT here:
 // they can't execute code (just truncate the literal) and are flattened to spaces by runJS
@@ -89,10 +89,19 @@ function loadTokenMatcher(token) {
   assert.ok(start !== -1, "_tokenMatches must exist in index.js");
   const end = indexSrc.indexOf("\n}", start) + 2;
   const body = indexSrc.slice(start, end);
-  return new Function("PROXY_TOKEN", "timingSafeEqual", "Buffer", `${body}; return _tokenMatches;`)(
-    token, timingSafeEqual, Buffer,
+  return new Function("PROXY_TOKEN", "timingSafeEqual", "Buffer", "_HEX_TOKEN", `${body}; return _tokenMatches;`)(
+    token, timingSafeEqual, Buffer, /^[0-9a-f]{64}$/,
   );
 }
+
+test("an empty or malformed proxy token never matches, not even an empty header", () => {
+  // An empty ~/.safari-mcp-proxy-token used to make PROXY_TOKEN "", and timingSafeEqual of two
+  // empty buffers is true, so `x-local-token:` with no value opened /proxy-command.
+  assert.equal(loadTokenMatcher("")(""), false);
+  assert.equal(loadTokenMatcher("short")("short"), false);
+  assert.equal(loadTokenMatcher("A".repeat(64))("A".repeat(64)), false, "uppercase is not the format the file holds");
+  assert.match(indexSrc, /const PROXY_TOKEN = _loadOrCreateToken\(PROXY_TOKEN_FILE, "proxy"\)/, "the proxy token is loaded like the bridge token");
+});
 
 test("the /proxy-command gate compares the token in constant time", () => {
   const gate = indexSrc.slice(
@@ -157,4 +166,28 @@ test("the WebSocket bridge rejects web-page and originless clients by default", 
   assert.ok(wsBlock.includes("_isAllowedWebSocketOrigin(origin)"), "WebSocket must require an exact allowlisted origin");
   assert.ok(indexSrc.includes("_allowedWebSocketOrigins.has"), "an extension-scheme prefix alone is not authority");
   assert.ok(indexSrc.includes("SAFARI_MCP_WS_ORIGINS"), "trusted extension IDs must be configured explicitly");
+});
+
+test("refSelector takes only a snapshot ref, so a ref cannot carry a selector or a script", () => {
+  assert.equal(refSelector("164_21"), '[data-mcp-ref="164_21"]');
+  assert.equal(refSelector(" r-9 "), '[data-mcp-ref="r-9"]');
+  for (const bad of ['1"], body', "x'); globalThis.__PWNED = true; ('", "a b", "", "x".repeat(65), undefined]) {
+    assert.throws(() => refSelector(bad), /Not a snapshot ref/, String(bad));
+  }
+});
+
+test("AppleScript strings from the profile name, a tracked tab's URL and an upload path are escaped whole", () => {
+  const safariSrc = readFileSync(new URL("../safari.js", import.meta.url), "utf8");
+  for (const site of [
+    /const safeProfile = escAppleScriptString\(SAFARI_PROFILE\)/,
+    /const p = escAppleScriptString\(SAFARI_PROFILE\)/,
+    /const safeUrl = escAppleScriptString\(_st\(\)\.activeTabURL\)/,
+    /const domain = escAppleScriptString\(_st\(\)\.activeTabURL/,
+    /const pathEsc = escAppleScriptString\(absPath\)/,
+  ]) assert.match(safariSrc, site);
+  // These escaped only the quote: a value ending in a backslash ate the closing quote.
+  assert.doesNotMatch(safariSrc, /SAFARI_PROFILE\.replace\(\/"\/g/);
+  assert.doesNotMatch(safariSrc, /activeTabURL\.replace\(\/"\/g/);
+  assert.equal(escAppleScriptString('Work\\'), 'Work\\\\');
+  assert.equal(escAppleScriptString('a"b\nc'), 'a\\"bc');
 });

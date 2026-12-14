@@ -32,6 +32,7 @@
 import assert from "node:assert/strict";
 import { test, beforeEach, after } from "node:test";
 import { readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { autoWaitFrom } from "./auto-wait-harness.mjs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -42,6 +43,8 @@ const tmpHome = mkdtempSync(join(tmpdir(), "smcp-rotate-"));
 process.env.HOME = tmpHome;
 const own = await import("../ownership-state.js");
 const { textResult, errorResult } = await import("../response.js");
+const { redactPath, redactUrlFields, redactRequestList } = await import("../url-redact.js");
+const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../text-window.js");
 after(() => rmSync(tmpHome, { recursive: true, force: true }));
 
 // The MCP session the next call comes from (currentSessionId() in index.js).
@@ -55,6 +58,8 @@ beforeEach(() => {
 });
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
+// _autoWait lives outside buildServer, so it is built from the source and handed in.
+const _autoWait = autoWaitFrom(index);
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
 const safariSource = readFileSync(new URL("../safari.js", import.meta.url), "utf8");
 
@@ -284,7 +289,7 @@ function setup(mode) {
   const deps = {
     safari, SESSION_ID: "daemon", currentSessionId: () => sid,
     process: { env: mode.profile ? { SAFARI_PROFILE: mode.profile } : {} },
-    console: { error() {} }, textResult, errorResult,
+    console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS,
     sendToExtension: (type, payload) => extension.send(type, payload),
     _evictOldestTab: async () => null, _trackTab: own._trackTab, _untrackTab: own._untrackTab,
     _openedTabs: own._openedTabs, _ownedTabURLs: own._ownedTabURLs, _addOwnedURL: own._addOwnedURL,
@@ -293,7 +298,7 @@ function setup(mode) {
     allowUserTabs: own.allowUserTabs, BLANK_TAB_SENTINEL: own.BLANK_TAB_SENTINEL,
     // A named profile is extension-only; without one, AppleScript is the fallback.
     _preferAppleScript: !!mode.profile, _extensionConnected: true, _profileExtensionVerified: true,
-    _isExtensionHost: false, _commandTimeouts: {}, _nullMeansFailure: new Set(),
+    _isExtensionHost: false, _commandTimeouts: {}, _nullMeansFailure: new Set(), _autoWait,
   };
   const server = new Function(
     ...Object.keys(deps),

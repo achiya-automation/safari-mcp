@@ -6,7 +6,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createServer } from "node:http";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { sessionCtx } from "./session-context.js";
 import { _dropSession } from "./safari.js";
 
@@ -34,12 +34,26 @@ export function planTransport(env = {}) {
 // it, so a launchd plist or a shell profile need not contain the secret. Neither set = no auth,
 // the historical behaviour. A token source that is set but unusable throws: a daemon that was
 // asked for auth must not start open.
+//
+// A token file that other accounts can read is no secret, and a short token can be guessed, so
+// both are refused rather than trusted.
+export const MIN_HTTP_TOKEN_CHARS = 32;
 export function resolveHttpToken(env = {}) {
   const file = env.SAFARI_MCP_HTTP_TOKEN_FILE;
+  if (file && (statSync(file).mode & 0o077) !== 0) {
+    throw new Error(`SAFARI_MCP_HTTP_TOKEN_FILE can be read by other accounts; run: chmod 600 ${file}`);
+  }
   const token = (file ? readFileSync(file, "utf8") : env.SAFARI_MCP_HTTP_TOKEN || "").trim();
   if (file && !token) throw new Error(`SAFARI_MCP_HTTP_TOKEN_FILE is empty: ${file}`);
+  if (token && token.length < MIN_HTTP_TOKEN_CHARS) {
+    throw new Error(`The HTTP token is ${token.length} characters; use at least ${MIN_HTTP_TOKEN_CHARS} (e.g. openssl rand -hex 32)`);
+  }
   return token || null;
 }
+
+// Largest MCP request body read. A tool call is a few KB; a bigger body is refused before it is
+// buffered, so a local process cannot make the daemon hold an unbounded request in memory.
+export const MAX_HTTP_BODY_BYTES = 10 * 1024 * 1024;
 
 // Constant-time check of an Authorization header against the expected token. Hashing both sides
 // first gives timingSafeEqual the equal-length buffers it requires without leaking the length.
@@ -71,6 +85,12 @@ export async function startTransport(createMcpServer, env = process.env, hooks =
   }
 
   const token = resolveHttpToken(env);
+  if (!token) {
+    console.error(
+      "[Safari MCP] HTTP mode without a token: any process on this Mac can drive this Safari through " +
+      `127.0.0.1:${plan.port}. Set SAFARI_MCP_HTTP_TOKEN_FILE (see SECURITY.md).`
+    );
+  }
 
   // One StreamableHTTP transport per MCP session (keyed by Mcp-Session-Id), all sharing the single
   // McpServer — this is the SDK's supported multi-client pattern. safari's tab/ownership state stays
@@ -110,7 +130,17 @@ export async function startTransport(createMcpServer, env = process.env, hooks =
       let body;
       if (req.method === "POST") {
         const chunks = [];
-        for await (const c of req) chunks.push(c);
+        let size = 0;
+        for await (const c of req) {
+          size += c.length;
+          if (size > MAX_HTTP_BODY_BYTES) {
+            res.statusCode = 413;
+            res.end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32000, message: `Request body over ${MAX_HTTP_BODY_BYTES} bytes` }, id: null }));
+            req.destroy();
+            return;
+          }
+          chunks.push(c);
+        }
         body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
       }
 

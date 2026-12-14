@@ -46,7 +46,9 @@ node index.js
 
 This starts the MCP server on stdio. Connect it to any MCP client (Claude Code, Cursor, VS Code) to test changes interactively.
 
-**Manual testing** against a real Safari instance is the current approach. If you'd like to help set up automated tests, see issue [#5](https://github.com/achiya-automation/safari-mcp/issues/5)!
+`npm test` runs the unit tests, which need no Safari; CI runs them on macOS with Node 20, 22 and 24. A change to what a tool sees or clicks still needs a check in real Safari.
+
+A change to what replies hold (snapshots, page text, lists) should say what it costs an agent: run `node scripts/token-bench.mjs --compare docs/token-bench.json` with Safari open and put the table in the PR. It opens three public pages in tabs of its own, takes the usual reads and closes the tabs again.
 
 ## What We're Looking For
 
