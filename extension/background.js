@@ -2062,6 +2062,14 @@ async function handleCommand(type, payload) {
           if (!el || el.ownerDocument !== document) return "Element not found: " + selector;
           el.focus();
         }
+        // Focus inside a frame: this document's activeElement is the <iframe> itself, and
+        // execCommand here types nothing while the strategies below would still report
+        // "Typed N chars". Hand the text to the frame fallback, which runs in the frame
+        // that holds the focused field (cross-origin included).
+        if (!selector) {
+          const focused = document.activeElement;
+          if (focused && /^(IFRAME|FRAME)$/.test(focused.tagName)) return "__MCP_FOCUS_IN_FRAME__";
+        }
 
         // === Strategy 1: ProseMirror native API ===
         // ProseMirror stores the EditorView on .ProseMirror element via pmViewDesc
@@ -2145,7 +2153,11 @@ async function handleCommand(type, payload) {
 
         // === Strategy 3: execCommand (works for simple contenteditable + some frameworks) ===
         var beforeLen = ae.isContentEditable ? ae.textContent.length : -1;
-        document.execCommand("insertText", false, text);
+        var editable = ae.isContentEditable || (/^(INPUT|TEXTAREA)$/.test(ae.tagName) && !ae.readOnly && !ae.disabled);
+        var inserted = document.execCommand("insertText", false, text);
+        // Nothing focused that takes text: say so (and let the frame fallback look) instead of
+        // claiming the characters went somewhere.
+        if (!inserted && !editable) return "Typed 0 chars";
         // Deduplication check: if text was added twice (editor + execCommand), undo one copy
         if (beforeLen >= 0 && ae.textContent.length > beforeLen + text.length * 1.5) {
           document.execCommand("undo", false, null);
@@ -2155,7 +2167,7 @@ async function handleCommand(type, payload) {
       }, [payload.text, payload.selector], tabId);
 
       // Fallback: if typing failed in main frame, try all frames (cross-origin iframes)
-      if (result === "Typed 0 chars" || !result || result.startsWith("Element not found")) {
+      if (result === "__MCP_FOCUS_IN_FRAME__" || result === "Typed 0 chars" || !result || result.startsWith("Element not found")) {
         const iframeResult = await execInFirstMatchingFrameMutating((selector) => {
           if (selector) {
             const deepQuery = (query, root = document) => {
@@ -2170,8 +2182,10 @@ async function handleCommand(type, payload) {
             };
             return !!deepQuery(selector);
           }
+          // The frame that holds the focused field, not a parent whose activeElement is the
+          // <iframe> on the way to it.
           const active = document.activeElement;
-          return !!active && active !== document.body;
+          return !!active && active !== document.body && !/^(IFRAME|FRAME)$/.test(active.tagName);
         }, [payload.selector], (text, selector) => {
           const deepQuery = (query, root = document) => {
             const direct = root.querySelector(query);
@@ -2204,6 +2218,9 @@ async function handleCommand(type, payload) {
           return null;
         }, [payload.text, payload.selector], tabId);
         if (iframeResult) return iframeResult;
+        if (result === "__MCP_FOCUS_IN_FRAME__") {
+          return "Typed 0 chars: the focused field is inside a frame the extension could not reach";
+        }
       }
       return result;
     }
