@@ -31,14 +31,23 @@ if (!window.__mcpEvalOnceBridge) {
   // ISOLATED→MAIN world boundary (it arrives as null), so the bridge received the event
   // but never the script — it simply timed out. postMessage is structured-cloned across
   // the boundary by design.
+  //
+  // Each request brings its own MessageChannel port and the answer goes back over it,
+  // never through window.postMessage: there every listener of the page read it, and the
+  // page could post a forged answer. The request itself is hidden from the page's own
+  // listeners — this capturing listener was added at document_start, before any page
+  // script, so it runs first and stops the event there.
   window.addEventListener("message", function (ev) {
     if (ev.source !== window) return;                       // ignore other frames
     var d = ev.data;
     if (!d || d.__mcp !== "eval_once" || typeof d.id !== "string") return;
+    var port = ev.ports && ev.ports[0];
+    if (!port) return;
+    ev.stopImmediatePropagation();
     var id = d.id;
     var key = "__mcp_run_" + id;
     var reply = function (result) {
-      window.postMessage({ __mcp: "eval_once_res", id: id, result: result }, "*");
+      try { port.postMessage({ id: id, result: result }); port.close(); } catch (_e) {}
     };
     if (window[key]) { window[key].then(reply); return; }
     var claim = "__mcp_claim_" + id;
@@ -95,7 +104,7 @@ if (!window.__mcpEvalOnceBridge) {
     Object.defineProperty(window, key, { value: run, configurable: true });
     setTimeout(function () { delete window[key]; }, d.keepMs || 30000);
     run.then(reply);
-  });
+  }, true);
 }
 
 if (!window.__mcpShadowPatched) {
