@@ -15,6 +15,8 @@
 // page, so nothing leaves the Mac, and it is closed as soon as a worker proved the profile.
 // Pure helpers only — index.js owns the timers and the osascript calls.
 
+import { escAppleScriptString, profileWindowTest } from "./injected-escape.js";
+
 export const ANCHOR_PATH = "/profile-anchor";
 // One attempt per window of this length: a profile whose worker never probes (disabled
 // extension, stale build) must not get a new tab every few seconds.
@@ -40,19 +42,17 @@ export function shouldOpenAnchor({ profile, verified, isExtensionHost, now, last
   return !lastAttemptAt || now - lastAttemptAt >= ANCHOR_RETRY_MS;
 }
 
-// AppleScript string literal body: backslashes and quotes escaped.
-function asString(value) {
-  return String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-}
+// AppleScript string literal body: backslashes and quotes escaped, line breaks dropped.
+const asString = escAppleScriptString;
 
 // Opens the anchor in the profile's own window only when no tab there can host the
 // worker's nonce. Answers "nowindow", "has-page" or "opened".
 export function openAnchorScript(profile, url) {
-  const p = asString(profile);
   const u = asString(url);
   return `tell application "Safari"
   repeat with w in every window
-    if name of w starts with "${p} —" then
+${profileWindowTest(profile, "w", "isProfileWindow")}
+    if isProfileWindow then
       repeat with t in every tab of w
         set tabUrl to ""
         try
@@ -71,12 +71,12 @@ end tell`;
 
 // Closes every anchor tab in the profile's window. Answers the number closed.
 export function closeAnchorScript(profile, url) {
-  const p = asString(profile);
   const u = asString(url);
   return `tell application "Safari"
   set closedCount to 0
   repeat with w in every window
-    if name of w starts with "${p} —" then
+${profileWindowTest(profile, "w", "isProfileWindow")}
+    if isProfileWindow then
       repeat with i from (count of tabs of w) to 1 by -1
         set tabUrl to ""
         try

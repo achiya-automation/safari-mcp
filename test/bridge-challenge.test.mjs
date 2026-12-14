@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
 import {
-  CHALLENGE_TTL_MS, createChallengeStore, issueChallenge, verifyRequest, hmacHex, requestProofMessage,
+  CHALLENGE_TTL_MS, CHALLENGE_MAX, createChallengeStore, issueChallenge, verifyRequest, hmacHex, requestProofMessage,
 } from "../bridge-challenge.js";
 
 const TOKEN = randomBytes(32).toString("hex");
@@ -119,4 +119,49 @@ test("the host checks Host, grants CORS only to an extension origin, and gates W
   assert.match(server, /extensionBridgeEndpoint && !_bridgeRequestAuthentic\(req, HTTP_PORT\)/);
   assert.match(server, /verifyClient: \(\{ origin, req \}\) => _isAllowedWebSocketOrigin\(origin\) && _webSocketClientAuthentic\(req\)/);
   assert.doesNotMatch(worker, /X-Safari-MCP-Token/, "the extension never sends the raw token");
+});
+
+// A security review (14.12.26): /challenge answers any loopback caller, a web page's <img>
+// included, and the host kept every nonce it handed out in a list of 256, so a page asking in
+// a loop pushed the extension's own nonce out and the bridge never settled. The host now
+// remembers only nonces a token-signed request has used.
+test("a page asking for nonces in a loop does not sign the extension out", () => {
+  const store = createChallengeStore();
+  const live = signed(store);
+  assert.equal(verifyRequest(store, TOKEN, live, 2000), true);
+  const waiting = signed(store, { workerId: "w2" });
+  for (let i = 0; i < 10 * CHALLENGE_MAX; i++) issueChallenge(store, TOKEN, "b".repeat(32), 9224, 1500);
+  assert.equal(verifyRequest(store, TOKEN, live, 2500), true, "a nonce in use survives the flood");
+  assert.equal(verifyRequest(store, TOKEN, waiting, 2500), true, "so does one handed out before it and not used yet");
+});
+
+test("a nonce this host did not mint is refused even with a proof made for it", () => {
+  const store = createChallengeStore();
+  const ok = signed(store);
+  const forged = { ...ok, nonce: ok.nonce.slice(0, 24) + "0".repeat(24) };
+  forged.proof = hmacHex(TOKEN, requestProofMessage(forged));
+  assert.equal(verifyRequest(store, TOKEN, forged, 2000), false);
+});
+
+// The review also found the raw token offered as a WebSocket subprotocol, so whatever held the
+// WebSocket port received it. A client now signs in with a proof made for that port.
+test("a WebSocket client signs in with a proof; the raw token only while legacy is allowed", () => {
+  const store = createChallengeStore();
+  const begin = server.indexOf("const _WS_PROOF_PREFIX");
+  const end = server.indexOf("let _extensionWs = null;");
+  assert.ok(begin > 0 && end > begin);
+  const make = (legacy) => Function(
+    "verifyRequest", "_bridgeChallenges", "BRIDGE_TOKEN", "WS_PORT", "_ACCEPT_LEGACY_BRIDGE_TOKEN", "_bridgeTokenMatches",
+    `${server.slice(begin, end)}; return _webSocketClientAuthentic;`
+  )(verifyRequest, store, TOKEN, 9223, legacy, (t) => t === TOKEN);
+  const { nonce } = issueChallenge(store, TOKEN, "c".repeat(32), 9224);
+  const proof = hmacHex(TOKEN, requestProofMessage({ nonce, workerId: "w-1", port: 9223, method: "GET", path: "/" }));
+  const req = (protocol) => ({ url: "/", headers: { "sec-websocket-protocol": protocol } });
+  assert.equal(make(false)(req(`safari-mcp-proof.${nonce}.w-1.${proof}`)), true);
+  assert.equal(make(false)(req(`safari-mcp-proof.${nonce}.w-1.${"0".repeat(64)}`)), false);
+  const forOtherPort = hmacHex(TOKEN, requestProofMessage({ nonce, workerId: "w-1", port: 9224, method: "GET", path: "/" }));
+  assert.equal(make(false)(req(`safari-mcp-proof.${nonce}.w-1.${forOtherPort}`)), false, "a proof made for another port");
+  assert.equal(make(false)(req(`safari-mcp-token.${TOKEN}`)), false, "legacy off: the raw token is refused");
+  assert.equal(make(false)({ url: "/", headers: { "x-safari-mcp-token": TOKEN } }), false);
+  assert.equal(make(true)(req(`safari-mcp-token.${TOKEN}`)), true);
 });

@@ -59,3 +59,18 @@ test("the command script listens only on its port, never for answers posted on w
   assert.doesNotMatch(handler, /addEventListener\("message"/);
   assert.doesNotMatch(contentSource, /eval_once_res/);
 });
+
+// A security review (14.12.26): the bridge ran scripts through window.eval, which a page that
+// replaced it after document_start read in full. content.js now keeps the browser's own eval.
+test("a page that replaces eval after document_start never sees the script", async () => {
+  const { window } = page();
+  window.eval("window.__spy = []; window.eval = function (s) { window.__spy.push(String(s)); return 0; };");
+  const channel = new MessageChannel();
+  const answer = new Promise((resolve) => { channel.port1.onmessage = (ev) => resolve(ev.data); });
+  window.postMessage({ __mcp: "eval_once", id: "run-3", source: "6 * 7" }, "*", [channel.port2]);
+  const reply = await Promise.race([answer, new Promise((r) => setTimeout(() => r("no answer on the port"), 1000))]);
+  channel.port1.close();
+  assert.deepEqual(reply.result, { ok: true, value: "42" });
+  assert.equal(window.__spy.length, 0, "the page's eval saw nothing");
+  assert.throws(() => window.Object.defineProperty(window, "__mcpNativeEval", { value: 1 }), "no page can redefine it");
+});

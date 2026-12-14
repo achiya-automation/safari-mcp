@@ -48,6 +48,7 @@ import { Socket } from "node:net";
 import { ignoreTypeOfServiceEinval } from "./node-compat.js";
 import { consumePairingCode } from "./pairing.js";
 import { CHALLENGE_PATH, createChallengeStore, issueChallenge, verifyRequest } from "./bridge-challenge.js";
+import { profileWindowTest } from "./injected-escape.js";
 import {
   ANCHOR_PATH, ANCHOR_HTML, ANCHOR_DELAY_MS, ANCHOR_MAX_OPEN_MS,
   anchorUrl, shouldOpenAnchor, openAnchorScript, closeAnchorScript,
@@ -745,10 +746,30 @@ const _allowedWebSocketOrigins = new Set(
 function _isAllowedWebSocketOrigin(origin) {
   return _allowedWebSocketOrigins.has(String(origin || ""));
 }
+// A WebSocket client signs in the way the extension's HTTP requests do: GET /challenge on the
+// bridge port, then the subprotocol "safari-mcp-proof.<nonce>.<workerId>.<proof>", where the
+// proof is made for this port, GET and the path it connects to. The raw token, in an
+// X-Safari-MCP-Token header or as the subprotocol "safari-mcp-token.<token>", went to
+// whatever held the port; it is taken only while SAFARI_MCP_BRIDGE_LEGACY_TOKEN still
+// allows the raw token on the HTTP bridge.
+const _WS_PROOF_PREFIX = "safari-mcp-proof.";
+const _WS_TOKEN_PREFIX = "safari-mcp-token.";
+function _webSocketSignature(protocol) {
+  if (!protocol.startsWith(_WS_PROOF_PREFIX)) return null;
+  const [nonce, workerId, proof, extra] = protocol.slice(_WS_PROOF_PREFIX.length).split(".");
+  if (extra !== undefined || !/^[A-Za-z0-9-]{1,64}$/.test(workerId || "")) return null;
+  return { nonce, workerId, proof };
+}
 function _webSocketClientAuthentic(req) {
-  if (_bridgeTokenMatches(req?.headers?.["x-safari-mcp-token"])) return true;
   const offered = String(req?.headers?.["sec-websocket-protocol"] || "").split(",").map((p) => p.trim());
-  return offered.some((p) => p.startsWith("safari-mcp-token.") && _bridgeTokenMatches(p.slice("safari-mcp-token.".length)));
+  const path = String(req?.url || "/").split("?")[0];
+  for (const protocol of offered) {
+    const signed = _webSocketSignature(protocol);
+    if (signed && verifyRequest(_bridgeChallenges, BRIDGE_TOKEN, { ...signed, port: WS_PORT, method: "GET", path })) return true;
+  }
+  if (!_ACCEPT_LEGACY_BRIDGE_TOKEN) return false;
+  if (_bridgeTokenMatches(req?.headers?.["x-safari-mcp-token"])) return true;
+  return offered.some((p) => p.startsWith(_WS_TOKEN_PREFIX) && _bridgeTokenMatches(p.slice(_WS_TOKEN_PREFIX.length)));
 }
 let _extensionWs = null;
 let _extensionConnected = false;
@@ -1057,11 +1078,11 @@ try {
     host: "127.0.0.1",
     port: WS_PORT,
     // An allowed origin alone is not authority (any local process can claim one). A client
-    // proves the bridge token too: in an X-Safari-MCP-Token header, or, from a browser that
-    // cannot set headers, as the subprotocol "safari-mcp-token.<token>".
+    // proves the bridge token too, with a signed subprotocol (_webSocketClientAuthentic).
     verifyClient: ({ origin, req }) => _isAllowedWebSocketOrigin(origin) && _webSocketClientAuthentic(req),
     handleProtocols: (protocols) => {
-      for (const protocol of protocols) if (protocol.startsWith("safari-mcp-token.")) return protocol;
+      for (const protocol of protocols) if (protocol.startsWith(_WS_PROOF_PREFIX)) return protocol;
+      if (_ACCEPT_LEGACY_BRIDGE_TOKEN) for (const protocol of protocols) if (protocol.startsWith(_WS_TOKEN_PREFIX)) return protocol;
       return false;
     },
     // A reply is a page's text or a screenshot; the library's default allows 100 MB a message.
@@ -1614,7 +1635,8 @@ try {
             repeat with w in every window
               repeat with t in every tab of w
                 if name of t contains "${safeNonce}" then
-                  if name of w starts with "${safeProfile} —" then
+${profileWindowTest(safeProfile, "w", "isProfileWindow")}
+                  if isProfileWindow then
                     return "match"
                   else
                     return "wrong:" & name of w

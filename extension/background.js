@@ -2268,54 +2268,105 @@ async function handleCommand(type, payload) {
           if (modifiers.includes("shift")) opts.shiftKey = true;
           if (modifiers.includes("alt")) opts.altKey = true;
         }
-        const notPrevented = el.dispatchEvent(new KeyboardEvent("keydown", opts));
         const printable = opts.key.length === 1;
-        if (printable || opts.key === "Enter") el.dispatchEvent(new KeyboardEvent("keypress", opts));
+        // As in a browser, a cancelled keydown sends no keypress, and a cancelled keypress
+        // keeps the key from typing or submitting.
+        const notPrevented = el.dispatchEvent(new KeyboardEvent("keydown", opts));
+        const pressed = notPrevented && (printable || opts.key === "Enter")
+          ? el.dispatchEvent(new KeyboardEvent("keypress", opts))
+          : notPrevented;
         // A synthetic key event does nothing by itself: the browser runs a key's default
         // action only for real input. Without one, Enter submitted no form, Tab moved no focus
         // and Backspace deleted nothing, while the reply still said "Pressed" (and on a locked
-        // screen native keys are not an option). Run the default the page did not cancel.
+        // screen native keys are not an option). Run the default the page did not cancel, and
+        // only the one a real key has: nothing on a div acting as a button, no edit in a
+        // read-only field or past its maxlength.
         let effect = "";
+        let onRelease = null; // Space works a button or a checkbox on key release, as in a browser
         const plain = !opts.metaKey && !opts.ctrlKey && !opts.altKey;
-        if (notPrevented && plain) {
+        if (pressed && plain) {
           const tag = el.tagName;
-          const textInput = (tag === "INPUT" && !/^(button|submit|reset|checkbox|radio|file|image|range|color|hidden)$/i.test(el.type || "")) || tag === "TEXTAREA";
+          const type = String(el.type || "").toLowerCase();
+          const textInput = (tag === "INPUT" && !/^(button|submit|reset|checkbox|radio|file|image|range|color|hidden)$/.test(type)) || tag === "TEXTAREA";
           const editable = textInput || el.isContentEditable;
+          const buttonLike = tag === "BUTTON" || (tag === "INPUT" && /^(button|submit|reset|image)$/.test(type));
+          const checkable = tag === "INPUT" && /^(checkbox|radio)$/.test(type);
           const notify = () => el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText" }));
           const editRange = (insert, back) => {
+            if (el.readOnly || el.disabled) return false;
             const start = el.selectionStart, end = el.selectionEnd;
             if (start == null) return false;
             const from = start !== end ? start : Math.max(0, start - (back ? 1 : 0));
             const to = start !== end ? end : Math.min(el.value.length, end + (back === false ? 1 : 0));
-            el.setRangeText(insert, from, to, "end");
+            let text = insert;
+            const max = Number(el.maxLength);
+            if (text && max >= 0) text = text.slice(0, Math.max(0, max - (el.value.length - (to - from))));
+            if (!text && from === to) return false;
+            el.setRangeText(text, from, to, "end");
             notify();
             return true;
           };
+          // Enter in a form follows HTML's implicit submission: it clicks the form's default
+          // button (and does nothing when that button is disabled); a form without one is
+          // submitted only when it has no more than one field that blocks implicit submission.
+          const implicitSubmit = (form) => {
+            const controls = Array.from(form.elements);
+            const byDefault = controls.find((c) => (c.tagName === "BUTTON" && c.type === "submit") || (c.tagName === "INPUT" && /^(submit|image)$/i.test(c.type)));
+            if (byDefault) {
+              if (byDefault.disabled) return "";
+              byDefault.click();
+              return "submitted the form";
+            }
+            const blocking = controls.filter((c) => c.tagName === "INPUT" && /^(text|search|url|tel|email|password|date|month|week|time|datetime-local|number)$/i.test(c.type));
+            if (blocking.length > 1) return "";
+            if (typeof form.requestSubmit === "function") form.requestSubmit(); else form.submit();
+            return "submitted the form";
+          };
           if (opts.key === "Enter") {
-            if (tag === "INPUT" && el.form && textInput) {
-              if (typeof el.form.requestSubmit === "function") el.form.requestSubmit(); else el.form.submit();
-              effect = "submitted the form";
+            if ((tag === "INPUT" && textInput) || checkable) {
+              if (el.form) effect = implicitSubmit(el.form);
             } else if (tag === "TEXTAREA") {
               if (editRange("\n")) effect = "inserted a line break";
             } else if (el.isContentEditable) {
               if (document.execCommand("insertParagraph")) effect = "inserted a paragraph";
-            } else if (tag === "BUTTON" || tag === "A" || el.getAttribute("role") === "button" || el.getAttribute("role") === "link") {
+            } else if (buttonLike || (tag === "A" && el.hasAttribute("href"))) {
               el.click();
               effect = "activated " + tag.toLowerCase();
             }
           } else if (opts.key === "Tab") {
-            const candidates = Array.from(document.querySelectorAll('a[href],button,input,select,textarea,[tabindex],[contenteditable="true"]'))
+            const candidates = Array.from(document.querySelectorAll('a[href],button,input,select,textarea,iframe,[tabindex],[contenteditable="true"]'))
               .filter((c) => !c.disabled && c.tabIndex >= 0 && c.getClientRects().length > 0);
             const at = candidates.indexOf(el);
-            const next = candidates[(at + (opts.shiftKey ? -1 : 1) + candidates.length) % candidates.length];
-            if (next) { next.focus(); effect = "moved focus to " + next.tagName.toLowerCase(); }
+            let next = null;
+            if (at >= 0) {
+              next = candidates[(at + (opts.shiftKey ? -1 : 1) + candidates.length) % candidates.length];
+            } else if (candidates.length) {
+              // Focus sits on something that is not in the list (inside a frame, in a shadow
+              // root): move from its place in the document, not from the top of the page.
+              const after = (c) => !!(el.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING);
+              next = opts.shiftKey
+                ? candidates.filter((c) => !after(c)).pop() || candidates[candidates.length - 1]
+                : candidates.find(after) || candidates[0];
+            }
+            if (next && next !== el) { next.focus(); effect = "moved focus to " + next.tagName.toLowerCase(); }
           } else if ((opts.key === "Backspace" || opts.key === "Delete") && editable) {
             if (textInput) { if (editRange("", opts.key === "Backspace")) effect = "deleted"; }
             else if (document.execCommand(opts.key === "Backspace" ? "delete" : "forwardDelete")) effect = "deleted";
           } else if (printable && editable) {
             if (textInput) { if (editRange(opts.key)) effect = "typed"; }
             else if (document.execCommand("insertText", false, opts.key)) effect = "typed";
-          } else if (!editable && tag !== "SELECT") {
+          } else if (opts.key === " " && (buttonLike || checkable)) {
+            onRelease = () => {
+              el.click();
+              effect = checkable ? (el.checked ? "checked it" : "unchecked it") : "activated " + tag.toLowerCase();
+            };
+          } else if (type === "radio" && tag === "INPUT" && /^Arrow(Up|Down|Left|Right)$/.test(opts.key) && el.name) {
+            const scope = el.form ? Array.from(el.form.elements) : Array.from(document.querySelectorAll('input[type="radio"]')).filter((r) => !r.form);
+            const group = scope.filter((r) => r.tagName === "INPUT" && r.type === "radio" && r.name === el.name && (!r.disabled || r === el));
+            const step = opts.key === "ArrowDown" || opts.key === "ArrowRight" ? 1 : -1;
+            const next = group[(group.indexOf(el) + step + group.length) % group.length];
+            if (next && next !== el) { next.focus(); next.click(); effect = "checked the next option"; }
+          } else if (!editable && tag !== "SELECT" && !(tag === "INPUT" && type === "range")) {
             const page = window.innerHeight * 0.875;
             const scrolls = { ArrowDown: 40, ArrowUp: -40, PageDown: page, PageUp: -page, " ": opts.shiftKey ? -page : page };
             if (opts.key in scrolls) { window.scrollBy(0, scrolls[opts.key]); effect = "scrolled"; }
@@ -2323,8 +2374,9 @@ async function handleCommand(type, payload) {
             else if (opts.key === "End") { window.scrollTo(0, document.documentElement.scrollHeight); effect = "scrolled to the end"; }
           }
         }
-        el.dispatchEvent(new KeyboardEvent("keyup", opts));
-        if (!notPrevented) return "Pressed: " + key + " (the page handled it)";
+        const released = el.dispatchEvent(new KeyboardEvent("keyup", opts));
+        if (onRelease && released) onRelease();
+        if (!pressed) return "Pressed: " + key + " (the page handled it)";
         return "Pressed: " + key + (effect ? " (" + effect + ")" : "");
       }, [payload.key, payload.modifiers], tabId);
     }
@@ -4939,10 +4991,13 @@ async function _evalRunner(runId, script, keepMs) {
     // Strategy 1: indirect eval, where the page's CSP allows unsafe-eval. The "0" probe tells
     // a refused eval (nothing ran) from a script that throws by itself: that one ran, and
     // must not run again through a later strategy.
+    // The browser's own eval as content.js took it at document_start, before the page could
+    // replace window.eval to read the script (only a tab that predates the extension lacks it).
+    const nativeEval = typeof window.__mcpNativeEval === "function" ? window.__mcpNativeEval : eval;
     let evalAllowed = true;
-    try { (0, eval)("0"); } catch (_) { evalAllowed = false; }
+    try { nativeEval("0"); } catch (_) { evalAllowed = false; }
     if (evalAllowed) {
-      try { return { ok: true, value: text(await (0, eval)(script)) }; } catch (e) { return fail(e); }
+      try { return { ok: true, value: text(await nativeEval(script)) }; } catch (e) { return fail(e); }
     }
     // Strategy 2: an inline <script>, for pages that refuse eval but accept the Trusted Types
     // policy content.js registered at document_start, or the page's own nonce: a nonce-based

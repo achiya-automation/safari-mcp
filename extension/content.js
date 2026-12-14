@@ -27,6 +27,19 @@
 // these requests.
 if (!window.__mcpEvalOnceBridge) {
   window.__mcpEvalOnceBridge = true;
+  // The browser's own eval, taken here at document_start, before any page script: a page that
+  // replaced window.eval read every script handed to it (a security review, 14.12.26). It is
+  // published under a name no page can redefine, so the injected runner in background.js
+  // (which arrives late) uses it too. This keeps a page from reading a script through eval;
+  // it does not make MAIN-world code private. A page that targets safari-mcp still sees what
+  // runs in its world (an inline <script> on a page that refuses eval, the DOM a script
+  // reads or changes), so nothing secret is meant to travel in a page script.
+  var nativeEval = window.eval;
+  try {
+    Object.defineProperty(window, "__mcpNativeEval", {
+      value: nativeEval, writable: false, enumerable: false, configurable: false
+    });
+  } catch (_e) {}
   // window.postMessage, not CustomEvent: a CustomEvent's `detail` does not survive the
   // ISOLATED→MAIN world boundary (it arrives as null), so the bridge received the event
   // but never the script — it simply timed out. postMessage is structured-cloned across
@@ -66,9 +79,9 @@ if (!window.__mcpEvalOnceBridge) {
       // "0" probe tells a refused eval (nothing ran) from a script that throws by
       // itself: that one ran, and must not run again through the <script> path.
       var evalAllowed = true;
-      try { (0, eval)("0"); } catch (_e) { evalAllowed = false; }
+      try { nativeEval("0"); } catch (_e) { evalAllowed = false; }
       if (evalAllowed) {
-        try { return { ok: true, value: text(await (0, eval)(source)) }; } catch (e) { return fail(e); }
+        try { return { ok: true, value: text(await nativeEval(source)) }; } catch (e) { return fail(e); }
       }
       // An inline script runs inside appendChild, so by the next line the hook has
       // started it — or nothing ran. A nonce-based script-src (facebook.com, since it no

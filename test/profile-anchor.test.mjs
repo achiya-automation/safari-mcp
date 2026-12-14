@@ -26,7 +26,10 @@ test("the anchor opens only for an unverified named profile on the extension hos
 
 test("the open script targets only the profile's own window and leaves a window with a web page alone", () => {
   const script = openAnchorScript("מחקר אנונימי", anchorUrl(9228));
-  assert.match(script, /if name of w starts with "מחקר אנונימי —" then/);
+  // The window's whole name, not a prefix a page title could forge (profileWindowTest).
+  assert.match(script, /if mcpWinName is \("מחקר אנונימי — " & mcpTabName\)/);
+  assert.match(script, /if isProfileWindow then/);
+  assert.doesNotMatch(script, /name of w starts with/);
   // A page the worker can already stamp wins: the anchor is only for Favorites-only windows.
   assert.ok(script.indexOf('return "has-page"') < script.indexOf("make new tab"));
   assert.match(script, /tell w to make new tab at end of tabs with properties \{URL:"http:\/\/127\.0\.0\.1:9228\/profile-anchor"\}/);
@@ -35,7 +38,7 @@ test("the open script targets only the profile's own window and leaves a window 
 
 test("profile names cannot break out of the AppleScript string", () => {
   const script = openAnchorScript('x" & (do shell script "id") & "', anchorUrl(9228));
-  assert.match(script, /starts with "x\\" & \(do shell script \\"id\\"\) & \\" —"/);
+  assert.match(script, /mcpWinName is \("x\\" & \(do shell script \\"id\\"\) & \\" — " & mcpTabName\)/);
 });
 
 test("the close script removes only anchor tabs, walking backwards so indexes stay valid", () => {

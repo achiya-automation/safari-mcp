@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { randomUUID, randomBytes } from "node:crypto";
 import { VIEWPORT_SCRIPT, SAFE_AREA_SCRIPT, PWA_SCRIPT, WEBKIT_COMPAT_SCRIPT, ALL_SHEETS_FN } from "./injected-validators.js";
-import { escJsSingleQuote, escAppleScriptString } from "./injected-escape.js";
+import { escJsSingleQuote, escAppleScriptString, profileWindowTest } from "./injected-escape.js";
 import { PAGE_FIELD_JS, redactMarkupFieldValues } from "./sensitive-fields.js";
 import { currentSessionId } from "./session-context.js";
 import { allowUserTabs } from "./ownership-state.js";
@@ -356,9 +356,10 @@ async function refreshTargetWindow(force = false) {
   if (!SAFARI_PROFILE) return;
   const now = Date.now();
   if (!force && _targetWindowRef && (now - _targetWindowCacheTime) < TARGET_WINDOW_CACHE_MS) return;
-  const safeProfile = escAppleScriptString(SAFARI_PROFILE);
-  // Find profile window by name AND verify the window ID still matches
-  const detectScript = `tell application "Safari"\n  repeat with w in every window\n    if name of w starts with "${safeProfile} \u2014" then return (id of w as text) & "|" & name of w\n  end repeat\n  return "0|"\nend tell`;
+  // Find the profile's window by its name (profileWindowTest) and verify the window ID still
+  // matches. Only the id comes back: a window's name is its page's title, which can carry a
+  // mail subject or a sign-in code, and this one went into the log.
+  const detectScript = `tell application "Safari"\n  repeat with w in every window\n${profileWindowTest(SAFARI_PROFILE, "w", "isProfileWindow")}\n    if isProfileWindow then return (id of w as text) & "|"\n  end repeat\n  return "0|"\nend tell`;
   let result = await osascriptFast(detectScript).catch(() => '0|');
   // The persistent helper occasionally returns '0|' for a window that genuinely
   // exists (daemon timeout / restart race). Before concluding the window is
@@ -371,12 +372,11 @@ async function refreshTargetWindow(force = false) {
   if (String(result).split('|')[0] === '0' && _profileMisses < 3) {
     result = await osascript(detectScript).catch(() => '0|');
   }
-  const [idStr, windowName] = String(result).split('|');
-  const id = Number(idStr);
+  const id = Number(String(result).split('|')[0]);
   if (id > 0) {
     const newRef = `window id ${id}`;
     if (_targetWindowRef && _targetWindowRef !== newRef) {
-      _logProfile(`Profile window changed: ${_targetWindowRef} → ${newRef} ("${windowName}")`);
+      _logProfile(`Profile window changed: ${_targetWindowRef} → ${newRef}`);
     }
     _targetWindowRef = newRef;
     _targetWindowId = id;
@@ -1025,11 +1025,11 @@ function _windowById(id) {
 // they refused a tab four windows had made invisible to them. Without a profile: none.
 async function _otherProfileWindows() {
   if (!SAFARI_PROFILE) return [];
-  const p = escAppleScriptString(SAFARI_PROFILE);
   const raw = await osascriptFast(`tell application "Safari"
   set out to ""
   repeat with w in every window
-    if name of w starts with "${p} —" then set out to out & (id of w as text) & ","
+${profileWindowTest(SAFARI_PROFILE, "w", "isProfileWindow")}
+    if isProfileWindow then set out to out & (id of w as text) & ","
   end repeat
   return out
 end tell`).catch(() => "");
@@ -4096,9 +4096,31 @@ let _html2canvasSource = null;
 // script can overwrite, and the result is handed back only to a caller that knows this
 // process's secret. Before, both were plain globals (window.html2canvas, then
 // window.__safariMcpShot) that any page could define first or overwrite, and the agent
-// would have been shown the page's forged image as the screenshot.
+// would have been shown the page's forged image as the screenshot. That stops a page that
+// merely uses those names. It cannot stop a page that targets safari-mcp: the drawing is made
+// from the page's own DOM, in a copy html2canvas puts in the page, so a screenshot drawn on a
+// locked screen is the page's own account of itself (SECURITY.md).
 const _SHOT_KEY = `__mcpShot_${randomBytes(8).toString("hex")}`;
 const _SHOT_SECRET = randomBytes(16).toString("hex");
+
+// WebKit lists every CSS custom property of the page in each computed style, after the standard
+// properties, and item(i) finds a custom property by a linear search. html2canvas copies a
+// computed style by walking item(length-1..0), for everything inside a web component, whose
+// definition its copy of the page lacks, and skips the custom properties only after fetching each
+// one. On a page with 2,200 design tokens (GitHub, 15.12.26) the copy step took 336 s in WebKit,
+// with the page frozen all along. The walk is patched to take the standard names once, before the
+// first custom property, and reuse them. Pinned to the walk html2canvas-pro 2.6.6 has: a version
+// whose walk differs is loaded as it is, and test/dom-shot-patch.test.mjs fails.
+const _H2C_STYLE_NAMES = "var __mcpStdNames=null;function __mcpStyleNames(e){var n=e.length,a=[],i,p;" +
+  "if(n<512||__mcpStdNames===false){for(i=0;i<n;i++)a.push(e.item(i));return a}" +
+  "if(!__mcpStdNames){for(i=0;i<n;i++){p=e.item(i);if(p.charAt(0)==='-'&&p.charAt(1)==='-')break;a.push(p)}" +
+  "if(a.length<100){__mcpStdNames=false;return __mcpStyleNames(e)}__mcpStdNames=a}return __mcpStdNames}\n";
+export function patchHtml2canvasSource(source) {
+  const walk = /for\(let (\w+)=(\w+)\.length-1;\1>=0;\1--\)\{let (\w+)=\2\.item\(\1\);/g;
+  if ((source.match(walk) || []).length !== 1) return { source, patched: false };
+  const patched = source.replace(walk, "for(let __mcpN=__mcpStyleNames($2),$1=__mcpN.length-1;$1>=0;$1--){let $3=__mcpN[$1];");
+  return { source: _H2C_STYLE_NAMES + patched, patched: true };
+}
 
 // Installs html2canvas once per page, from its UMD source, without touching window: the
 // `module` and `define` it sees are ours. The installed object is frozen and its property
@@ -4125,11 +4147,52 @@ export function domShotLoaderScript(source, { key = _SHOT_KEY, secret = _SHOT_SE
 // without its mask. An image that does not load in 3 seconds falls back to the plain mask image.
 // A page sets these values itself, so they are bounded: at most 500 icons per shot, and a mask is
 // drawn no larger than 4096px, whatever mask-size it claims.
+// Only the part of the copy that is drawn is read (15.12.26). One screen of a long Wikipedia
+// article took 19 s in WebKit, as long as the whole page, and 13 s of it went on reading the
+// styles and measuring the words of parts never drawn, with the page frozen all along. Every
+// subtree of the copy that paints nothing within 256px of the drawn area is set visibility:hidden,
+// judged by the boxes of all its elements and by what overflows them: the layout stays exactly
+// as it is, and html2canvas skips a hidden subtree without reading it. An <svg> is kept or hidden
+// whole. `area` is the drawn part of the page, in page coordinates; null means the element `ref`.
 // No line comments inside: the function travels as one line of page script.
 /* global Image -- _domShotOnclone runs in the page, where Image is the page's own. */
-function _domShotOnclone(doc) {
-  var win = doc.defaultView, jobs = [];
-  doc.querySelectorAll("*").forEach(function (el) {
+function _domShotOnclone(doc, ref, area) {
+  var win = doc.defaultView, jobs = [], drawn = [], ink = new Map(), pad = 256, i, el, r, u, p, q, sw, sh;
+  var root = ref || doc.documentElement;
+  var box = area
+    ? { left: area.x - win.scrollX, top: area.y - win.scrollY, right: area.x - win.scrollX + area.width, bottom: area.y - win.scrollY + area.height }
+    : root.getBoundingClientRect();
+  var L = box.left - pad, T = box.top - pad, R = box.right + pad, B = box.bottom + pad;
+  var all = root.getElementsByTagName("*");
+  for (i = all.length - 1; i >= 0; i--) {
+    el = all[i];
+    r = el.getBoundingClientRect();
+    sw = Math.max(el.scrollWidth - el.clientWidth || 0, 0);
+    sh = Math.max(el.scrollHeight - el.clientHeight || 0, 0);
+    u = ink.get(el);
+    if (r.width || r.height || sw || sh) {
+      u = u ? [Math.min(u[0], r.left - sw), Math.min(u[1], r.top), Math.max(u[2], r.right + sw), Math.max(u[3], r.bottom + sh)]
+        : [r.left - sw, r.top, r.right + sw, r.bottom + sh];
+    }
+    if (!u) continue;
+    ink.set(el, u);
+    p = el.parentElement;
+    if (!p) continue;
+    q = ink.get(p);
+    ink.set(p, q ? [Math.min(q[0], u[0]), Math.min(q[1], u[1]), Math.max(q[2], u[2]), Math.max(q[3], u[3])] : u);
+  }
+  for (i = 0; i < all.length; i++) {
+    el = all[i];
+    u = ink.get(el);
+    if (!u || u[2] < L || u[0] > R || u[3] < T || u[1] > B) {
+      if (u && el.style) el.style.setProperty("visibility", "hidden", "important");
+      i += el.getElementsByTagName("*").length;
+      continue;
+    }
+    drawn.push(el);
+    if (el.namespaceURI !== "http://www.w3.org/1999/xhtml") i += el.getElementsByTagName("*").length;
+  }
+  drawn.forEach(function (el) {
     if (jobs.length >= 500) return;
     var cs = win.getComputedStyle(el);
     var m = cs.webkitMaskImage || cs.maskImage;
@@ -4211,7 +4274,14 @@ const _DOM_SHOT_ONCLONE = _domShotOnclone.toString();
 export function domShotScript({ fullPage = false, selector = null, key = _SHOT_KEY, secret = _SHOT_SECRET } = {}) {
   const k = JSON.stringify(key);
   const put = (state) => `api.put(${JSON.stringify(secret)},${state})`;
-  const base = `scale:1,useCORS:true,logging:false,backgroundColor:'#ffffff',onclone:${_DOM_SHOT_ONCLONE}`;
+  // The onclone fix reads only the drawn part of the page: o's own area, or the element's box.
+  const area = selector ? "null" : "{x:o.x,y:o.y,width:o.width,height:o.height}";
+  // Every image is fetched with CORS, the page's own too: an address on the page's own site that
+  // redirects elsewhere (GitHub's README images go to raw.githubusercontent.com) would otherwise load
+  // without it, and one such image makes the whole canvas unreadable. With CORS it arrives readable or
+  // is left out.
+  const base = `scale:1,useCORS:true,customIsSameOrigin:function(){return false},logging:false,imageTimeout:4000,` +
+    `backgroundColor:'#ffffff',onclone:function(d,r){return (${_DOM_SHOT_ONCLONE})(d,r,${area})}`;
   // One element (screenshot_element) is drawn on its own; otherwise the viewport or the page.
   const options = selector
     ? `{${base}}`
@@ -4225,10 +4295,25 @@ export function domShotScript({ fullPage = false, selector = null, key = _SHOT_K
     `${put("{state:'running'}")};var full=${fullPage ? "true" : "false"};` +
     `var w=innerWidth,ht=full?document.documentElement.scrollHeight:innerHeight;var o=${options};` +
     `if(crop){o.x=crop.x;o.y=crop.y;o.width=crop.width;o.height=crop.height;}` +
+    // In WebKit html2canvas waits for every image of its copy to load, with no time limit, after
+    // turning lazy images eager: one image that never answered held the drawing until our own
+    // deadline. An image still loading 3 s after the copy appeared is let go (its wait is a native
+    // resolve function, never the page's own handler) and is drawn as not loaded.
+    `var t0=Date.now(),pre=[].slice.call(document.querySelectorAll('iframe.html2canvas-container')),seen=0,` +
+    `tick=setInterval(function(){var fs=document.querySelectorAll('iframe.html2canvas-container'),fr=null,d=null,j,im,h;` +
+    `if(Date.now()-t0>60000)return clearInterval(tick);for(j=0;j<fs.length;j++)if(pre.indexOf(fs[j])<0)fr=fs[j];` +
+    `if(!fr)return;if(!seen)seen=Date.now();if(Date.now()-seen<3000)return;try{d=fr.contentDocument}catch(x){}if(!d)return;` +
+    `for(j=0;j<d.images.length;j++){im=d.images[j];h=im.onerror;if(!im.complete&&typeof h==='function'&&` +
+    `/\\[native code\\]/.test(Function.prototype.toString.call(h))){im.onload=im.onerror=null;h()}}},500);` +
     // Web fonts first: an icon font that has not loaded draws as boxes or as its ligature text.
     `Promise.resolve(document.fonts&&document.fonts.ready).then(function(){return f(el,o)})` +
-    `.then(function(c){${put("{state:'done',data:c.toDataURL('image/jpeg',0.8).split(',')[1]}")}},` +
-    `function(e){${put("{state:'error',error:String(e&&e.message||e)}")}});return 'started'})()`;
+    // Reading the canvas back throws when something drawn in it still is not the page's to read: the
+    // drawing then ends as an error here, instead of the throw going nowhere and the state staying
+    // "running" until our own deadline.
+    `.then(function(c){clearInterval(tick);var data;try{data=c.toDataURL('image/jpeg',0.8).split(',')[1]}catch(x){` +
+    `${put("{state:'error',error:'the browser will not let the page read back part of what it drew ('+String(x&&x.message||x)+')'}")};return}` +
+    `${put("{state:'done',data:data}")}},` +
+    `function(e){clearInterval(tick);${put("{state:'error',error:String(e&&e.message||e)}")}});return 'started'})()`;
 }
 
 // The tab draws its own DOM onto a canvas with html2canvas-pro (a re-implementation of
@@ -4245,7 +4330,9 @@ export async function domScreenshot({ fullPage = false, selector = null, timeout
       const require = createRequire(import.meta.url);
       // The package exports only its module entries; the browser build sits beside them.
       const dist = dirname(require.resolve("html2canvas-pro"));
-      _html2canvasSource = await readFile(join(dist, "html2canvas-pro.min.js"), "utf8");
+      const { source, patched } = patchHtml2canvasSource(await readFile(join(dist, "html2canvas-pro.min.js"), "utf8"));
+      if (!patched) console.error("[Safari MCP] html2canvas-pro changed: its style copy is loaded unpatched, and pages with many CSS variables draw slowly");
+      _html2canvasSource = source;
     }
     const loaded = await runLarge(domShotLoaderScript(_html2canvasSource));
     if (String(loaded) !== "loaded") throw new Error("screen is locked and the page could not load its drawing code");
