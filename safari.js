@@ -3161,6 +3161,10 @@ export async function fill({ selector, value, ref }) {
   // descriptor setter. Fall back to native CGEvent Cmd+V paste — real keyboard events
   // route through the framework's normal input pipeline.
   if (typeof result === 'string' && result.startsWith('__FILL_VALUE_MISMATCH__')) {
+    // A locked screen takes no Cmd+V; the editing pipeline (select, insertText) still runs.
+    if (await isScreenLocked()) {
+      return _lockedPasteResult(await runJS(lockedEditorPasteScript(selector, value)), result);
+    }
     const sel = escJsSingleQuote(selector);
     await runJS(
       `(function(){var el=document.querySelector('${sel}');if(!el)return 'not-found';` +
@@ -3181,6 +3185,9 @@ export async function fill({ selector, value, ref }) {
   // events dismiss the dialog. Use CGEvent Cmd+V — real paste, isTrusted:true, windowed so
   // no focus steal. Requires the element to be focused + have a collapsed selection at end.
   if (result === "__NATIVE_PASTE_DIALOG__") {
+    if (await isScreenLocked()) {
+      return _lockedPasteResult(await runJS(lockedEditorPasteScript(selector, value)), "ERR native paste in dialog");
+    }
     const sel = escJsSingleQuote(selector);
     await runJS(
       `(function(){var el=document.querySelector('${sel}');if(!el)return 'not-found';` +
@@ -3199,6 +3206,28 @@ export async function fill({ selector, value, ref }) {
   }
 
   return result;
+}
+
+// Locked-screen stand-in for the native Cmd+V of a fill: the screen takes no keystrokes,
+// but the browser's own editing commands still run. Select the field's content and replace
+// it with insertText, which goes through the editor's input pipeline (beforeinput/input
+// that ProseMirror, Lexical and React read) without a blur that would close a dialog and
+// without touching the clipboard. Answers 'ok', 'not-found' or 'mismatch:<what is there>'.
+export function lockedEditorPasteScript(selector, value) {
+  return `(function(){var el=document.querySelector(${JSON.stringify(String(selector))});` +
+    `if(!el)return 'not-found';var want=${JSON.stringify(String(value))};` +
+    `el.focus();` +
+    `if(el.isContentEditable){var s=window.getSelection();var r=document.createRange();r.selectNodeContents(el);s.removeAllRanges();s.addRange(r);}` +
+    `else if(el.select){el.select();}` +
+    `document.execCommand('insertText',false,want);` +
+    `var now=el.isContentEditable?(el.innerText||el.textContent||''):(el.value||'');` +
+    `var probe=want.slice(0,20);` +
+    `if(now.indexOf(probe)>=0)return 'ok';` +
+    `return 'mismatch:'+now.slice(0,80);})()`;
+}
+function _lockedPasteResult(out, failure) {
+  if (out === "ok") return "Filled (screen locked: page editing commands, not native paste; clipboard untouched)";
+  return `${failure} (screen locked, page-event fallback: ${out})`;
 }
 
 // Verify the framework-level state of an editor or input matches `expected`.
@@ -3893,7 +3922,9 @@ export async function replaceEditorContent({ text }) {
   // a no-op, or the site guards writes by permission/readOnly). Fall back to
   // native clipboard paste via CGEvent: forces readOnly=false first, focuses the
   // textarea, and sends Cmd+A/Cmd+V to the Safari window (Safari stays in the background).
-  if (mpParsed && mpParsed.kind === 'monaco' && mpParsed.hasTextarea) {
+  // Not on a locked screen: the keystrokes would go to the lock screen and the text would
+  // sit on the clipboard. The in-page editor paths below still run there.
+  if (mpParsed && mpParsed.kind === 'monaco' && mpParsed.hasTextarea && !(await isScreenLocked())) {
     try {
       // Step 1: Install editor capture hook (if not already) + try to find visible editable editor
       await runJS(
