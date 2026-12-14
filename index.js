@@ -4977,9 +4977,15 @@ server.tool(
   {
     limit: z.coerce.number().optional().describe("Max links (default: 100)"),
     filter: z.string().optional().describe("Filter by URL or text substring"),
+    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
   },
   async (args) => {
-    const result = await safari.extractLinks(args);
+    // Through the extension first: it pins the receipt's tab, works on a locked screen and
+    // under a strict CSP, and a profile session never needed AppleScript for a read.
+    const result = await extensionOrFallback(
+      "extract_links", { limit: args.limit, filter: args.filter, ..._explicitReceipt(args) },
+      () => safari.extractLinks(args)
+    );
     return textResult(compactLinks(result));
   }
 );

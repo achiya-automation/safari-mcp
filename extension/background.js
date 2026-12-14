@@ -2161,6 +2161,23 @@ async function handleCommand(type, payload) {
       return result;
     }
 
+    case "extract_links": {
+      // Same shape as safari.js extractLinks (the AppleScript path), read in the receipt's tab.
+      return await execInTab((limit, filter) => {
+        const needle = filter ? String(filter) : "";
+        const links = Array.from(document.querySelectorAll("a[href]"))
+          .filter((a) => !needle || a.href.includes(needle) || a.textContent.includes(needle))
+          .slice(0, Number(limit) > 0 ? Number(limit) : 100)
+          .map((a) => ({
+            href: a.href, text: a.textContent.trim().substring(0, 100),
+            rel: a.rel || "", target: a.target || "",
+            isExternal: a.hostname !== location.hostname,
+            isNofollow: String(a.rel || "").includes("nofollow"),
+          }));
+        return JSON.stringify(links);
+      }, [payload.limit, payload.filter], tabId);
+    }
+
     case "press_key": {
       return await execInTab((key, modifiers) => {
         const el = document.activeElement || document.body;
