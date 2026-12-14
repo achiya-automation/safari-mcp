@@ -2180,10 +2180,64 @@ async function handleCommand(type, payload) {
           if (modifiers.includes("shift")) opts.shiftKey = true;
           if (modifiers.includes("alt")) opts.altKey = true;
         }
-        el.dispatchEvent(new KeyboardEvent("keydown", opts));
-        el.dispatchEvent(new KeyboardEvent("keypress", opts));
+        const notPrevented = el.dispatchEvent(new KeyboardEvent("keydown", opts));
+        const printable = opts.key.length === 1;
+        if (printable || opts.key === "Enter") el.dispatchEvent(new KeyboardEvent("keypress", opts));
+        // A synthetic key event does nothing by itself: the browser runs a key's default
+        // action only for real input. Without one, Enter submitted no form, Tab moved no focus
+        // and Backspace deleted nothing, while the reply still said "Pressed" (and on a locked
+        // screen native keys are not an option). Run the default the page did not cancel.
+        let effect = "";
+        const plain = !opts.metaKey && !opts.ctrlKey && !opts.altKey;
+        if (notPrevented && plain) {
+          const tag = el.tagName;
+          const textInput = (tag === "INPUT" && !/^(button|submit|reset|checkbox|radio|file|image|range|color|hidden)$/i.test(el.type || "")) || tag === "TEXTAREA";
+          const editable = textInput || el.isContentEditable;
+          const notify = () => el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText" }));
+          const editRange = (insert, back) => {
+            const start = el.selectionStart, end = el.selectionEnd;
+            if (start == null) return false;
+            const from = start !== end ? start : Math.max(0, start - (back ? 1 : 0));
+            const to = start !== end ? end : Math.min(el.value.length, end + (back === false ? 1 : 0));
+            el.setRangeText(insert, from, to, "end");
+            notify();
+            return true;
+          };
+          if (opts.key === "Enter") {
+            if (tag === "INPUT" && el.form && textInput) {
+              if (typeof el.form.requestSubmit === "function") el.form.requestSubmit(); else el.form.submit();
+              effect = "submitted the form";
+            } else if (tag === "TEXTAREA") {
+              if (editRange("\n")) effect = "inserted a line break";
+            } else if (el.isContentEditable) {
+              if (document.execCommand("insertParagraph")) effect = "inserted a paragraph";
+            } else if (tag === "BUTTON" || tag === "A" || el.getAttribute("role") === "button" || el.getAttribute("role") === "link") {
+              el.click();
+              effect = "activated " + tag.toLowerCase();
+            }
+          } else if (opts.key === "Tab") {
+            const candidates = Array.from(document.querySelectorAll('a[href],button,input,select,textarea,[tabindex],[contenteditable="true"]'))
+              .filter((c) => !c.disabled && c.tabIndex >= 0 && c.getClientRects().length > 0);
+            const at = candidates.indexOf(el);
+            const next = candidates[(at + (opts.shiftKey ? -1 : 1) + candidates.length) % candidates.length];
+            if (next) { next.focus(); effect = "moved focus to " + next.tagName.toLowerCase(); }
+          } else if ((opts.key === "Backspace" || opts.key === "Delete") && editable) {
+            if (textInput) { if (editRange("", opts.key === "Backspace")) effect = "deleted"; }
+            else if (document.execCommand(opts.key === "Backspace" ? "delete" : "forwardDelete")) effect = "deleted";
+          } else if (printable && editable) {
+            if (textInput) { if (editRange(opts.key)) effect = "typed"; }
+            else if (document.execCommand("insertText", false, opts.key)) effect = "typed";
+          } else if (!editable && tag !== "SELECT") {
+            const page = window.innerHeight * 0.875;
+            const scrolls = { ArrowDown: 40, ArrowUp: -40, PageDown: page, PageUp: -page, " ": opts.shiftKey ? -page : page };
+            if (opts.key in scrolls) { window.scrollBy(0, scrolls[opts.key]); effect = "scrolled"; }
+            else if (opts.key === "Home") { window.scrollTo(0, 0); effect = "scrolled to the top"; }
+            else if (opts.key === "End") { window.scrollTo(0, document.documentElement.scrollHeight); effect = "scrolled to the end"; }
+          }
+        }
         el.dispatchEvent(new KeyboardEvent("keyup", opts));
-        return "Pressed: " + key;
+        if (!notPrevented) return "Pressed: " + key + " (the page handled it)";
+        return "Pressed: " + key + (effect ? " (" + effect + ")" : "");
       }, [payload.key, payload.modifiers], tabId);
     }
 
