@@ -70,6 +70,13 @@ function nonceIssuedAt(store, nonce, now) {
   return sameHex(nonce.slice(24), nonceMac(store, nonce.slice(0, 24))) ? issuedAt : 0;
 }
 
+// Whether this host issued the nonce and it has not expired. A signed request whose nonce
+// fails this was signed before the host restarted, or waited past the nonce's lifetime: the
+// worker takes a new challenge and signs again, and the refusal says nothing about the token.
+export function nonceIsCurrent(store, nonce, now = Date.now()) {
+  return nonceIssuedAt(store, nonce, now) > 0;
+}
+
 function pruneBound(store, now) {
   for (const [nonce, entry] of store.bound) {
     if (now - entry.issuedAt > CHALLENGE_TTL_MS) store.bound.delete(nonce);

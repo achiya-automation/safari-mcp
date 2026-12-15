@@ -47,7 +47,7 @@ import {
 import { Socket } from "node:net";
 import { ignoreTypeOfServiceEinval } from "./node-compat.js";
 import { consumePairingCode } from "./pairing.js";
-import { CHALLENGE_PATH, createChallengeStore, issueChallenge, verifyRequest } from "./bridge-challenge.js";
+import { CHALLENGE_PATH, createChallengeStore, issueChallenge, nonceIsCurrent, verifyRequest } from "./bridge-challenge.js";
 import { profileWindowTest } from "./injected-escape.js";
 import {
   ANCHOR_PATH, ANCHOR_HTML, ANCHOR_DELAY_MS, ANCHOR_MAX_OPEN_MS,
@@ -1340,15 +1340,24 @@ try {
       // Silent until 20.9.26: a worker whose bundled token no longer matches this host's
       // retries forever and never shows up in the ledger. Name it once.
       const rejectedId = _httpWorkerId(req) || "(no worker id)";
-      if (!_rejectedWorkerIdsLogged.has(rejectedId)) {
+      // Every worker's first request after a restart of this server carries a nonce that an
+      // earlier process issued. The worker then takes a new challenge and signs again, so that
+      // refusal is no fault: it used to be reported as a token mismatch, with advice to pair
+      // again or relaunch Safari.
+      const nonce = req.headers["x-safari-mcp-nonce"];
+      const staleNonce = typeof nonce === "string" && !nonceIsCurrent(_bridgeChallenges, nonce);
+      const logKey = `${staleNonce ? "nonce" : "token"}:${rejectedId}`;
+      if (!_rejectedWorkerIdsLogged.has(logKey)) {
         // The id is the caller's own header: a stream of new ones must not grow this set forever.
         if (_rejectedWorkerIdsLogged.size >= 200) _rejectedWorkerIdsLogged.clear();
-        _rejectedWorkerIdsLogged.add(rejectedId);
-        console.error(
-          `[Safari MCP] ⚠️ Extension worker ${rejectedId.slice(0, 8)} rejected (401) on ${req.method} ${req.url.split("?")[0]}: ` +
-          `its bridge token does not match ~/.safari-mcp-bridge-token as this host read it — a worker started ` +
-          `before the app was rebuilt, two checkouts with different tokens, or a pairing older than the token file. ` +
-          `Pair again (npx safari-mcp pair) or relaunch Safari (or reinstall the app).`
+        _rejectedWorkerIdsLogged.add(logKey);
+        console.error(staleNonce
+          ? `[Safari MCP] Extension worker ${rejectedId.slice(0, 8)} signed ${req.method} ${req.url.split("?")[0]} with a nonce ` +
+            `this server did not issue (it restarted since) or that expired; the worker takes a new challenge.`
+          : `[Safari MCP] ⚠️ Extension worker ${rejectedId.slice(0, 8)} rejected (401) on ${req.method} ${req.url.split("?")[0]}: ` +
+            `its bridge token does not match ~/.safari-mcp-bridge-token as this host read it — a worker started ` +
+            `before the app was rebuilt, two checkouts with different tokens, or a pairing older than the token file. ` +
+            `Pair again (npx safari-mcp pair) or relaunch Safari (or reinstall the app).`
         );
       }
       res.writeHead(401);
