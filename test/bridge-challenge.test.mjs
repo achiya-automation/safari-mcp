@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
 import {
-  CHALLENGE_TTL_MS, CHALLENGE_MAX, createChallengeStore, issueChallenge, verifyRequest, hmacHex, requestProofMessage,
+  CHALLENGE_TTL_MS, CHALLENGE_MAX, createChallengeStore, issueChallenge, nonceIsCurrent, verifyRequest, hmacHex, requestProofMessage,
 } from "../bridge-challenge.js";
 
 const TOKEN = randomBytes(32).toString("hex");
@@ -35,6 +35,30 @@ test("a signed request verifies; the same proof for another port, path, worker o
   assert.equal(verifyRequest(store, randomBytes(32).toString("hex"), ok, 2000), false);
   assert.equal(verifyRequest(store, TOKEN, ok, 1000 + CHALLENGE_TTL_MS + 1), false, "nonces expire");
   assert.equal(verifyRequest(createChallengeStore(), TOKEN, ok, 2000), false, "only nonces this host issued");
+});
+
+// After a server restart every worker's first request carries a nonce an earlier process
+// issued. That refusal is no fault (the worker takes a new challenge), and on 15.12.26 the log
+// named it a token mismatch and advised pairing again or relaunching Safari.
+test("a nonce from before a restart, or an expired one, is told apart from a wrong token", () => {
+  const store = createChallengeStore();
+  const ok = signed(store);
+  assert.equal(nonceIsCurrent(store, ok.nonce, 2000), true);
+  assert.equal(nonceIsCurrent(createChallengeStore(), ok.nonce, 2000), false, "a restarted host did not issue it");
+  assert.equal(nonceIsCurrent(store, ok.nonce, 1000 + CHALLENGE_TTL_MS + 1), false, "expired");
+  assert.equal(nonceIsCurrent(store, "zz", 2000), false);
+  assert.equal(nonceIsCurrent(store, undefined, 2000), false);
+  const wrongToken = { ...ok, proof: hmacHex(randomBytes(32).toString("hex"), requestProofMessage(ok)) };
+  assert.equal(verifyRequest(store, TOKEN, wrongToken, 2000), false);
+  assert.equal(nonceIsCurrent(store, wrongToken.nonce, 2000), true, "a current nonce with a bad proof is a token problem");
+
+  const from = server.indexOf("extensionBridgeEndpoint && !_bridgeRequestAuthentic(req, HTTP_PORT)");
+  const block = server.slice(from, server.indexOf('res.end("Unauthorized");', from));
+  assert.match(block, /const staleNonce = typeof nonce === "string" && !nonceIsCurrent\(_bridgeChallenges, nonce\);/);
+  const stale = block.indexOf("? `[Safari MCP] Extension worker");
+  const advice = block.indexOf("Pair again (npx safari-mcp pair)");
+  assert.ok(stale > 0 && advice > stale, "the pairing advice is only in the token branch");
+  assert.doesNotMatch(block.slice(stale, block.indexOf(": `[Safari MCP] ⚠️")), /Pair again|relaunch Safari|does not match/);
 });
 
 test("a malformed client nonce or a missing token issues nothing", () => {

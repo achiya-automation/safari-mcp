@@ -47,7 +47,7 @@ import {
 import { Socket } from "node:net";
 import { ignoreTypeOfServiceEinval } from "./node-compat.js";
 import { consumePairingCode } from "./pairing.js";
-import { CHALLENGE_PATH, createChallengeStore, issueChallenge, verifyRequest } from "./bridge-challenge.js";
+import { CHALLENGE_PATH, createChallengeStore, issueChallenge, nonceIsCurrent, verifyRequest } from "./bridge-challenge.js";
 import { profileWindowTest } from "./injected-escape.js";
 import {
   ANCHOR_PATH, ANCHOR_HTML, ANCHOR_DELAY_MS, ANCHOR_MAX_OPEN_MS,
@@ -1340,15 +1340,24 @@ try {
       // Silent until 20.9.26: a worker whose bundled token no longer matches this host's
       // retries forever and never shows up in the ledger. Name it once.
       const rejectedId = _httpWorkerId(req) || "(no worker id)";
-      if (!_rejectedWorkerIdsLogged.has(rejectedId)) {
+      // Every worker's first request after a restart of this server carries a nonce that an
+      // earlier process issued. The worker then takes a new challenge and signs again, so that
+      // refusal is no fault: it used to be reported as a token mismatch, with advice to pair
+      // again or relaunch Safari.
+      const nonce = req.headers["x-safari-mcp-nonce"];
+      const staleNonce = typeof nonce === "string" && !nonceIsCurrent(_bridgeChallenges, nonce);
+      const logKey = `${staleNonce ? "nonce" : "token"}:${rejectedId}`;
+      if (!_rejectedWorkerIdsLogged.has(logKey)) {
         // The id is the caller's own header: a stream of new ones must not grow this set forever.
         if (_rejectedWorkerIdsLogged.size >= 200) _rejectedWorkerIdsLogged.clear();
-        _rejectedWorkerIdsLogged.add(rejectedId);
-        console.error(
-          `[Safari MCP] ⚠️ Extension worker ${rejectedId.slice(0, 8)} rejected (401) on ${req.method} ${req.url.split("?")[0]}: ` +
-          `its bridge token does not match ~/.safari-mcp-bridge-token as this host read it — a worker started ` +
-          `before the app was rebuilt, two checkouts with different tokens, or a pairing older than the token file. ` +
-          `Pair again (npx safari-mcp pair) or relaunch Safari (or reinstall the app).`
+        _rejectedWorkerIdsLogged.add(logKey);
+        console.error(staleNonce
+          ? `[Safari MCP] Extension worker ${rejectedId.slice(0, 8)} signed ${req.method} ${req.url.split("?")[0]} with a nonce ` +
+            `this server did not issue (it restarted since) or that expired; the worker takes a new challenge.`
+          : `[Safari MCP] ⚠️ Extension worker ${rejectedId.slice(0, 8)} rejected (401) on ${req.method} ${req.url.split("?")[0]}: ` +
+            `its bridge token does not match ~/.safari-mcp-bridge-token as this host read it — a worker started ` +
+            `before the app was rebuilt, two checkouts with different tokens, or a pairing older than the token file. ` +
+            `Pair again (npx safari-mcp pair) or relaunch Safari (or reinstall the app).`
         );
       }
       res.writeHead(401);
@@ -2825,8 +2834,9 @@ function _assertTabOwnership(opType, extensionPayload = {}) {
 
 // Try the profile-verified extension first. Named profiles are extension-only:
 // crossing to AppleScript would lose the extension's profile and tab-id proof.
-// `options.drawInPage(sentPayload)`: a profile session's stand-in when the extension could
-// not capture the tab (captureVisibleTab fails on a locked screen) and AppleScript is refused.
+// `options.drawInPage(sentPayload)`: the page draws itself instead of a capture. It runs in
+// place of the capture whenever the screen is locked, and after it when the extension could
+// not capture the tab in a profile session, where AppleScript is refused.
 async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, options = {}) {
   _refuseUnnamedTab(extensionType, extensionPayload);
   // Tab-ownership guard — extracted to _assertTabOwnership so run_script / native_* share it.
@@ -2871,6 +2881,12 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
   let hardCspBlock = false;
   let permissionDenied = false;
   let sentPayload = null;
+  // On a locked screen the capture is never sent. captureVisibleTab of a tab Safari has not
+  // painted since the lock does not settle, and while it hangs the extension answers no one,
+  // on any tab: on 15.12.26 a background tab's capture timed out after 30 s, and every call
+  // on that profile kept timing out for 3 more minutes, until the tab was closed. The page
+  // draws itself through the extension's evaluate instead, in the tab the capture was for.
+  const lockedDraw = Boolean(options.drawInPage) && await safari.isScreenLocked();
   try {
     if (_extensionConnected && (!_preferAppleScript || _profileExtensionVerified)) {
       try {
@@ -2899,7 +2915,9 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
         const timeout = _commandTimeouts[extensionType] || 30000;
         sentPayload = payload;
         try {
-          result = await sendToExtension(extensionType, payload, timeout);
+          result = lockedDraw
+            ? await options.drawInPage(payload)
+            : await sendToExtension(extensionType, payload, timeout);
         } catch (error) {
           if (reloadHandoff) _cancelReloadHttpWorkerHandoff(reloadHandoff);
           throw error;
@@ -2934,7 +2952,8 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
             console.error(`[Safari MCP] ${extensionType} extension failed: ${result} (${Date.now() - t0}ms) — falling back to AppleScript`);
           }
         } else {
-          console.error(`[Safari MCP] ${extensionType} via extension (${Date.now() - t0}ms)`);
+          const via = lockedDraw ? "drawn by the page through the extension, screen locked" : "via extension";
+          console.error(`[Safari MCP] ${extensionType} ${via} (${Date.now() - t0}ms)`);
           usedExtension = true;
         }
       } catch (err) {
@@ -2950,6 +2969,9 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
           }
           throw err;
         }
+        // The page could not draw itself. The extension did answer, so its reason is the one to
+        // give; without a profile, AppleScript below draws the locked page in its own way.
+        if (lockedDraw && _preferAppleScript) throw err;
         if (_preferAppleScript) throw new Error(`Safari profile extension unavailable for "${extensionType}": ${err.message}`);
         // evaluate runs arbitrary side effects. Once the extension may have started the
         // script — the command reached it and did not come back with "did not start" —
@@ -3745,8 +3767,9 @@ server.tool(
       );
     } catch (err) {
       // If AppleScript screenshot failed (permission lost), retry via extension only
-      // But only if we're not in profile mode (extension may be from wrong profile)
-      if (_extensionConnected && !_preferAppleScript && err.message && (err.message.includes("permission") || err.message.includes("screencapture") || err.message.includes("empty"))) {
+      // But only if we're not in profile mode (extension may be from wrong profile), and never
+      // on a locked screen, where the capture can stall the extension (extensionOrFallback).
+      if (_extensionConnected && !_preferAppleScript && err.message && (err.message.includes("permission") || err.message.includes("screencapture") || err.message.includes("empty")) && !(await safari.isScreenLocked())) {
         console.error("[Safari MCP] Screenshot AppleScript failed, retrying via extension only");
         base64 = await sendToExtension("screenshot", { fullPage }, 15000);
       } else {
