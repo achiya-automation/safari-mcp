@@ -2825,8 +2825,9 @@ function _assertTabOwnership(opType, extensionPayload = {}) {
 
 // Try the profile-verified extension first. Named profiles are extension-only:
 // crossing to AppleScript would lose the extension's profile and tab-id proof.
-// `options.drawInPage(sentPayload)`: a profile session's stand-in when the extension could
-// not capture the tab (captureVisibleTab fails on a locked screen) and AppleScript is refused.
+// `options.drawInPage(sentPayload)`: the page draws itself instead of a capture. It runs in
+// place of the capture whenever the screen is locked, and after it when the extension could
+// not capture the tab in a profile session, where AppleScript is refused.
 async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, options = {}) {
   _refuseUnnamedTab(extensionType, extensionPayload);
   // Tab-ownership guard — extracted to _assertTabOwnership so run_script / native_* share it.
@@ -2871,6 +2872,12 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
   let hardCspBlock = false;
   let permissionDenied = false;
   let sentPayload = null;
+  // On a locked screen the capture is never sent. captureVisibleTab of a tab Safari has not
+  // painted since the lock does not settle, and while it hangs the extension answers no one,
+  // on any tab: on 15.12.26 a background tab's capture timed out after 30 s, and every call
+  // on that profile kept timing out for 3 more minutes, until the tab was closed. The page
+  // draws itself through the extension's evaluate instead, in the tab the capture was for.
+  const lockedDraw = Boolean(options.drawInPage) && await safari.isScreenLocked();
   try {
     if (_extensionConnected && (!_preferAppleScript || _profileExtensionVerified)) {
       try {
@@ -2899,7 +2906,9 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
         const timeout = _commandTimeouts[extensionType] || 30000;
         sentPayload = payload;
         try {
-          result = await sendToExtension(extensionType, payload, timeout);
+          result = lockedDraw
+            ? await options.drawInPage(payload)
+            : await sendToExtension(extensionType, payload, timeout);
         } catch (error) {
           if (reloadHandoff) _cancelReloadHttpWorkerHandoff(reloadHandoff);
           throw error;
@@ -2934,7 +2943,8 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
             console.error(`[Safari MCP] ${extensionType} extension failed: ${result} (${Date.now() - t0}ms) — falling back to AppleScript`);
           }
         } else {
-          console.error(`[Safari MCP] ${extensionType} via extension (${Date.now() - t0}ms)`);
+          const via = lockedDraw ? "drawn by the page through the extension, screen locked" : "via extension";
+          console.error(`[Safari MCP] ${extensionType} ${via} (${Date.now() - t0}ms)`);
           usedExtension = true;
         }
       } catch (err) {
@@ -2950,6 +2960,9 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
           }
           throw err;
         }
+        // The page could not draw itself. The extension did answer, so its reason is the one to
+        // give; without a profile, AppleScript below draws the locked page in its own way.
+        if (lockedDraw && _preferAppleScript) throw err;
         if (_preferAppleScript) throw new Error(`Safari profile extension unavailable for "${extensionType}": ${err.message}`);
         // evaluate runs arbitrary side effects. Once the extension may have started the
         // script — the command reached it and did not come back with "did not start" —
@@ -3745,8 +3758,9 @@ server.tool(
       );
     } catch (err) {
       // If AppleScript screenshot failed (permission lost), retry via extension only
-      // But only if we're not in profile mode (extension may be from wrong profile)
-      if (_extensionConnected && !_preferAppleScript && err.message && (err.message.includes("permission") || err.message.includes("screencapture") || err.message.includes("empty"))) {
+      // But only if we're not in profile mode (extension may be from wrong profile), and never
+      // on a locked screen, where the capture can stall the extension (extensionOrFallback).
+      if (_extensionConnected && !_preferAppleScript && err.message && (err.message.includes("permission") || err.message.includes("screencapture") || err.message.includes("empty")) && !(await safari.isScreenLocked())) {
         console.error("[Safari MCP] Screenshot AppleScript failed, retrying via extension only");
         base64 = await sendToExtension("screenshot", { fullPage }, 15000);
       } else {
