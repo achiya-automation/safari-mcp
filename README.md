@@ -380,6 +380,36 @@ Prefer stdio (one process per agent) over a persistent daemon? That works too â€
 
 ---
 
+## Sharing one server without a service
+
+Which mode to use:
+
+- **stdio (the default)** is the simplest: one node process per session.
+- **`safari-mcp-attach`** suits several sessions at once. It gives you one server and no service to manage, and it keeps your IDE's permissions. It is macOS only.
+- **The HTTP daemon** above suits clients that cannot spawn a command, or a service that stays up.
+
+Stdio mode already runs with the grants of the app that starts it (your IDE or terminal). A launchd or `brew services` daemon is charged to `node` instead, so you would grant Accessibility, Screen Recording and Automation to the node binary. `safari-mcp-attach` shares one server the way ssh's ControlMaster shares a connection, and the server keeps the IDE's grants. Install the package, then point your client at the installed command:
+
+```bash
+npm install -g safari-mcp
+```
+
+```json
+{ "mcpServers": { "safari-mcp": { "command": "safari-mcp-attach" } } }
+```
+
+The first client starts `safari-mcp daemon` in the background and connects to it with `nc -U`; later clients find the daemon's socket and connect to it, so each client costs one `nc` (the shell execs into it) instead of a node process. Each connection is its own session with its own tab state, as in HTTP mode, and its tabs are closed when the client exits. The daemon exits by itself after `SAFARI_MCP_IDLE_EXIT_SEC` seconds (default 300, `0` never) with no session, and the next client starts a new one.
+
+- **Socket and access.** The socket is `$TMPDIR/safari-mcp/<fingerprint>.sock`, or in `SAFARI_MCP_SOCKET_DIR`. That directory must be absolute and a real directory owned by you with mode 700, or `safari-mcp-attach` refuses to use it, and the whole socket path must be under 104 bytes. File permissions take the place of a token: any process running as you can connect, as it can run `safari-mcp`.
+- **One daemon per configuration and version.** The fingerprint covers the installed version and the `SAFARI_PROFILE`, `SAFARI_MCP_*` and `MCP_*` variables in the client's environment, except `SAFARI_MCP_HTTP*`, `SAFARI_MCP_SOCKET_DIR` and `SAFARI_MCP_IDLE_EXIT_SEC`. Clients with different settings get different daemons, and after an upgrade new clients start a new daemon while the old one idles out. The daemon reads its environment once, at start.
+- **Permissions come from the app that started the first session.** The daemon is started from your client, so macOS charges its requests to that app (VS Code, Terminal or the Claude app) and uses its grants. If that app quits and `safari_doctor` then reports a permission as missing, let the daemon idle out, or stop it yourself. List daemons with `pgrep -fl 'cli.js daemon --socket'` (the socket path shows which configuration each serves) and stop the one you want with `kill <pid>`, which shuts it down normally and closes its tabs. Ending a daemon disconnects every session on it. The next client starts a new one under the app that is running.
+- **`npx`.** Running the attacher through `npx` keeps a node process alive for each client, which gives up the memory saving. Use the installed command. GUI clients may not see your shell's `PATH` and may need the full path from `which safari-mcp-attach`. With that path the attacher also finds `node` when the client's `PATH` lacks it, as long as `node` sits in the same directory (true for Homebrew, nvm, fnm and standard npm global installs); otherwise add `node`'s directory to the client's `PATH`.
+- **Shell.** The daemon gets its own process group so a client's group kill or Ctrl-C does not take it down. This needs bash as `/bin/sh`, the macOS default; under dash it stays in the client's group.
+
+Design notes and how it avoids two daemons on one socket: [docs/socket-daemon-design.md](docs/socket-daemon-design.md).
+
+---
+
 ## Acting on a tab you already have open
 
 By default the server touches only tabs it opened itself. Point it at one of yours and it refuses:
@@ -413,6 +443,8 @@ What the flag deliberately does *not* do:
 | `SAFARI_MCP_HTTP_PORT` | `9225` | Port for that daemon. |
 | `SAFARI_MCP_HTTP_TOKEN` | unset | Require `Authorization: Bearer <token>` on every request to that daemon. Unset = no authentication. |
 | `SAFARI_MCP_HTTP_TOKEN_FILE` | unset | Read that token from a file instead, so a launchd plist or shell profile need not contain it. Takes precedence over `SAFARI_MCP_HTTP_TOKEN`. |
+| `SAFARI_MCP_SOCKET_DIR` | `$TMPDIR/safari-mcp` | Directory for the sockets and logs of `safari-mcp-attach`. Must be absolute and a directory owned by you with mode 700. |
+| `SAFARI_MCP_IDLE_EXIT_SEC` | `300` | Seconds a socket daemon waits with no session before it exits. `0` never exits; an invalid value means `300`. The first client's value applies, since it is not part of the daemon's fingerprint. |
 | `SAFARI_PROFILE` | unset | Bind sessions to a named Safari profile. Unset = your ordinary windows. |
 | `SAFARI_MCP_ALLOW_USER_TABS` | off | Let `safari_switch_tab` adopt a tab **you** already had open, instead of refusing it (see below). |
 | `MCP_MAX_TABS` | `6` | Tabs one session may keep open. Opening one more closes that session's oldest tab, and `safari_new_tab` names it in `evictedTab` (its receipt). |
