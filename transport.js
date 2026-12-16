@@ -1,6 +1,8 @@
 // Opt-in transport selection. Default (no env) = stdio, byte-for-byte the historical behaviour so
 // npm users and single-session use are unaffected. SAFARI_MCP_HTTP=1 switches to a shared HTTP
-// instance so many Claude Code sessions reuse ONE safari-mcp process. See docs/http-transport-design.md.
+// instance so many Claude Code sessions reuse ONE safari-mcp process, and `cli.js daemon --socket
+// <path>` to the on-demand Unix-socket daemon (socket-transport.js). See
+// docs/http-transport-design.md and docs/socket-daemon-design.md.
 
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -9,12 +11,26 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { sessionCtx } from "./session-context.js";
 import { _dropSession } from "./safari.js";
+import { startSocketTransport } from "./socket-transport.js";
 
 const DEFAULT_HTTP_PORT = 9225; // distinct from the 9224 Safari-extension port
 
-// Pure decision: env -> transport plan. No side effects, so it's trivially testable and the
-// stdio/HTTP branch is provable in isolation before any socket is opened.
-export function planTransport(env = {}) {
+const DEFAULT_IDLE_EXIT_SEC = 300;
+// setTimeout takes at most 2^31-1 ms; a longer delay fires at once, so a larger value is invalid.
+const MAX_IDLE_EXIT_SEC = 2147483;
+
+// Pure decision: env and argv -> transport plan. No side effects, so it's trivially testable and
+// the stdio/HTTP/socket branch is provable in isolation before any socket is opened.
+// `cli.js daemon --socket <path>` selects the on-demand Unix-socket daemon.
+export function planTransport(env = {}, argv = []) {
+  const flagAt = argv.indexOf("--socket", 3);
+  const socketPath = argv[2] === "daemon" && flagAt >= 0 ? argv[flagAt + 1] : undefined;
+  if (socketPath) {
+    const raw = env.SAFARI_MCP_IDLE_EXIT_SEC?.trim();
+    const idleExitSec = raw ? Number(raw) : DEFAULT_IDLE_EXIT_SEC;
+    const valid = Number.isInteger(idleExitSec) && idleExitSec >= 0 && idleExitSec <= MAX_IDLE_EXIT_SEC;
+    return { kind: "socket", socketPath, idleExitSec: valid ? idleExitSec : DEFAULT_IDLE_EXIT_SEC };
+  }
   const flag = env.SAFARI_MCP_HTTP;
   if (flag && flag !== "0") {
     return {
@@ -65,8 +81,8 @@ export function isAuthorized(header, token) {
 }
 
 // Connects an McpServer over the chosen transport and returns a handle with close().
-// `createServer` is a FACTORY (() => McpServer) — McpServer is single-connection, so the HTTP
-// path builds a fresh server per session. That's protocol plumbing only: safari's tab/ownership
+// `createServer` is a FACTORY (() => McpServer) — McpServer is single-connection, so the HTTP and
+// socket paths build a fresh server per session. That's protocol plumbing only: safari's tab/ownership
 // state lives at module scope and is shared across sessions (correct — one physical Safari window),
 // so per-session servers still drive the same Safari. stdio calls the factory exactly once, so its
 // path is behaviourally identical to the historical inline `new McpServer(); connect(stdio)`.
@@ -74,14 +90,34 @@ export function isAuthorized(header, token) {
 // `onSessionClosed(sessionId)` runs once when an HTTP session ends: on its DELETE, or after
 // SAFARI_MCP_SESSION_IDLE_MIN idle minutes when that is a positive number. Unset or 0 never ends
 // a session for being quiet, so a client that is only waiting keeps its tabs and receipts.
-/** @param {{ onSessionClosed?: (sessionId: string) => unknown }} [hooks] */
-export async function startTransport(createMcpServer, env = process.env, hooks = {}) {
-  const plan = planTransport(env);
+// A socket session ends when its connection closes, including when close() ends it; the socket
+// daemon's close() waits for the hook to finish.
+//
+// The socket daemon also calls `onIdle()` once no session has been open for SAFARI_MCP_IDLE_EXIT_SEC.
+/** @param {{ onSessionClosed?: (sessionId: string) => unknown, onIdle?: () => unknown }} [hooks] */
+export async function startTransport(createMcpServer, env = process.env, hooks = {}, argv = process.argv) {
+  const plan = planTransport(env, argv);
 
   if (plan.kind === "stdio") {
     const server = createMcpServer();
     await server.connect(new StdioServerTransport());
     return { kind: "stdio", async close() {} };
+  }
+
+  // Forgets a finished session's tab state, then tells the caller; the promise settles when the
+  // hook is done. A failing hook is swallowed: a broken cleanup must not take the transport down.
+  const endSession = (id) => {
+    _dropSession(id);
+    return Promise.resolve().then(() => hooks.onSessionClosed?.(id)).catch(() => {});
+  };
+
+  if (plan.kind === "socket") {
+    return startSocketTransport(createMcpServer, {
+      socketPath: plan.socketPath,
+      idleExitSec: plan.idleExitSec,
+      onSessionClosed: endSession,
+      onIdle: hooks.onIdle,
+    });
   }
 
   const token = resolveHttpToken(env);
@@ -160,8 +196,7 @@ export async function startTransport(createMcpServer, env = process.env, hooks =
           if (!id || !transports.has(id)) return; // already ended
           transports.delete(id);
           lastSeen.delete(id);
-          _dropSession(id);
-          Promise.resolve().then(() => hooks.onSessionClosed?.(id)).catch(() => {});
+          endSession(id);
         };
         const server = createMcpServer(); // fresh server per session (McpServer is single-connection)
         await server.connect(transport);

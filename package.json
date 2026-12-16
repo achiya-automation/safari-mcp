@@ -69,6 +69,7 @@
     "response.js",
     "safari.js",
     "session-context.js",
+    "socket-transport.js",
     "ownership-match.js",
     "ownership-state.js",
     "image-size.js",
