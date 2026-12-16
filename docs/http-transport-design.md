@@ -44,3 +44,5 @@ A single launchd daemon runs the `SAFARI_MCP_HTTP=1` instance; all Claude sessio
 Command queue (add only if a real race appears), auth (localhost-only bind).
 
 **Superseded:** per-session tab isolation was listed here as deliberately shared, and that turned out to be wrong in practice — two concurrent sessions overwrote each other's active-tab pointer and drifted onto the user's tab. It now ships: `session-context.js` runs every HTTP request inside an `AsyncLocalStorage` context keyed by MCP session id, and `safari.js` keys its whole tab state (`activeTabIndex`, `activeTabURL`, `hasOwnedTab`, `activeTabMarker`, per-session `markerId`) off that id. Ownership of _URLs_ remains shared and on-disk as designed; only the per-session tab pointer is isolated.
+
+See also [socket-daemon-design.md](socket-daemon-design.md) for the on-demand Unix-socket daemon, which shares one server without a launchd or `brew services` job.

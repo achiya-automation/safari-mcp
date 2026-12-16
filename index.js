@@ -7,7 +7,7 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { startTransport } from "./transport.js";
+import { planTransport, startTransport } from "./transport.js";
 import { currentSessionId } from "./session-context.js";
 import { z } from "zod";
 import * as safari from "./safari.js";
@@ -191,10 +191,12 @@ function _contentWakeTokenMatches(given) {
 // receipt and every tab-ownership record mid-task. Persist it so restarts are
 // survivable. Stdio mode keeps the per-process random id: there currentSessionId()
 // collapses to "_default", so SESSION_ID is the only thing separating processes.
+// The transport this process will serve; startTransport() makes the same decision at startup.
+const _transportKind = planTransport(process.env, process.argv).kind;
 const SESSION_ID = _daemonSessionId();
 
 function _daemonSessionId() {
-  if (!process.env.SAFARI_MCP_HTTP) return randomUUID().slice(0, 8);
+  if (!process.env.SAFARI_MCP_HTTP || _transportKind === "socket") return randomUUID().slice(0, 8);
   const file = join(OWNERSHIP_DIR, "daemon-session-id");
   try {
     const existing = readFileSync(file, "utf8").trim();
@@ -214,9 +216,9 @@ function _daemonSessionId() {
 // OWNERSHIP_DIR is re-used below for the memory-monitor lock file.
 
 // ========== MEMORY GUARD: track & auto-close MCP-opened tabs ==========
-// Daemon log lines carry a wall-clock prefix so focus-restore traces and reaper kills can be
-// matched to the operation that was running (stdio mode stays byte-identical).
-if (process.env.SAFARI_MCP_HTTP && process.env.SAFARI_MCP_HTTP !== "0") {
+// Daemon log lines (HTTP or socket) carry a wall-clock prefix so focus-restore traces and reaper
+// kills can be matched to the operation that was running (stdio mode stays byte-identical).
+if (_transportKind !== "stdio") {
   const _rawErr = console.error.bind(console);
   console.error = (...args) => _rawErr(new Date().toISOString().slice(11, 19), ...args);
 }
@@ -544,6 +546,8 @@ function _startMemoryMonitor() {
 
 // Cleanup on exit
 let _cleaningUp = false;
+// Set once startTransport settles; _shutdown closes a socket daemon's listener through it.
+let _transport = null;
 async function _shutdown() {
   if (_cleaningUp) return;
   _cleaningUp = true;
@@ -553,8 +557,17 @@ async function _shutdown() {
   // Cap tab cleanup — if the daemon/Safari is wedged at shutdown (exactly when a SIGTERM
   // tends to arrive), listTabs/closeTab can each block for their full timeout; never let
   // that hang the exit past 3s.
-  await Promise.race([_cleanupTabs(), new Promise(r => setTimeout(r, 3000))]);
+  await Promise.race([_closeAllTabs(), new Promise(r => setTimeout(r, 3000))]);
   process.exit(0);
+}
+
+async function _closeAllTabs() {
+  // A socket daemon frees its path first, so a new client starts a fresh daemon instead of
+  // attaching to this dying one. Closing it ends the open sessions, whose own tab closes
+  // (_closeSessionTabs, the only way to close profile tabs) finish before it returns; the tabs
+  // they closed are untracked, so _cleanupTabs only sees what is left.
+  if (_transport?.kind === "socket") await _transport.close().catch(() => {});
+  await _cleanupTabs();
 }
 
 for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
@@ -1072,41 +1085,43 @@ function _dequeueHttpCommand(workerId) {
 }
 
 // ========== WEBSOCKET SERVER (for Chrome extensions / direct WebSocket) ==========
-let wss;
-try {
-  wss = new WebSocketServer({
-    host: "127.0.0.1",
-    port: WS_PORT,
-    // An allowed origin alone is not authority (any local process can claim one). A client
-    // proves the bridge token too, with a signed subprotocol (_webSocketClientAuthentic).
-    verifyClient: ({ origin, req }) => _isAllowedWebSocketOrigin(origin) && _webSocketClientAuthentic(req),
-    handleProtocols: (protocols) => {
-      for (const protocol of protocols) if (protocol.startsWith(_WS_PROOF_PREFIX)) return protocol;
-      if (_ACCEPT_LEGACY_BRIDGE_TOKEN) for (const protocol of protocols) if (protocol.startsWith(_WS_TOKEN_PREFIX)) return protocol;
-      return false;
-    },
-    // A reply is a page's text or a screenshot; the library's default allows 100 MB a message.
-    maxPayload: 64 * 1024 * 1024,
-  });
-  wss.on("connection", (ws) => {
-    _extensionWs = ws;
-    _extensionConnected = true;
-    _extensionConnectionGeneration += 1;
-    console.error(`[Safari MCP] Extension connected via WebSocket`);
-    _setupExtensionListener(ws);
-    ws.on("close", () => {
-      _extensionConnected = false;
-      _extensionWs = null;
-      _drainOnDisconnect("WebSocket close");
-      console.error("[Safari MCP] Extension disconnected (WebSocket)");
+// Bound by _startExtensionBridge(), once this process is known to be the instance that stays.
+function _startWebSocketServer() {
+  try {
+    const wss = new WebSocketServer({
+      host: "127.0.0.1",
+      port: WS_PORT,
+      // An allowed origin alone is not authority (any local process can claim one). A client
+      // proves the bridge token too, with a signed subprotocol (_webSocketClientAuthentic).
+      verifyClient: ({ origin, req }) => _isAllowedWebSocketOrigin(origin) && _webSocketClientAuthentic(req),
+      handleProtocols: (protocols) => {
+        for (const protocol of protocols) if (protocol.startsWith(_WS_PROOF_PREFIX)) return protocol;
+        if (_ACCEPT_LEGACY_BRIDGE_TOKEN) for (const protocol of protocols) if (protocol.startsWith(_WS_TOKEN_PREFIX)) return protocol;
+        return false;
+      },
+      // A reply is a page's text or a screenshot; the library's default allows 100 MB a message.
+      maxPayload: 64 * 1024 * 1024,
     });
-  });
-  wss.on("error", (err) => {
-    if (err.code === "EADDRINUSE") {
-      console.error(`[Safari MCP] WebSocket port ${WS_PORT} in use — WebSocket disabled`);
-    }
-  });
-} catch {}
+    wss.on("connection", (ws) => {
+      _extensionWs = ws;
+      _extensionConnected = true;
+      _extensionConnectionGeneration += 1;
+      console.error(`[Safari MCP] Extension connected via WebSocket`);
+      _setupExtensionListener(ws);
+      ws.on("close", () => {
+        _extensionConnected = false;
+        _extensionWs = null;
+        _drainOnDisconnect("WebSocket close");
+        console.error("[Safari MCP] Extension disconnected (WebSocket)");
+      });
+    });
+    wss.on("error", (err) => {
+      if (err.code === "EADDRINUSE") {
+        console.error(`[Safari MCP] WebSocket port ${WS_PORT} in use — WebSocket disabled`);
+      }
+    });
+  } catch {}
+}
 
 function _setupExtensionListener(ws) {
   ws.on("message", (data) => {
@@ -1799,7 +1814,6 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow")}
     binding = true;
     httpServer.listen(HTTP_PORT, "127.0.0.1");
   };
-  _listenAsExtensionHost();
 } catch {}
 
 // ========== PROXY MODE ==========
@@ -1807,13 +1821,20 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow")}
 let _isExtensionHost = false;
 let _primaryHasExtension = false;
 
-// Delayed check: if after 2 seconds we're not the host, try proxy mode
-setTimeout(() => {
-  if (!_isExtensionHost && !_primaryHasExtension) {
-    console.error("[Safari MCP] Not extension host after startup — checking for primary instance");
-    _checkPrimaryExtension();
-  }
-}, 2000);
+// Binds the extension bridge ports and, if this process does not become the host, falls back to
+// proxy mode. Called from the startup sequence once the transport is settled: a daemon that
+// yields its socket to another must never take (or contend for) these ports.
+function _startExtensionBridge() {
+  _startWebSocketServer();
+  _listenAsExtensionHost?.();
+  // Delayed check: if after 2 seconds we're not the host, try proxy mode
+  setTimeout(() => {
+    if (!_isExtensionHost && !_primaryHasExtension) {
+      console.error("[Safari MCP] Not extension host after startup — checking for primary instance");
+      _checkPrimaryExtension();
+    }
+  }, 2000);
+}
 
 async function _checkPrimaryExtension() {
   if (_isExtensionHost) return; // Already hosting — stop polling
@@ -5318,15 +5339,11 @@ try {
 } catch { /* banner is best-effort, never block startup */ }
 }
 
-// Under a profile the monitor can only log: _closeOldestMCPTab() refuses to touch profile tabs, and
-// its RSS reading hides compressed/swapped pages (433MB of RSS against 6.8GB of footprint, 27.9).
-if (!process.env.SAFARI_PROFILE) _startMemoryMonitor();
-
 // Runtime guard for the silent stale-identity regression (#29): postinstall re-signs the
 // helper to a stable id so the Accessibility grant persists, but `npm ci`, `--ignore-scripts`,
 // Docker and Smithery installs skip postinstall entirely — leaving the swiftc one-off id and
 // a grant that breaks invisibly. Warn once on stderr (non-blocking) so it's diagnosable.
-(function warnIfHelperIdentityDrifted() {
+function _warnIfHelperIdentityDrifted() {
   try {
     if (process.platform !== "darwin") return;
     const helper = join(dirname(fileURLToPath(import.meta.url)), "safari-helper");
@@ -5338,15 +5355,29 @@ if (!process.env.SAFARI_PROFILE) _startMemoryMonitor();
       }
     });
   } catch { /* best-effort, never block startup */ }
-})();
+}
 
-// Transport is chosen at runtime: default stdio (unchanged), or a shared HTTP instance when
-// SAFARI_MCP_HTTP=1 (many Claude sessions → one process). buildServer is the per-session factory.
-const transportHandle = await startTransport(buildServer, process.env, { onSessionClosed: _closeSessionTabs });
+// Transport is chosen at runtime: default stdio (unchanged), a shared HTTP instance when
+// SAFARI_MCP_HTTP=1 (many Claude sessions → one process), or `daemon --socket <path>` for the
+// on-demand Unix-socket daemon. buildServer is the per-session factory.
+_transport = await startTransport(buildServer, process.env, { onSessionClosed: _closeSessionTabs, onIdle: _shutdown });
 
-if (transportHandle.kind === "stdio") {
+if (_transport.superseded) {
+  // Another daemon already serves this socket; the client that started us is attaching to it.
+  // Exit before anything below binds a port, so the daemon that stays is never contended with.
+  if (process.env.SAFARI_MCP_QUIET !== "1") console.error("[Safari MCP] A daemon already serves this socket; exiting.");
+  process.exit(0);
+}
+
+_startExtensionBridge();
+// Under a profile the monitor can only log: _closeOldestMCPTab() refuses to touch profile tabs, and
+// its RSS reading hides compressed/swapped pages (433MB of RSS against 6.8GB of footprint, 27.9).
+if (!process.env.SAFARI_PROFILE) _startMemoryMonitor();
+_warnIfHelperIdentityDrifted();
+
+if (_transport.kind === "stdio") {
   // A client can disappear without delivering a signal. Treat its pipe closing as the stdio
-  // server's lifecycle boundary, while leaving the opt-in HTTP daemon independent of stdin.
+  // server's lifecycle boundary, while leaving the opt-in HTTP and socket daemons independent of stdin.
   process.stdin.once("end", _shutdown);
   process.stdin.once("close", _shutdown);
   if (process.stdin.readableEnded || process.stdin.destroyed) void _shutdown();

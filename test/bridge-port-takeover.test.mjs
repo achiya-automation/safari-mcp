@@ -27,9 +27,10 @@ test("no test starts a server on the production bridge ports", () => {
     for (const name of readdirSync(new URL(`../${dir}/`, import.meta.url))) {
       if (!/\.m?js$/.test(name)) continue;
       const source = readFileSync(new URL(`../${dir}/${name}`, import.meta.url), "utf8");
-      if (!/spawn\([^)]*["']index\.js["']/.test(source)) continue;
-      assert.match(source, /SAFARI_MCP_BRIDGE_PORT/, `${dir}/${name} spawns index.js on the default bridge port`);
-      assert.match(source, /SAFARI_MCP_BRIDGE_WS_PORT/, `${dir}/${name} spawns index.js on the default WebSocket port`);
+      // cli.js imports index.js, so spawning it starts the server just the same.
+      if (!/spawn\([^)]*["'](?:index|cli)\.js["']/.test(source)) continue;
+      assert.match(source, /SAFARI_MCP_BRIDGE_PORT/, `${dir}/${name} spawns the server on the default bridge port`);
+      assert.match(source, /SAFARI_MCP_BRIDGE_WS_PORT/, `${dir}/${name} spawns the server on the default WebSocket port`);
     }
   }
 });
