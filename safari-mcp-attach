@@ -1,0 +1,105 @@
+#!/bin/sh
+# safari-mcp-attach: the stdio command for an MCP client that wants one shared safari-mcp
+# daemon per user and configuration, started on demand (like ssh's ControlMaster).
+#
+# Flow: pick the socket <dir>/<fingerprint>.sock; if a daemon answers there, connect to it;
+# otherwise start `safari-mcp daemon --socket <sock>` detached (the daemon exits by itself once
+# idle), wait until it answers, then connect. Connecting is `exec nc -U`: nc is on every Mac, pipes
+# stdio both ways and passes EOF on, so each client costs a shell and an nc, not a node.
+#
+# The fingerprint covers the package version and the settings in the environment, so clients with
+# different settings get different daemons, and an upgrade gets a fresh one. There is no token:
+# the socket directory is mode 700 and owned by the user, so filesystem permissions are the auth.
+#
+# Environment: SAFARI_MCP_SOCKET_DIR (default ${TMPDIR:-/tmp}/safari-mcp), and the daemon's own
+# SAFARI_MCP_IDLE_EXIT_SEC. SAFARI_MCP_HTTP* has no effect on the shared daemon.
+
+die() {
+  printf 'safari-mcp-attach: %s\n' "$*" >&2
+  exit 1
+}
+
+# The directory this script was run from, before symlinks are resolved: with Homebrew, nvm, fnm
+# and standard npm global installs it holds node too.
+bin_dir=$(dirname -- "$0")
+
+# $pkg: the package directory, found from this script's real path (it may be a symlink).
+self=$0
+hops=0
+while [ -L "$self" ]; do
+  [ $((hops += 1)) -le 40 ] || die "too many symlinks resolving $0"
+  target=$(readlink -- "$self") || die "cannot read the symlink $self"
+  case $target in
+    /*) self=$target ;;
+    *) self=$(dirname -- "$self")/$target ;;
+  esac
+done
+pkg=$(CDPATH= cd -- "$(dirname -- "$self")" >/dev/null && pwd -P) || die "cannot locate the package directory"
+version=$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$pkg/package.json" 2>/dev/null | head -n 1)
+[ -n "$version" ] || die "cannot read the version from $pkg/package.json"
+
+# The socket directory must be private: a real directory, ours, mode 700. Trailing slashes go
+# first, since "link/" resolves the symlink and would slip past the -L test.
+tmp=${TMPDIR:-/tmp}
+dir=${SAFARI_MCP_SOCKET_DIR:-${tmp%/}/safari-mcp}
+while [ "${dir%/}" != "$dir" ] && [ -n "${dir%/}" ]; do dir=${dir%/}; done
+case $dir in /*) ;; *) die "$dir must be an absolute path" ;; esac
+[ -e "$dir" ] || [ -L "$dir" ] || mkdir -p -m 700 -- "$dir" || die "cannot create $dir"
+if [ -L "$dir" ] || [ ! -d "$dir" ] || [ "$(stat -f '%u %Lp' -- "$dir")" != "$(id -u) 700" ]; then
+  die "$dir must be a directory (not a symlink) owned by you with mode 700"
+fi
+
+# A value containing a newline only perturbs the hash.
+fp=$(
+  {
+    printf 'version=%s\n' "$version"
+    env | grep -E '^(SAFARI_PROFILE|SAFARI_MCP_[A-Z0-9_]*|MCP_[A-Z0-9_]*)=' |
+      grep -Ev '^SAFARI_MCP_(HTTP[A-Z0-9_]*|SOCKET_DIR|IDLE_EXIT_SEC)=' |
+      LC_ALL=C sort
+  } | shasum -a 256 | cut -c1-16
+)
+sock=$dir/$fp.sock
+log=$dir/$fp.log
+
+# sun_path holds 104 bytes on macOS, including the terminating NUL.
+[ "$(printf %s "$sock" | wc -c)" -lt 104 ] || die "socket path $sock is over the 104-byte limit; set a shorter SAFARI_MCP_SOCKET_DIR"
+
+# A connection that sends nothing is not a session on the daemon; nc exits 0 only if one answered.
+answers() {
+  nc -w 1 -U "$sock" </dev/null >/dev/null 2>&1
+}
+
+if ! answers; then
+  # A GUI client may start us with a PATH that lacks node (/usr/bin:/bin:/usr/sbin:/sbin), which
+  # the daemon's `#!/usr/bin/env node` needs. Use the node next to this script then.
+  if ! command -v node >/dev/null 2>&1 && [ -f "$bin_dir/node" ] && [ -x "$bin_dir/node" ]; then
+    node_dir=$(CDPATH= cd -- "$bin_dir" && pwd -P)
+    if [ -n "$node_dir" ]; then
+      PATH=$node_dir:$PATH
+      export PATH
+    fi
+  fi
+  # `set -m` inside the substitution (where job control would otherwise be off) gives the daemon
+  # its own process group, so a signal to this script's group, such as the client killing its
+  # server or Ctrl-C, does not take down the shared daemon. This needs bash as /bin/sh, the macOS
+  # default; under dash the daemon stays in our group. Run from /, so it pins no client directory.
+  pid=$(
+    set -m 2>/dev/null
+    cd /
+    nohup env -u SAFARI_MCP_HTTP -u SAFARI_MCP_HTTP_PORT -u SAFARI_MCP_HTTP_TOKEN -u SAFARI_MCP_HTTP_TOKEN_FILE \
+      "$pkg/cli.js" daemon --socket "$sock" </dev/null >>"$log" 2>&1 &
+    echo $!
+  )
+  # Wait up to 15 s. The liveness check runs before the probe on purpose: a daemon that lost a
+  # start race exits 0 while the winner answers, so a dead pid is a failure only if the probe
+  # fails too. (A daemon idling out between a probe and the exec gives the client an immediate
+  # EOF; the window is narrow and accepted.)
+  tries=75
+  until alive=$(kill -0 "$pid" 2>/dev/null && echo yes); answers; do
+    [ -n "$alive" ] || die "the daemon exited without serving $sock; see $log"
+    [ $((tries -= 1)) -gt 0 ] || die "the daemon did not answer on $sock within 15 s; see $log"
+    sleep 0.2
+  done
+fi
+
+exec nc -U "$sock"
