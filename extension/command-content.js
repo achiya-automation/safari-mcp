@@ -471,12 +471,16 @@ _initializeMcpKeepalive();
   const listener = (message, _sender, sendResponse) => {
     if (!commandState.active || globalThis.__mcpContentCommandState !== commandState) return false;
     if (!message) return false;
-    if (message.type === "mcp-content-click") {
-      sendResponse(handleClick(message.payload || {}));
-      return true;
-    }
-    if (message.type === "mcp-content-fill") {
-      sendResponse(handleFill(message.payload || {}));
+    if (message.type === "mcp-content-click" || message.type === "mcp-content-fill") {
+      const payload = message.payload || {};
+      // #270: on a busy page this message can be handled after the background stopped
+      // waiting and scheduled the same action itself. Whichever runs first claims the
+      // command id; the other leaves it alone, so the click or fill happens once.
+      if (!claimContentCommand(payload.commandId)) {
+        sendResponse({ ok: true, result: "Already dispatched by the scheduled fallback" });
+        return true;
+      }
+      sendResponse(message.type === "mcp-content-click" ? handleClick(payload) : handleFill(payload));
       return true;
     }
     // Last-resort path for evaluate. On hardened SPAs (business.facebook.com) the
@@ -507,6 +511,21 @@ _initializeMcpKeepalive();
     previousCommandState.cleanup?.();
   }
 })();
+
+// One click or fill runs once (#270). sendContentCommand gives each command an id, and
+// both the bridge above and the background's scheduled fallback claim it here before
+// acting. The claim is a cancelable event on the document, as for evaluate's runId:
+// the DOM is shared by every world, so the fallback's injection sees a claim made by
+// this listener and the other way round, whatever Safari does with world globals. The
+// page sees no attribute or global, and cannot know an id before it is used.
+// background.js inlines the same few lines in its fallback; keep the two in step.
+function claimContentCommand(id) {
+  if (!id) return true; // a background older than the ids: nothing to share a claim with
+  const claim = "__mcp_claim_cmd_" + id;
+  if (!document.dispatchEvent(new Event(claim, { cancelable: true }))) return false;
+  document.addEventListener(claim, (e) => e.preventDefault());
+  return true;
+}
 
 // We are in the ISOLATED world: we can talk to the background, but the PAGE's CSP
 // governs eval here, and a hardened page (business.facebook.com) forbids it — an
