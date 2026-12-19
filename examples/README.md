@@ -19,6 +19,7 @@ Practical examples showing how AI agents use Safari MCP tools via the Model Cont
 | [Multi-Tab Workflow](multi-tab-workflow.md) | Safely manage multiple tabs without touching the user's existing tabs |
 | [Storage and Sessions](storage-and-sessions.md) | Read and set localStorage, export a session's storage state, and import it into a fresh tab |
 | [Accessibility Audit](accessibility-audit.md) | Read the accessibility tree, find unlabelled controls and missing alt text, and check text contrast |
+| [Responsive Testing](responsive-testing.md) | Try an iPhone preset, check the viewport and safe areas, and compare screenshots at two widths |
 
 ## How to read these examples
 
