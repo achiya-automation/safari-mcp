@@ -250,7 +250,7 @@ test("with the bridge gone, a closed-root or iframe click reaches the fallback i
 }, { bridge: "dead" }));
 
 test("with the bridge gone, a top-document click is still scheduled once", () => withHarness(async (h) => {
-  assert.equal(await h.run("click", { ref: "2_2" }), "Scheduled mcp-content-click");
+  assert.match(await h.run("click", { ref: "2_2" }), /^Scheduled mcp-content-click \(unconfirmed\)/);
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(h.hits, ["top"]);
   assert.equal(h.injections.filter((call) => call.allFrames).length, 0, "a found target must not fall through to the all-frame fallback");
@@ -266,7 +266,7 @@ function recordClickSequence(el) {
 
 test("with the bridge gone, a click still presses the pointer: a menu that opens on pointerdown opens", () => withHarness(async (h) => {
   const seen = recordClickSequence(h.top.document.querySelector('[data-mcp-ref="2_2"]'));
-  assert.equal(await h.run("click", { ref: "2_2" }), "Scheduled mcp-content-click");
+  assert.match(await h.run("click", { ref: "2_2" }), /^Scheduled mcp-content-click \(unconfirmed\)/);
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(seen, CLICK_SEQUENCE);
 }, { bridge: "dead" }));
@@ -276,14 +276,14 @@ test("with the bridge gone, a rel=dialog link still gets a bare click", () => wi
   const link = h.top.document.getElementById("dialog-link");
   link.addEventListener("click", (event) => event.preventDefault());
   const seen = recordClickSequence(link);
-  assert.equal(await h.run("click", { selector: "#dialog-link" }), "Scheduled mcp-content-click");
+  assert.match(await h.run("click", { selector: "#dialog-link" }), /^Scheduled mcp-content-click \(unconfirmed\)/);
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(seen, ["click"]);
 }, { bridge: "dead" }));
 
 test("with the bridge gone, fill reaches a field inside an iframe", () => withHarness(async (h) => {
   const result = await h.run("fill", { selector: '[data-mcp-ref="2_ns_2"]', value: "filled" });
-  assert.notEqual(result, "Scheduled mcp-content-fill");
+  assert.doesNotMatch(result, /^Scheduled mcp-content-fill/);
   const frameInput = h.top.document.querySelector("iframe").contentDocument.querySelector("input");
   assert.equal(frameInput.value, "filled");
 }, { bridge: "dead" }));

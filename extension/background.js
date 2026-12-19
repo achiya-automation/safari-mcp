@@ -4215,6 +4215,12 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
 });
 
 async function sendContentCommand(tabId, type, payload, timeoutMs = 1500) {
+  // #270: the message below can still be handled after this stops waiting for it (the
+  // page was busy, not gone), while the recovery path below dispatches the same action.
+  // Both claim this id in the page before acting (claimContentCommand in
+  // command-content.js), so one click or fill happens, never two.
+  const commandId = crypto.randomUUID().replace(/-/g, "");
+  payload = { ...payload, commandId };
   const send = async () => {
     let timer;
     return Promise.race([
@@ -4261,6 +4267,21 @@ async function sendContentCommand(tabId, type, payload, timeoutMs = 1500) {
           }
           return null;
         };
+        // Claimed before anything else, found or not: once this runs the caller has moved
+        // on (to this action, or to the frame fallback on a miss), and a bridge that takes
+        // the late message must not act as well. Same claim as claimContentCommand.
+        const claim = "__mcp_claim_cmd_" + commandPayload.commandId;
+        const verb = commandType === "mcp-content-fill" ? "fill" : "click";
+        if (!document.dispatchEvent(new Event(claim, { cancelable: true }))) {
+          // The bridge got there first: the action ran once, but its answer was lost.
+          return {
+            ok: true,
+            result: "Handled " + commandType + " late (unconfirmed): the page answered after " +
+              "the wait ended, so the " + verb + " ran once but its outcome was not returned. " +
+              "Do not repeat it; check the page.",
+          };
+        }
+        document.addEventListener(claim, (e) => e.preventDefault());
         const el = find();
         if (!el) return { ok: false, result: "Element not found" };
         setTimeout(() => {
@@ -4311,7 +4332,13 @@ async function sendContentCommand(tabId, type, payload, timeoutMs = 1500) {
             fire("click", 0);
           } catch (_) {}
         }, 0);
-        return { ok: true, result: "Scheduled " + commandType };
+        // Returned before the action runs, so nothing here knows whether it worked.
+        return {
+          ok: true,
+          result: "Scheduled " + commandType + " (unconfirmed): the page did not answer within " +
+            "the wait, so the " + verb + " was dispatched without its outcome. Do not repeat it; " +
+            "check the page.",
+        };
       },
       args: [type, payload],
     });
