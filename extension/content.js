@@ -172,6 +172,7 @@ if (!window.__mcpTrustedPolicy && window.trustedTypes && typeof window.trustedTy
 if (!window.__mcpKeepRendering) {
   (function () {
     var on = false;
+    var savedVisibility = null;
     var nativeRaf = window.requestAnimationFrame && window.requestAnimationFrame.bind(window);
     var nativeCaf = window.cancelAnimationFrame && window.cancelAnimationFrame.bind(window);
     if (!nativeRaf || !nativeCaf) return;
@@ -207,13 +208,49 @@ if (!window.__mcpKeepRendering) {
       on = true;
       pending.forEach(function (_p, id) { arm(id); });
       try {
+        // Kept to restore on pagehide: normally there is none (the getters live on
+        // Document.prototype) and deleting the override is enough.
+        if (!savedVisibility) {
+          savedVisibility = {
+            visibilityState: Object.getOwnPropertyDescriptor(document, "visibilityState"),
+            hidden: Object.getOwnPropertyDescriptor(document, "hidden"),
+          };
+        }
         Object.defineProperty(document, "visibilityState", { configurable: true, get: function () { return "visible"; } });
         Object.defineProperty(document, "hidden", { configurable: true, get: function () { return false; } });
       } catch (_e) {}
     }
+    // Only the document the owned tab is showing keeps rendering. Safari can keep a document
+    // alive after the tab navigated away or closed (an injection still waiting on it is
+    // enough): with the fallback timer still armed, chatgpt.com documents left that way ran
+    // their frame loop at full CPU for over an hour, filled the web process the live tab
+    // shared, and every later injection in that tab stalled (20.12.2026). On pagehide the
+    // page goes back to Safari's own frames, which a page nobody shows never gets.
+    var owned = false;
+    function disable() {
+      if (!on) return;
+      on = false;
+      pending.forEach(function (p) {
+        if (p.timer) clearTimeout(p.timer);
+        p.timer = 0;
+      });
+      try {
+        ["visibilityState", "hidden"].forEach(function (name) {
+          var own = savedVisibility && savedVisibility[name];
+          if (own) Object.defineProperty(document, name, own);
+          else delete document[name];
+        });
+      } catch (_e) {}
+    }
     window.addEventListener("message", function (e) {
-      if (e.source === window && e.data && e.data.__mcp === "keep_rendering_v1") enable();
+      if (e.source === window && e.data && e.data.__mcp === "keep_rendering_v1") {
+        owned = true;
+        enable();
+      }
     });
+    window.addEventListener("pagehide", function () { disable(); });
+    // Back in the same owned tab from the back-forward cache: render again.
+    window.addEventListener("pageshow", function (e) { if (owned && e && e.persisted) enable(); });
     window.__mcpKeepRendering = true;
   })();
 }
