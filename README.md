@@ -487,7 +487,7 @@ What the flag deliberately does *not* do:
 | `safari_clear_field` | Clear input field |
 | `safari_select_option` | Select dropdown option |
 | `safari_fill_form` | Batch fill multiple fields |
-| `safari_fill_and_submit` | Fill form + submit in one call |
+| `safari_fill_and_submit` | Fill a form and press its own submit button, in one call |
 | `safari_type_text` | Type real keystrokes (JS-based, no System Events) |
 | `safari_press_key` | Press key with modifiers |
 | `safari_react_select_set` | Set a react-select v5 value via React fiber — bypasses the menu UI |

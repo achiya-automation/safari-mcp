@@ -19,6 +19,7 @@ import { safariSessionHint } from "./safari-session-hint.js";
 import { openWakePageScript, closeWakePageScript } from "./wake-page.js";
 import { PAGE_FIELD_JS, redactMarkupFieldValues } from "./sensitive-fields.js";
 import { PAGE_CHOOSE_JS } from "./choose-option.js";
+import { PAGE_SUBMIT_JS } from "./submit-form.js";
 import { currentSessionId } from "./session-context.js";
 import { parses } from "./script-repair.js";
 import { allowUserTabs } from "./ownership-state.js";
@@ -7614,22 +7615,24 @@ export async function fillAndSubmit({ fields, submitSelector }) {
   // session's marker (_inTab). A click that proved its tab by a scan of its own could submit in the
   // tab at one index while the polls read the tab at another.
   tab.since = since;
-  if (submitSelector) {
-    const sel = escJsSingleQuote(submitSelector);
-    await _inTab(tab,
-      `(function(){var el=document.querySelector('${sel}');if(el)el.click();})()`,
-      { markerOnly: true, timeout: 15000 }
-    );
-  } else {
-    // Auto-find and click submit button
-    await _inTab(tab,
-      `(function(){var btn=document.querySelector('[type=submit],button:not([type])');if(btn)btn.click();})()`,
-      { markerOnly: true, timeout: 15000 }
-    );
+  const selectors = Array.from(fields, (field) => field.selector);
+  const answer = await _inTab(tab,
+    `(function(){${PAGE_SUBMIT_JS}return __mcpSubmitFields(${JSON.stringify(selectors)},${JSON.stringify(submitSelector || "")});})()`,
+    { markerOnly: true, timeout: 15000 }
+  );
+  let sent = {};
+  try { sent = JSON.parse(answer) || {}; } catch { /* the page left before it could say which button it was */ }
+  const written = `Filled: ${selectors.join(", ")}`;
+  if (sent.no) {
+    throw new Error(`Nothing was submitted: ${sent.no}.\n${written}\nSay which button sends them with submitSelector, or click it with safari_click.`);
+  }
+  if (sent.held) {
+    throw new Error(`Nothing was submitted: ${sent.clicked} was pressed, but the browser holds the form back while a field is not valid: ${sent.held}.\n${written}\nCorrect that field and call again.`);
   }
   // Wait for navigation/reload — polled from Node (`do JavaScript` can't await).
   await new Promise(r => setTimeout(r, 300));
-  return _pollReadyAndRead(tab);
+  const page = await _pollReadyAndRead(tab);
+  try { return JSON.stringify({ ...JSON.parse(page), clicked: sent.clicked }); } catch { return page; }
 }
 
 // Full page analysis — extracts everything in ONE call

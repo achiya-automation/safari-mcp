@@ -91,6 +91,7 @@
     "native-window.js",
     "sensitive-fields.js",
     "choose-option.js",
+    "submit-form.js",
     "agent-guide.js",
     "registry.js",
     "batch.js",

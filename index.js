@@ -6394,7 +6394,7 @@ server.tool(
 
 server.tool(
   "safari_fill_and_submit",
-  "Fill a form and submit it. The submit button is found by itself when `submitSelector` is left out.",
+  "Fill a form and submit it. Without `submitSelector` it presses the form's own submit button, as Enter would. When it cannot tell which button that is, nothing is submitted and the reply says so.",
   {
     fields: z.array(z.object({
       selector: z.string().describe("CSS selector"),
