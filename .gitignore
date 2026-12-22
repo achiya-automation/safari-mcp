@@ -4,6 +4,7 @@ node_modules/
 .npmrc
 
 .mcpregistry_*
+.launch/
 .launch-day/
 
 # MCP Registry publisher binary (downloaded locally, not for commit)

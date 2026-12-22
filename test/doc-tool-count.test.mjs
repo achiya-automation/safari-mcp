@@ -119,14 +119,11 @@ test("the directory manifests, examples page and install banner agree with the c
   // `examples/data-extraction.md` joins the list because its sample `safari_extract_meta`
   // output describes this project's own page, so the number in it reads as a claim. Two
   // files are deliberately left out: `CHANGELOG.md` and `docs/http-transport-design.md`
-  // ("design approved 2026-07-02") state the count as it was on a date they name, the same
-  // reason the other `.launch/*.md` files keep their 80s.
-  // `.launch/manual-submissions.md` is the last of them and the one that bites hardest: its
-  // blurbs are pasted verbatim into third-party directory submissions, so a stale number
-  // there does not sit in the repo, it becomes someone else's listing. mcp.so still shows
-  // "80 tools" today because that is the March 2026 text it was submitted with. The other
-  // `.launch/*.md` files record posts that were actually published and are deliberately
-  // left alone — correcting them would falsify the record of what went out.
+  // ("design approved 2026-07-02") state the count as it was on a date they name.
+  // Texts for a directory's submission form are not kept in this repository. A pasted text
+  // becomes someone else's listing and keeps its number: mcp.so went on showing the "80 tools"
+  // it was given in March 2026. Copy such a text from the description in package.json or
+  // server.json, which the test above holds to the code.
   const files = [
     "glama.json",
     "mcp.json",
@@ -134,7 +131,6 @@ test("the directory manifests, examples page and install banner agree with the c
     "examples/README.md",
     "examples/data-extraction.md",
     "scripts/postinstall.cjs",
-    ".launch/manual-submissions.md",
   ];
   const stale = files.flatMap((file) =>
     [...readFileSync(new URL(`../${file}`, import.meta.url), "utf8").matchAll(/\b(\d+) (?:[a-z-]+ ){0,3}tools\b/gi)]
