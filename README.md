@@ -549,16 +549,16 @@ All three work on a locked Mac: the page draws itself with html2canvas-pro inste
 ### Cookies & Storage (11)
 | Tool | Description |
 |------|-------------|
-| `safari_get_cookies` | Get all cookies |
+| `safari_get_cookies` | Cookies the page's scripts can see (not the HttpOnly ones) |
 | `safari_set_cookie` | Set cookie with all options |
-| `safari_delete_cookies` | Delete one or all cookies |
+| `safari_delete_cookies` | Delete one of those cookies, or all of them |
 | `safari_local_storage` | Read localStorage |
 | `safari_set_local_storage` | Write localStorage |
 | `safari_delete_local_storage` | Delete/clear localStorage |
 | `safari_session_storage` | Read sessionStorage |
 | `safari_set_session_storage` | Write sessionStorage |
 | `safari_delete_session_storage` | Delete/clear sessionStorage |
-| `safari_export_storage` | Export all storage as JSON (backup/restore sessions) |
+| `safari_export_storage` | Those cookies, localStorage and sessionStorage as JSON |
 | `safari_import_storage` | Import storage state from JSON |
 
 ### Clipboard (2)
@@ -589,7 +589,7 @@ All three work on a locked Mac: the page draws itself with html2canvas-pro inste
 | Tool | Description |
 |------|-------------|
 | `safari_performance_metrics` | Navigation timing, Web Vitals, memory |
-| `safari_throttle_network` | Simulate slow-3g/fast-3g/4g/offline |
+| `safari_throttle_network` | Delay the page's `fetch` (slow-3g/fast-3g/4g), or fail it (offline) |
 
 ### Data Extraction (4)
 | Tool | Description |
