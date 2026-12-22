@@ -75,7 +75,7 @@ The Safari Web Extension requests permission to access page content for automati
 
 ### The Mac App
 
-The app and its helper inside Safari are sandboxed. Of your own files they can open one, and only to read it: the bridge token (`~/.safari-mcp-bridge-token`). The helper gives the token to its own extension and to nobody else, and has no access to the network. The app asks the local server what the agents are doing, and passes on what you press, over the same loopback ports; each request is signed with a key derived from the token that opens nothing else. It is told the name of a website, never an address, a page title or a receipt, and its notifications show that name and the sentence the agent wrote to you.
+The app and its helper inside Safari are sandboxed. Of your own files they can open one, and only to read it: the bridge token (`~/.safari-mcp-bridge-token`). The helper gives the token to its own extension and to nobody else, and has no access to the network. The app asks the local server what the agents are doing, and passes on what you press, over the same loopback ports; each request is signed with a key derived from the token that opens nothing else. It is told the name of a website, never an address, a page title or a receipt, and its notifications show that name and the sentence the agent wrote to you. The switch for Control Center is a third small program with the rights of the app. macOS starts it for a moment when it draws the switch or when you press it, and all it asks and says is whether the agents are stopped.
 
 It uses the internet for one thing: when you press "connect Claude", it downloads `safari-mcp.mcpb` from the latest release of this repository, and Claude asks you before it installs it.
 

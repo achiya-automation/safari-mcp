@@ -782,6 +782,8 @@ No Xcode needed. The app is signed with a Developer ID and notarized by Apple.
 
 Afterwards the same window says what your agents are doing in Safari, and stops them when you press. macOS notifies you when one of them needs you, also while the app is closed.
 
+On macOS 26 and later the same can be one switch in Control Center or in the menu bar. Open Control Center, click **Edit Controls**, and add **Agents in Safari**. Switch it off, and every agent waits until you switch it on again.
+
 If the Safari MCP button in Safari's toolbar asks for a code, run `npx safari-mcp pair` while your MCP client is running, and enter the code there. A code works once and expires after 10 minutes, and each Safari profile asks for one of its own.
 
 To update, download the new zip when a release says the extension changed and replace the app. The pairing stays.
@@ -791,7 +793,7 @@ The extension connects to the first local bridge whose declared Safari profile m
 <details>
 <summary><b>Building the extension from source (contributors)</b></summary>
 
-A build from source needs Xcode (free in the App Store). The npm package does not include the `xcode/` directory, so clone the repository:
+A build from source needs Xcode 26 or later (free in the App Store). The npm package does not include the `xcode/` directory, so clone the repository:
 
 ```bash
 # 1. Clone the repo
