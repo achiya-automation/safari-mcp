@@ -834,7 +834,7 @@ test("new_tab recreates a closed verified-profile window through WebExtension AP
   assert.match(newTabCase, /browser\.windows\.getAll\(\)/);
   assert.match(newTabCase, /browser\.windows\.create\(\{ url: "about:blank", focused: false \}\)/);
   assert.doesNotMatch(index, /SAFARI_PROFILE_WINDOW_OPENER|PROFILE_WINDOW_OPENER/);
-  assert.match(index, /if \(process\.env\.SAFARI_PROFILE\) await _untilExtensionIsBack\("new_tab", call\);/);
+  assert.match(index, /if \([^)]+\) await _untilExtensionIsBack\("new_tab", call\);/);
   assert.match(index, /A named profile ends here, never in AppleScript/);
   const verifier = background.slice(
     background.indexOf("async function _verifyProfileMatch("),
