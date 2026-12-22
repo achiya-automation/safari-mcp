@@ -1,6 +1,6 @@
-// Safari MCP Bridge — Background Service Worker
-// Uses HTTP long-polling to communicate with MCP server
-// Safari terminates idle service workers after ~30s, so we keep an active fetch() going
+// Safari MCP Bridge — the background script
+// It takes commands from the server on this Mac by HTTP long-polling. Safari unloads it when nothing
+// happens and loads it again for an event: see WHO WAKES THIS SCRIPT.
 
 // Each Safari profile can have its own MCP daemon. The extension worker is also
 // profile-scoped, so it discovers the daemon whose declared profile matches its
@@ -11,6 +11,9 @@ let isConnected = false;
 let pollAbort = null;
 let _pollLoopGeneration = 0;
 let _commandExecutionTail = Promise.resolve();
+// How many commands this worker runs side by side at most. The host answers /connect with the
+// number it will use; a host from before lanes answers nothing, which means one after the other.
+const _MAX_LANES = 3;
 let _bridgeAuthTokenPromise = null;
 const _bridgeWorkerId = (() => {
   const bytes = new Uint8Array(16);
@@ -19,6 +22,9 @@ const _bridgeWorkerId = (() => {
 })();
 let _bridgeWorkerSuperseded = false;
 let _bridgeWorkerRetiring = false;
+// What this profile is to the servers, and how one of them wakes this script (see WHO WAKES THIS SCRIPT).
+let _role = "";
+let _wake = "";
 const _BRIDGE_RELOAD_HANDOFF_KEY = "mcpBridgeReloadHandoffV1";
 
 async function _storedReloadHandoffToken() {
@@ -53,19 +59,16 @@ async function _bridgeAuthToken() {
       const stored = await browser.storage.local.get(_PAIRED_BRIDGE_TOKEN_KEY).catch(() => ({}));
       const paired = String(stored?.[_PAIRED_BRIDGE_TOKEN_KEY] || "");
       if (/^[0-9a-f]{64}$/.test(paired)) return paired;
-      // A locally built app has the token as a private resource (scripts/embed-bridge-token.sh).
-      // Bounded: an extension-resource fetch that never settles would wedge every
-      // connect() behind it — this is the one await before /connect with no timeout.
-      const response = await fetch(browser.runtime.getURL("bridge-auth-token"), {
-        cache: "no-store",
-        signal: AbortSignal.timeout(5000),
-      });
-      if (!response.ok) throw new Error("Safari MCP bridge authentication resource is unavailable");
-      const token = (await response.text()).trim();
-      if (!/^[0-9a-f]{64}$/.test(token)) {
-        throw new Error("Safari MCP bridge authentication resource is invalid");
+      try {
+        return await _builtInBridgeToken();
+      } catch (error) {
+        // The Mac app can read the server's own key file, so nobody has to type a code. It comes
+        // last because Safari starts a process for it. _bridgeSession turns to it as well, when a
+        // server refuses the key found here.
+        const fromApp = await _keyFromApp();
+        if (fromApp) return fromApp;
+        throw error;
       }
-      return token;
     })().catch((error) => {
       _bridgeAuthTokenPromise = null;
       throw error;
@@ -74,9 +77,27 @@ async function _bridgeAuthToken() {
   return _bridgeAuthTokenPromise;
 }
 
+// A locally built app has the token as a private resource (scripts/embed-bridge-token.sh).
+async function _builtInBridgeToken() {
+  // Bounded: an extension-resource fetch that never settles would wedge every
+  // connect() behind it — this is the one await before /connect with no timeout.
+  const response = await fetch(browser.runtime.getURL("bridge-auth-token"), {
+    cache: "no-store",
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!response.ok) throw new Error("Safari MCP bridge authentication resource is unavailable");
+  const token = (await response.text()).trim();
+  if (!/^[0-9a-f]{64}$/.test(token)) {
+    throw new Error("Safari MCP bridge authentication resource is invalid");
+  }
+  return token;
+}
+
 function _showPairingNeeded(problem) {
   _bridgeAuthProblem = problem;
-  browser.storage.local.set({ mcpStatus: problem }).catch(() => {});
+  _publishStatus(problem);
+  globalThis.Engine?.changed();
+  if (globalThis.Face) return Face.changed(problem); // face.js draws the toolbar button
   try {
     browser.action.setBadgeText({ text: "PAIR" });
     browser.action.setBadgeBackgroundColor({ color: "#FF9800" });
@@ -138,10 +159,10 @@ async function _pairWithBridge(code) {
 // never goes on the wire: whatever listens on a bridge port could otherwise read it, and a
 // host that cannot prove the token is never trusted with this worker's commands.
 const _BRIDGE_PROOF_LABEL = "safari-mcp-bridge-v1";
-const _bridgeSessions = new Map(); // origin -> { nonce, expiresAt }
+const _bridgeSessions = new Map(); // origin, and " control" for its control routes -> { nonce, expiresAt, proofs }
 let _bridgeHmacKey = null; // { token, key }
-async function _bridgeHmacHex(message) {
-  const token = await _bridgeAuthToken();
+async function _bridgeHmacHex(message, controlKey = "") {
+  const token = controlKey || await _bridgeAuthToken();
   if (!_bridgeHmacKey || _bridgeHmacKey.token !== token) {
     const key = await crypto.subtle.importKey(
       "raw", new TextEncoder().encode(token), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
@@ -156,13 +177,22 @@ function _bridgeError(code, message) {
   error.code = code;
   return error;
 }
-async function _bridgeSession(origin) {
-  const cached = _bridgeSessions.get(origin);
+// Asked at most once a minute, however often a key is missing or refused: every question starts a
+// process, and all servers read the same file.
+let _appKeyAskedAt = 0;
+async function _keyFromApp() {
+  if (!globalThis.Native || Date.now() - _appKeyAskedAt < 60000) return "";
+  _appKeyAskedAt = Date.now();
+  return Native.bridgeToken();
+}
+async function _bridgeSession(origin, controlKey = "") {
+  const place = controlKey ? `${origin} control` : origin;
+  const cached = _bridgeSessions.get(place);
   if (cached && cached.expiresAt > Date.now()) return cached;
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
   const clientNonce = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-  const response = await fetch(`${origin}/challenge?c=${clientNonce}`, {
+  const response = await fetch(`${origin}${controlKey ? "/control/v1" : ""}/challenge?c=${clientNonce}`, {
     cache: "no-store",
     headers: { "X-Safari-MCP-Worker": _bridgeWorkerId },
     signal: AbortSignal.timeout(1500),
@@ -172,39 +202,56 @@ async function _bridgeSession(origin) {
   const nonce = String(reply?.nonce || "");
   const port = Number(new URL(origin).port);
   if (!response.ok || !/^[0-9a-f]{48}$/.test(nonce)) throw _bridgeError("bad-challenge", "Bridge challenge failed");
-  const expected = await _bridgeHmacHex(`${_BRIDGE_PROOF_LABEL}|server|${clientNonce}|${nonce}|${port}`);
-  if (String(reply?.proof || "") !== expected) {
+  const proof = `${_BRIDGE_PROOF_LABEL}|server|${clientNonce}|${nonce}|${port}`;
+  const proves = async (key) => String(reply?.proof || "") === await _bridgeHmacHex(proof, key);
+  let proven = await proves(controlKey);
+  if (!proven && !controlKey) {
+    // Perhaps this worker's key is from an old pairing or an old build. The app reads the file the
+    // server reads, so its key is the current one. It is not kept: the app has it.
+    const current = await _keyFromApp();
+    proven = Boolean(current) && await proves(current);
+    if (proven) {
+      _bridgeAuthTokenPromise = Promise.resolve(current);
+      await browser.storage.local.remove(_PAIRED_BRIDGE_TOKEN_KEY).catch(() => {});
+    }
+  }
+  if (!proven) {
     // This host does not hold this worker's token: a stale pairing, or not a Safari MCP host.
     throw _bridgeError("token-mismatch", "The bridge host could not prove the shared token");
   }
   // Renewed well before the host's 10-minute expiry.
-  const session = { nonce, expiresAt: Date.now() + 5 * 60 * 1000 };
-  _bridgeSessions.set(origin, session);
+  const session = { nonce, expiresAt: Date.now() + 5 * 60 * 1000, proofs: {} };
+  _bridgeSessions.set(place, session);
   return session;
 }
 
-async function _bridgeFetch(url, init = {}) {
+async function _bridgeFetch(url, init = {}, controlKey = "") {
   const target = new URL(url);
   const headers = new Headers(init.headers || {});
   const sign = async () => {
-    const session = await _bridgeSession(target.origin);
-    const method = String(init.method || "GET").toUpperCase();
+    const session = await _bridgeSession(target.origin, controlKey);
+    // The proof names the nonce and the route and nothing else, so each key makes it once for all the
+    // polls and results of a nonce. On a busy Mac every step outside this thread waits for its own turn.
+    const route = `${String(init.method || "GET").toUpperCase()}|${target.pathname}`;
+    const proof = session.proofs[controlKey + route] ||= await _bridgeHmacHex(
+      `${_BRIDGE_PROOF_LABEL}|client|${session.nonce}|${_bridgeWorkerId}|${Number(target.port)}|${route}`,
+      controlKey
+    );
     headers.set("X-Safari-MCP-Worker", _bridgeWorkerId);
     headers.set("X-Safari-MCP-Nonce", session.nonce);
-    headers.set("X-Safari-MCP-Proof", await _bridgeHmacHex(
-      `${_BRIDGE_PROOF_LABEL}|client|${session.nonce}|${_bridgeWorkerId}|${Number(target.port)}|${method}|${target.pathname}`
-    ));
+    headers.set("X-Safari-MCP-Proof", proof);
   };
+  const forget = () => _bridgeSessions.delete(controlKey ? `${target.origin} control` : target.origin);
   await sign();
   let response = await fetch(url, { ...init, headers });
   if (response.status === 401 && (!init.body || typeof init.body === "string")) {
     // The host restarted and forgot its nonces: one fresh handshake, once (a body stream
     // could not be sent twice; every body here is a string).
-    _bridgeSessions.delete(target.origin);
+    forget();
     await sign();
     response = await fetch(url, { ...init, headers });
   } else if (response.status === 401) {
-    _bridgeSessions.delete(target.origin);
+    forget();
   }
   // The daemon names the browser session on every authenticated response (#143). Adopt it
   // before the caller acts on the body, so a command never resolves a receipt under an
@@ -212,11 +259,13 @@ async function _bridgeFetch(url, init = {}) {
   try {
     await _noteBrowserEpochHint(response.headers.get("X-Safari-MCP-Browser-Epoch"));
   } catch {} // a failure here must never take the bridge down; the old epoch stays in force
+  globalThis.Face?.revision(response.headers.get("X-Safari-MCP-Control-Rev")); // null from an older server
   return response;
 }
 const _CONTENT_WAKE_TOKEN_STORAGE_KEY = "mcpContentWakeTokenV1";
 const _CONTENT_WAKE_LABEL = "safari-mcp-content-wakeup-v1";
 async function _publishContentWakeToken() {
+  if (_wake !== "legacy") return; // the pages say nothing to a server that calls (command-content.js)
   try {
     const bridgeToken = await _bridgeAuthToken();
     const encoder = new TextEncoder();
@@ -295,9 +344,31 @@ function _receiptTokenFromPayload(payload) {
   return _extractMcpTabMarker(payload?.receiptUrl || payload?.url || payload?.tabUrl || "");
 }
 
+// ---------- What the window of the agents shows ----------
+// Safari never puts the page that a window shows to sleep. One with a video or an animation costs a good
+// part of a core for as long as it is there, long after the agent has gone. So the agents' window shows a
+// page of ours that does not move (popup/home.html). Their tabs open behind it, and one of them is in front
+// only for the moment of a picture, or because the person put it there.
+const _homeUrl = () => browser.runtime.getURL("popup/home.html");
+// Safari gives an extension another address each time it starts, and a window it brings back still asks for the old one.
+const _isHome = (tab) => /^safari-web-extension:\/\/[^/]+\/popup\/home\.html$/.test(tab?.url || "");
+async function _mendHome(tabs) {
+  const old = tabs.find((tab) => _isHome(tab) && tab.url !== _homeUrl());
+  if (old) await browser.tabs.update(old.id, { url: _homeUrl() });
+}
+
+/** Before the tab in front goes, or Safari puts its neighbour there. Not in a window with a tab of the person. */
+async function _goHome(windowId, tabs) {
+  const home = tabs.find(_isHome);
+  if (home) await browser.tabs.update(home.id, { active: true });
+  else if (tabs.every((tab) => _isTabOwnedByAnySession(tab.id))) {
+    await browser.tabs.create({ url: _homeUrl(), active: true, index: 0, windowId });
+  }
+}
+
 async function _listTabsForSession(sessionId) {
   const tabs = await browser.tabs.query(_windowQuery(_windowForSession(sessionId)));
-  return tabs.map((tab) => {
+  return tabs.filter((tab) => !_isHome(tab)).map((tab) => {
     const receipt = _receiptForOwnedTab(sessionId, tab);
     return {
       index: tab.index + 1,
@@ -315,6 +386,7 @@ async function _listTabsForSession(sessionId) {
 // here is free. It stays well short of that ceiling.
 async function _waitForNavigatedTab(tabId, timeoutMs = 12000) {
   const deadline = Date.now() + timeoutMs;
+  let pause = 25;
   do {
     const liveTab = await browser.tabs.get(tabId).catch(() => null);
     // Safari can resolve tabs.update() with the requested URL while tabs.get() still
@@ -322,13 +394,25 @@ async function _waitForNavigatedTab(tabId, timeoutMs = 12000) {
     // that gap is unusable on the very next command. Any HTTP(S) URL on this freshly
     // created, already-owned tab is either the accepted destination or its redirect.
     const liveOrigin = _receiptOrigin(liveTab?.url);
-    if (/^https?:\/\//.test(liveOrigin)) return liveTab;
+    if (/^https?:\/\//.test(liveOrigin)) {
+      _addressWaiters.delete(tabId);
+      return liveTab;
+    }
     if (Date.now() >= deadline) break;
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    // Safari's own event ends the pause (_onTabUpdated). In case there is none it asks again, less and
+    // less often: a site that takes ten seconds to answer cost hundreds of questions.
+    await new Promise((resolve) => {
+      _addressWaiters.set(tabId, resolve);
+      setTimeout(resolve, pause);
+    });
+    pause = Math.min(pause * 2, 400);
   } while (true);
+  _addressWaiters.delete(tabId);
   return null;
 }
+const _addressWaiters = new Map(); // tab id -> resolve
 
+let _windowBeingOpened = null;
 async function _newTabForSession(sessionId, payload) {
   const sid = sessionId || _DEFAULT_SESSION;
   const hadSessionWindow = _sessionWindowIds.has(sid);
@@ -339,7 +423,8 @@ async function _newTabForSession(sessionId, payload) {
 
   if (!profileWindow) {
     const existingWindows = await browser.windows.getAll();
-    profileWindow = existingWindows[0] || null;
+    // A window another new_tab is opening right now counts as existing.
+    profileWindow = existingWindows[0] || await _windowBeingOpened || null;
   }
 
   let newTab;
@@ -347,27 +432,28 @@ async function _newTabForSession(sessionId, payload) {
     // The extension worker is scoped to this Safari profile, so a WebExtension
     // window created here belongs to the verified profile. `focused: false`
     // keeps the recovery entirely in the background and avoids UI scripting.
-    profileWindow = await browser.windows.create({ url: "about:blank", focused: false });
-    const bootstrapTabs = profileWindow.tabs?.length
-      ? profileWindow.tabs
-      : await browser.tabs.query({ windowId: profileWindow.id });
-    newTab = bootstrapTabs[0] || await browser.tabs.create({
-      url: "about:blank",
-      active: false,
-      windowId: profileWindow.id,
+    // It opens on the extension's own page, and the agent's tab behind that (see _goHome).
+    let onHome = true;
+    const opening = browser.windows.create({ url: _homeUrl(), focused: false }).catch(() => {
+      onHome = false;
+      return browser.windows.create({ url: "about:blank", focused: false });
     });
-  } else {
-    newTab = await browser.tabs.create({
-      url: "about:blank",
-      active: false,
-      windowId: profileWindow.id,
-    });
+    _windowBeingOpened = opening.catch(() => null).finally(() => { _windowBeingOpened = null; });
+    profileWindow = await opening;
+    if (!onHome) {
+      newTab = (profileWindow.tabs?.length ? profileWindow.tabs : await browser.tabs.query({ windowId: profileWindow.id }))[0];
+    }
   }
+  newTab ||= await browser.tabs.create({
+    url: "about:blank",
+    active: false,
+    windowId: profileWindow.id,
+  });
 
   const openedWindowId = newTab.windowId || profileWindow.id;
   // A session that already owns a window must not move the shared default for every
   // other session merely because it opened another tab in its own window.
-  if (!_profileWindowId || !hadSessionWindow) {
+  if ((!_profileWindowId || !hadSessionWindow) && _profileWindowId !== openedWindowId) {
     _profileWindowId = openedWindowId;
     browser.storage.local.set({ mcpProfileWindowId: _profileWindowId }).catch(() => {});
   }
@@ -375,9 +461,11 @@ async function _newTabForSession(sessionId, payload) {
 
   const rawNavigationUrl = String(payload.url || "");
   const trackUrl = rawNavigationUrl || newTab.url || "about:blank";
-  _setSessionTab(sessionId, newTab.id, trackUrl);
-  await _addOwnedTab(sessionId, newTab.id);
-  // Ownership is durable before navigation starts. Do not await a slow navigation:
+  _setSessionTab(sessionId, newTab.id, trackUrl, payload._turn);
+  // Owned before the navigation starts, and written together with the receipt: a stored owner without a
+  // receipt gives nobody any right (_hydrateOwnedTabs), so a write of its own bought nothing.
+  await _addOwnedTab(sessionId, newTab.id, { stored: false });
+  // Do not await a slow navigation:
   // Safari may otherwise hold this command past the bridge timeout. tabs.update itself
   // resolves once Safari accepts the new URL; it does not wait for the page load. Minting
   // before this point bound the receipt digest to about:blank, so the first real command
@@ -393,8 +481,8 @@ async function _newTabForSession(sessionId, payload) {
     if (!acceptedTab) {
       throw new Error("Safari did not accept the new tab navigation");
     }
-    // Never throw the tab away here. By this point it exists, ownership is already
-    // durable, and tabs.update() has accepted the destination — Safari is merely slow
+    // Never throw the tab away here. By this point it exists, this session owns it,
+    // and tabs.update() has accepted the destination — Safari is merely slow
     // to report it. Throwing stranded exactly that tab with no receipt and told the
     // caller creation had failed, which is how a busy profile locked a whole session
     // out of opening tabs. Fall back to the URL we asked for: same-origin navigations
@@ -416,7 +504,7 @@ async function _newTabForSession(sessionId, payload) {
   };
 }
 
-async function _openPopupTabForSession(sessionId, sourceTab, rawPopupUrl) {
+async function _openPopupTabForSession(sessionId, sourceTab, rawPopupUrl, turn) {
   let parsed;
   try {
     parsed = new URL(String(rawPopupUrl || ""));
@@ -463,7 +551,7 @@ async function _openPopupTabForSession(sessionId, sourceTab, rawPopupUrl) {
   popupTab = linkedPopup;
 
   _adoptWindowForSession(sessionId, popupTab.windowId || sourceTab.windowId);
-  _setSessionTab(sessionId, popupTab.id, popupTab.url || String(rawPopupUrl));
+  _setSessionTab(sessionId, popupTab.id, popupTab.url || String(rawPopupUrl), turn);
   await _addOwnedTab(sessionId, popupTab.id);
 
   const identityUrl = popupTab.url || String(rawPopupUrl);
@@ -489,7 +577,27 @@ async function _closeTabForSession(sessionId, targetTab, payload) {
     ? (_windowForSession(sessionId) || targetTab?.windowId)
     : (targetTab?.windowId || _windowForSession(sessionId));
   const windowTabs = await browser.tabs.query(_windowQuery(closeWindowId));
-  const isLastTab = windowTabs.length <= 1;
+  // Another command may be closing a tab of this window at this moment: that one no longer counts.
+  // Read and marked with no await between, so two closes can never both see the other's tab.
+  const staying = windowTabs.filter((tab) => !_closingTabs.has(tab.id));
+  const isLastTab = staying.length <= 1;
+  _mendHome(windowTabs).catch(() => {});
+  const close = async (tabId) => {
+    if (!isLastTab) _closingTabs.add(tabId);
+    await _removeOwnedTab(sessionId, tabId).catch((error) => { _closingTabs.delete(tabId); throw error; });
+    if (isLastTab) {
+      await browser.tabs.update(tabId, { url: _homeUrl() }).catch(() => browser.tabs.update(tabId, { url: "about:blank" }));
+      return "Last remaining tab blanked instead of closed (closing it would quit Safari)";
+    }
+    if (windowTabs.find((tab) => tab.id === tabId)?.active) {
+      // Our page comes to the front first, or Safari shows the tab beside this one for a moment. A picture that is
+      // being taken may hold that up for longer, and a close has to get through.
+      const left = staying.filter((tab) => tab.id !== tabId);
+      await Promise.race([_withView(() => _goHome(closeWindowId, left)).catch(() => {}), sleep(300)]);
+    }
+    await _removeTab(tabId);
+    return "Tab closed";
+  };
 
   if (explicitIndex) {
     const requestedIndex = Number(payload.index);
@@ -505,25 +613,24 @@ async function _closeTabForSession(sessionId, targetTab, payload) {
     if (!_isTabOwnedBySession(sessionId, target.id)) {
       throw new Error(`\u26a0\ufe0f Tab safety: refusing to close tab ${requestedIndex} (${_safeTabUrl(target.url)}) \u2014 not opened by this MCP session.`);
     }
-    await _removeOwnedTab(sessionId, target.id);
-    if (isLastTab) {
-      await browser.tabs.update(target.id, { url: "about:blank" });
-      return "Last remaining tab blanked instead of closed (closing it would quit Safari)";
-    }
-    await browser.tabs.remove(target.id);
-    return "Tab closed";
+    return close(target.id);
   }
 
   if (payload._receiptTabId && !_isTabOwnedBySession(sessionId, targetTab.id)) {
     await _addOwnedTab(sessionId, targetTab.id);
   }
-  await _removeOwnedTab(sessionId, targetTab.id);
-  if (isLastTab) {
-    await browser.tabs.update(targetTab.id, { url: "about:blank" });
-    return "Last remaining tab blanked instead of closed (closing it would quit Safari)";
+  return close(targetTab.id);
+}
+
+// Tabs on their way out. Safari still lists them, and a second close at the same moment must not
+// take one of them for the tab that keeps the window open.
+const _closingTabs = new Set();
+async function _removeTab(tabId) {
+  try {
+    await browser.tabs.remove(tabId);
+  } finally {
+    _closingTabs.delete(tabId);
   }
-  await browser.tabs.remove(targetTab.id);
-  return "Tab closed";
 }
 
 async function _switchTabForSession(sessionId, targetTab, payload) {
@@ -561,7 +668,7 @@ async function _switchTabForSession(sessionId, targetTab, payload) {
   // Do not visually activate the tab. Extension APIs work on background tabs; only
   // the session's logical target and window need to change.
   _adoptWindowForSession(sessionId, target.windowId);
-  _setSessionTab(sessionId, target.id, target.url);
+  _setSessionTab(sessionId, target.id, target.url, payload._turn);
   return {
     title: target.title,
     safeUrl: _safeTabUrl(target.url),
@@ -609,8 +716,18 @@ self.addEventListener("unhandledrejection", (e) => {
 // Default: always enabled. Only disabled when user explicitly toggles OFF.
 // Storage is read BEFORE connect() to avoid race condition.
 // NOTE: connect() at bottom of file is now called AFTER this resolves.
-let _startupReady = browser.storage.local.get("mcpEnabled").then(data => {
+let _statusWritten = null;
+let _startupReady = browser.storage.local.get(["mcpEnabled", "mcpRole", "mcpWake", "mcpBridgeUrl", "mcpBellV1", "mcpStatus"]).then(data => {
   _enabled = data.mcpEnabled !== false;
+  _statusWritten = data.mcpStatus ?? null;
+  if (data.mcpRole === undefined && data.mcpBridgeUrl) {
+    // A version from before the roles left the server that had accepted it, and nothing else.
+    Object.assign(data, { mcpRole: "automation", mcpWake: "legacy" });
+    browser.storage.local.set({ mcpRole: "automation", mcpWake: "legacy" }).catch(() => {});
+  }
+  _role = data.mcpRole || "";
+  _wake = data.mcpWake || "";
+  HTTP_URL = (_role === "idle" ? data.mcpBellV1?.url : data.mcpBridgeUrl) || HTTP_URL;
   if (!_enabled) updateBadge("OFF");
 });
 
@@ -628,7 +745,9 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     // A page pinging while this worker sits in reconnect backoff is the earliest sign that
     // the bridge is reachable again (the daemon releases wake polls while it has no verified
     // worker). Retry now instead of waiting out a backoff of up to a minute.
-    if (!isConnected && !_connecting) {
+    // A page of the server itself is open to say that it looks for this profile, whatever its role.
+    if (_isServerPage(sender.url || sender.tab.url)) _lookNow();
+    else if (!isConnected && !_connecting && _role !== "idle") {
       if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
       connect();
     }
@@ -646,9 +765,16 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     // sendResponse here and the page got undefined.
     // _sessionOwnedTabs, not the receipts: a new tab is owned before it navigates, but its
     // receipt is minted after, so the page's first load would ask too early.
-    return _hydrateOwnedTabs().catch(() => {}).then(() => ({
-      owned: _tokenByTabId.has(tabId) || [..._sessionOwnedTabs.values()].some((ids) => ids.has(tabId)),
-    }));
+    _watchTabs();
+    return _hydrateOwnedTabs().catch(() => {}).then(async () => {
+      const owned = _tokenByTabId.has(tabId) || [..._sessionOwnedTabs.values()].some((ids) => ids.has(tabId));
+      if (owned) await _bringPageScript(tabId, sender.url || sender.tab.url).catch(() => {});
+      return { owned };
+    });
+  }
+  // The bell (popup/bell.js) says no more than that the server has something for this profile.
+  if (msg.type === "mcpRing" || msg.type === "mcpBell" || msg.type === "mcpBellRetire") {
+    return _fromBell(sender) ? _answerBell(msg.type) : false; // a Promise, like the others
   }
   if (msg.action === "setEnabled") {
     _enabled = msg.enabled;
@@ -660,19 +786,20 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       _reconnectDelay = 3000;
       _stopHeartbeat();
       _disconnectContentKeepalivePort();
+      _wakeEvery(() => 0);
+      _closeBell();
+      _placePageScript();
       updateBadge("OFF");
     } else {
       updateBadge("");
+      _liveByRole();
       // Switching the bridge on by hand is a reason to look now, orphan pause or not.
-      connect({ fresh: true });
+      _lookNow();
     }
     sendResponse({ ok: true });
     return false;
   }
-  if (msg.action === "getStatus") {
-    sendResponse({ connected: isConnected, enabled: _enabled, auth: _bridgeAuthProblem });
-    return false; // Synchronous response
-  }
+  if (msg.action === "getStatus") return _statusForPopup(); // a Promise, like the others
   // Only the popup pairs. A content script's message always names its sender tab.
   if (msg.action === "pairBridge") {
     if (sender?.tab) return false;
@@ -720,14 +847,363 @@ browser.runtime.onConnect.addListener((port) => {
 
 // ========== BADGE ==========
 
-function updateBadge(text) {
-  // Also write status to storage so popup can read it
-  const status = text === "ON" ? "connected" : text === "OFF" ? "paused" : text === "" ? "checking" : "disconnected";
+/** In storage.local, so that the popup has a word to show before this script answers it. */
+function _publishStatus(status) {
+  if (status === _statusWritten) return;
+  _statusWritten = status;
   browser.storage.local.set({ mcpStatus: status }).catch(() => {});
+}
+
+function updateBadge(text) {
+  _publishStatus(text === "ON" ? "connected" : text === "OFF" ? "paused" : text === "" ? "checking" : "disconnected");
+  globalThis.Engine?.changed();
+  if (globalThis.Face) return Face.changed(text); // face.js draws the toolbar button
   try {
     browser.action.setBadgeText({ text });
     if (text) browser.action.setBadgeBackgroundColor({ color: text === "ON" ? "#4CAF50" : "#FF9800" });
   } catch {}
+}
+
+// ========== FOR THE OTHER SCRIPTS OF THE EXTENSION ==========
+// The toolbar button and the popover are separate scripts in this same scope. What they need from
+// here has one door, so that everything else can change without them.
+globalThis.Engine = (() => {
+  const listeners = new Set();
+  let last = "";
+  const connection = () => ({
+    connected: isConnected, enabled: _enabled, role: _role === "automation" ? "automation" : "idle", problem: _bridgeAuthProblem,
+  });
+  return {
+    connection,
+    /** Calls `listener` with the connection whenever it is another one. Returns the way to stop that. */
+    onChange(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    changed() {
+      const now = JSON.stringify(connection());
+      if (now === last) return;
+      last = now;
+      for (const listener of listeners) {
+        try { listener(connection()); } catch (error) { console.warn("Safari MCP Bridge:", error); }
+      }
+    },
+    /** The key this profile shares with the server, or "". Never to be stored or sent anywhere. */
+    bridgeKey: () => _bridgeAuthToken().catch(() => ""),
+    /** One request to a control route of the server in use, signed with the key made for those routes. */
+    signedFetch: (method, path, controlKey, init = {}) => _bridgeFetch(HTTP_URL + path, { ...init, method }, controlKey),
+  };
+})();
+
+// ========== ACCESS TO WEBSITES ==========
+// Until the person has said yes or no to a website, an ordinary tabs or scripting call that touches it
+// makes Safari ask them, and that question blocks all of Safari until somebody answers it, at night
+// too. Replacing the app forgets every answer. So every command looks first, which asks nobody. Only
+// "every website" counts, because one command reads all tabs of the profile (its receipt is checked
+// against them). Asking for it is up to the popup, where the person clicks. The answer is not kept
+// here, so a person who has just allowed it is believed at once.
+let _siteGate = true; // `siteGate: false` in the server's /connect reply takes this look away
+
+async function _sitesAllowed() {
+  if (!_siteGate || !browser.permissions?.contains) return true;
+  try {
+    if (await browser.permissions.contains({ origins: ["*://*/*"] })) return true;
+    // Safari may have written the same answer down in another way.
+    const given = new Set((await browser.permissions.getAll())?.origins || []);
+    return given.has("<all_urls>") || given.has("*://*/*") || (given.has("http://*/*") && given.has("https://*/*"));
+  } catch {
+    return true; // a look that fails must not stop what works today
+  }
+}
+
+// The server knows a script that never ran by the words "evaluate did not start".
+async function _requireSites(type) {
+  if (await _sitesAllowed()) return;
+  throw new Error(`SITE_ACCESS_NEEDED: ${type} did not start, because Safari does not let Safari MCP work on websites. ` +
+    "Ask the person at this Mac to click the Safari MCP button in Safari's toolbar and allow it on every website. " +
+    "Do not try again before they have.");
+}
+
+browser.permissions?.onAdded?.addListener(() => {
+  _lookNow(); // a profile that could not be told apart without it can be now
+});
+
+// ========== WHO WAKES THIS SCRIPT ==========
+// Safari unloads this script about 30 seconds after the last event that it was given, and that is as it
+// should be: a person has several profiles, and no agent works all day. So a profile has a role.
+//
+//   automation  A server has accepted it, and says how it wakes this script when a command comes: "bell"
+//               (below), or "tab" for a page of its own that it opens for a moment. A server from before
+//               this says nothing. That is "legacy", and only then does anything keep this script loaded:
+//               the one-minute alarm, a write every 20 seconds and the pings of a page.
+//   idle        Servers answered, and none of them works in this profile. Nothing runs here, no alarm, no
+//               timer, no listener on the person's tabs, until there is a reason to look (_lookNow).
+//
+// Until one of the two is known the role is "", and the script looks now and then. The pages read both
+// words from storage.local before they say anything (command-content.js).
+
+/** What this profile is from now on, and how the server wakes this script. */
+function _settle(role, wake) {
+  const changed = role !== _role || wake !== _wake;
+  _role = role;
+  _wake = wake;
+  _liveByRole();
+  browser.storage.local.remove(_TURNED_AWAY_KEY).catch(() => {});
+  if (!changed) return;
+  browser.storage.local.set({ mcpRole: role, mcpWake: wake }).catch(() => {});
+  if (wake === "legacy") _publishContentWakeToken().catch(() => {});
+  else browser.storage.local.remove(_CONTENT_WAKE_TOKEN_STORAGE_KEY).catch(() => {});
+  globalThis.Engine?.changed();
+}
+
+/** Everything that follows from the role, whether a server has just said it or storage.local did. */
+function _liveByRole() {
+  if (!_enabled) return;
+  _placePageScript();
+  if (_wake !== "legacy") {
+    _stopHeartbeat();
+    _disconnectContentKeepalivePort();
+  }
+  const rings = _wake === "bell" && _bellPossible();
+  if (_role === "automation") _wakeEvery(() => (_wake === "legacy" ? 1 : rings ? 0 : 5));
+  else if (_role === "idle") _wakeEvery(() => 0);
+  else _wakeEvery((minutes) => minutes || 1); // less often each time: see the alarm
+  if (!rings) return void _closeBell();
+  _ensureBell(_role).then((there) => { if (!there && _role === "automation") _wakeEvery(() => 5); });
+}
+
+// content.js replaces three functions of a page before the page's own scripts run. Only so can an agent see
+// the closed parts of a page, and a page that nobody shows go on drawing. The person's own pages need none of
+// it, so the manifest does not name it: Safari is told to add it in a profile an agent works in.
+const _WITHOUT_PAGE_SCRIPT = [ // these sites do not work with it
+  "*.linkedin.com", "*.x.com", "*.twitter.com", "*.producthunt.com",
+  "mail.google.com", "calendar.google.com", "chat.google.com", "meet.google.com",
+];
+const _PAGE_SCRIPT = {
+  id: "page",
+  js: ["content.js"],
+  matches: ["<all_urls>"],
+  excludeMatches: _WITHOUT_PAGE_SCRIPT.map((host) => `*://${host}/*`),
+  runAt: "document_start",
+  world: "MAIN",
+  persistAcrossSessions: true,
+};
+let _pageScript = ""; // "found": Safari knew it when this script was loaded. "new": it was told since. "none"
+let _pageScriptWork = Promise.resolve();
+function _placePageScript() {
+  _pageScriptWork = _pageScriptWork.then(async () => {
+    const wanted = _enabled && _role === "automation";
+    if (_pageScript && wanted === (_pageScript !== "none")) return;
+    const ids = [_PAGE_SCRIPT.id];
+    const found = (await browser.scripting.getRegisteredContentScripts({ ids })).length > 0;
+    if (wanted && !found) await browser.scripting.registerContentScripts([_PAGE_SCRIPT]);
+    if (!wanted && found) await browser.scripting.unregisterContentScripts({ ids });
+    _pageScript = !wanted ? "none" : found ? "found" : "new";
+  }).catch(() => {});
+}
+/** For the page of an agent that Safari began to load before it knew: every update of the extension makes it forget. */
+async function _bringPageScript(tabId, url) {
+  await _pageScriptWork;
+  if (_pageScript === "found" || !/^https?:/.test(url || "")) return;
+  const site = new URL(url).hostname;
+  if (_WITHOUT_PAGE_SCRIPT.some((host) => site === host.replace("*.", "") || (host[0] === "*" && site.endsWith(host.slice(1))))) return;
+  await browser.scripting.executeScript({ target: { tabId }, files: _PAGE_SCRIPT.js, world: "MAIN" });
+}
+
+let _alarmWork = Promise.resolve();
+/** `choose` gets the minutes between two alarms as it is, and says how many it should be. 0: no alarm. */
+function _wakeEvery(choose) {
+  _alarmWork = _alarmWork.then(async () => {
+    const now = (await browser.alarms.get("keepalive"))?.periodInMinutes || 0;
+    const wanted = choose(now);
+    if (wanted === now) return;
+    if (wanted) browser.alarms.create("keepalive", { periodInMinutes: wanted });
+    else await browser.alarms.clear("keepalive");
+  }).catch(() => {});
+}
+
+// Servers answered and none took this profile. Once says little: a server that starts again is away for
+// seconds, and its neighbours turn this profile away meanwhile. So it has to happen several times, and to
+// a profile that has a server, at that server's own address. A server from before the roles cannot call a
+// profile that has stopped looking, so it is given more time, and never one that nobody has told apart yet.
+const _TURNED_AWAY_KEY = "mcpTurnedAwayV1"; // { times, at }
+async function _mayRest(turnedAway, home) {
+  if (_role === "automation" && !turnedAway.some(({ url }) => url === home)) return;
+  let calling = turnedAway.filter(({ wake }) => wake);
+  if (_role !== "idle") {
+    const stored = await browser.storage.local.get([_TURNED_AWAY_KEY, "mcpVerifiedProfile"]).catch(() => ({}));
+    const { times = 0, at = 0 } = stored[_TURNED_AWAY_KEY] || {};
+    let enough = calling.length ? 3 : 5;
+    if (turnedAway.every(({ held }) => held)) {
+      // Another worker holds the lease. For some seconds that can be this script's own predecessor.
+      if (Date.now() - at < 60000) return;
+      for (const { url } of turnedAway) if (await _knowsBells(url)) calling.push({ url, wake: "bell" });
+      if (!calling.length) return;
+      enough = 5;
+    } else if (!calling.length && !stored.mcpVerifiedProfile) return;
+    await browser.storage.local.set({ [_TURNED_AWAY_KEY]: { times: times + 1, at: Date.now() } }).catch(() => {});
+    if (times + 1 < enough) return;
+  }
+  // The lowest port is the first server of this Mac, the one with the control routes.
+  const [first] = calling.sort((a, b) => (a.url < b.url ? -1 : 1));
+  if (first) HTTP_URL = first.url;
+  _settle("idle", first?.wake === "bell" ? "bell" : "");
+}
+
+/** A server that has the route of the bell refuses a request without a context with 400, an older one has no such route. */
+async function _knowsBells(url) {
+  const reply = await fetch(`${url}/bell`, { cache: "no-store", signal: AbortSignal.timeout(1500) }).catch(() => null);
+  return reply?.status === 400;
+}
+
+// A reason to look for a server now, whatever was found before: the person did something, Safari has just
+// started, or the server itself called.
+async function _lookNow() {
+  await _startupReady.catch(() => {}); // a script that has just been loaded for this does not know its role yet
+  _askAgain(); // every caller of this function was given an event
+  if (isConnected || _connecting || !_enabled) return;
+  if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
+  _reconnectDelay = 3000;
+  _appKeyAskedAt = 0;
+  if (!_role) _wakeEvery(() => 1);
+  await connect({ fresh: true });
+}
+browser.runtime.onStartup?.addListener(() => { _lookNow(); });
+browser.runtime.onInstalled?.addListener(() => { _lookNow(); });
+
+function _isServerPage(address) {
+  try {
+    const { protocol, hostname, port } = new URL(address);
+    return protocol === "http:" && hostname === "127.0.0.1" && BRIDGE_PORTS.includes(Number(port));
+  } catch {
+    return false;
+  }
+}
+
+// Whoever opens the popup wants to know how it is now, not how it was when this script was unloaded. So a
+// first attempt to connect is waited for, and while the popup stays open there is another now and then.
+let _popupLookedAt = 0;
+async function _statusForPopup() {
+  await _startupReady.catch(() => {});
+  const until = Date.now() + 1500;
+  if (_enabled && Date.now() - _popupLookedAt > 10000) {
+    _popupLookedAt = Date.now();
+    await Promise.race([_lookNow(), sleep(1500)]);
+  }
+  while (!isConnected && _connecting && Date.now() < until) await sleep(25); // the attempt of somebody else
+  return { connected: isConnected, enabled: _enabled, auth: _bridgeAuthProblem, role: _role };
+}
+
+// Safari counts the events it gives this script, not its requests, timers, answers or storage writes. With
+// a listener on storage.onChanged a write is an event.
+let _lastEventAt = Date.now(); // this script is loaded for an event
+let _hearsWrites = false;
+function _makeEvent() {
+  if (!_hearsWrites) browser.storage.onChanged?.addListener(() => { _lastEventAt = Date.now(); });
+  _hearsWrites = true;
+  browser.storage.local.set({ _heartbeat: Date.now() }).catch(() => {});
+}
+
+// A command may come at the end of the 30 seconds, or take longer than that. The rings of the server
+// (every 20 seconds while a command runs) do the same from its side.
+const _HOLD_EVERY_MS = 10000;
+let _heldAt = 0;
+function _holdAwake() {
+  if (_wake === "legacy") return () => {}; // it is held already (_startHeartbeat)
+  const started = Date.now();
+  const hold = () => {
+    if (Date.now() - started > _WEDGED_COMMAND_MS) return clearInterval(timer); // nobody waits for it any more
+    if (Date.now() - _heldAt < _HOLD_EVERY_MS * 0.9) return; // another command has just done it
+    _heldAt = Date.now();
+    _makeEvent();
+  };
+  const timer = setInterval(hold, _HOLD_EVERY_MS);
+  hold();
+  return () => clearInterval(timer);
+}
+
+// A request for the next command that is open when Safari unloads this script ends with it, and a command
+// that the server hands out at that moment is lost. So where a bell can ring, the script stops asking
+// some seconds earlier. From then on the server rings for a command, whether the script is still loaded
+// or not. (Not every event is counted here. That only means that it stops a little early.)
+const _REST_AFTER_MS = 20000;
+let _resting = null; // the loop that has stopped: { pollGeneration, lanes }
+function _isTimeToRest() {
+  return _wake === "bell" && _bellPossible() && !_running.size && Date.now() - _lastEventAt > _REST_AFTER_MS;
+}
+function _askAgain() {
+  _lastEventAt = Date.now();
+  const loop = _resting;
+  _resting = null;
+  if (loop) pollForCommands(loop.pollGeneration, loop.lanes); // one of an earlier connection ends at once
+}
+
+// ---------- The bell ----------
+// popup/bell.html, which browser.offscreen keeps open (Safari 27.3 and later) while this script sleeps.
+// bell.js says how it works. It is opened after a server has accepted this profile or turned it away for
+// good, and again when Safari has started. It stays until Safari quits, the server says that it is not
+// used, or what it was told is no longer right.
+const _BELL_PAGE = "popup/bell.html";
+const _BELL_KEY = "mcpBellV1"; // what the page was last told: { ctx, url, on, cap }
+let _bellBroken = false; // no page could be opened, or it was sent away: no server is promised one
+let _bellWork = Promise.resolve();
+
+function _bellPossible() {
+  return typeof browser.offscreen?.createDocument === "function" && !_bellBroken;
+}
+
+function _fromBell(sender) {
+  return !sender?.tab && sender?.url === browser.runtime.getURL(_BELL_PAGE);
+}
+
+/** Opens the page for the server in use, or a new one when it was told something else. False when it is not there. */
+function _ensureBell(on) {
+  const url = HTTP_URL;
+  _bellWork = _bellWork.then(async () => {
+    const told = (await browser.storage.local.get(_BELL_KEY))[_BELL_KEY];
+    const ctx = /^[0-9a-f]{32}$/.test(told?.ctx) ? told.ctx
+      : Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    // Instead of the key itself, which stays in this script.
+    const cap = await _bridgeHmacHex(`safari-mcp-bell-v1|${ctx}|${Number(new URL(url).port)}`);
+    const there = await browser.offscreen.hasDocument();
+    if (there && told?.cap === cap && told.url === url && told.on === on) return true;
+    await browser.storage.local.set({ [_BELL_KEY]: { ctx, url, on, cap } }); // read by the page as it opens
+    if (there) await browser.offscreen.closeDocument();
+    await browser.offscreen.createDocument({
+      url: _BELL_PAGE, reasons: ["WORKERS"],
+      justification: "Waits for the Safari MCP server on this Mac to call, so that nothing else has to run.",
+    });
+    return true;
+  }).catch((error) => {
+    console.warn("Safari MCP: no bell in this Safari:", error?.message || error);
+    _bellBroken = true;
+    return false;
+  });
+  return _bellWork;
+}
+
+function _closeBell() {
+  if (typeof browser.offscreen?.closeDocument !== "function") return Promise.resolve();
+  _bellWork = _bellWork.then(async () => {
+    if (await browser.offscreen.hasDocument()) await browser.offscreen.closeDocument();
+  }).catch(() => {});
+  return _bellWork;
+}
+
+async function _answerBell(type) {
+  if (type === "mcpBell") return (await browser.storage.local.get(_BELL_KEY))[_BELL_KEY] || null;
+  await _startupReady.catch(() => {});
+  if (type === "mcpBellRetire") {
+    // The server does not ring, or it is one from before the bell. Its reply to /connect says what else
+    // wakes this script, and until then there is the alarm. Until this script starts again no server is
+    // promised a bell, or the two of them could open and close the page without end.
+    _bellBroken = true;
+    if (_role === "idle") _settle("idle", "");
+    else _liveByRole();
+  }
+  // In an idle profile a ring is news for the toolbar button, which hears it as well (face.js).
+  if (_role !== "idle") _lookNow();
+  return { ok: true };
 }
 
 // ========== HTTP LONG-POLLING TRANSPORT ==========
@@ -778,6 +1254,12 @@ async function _clearOrphanPause() {
   await browser.storage.local.remove([_ORPHAN_STREAK_KEY, _ORPHAN_UNTIL_KEY]).catch(() => {});
 }
 
+// What this worker can do beyond what every host knows, told on /connect. A host from before this
+// ignores the parameter, and its reply then says nothing about any of it.
+function _capabilities() {
+  return [...(_bellPossible() ? ["bell"] : []), "lanes", "show"].join(",");
+}
+
 // `fresh`: the user just paired or switched the bridge on, a reason to look now.
 async function connect({ fresh = false } = {}) {
   if (!_enabled || _bridgeWorkerSuperseded || _bridgeWorkerRetiring) return;
@@ -824,6 +1306,7 @@ async function connect({ fresh = false } = {}) {
   let leaseHeld = false;
   let tokenRejected = false;
   let identityRejected = false;
+  const turnedAway = []; // the servers that did not take this profile: { url, held, wake }
   for (const candidate of candidates) {
     try {
       HTTP_URL = candidate;
@@ -835,7 +1318,7 @@ async function connect({ fresh = false } = {}) {
       const connectHeaders = reloadHandoffToken
         ? { "X-Safari-MCP-Reload-Handoff": reloadHandoffToken }
         : {};
-      const res = await _bridgeFetch(`${HTTP_URL}/connect?verifier=existing-tab-v1&protocol=popup-opener-lease-v2&build=${_EXTENSION_BUILD}`, {
+      const res = await _bridgeFetch(`${HTTP_URL}/connect?verifier=existing-tab-v1&protocol=popup-opener-lease-v2&build=${_EXTENSION_BUILD}&can=${_capabilities()}`, {
         method: "POST",
         headers: connectHeaders,
         signal: AbortSignal.timeout(1500),
@@ -843,12 +1326,14 @@ async function connect({ fresh = false } = {}) {
       if (_restartInvalidatedConnect(pollGeneration)) return;
       if (res.status === 423) {
         leaseHeld = true;
+        turnedAway.push({ url: candidate, held: true });
         continue;
       }
       if (res.status === 401) tokenRejected = true;
       if (!res.ok) continue;
 
       const data = await res.json().catch(() => ({}));
+      _siteGate = data.siteGate !== false;
       if (data.profile) {
         _targetProfile = data.profile;
         // Safari runs a separate service worker per profile. Reject this daemon and
@@ -857,6 +1342,7 @@ async function connect({ fresh = false } = {}) {
         if (!isCorrectProfile) {
           console.log(`Safari MCP: bridge ${candidate} wants profile "${data.profile}" \u2014 trying next bridge`);
           identityRejected = true;
+          turnedAway.push({ url: candidate, wake: data.wake });
           continue;
         }
         const verifiedResponse = await _bridgeFetch(`${HTTP_URL}/extension-verified`, {
@@ -884,9 +1370,13 @@ async function connect({ fresh = false } = {}) {
       // ownership through its result POST. Starting the successor poll sooner could
       // dequeue a second non-idempotent command in parallel.
       await _commandExecutionTail.catch(() => {});
+      const lanes = _lanesFrom(data.lanes);
+      // Commands in lanes keep their order across a reconnect. A host that sends one command at a
+      // time relies on nothing else running.
+      if (lanes === 1) await Promise.all([..._running].map((entry) => entry.done));
       if (_restartInvalidatedConnect(pollGeneration)) return;
       await browser.storage.local.remove(_BRIDGE_RELOAD_HANDOFF_KEY).catch(() => {});
-      await browser.storage.local.set({ mcpBridgeUrl: HTTP_URL }).catch(() => {});
+      if (storedBridge.mcpBridgeUrl !== HTTP_URL) await browser.storage.local.set({ mcpBridgeUrl: HTTP_URL }).catch(() => {});
       if (_restartInvalidatedConnect(pollGeneration)) return;
       isConnected = true;
       _bridgeAuthProblem = "";
@@ -896,10 +1386,11 @@ async function connect({ fresh = false } = {}) {
       // drop the command it had just been handed (15.9.26: every keepalive list_tabs).
       if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
       _clearOrphanPause();
+      _settle("automation", data.wake || "legacy");
       updateBadge("ON");
       _startHeartbeat(); // Keep service worker alive between polls
       _connecting = false;
-      pollForCommands(pollGeneration);
+      pollForCommands(pollGeneration, lanes);
       return;
     } catch (error) {
       if (error?.code === "token-mismatch") tokenRejected = true;
@@ -909,6 +1400,7 @@ async function connect({ fresh = false } = {}) {
   // No matching server available — retry with exponential backoff.
   if (_restartInvalidatedConnect(pollGeneration)) return;
   isConnected = false;
+  HTTP_URL = candidates[0]; // the server in use, not the last one that was asked
   if (tokenRejected && !leaseHeld) {
     // A stale built-in token, or a pairing older than the bridge's token file: the user has
     // to pair (again). The retry stays on, since the bridge that knows this token may not be up yet.
@@ -916,6 +1408,10 @@ async function connect({ fresh = false } = {}) {
   } else {
     _bridgeAuthProblem = "";
     updateBadge("");
+  }
+  if (turnedAway.length && !tokenRejected) {
+    await _mayRest(turnedAway, storedBridge.mcpBridgeUrl);
+    if (_restartInvalidatedConnect(pollGeneration)) return;
   }
   if (leaseHeld) {
     // This worker may be the valid successor once the lease holder exits.
@@ -930,8 +1426,10 @@ async function connect({ fresh = false } = {}) {
   _connecting = false;
 }
 
+// In memory only: when Safari unloads this script before the time is up, the alarm or the server's call
+// loads it again. An idle profile waits for a reason instead.
 function scheduleReconnect(delayOverrideMs = null) {
-  if (!_enabled || _bridgeWorkerSuperseded || _bridgeWorkerRetiring) return;
+  if (!_enabled || _bridgeWorkerSuperseded || _bridgeWorkerRetiring || _role === "idle") return;
   // Cancel any existing reconnect to prevent exponential growth
   if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
 
@@ -946,14 +1444,9 @@ function scheduleReconnect(delayOverrideMs = null) {
   if (!Number.isFinite(delayOverrideMs)) {
     _reconnectDelay = Math.min(_reconnectDelay * 2, _RECONNECT_MAX);
   }
-
-  // Alarm as backup — wakes terminated service worker (Safari minimum 1 minute)
-  try {
-    browser.alarms.create("reconnect", { delayInMinutes: 1 });
-  } catch {}
 }
 
-async function pollForCommands(pollGeneration) {
+async function pollForCommands(pollGeneration, lanes = 1) {
   while (isConnected && _enabled && !_bridgeWorkerRetiring && pollGeneration === _pollLoopGeneration) {
     let controller = null;
     let timeout = null;
@@ -961,8 +1454,8 @@ async function pollForCommands(pollGeneration) {
     try {
       controller = new AbortController();
       pollAbort = controller;
-      // Long-poll: server holds connection open until a command arrives or timeout
-      // This active fetch keeps the service worker alive in Safari
+      // Long-poll: the server holds the request until a command arrives, or for some seconds. To Safari
+      // that is no reason to keep this script loaded.
       // 90s safety timeout prevents stuck connections from blocking forever
       timeout = setTimeout(() => controller.abort(), 90000);
       const res = await _bridgeFetch(`${bridgeUrl}/poll`, {
@@ -989,6 +1482,15 @@ async function pollForCommands(pollGeneration) {
         updateBadge("");
         scheduleReconnect();
         return;
+      }
+      if (res.status === 200 && lanes > 1) {
+        // The order of arrival is the order in a lane, so the body is read before the next poll.
+        // The command itself runs beside this loop, which asks for the next one at once.
+        await _takeCommand(res, bridgeUrl).read;
+        // Two more than the lanes, because closing a stuck tab and reloading this extension must
+        // still get through when every lane is taken. Past that the host sends more than it said.
+        if (_running.size >= lanes + 2) await Promise.race([..._running].map((entry) => entry.done));
+        continue;
       }
       if (res.status === 200) {
         // Publish this claim before the first await. A reconnect that starts while
@@ -1031,7 +1533,11 @@ async function pollForCommands(pollGeneration) {
           releaseClaim();
         }
       }
-      // 204 = no command, loop immediately to keep connection active
+      // 204 = no command. Asked again at once, until shortly before Safari unloads this script.
+      if (res.status === 204 && _isTimeToRest()) {
+        _resting = { pollGeneration, lanes };
+        return;
+      }
     } catch (err) {
       if (pollGeneration !== _pollLoopGeneration) return;
       if (err.name === "AbortError") {
@@ -1088,14 +1594,146 @@ function _wedgedCommandGuard(msg, bridgeUrl) {
   return Object.assign(fired, { cancel: () => clearTimeout(timer) });
 }
 
+// ========== LANES ==========
+// Commands run side by side when the host puts them in different lanes. Commands of one lane run
+// in the order they came, and lane "*" runs alone. The host orders by what it knows, receipts and
+// sessions. Only this worker knows that two receipts, or a receipt and a session's current tab,
+// name one tab, so below the lanes there is also one command per tab at a time.
+const _running = new Set(); // { id, type, lane, since, ended, read, done } in the order they came
+const _tabLines = new Map(); // tab id -> the commands on it, the acting one first: { type, since, ended, done }
+let _runningBeat = null;
+
+function _lanesFrom(answer) {
+  const lanes = Math.floor(Number(answer));
+  return lanes >= 1 ? Math.min(lanes, _MAX_LANES) : 1;
+}
+
+function _takeCommand(res, bridgeUrl) {
+  const ahead = [..._running];
+  // Registered before the body is read, so a reconnect that starts meanwhile sees it. Until its
+  // lane is known it counts as one that runs alone.
+  const entry = { id: "", type: "", lane: "*", since: Date.now(), ended: false, read: null, done: null };
+  // A truncated or malformed body is skipped, as in pollForCommands.
+  entry.read = res.json().catch(() => null).then((msg) => {
+    if (!msg?.id || !msg.type) return null;
+    entry.id = String(msg.id);
+    entry.type = msg.type;
+    entry.lane = typeof msg.lane === "string" && msg.lane ? msg.lane : "*";
+    msg.payload = { ...msg.payload, _turn: ++_commandTurn };
+    return msg;
+  });
+  entry.done = entry.read.then(async (msg) => {
+    if (!msg) return;
+    _beatWhileRunning(bridgeUrl);
+    const guard = _wedgedCommandGuard(msg, bridgeUrl);
+    try {
+      await Promise.race([
+        executeAndReply(msg, bridgeUrl, (type, payload) => _runInTurn(entry, ahead, type, payload)),
+        guard,
+      ]);
+    } finally {
+      guard.cancel();
+    }
+  }).catch(() => {}).finally(() => {
+    entry.ended = true;
+    _running.delete(entry);
+  });
+  _running.add(entry);
+  return entry;
+}
+
+// One beat for all of them. It names them, so the host waits longer only for what still runs.
+function _beatWhileRunning(bridgeUrl) {
+  if (_runningBeat) return;
+  _runningBeat = setInterval(() => {
+    const running = [..._running].map((entry) => entry.id).filter(Boolean);
+    if (!running.length) {
+      clearInterval(_runningBeat);
+      _runningBeat = null;
+      return;
+    }
+    _bridgeFetch(`${bridgeUrl}/heartbeat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ running }),
+    }).catch(() => {});
+  }, 5000);
+}
+
+// How long a command waits for the ones before it. A page with an open dialog can hold its command
+// for minutes, and whoever waits behind it is better off with an answer while it is still certain
+// that nothing ran.
+const _TURN_WAIT_MS = 10000;
+// These two are how a stuck command is ended, so they stop waiting and go ahead.
+const _ENDS_A_STUCK_COMMAND = new Set(["close_tab", "reload_extension"]);
+
+async function _runInTurn(entry, ahead, type, payload) {
+  // A person asked to see the tab, perhaps because the command in it takes so long.
+  if (type === "show_tab") return handleCommand(type, payload);
+  const until = Date.now() + _TURN_WAIT_MS;
+  const follow = async (before) => {
+    const free = Promise.all(before.map((other) => other.done)).then(() => true);
+    if (await Promise.race([free, sleep(Math.max(0, until - Date.now()))])) return;
+    if (_ENDS_A_STUCK_COMMAND.has(type)) return;
+    const holder = before.find((other) => !other.ended);
+    if (!holder) return;
+    throw new Error(`Not run: this command comes after "${holder.type}", which has not finished in ` +
+      `${Math.round((Date.now() - holder.since) / 1000)}s. A dialog may be open in that page. Nothing was done, so ` +
+      "repeating this is safe; safari_close_tab closes that tab.");
+  };
+
+  const { lane } = entry;
+  await follow(ahead.filter((other) => !other.ended && (lane === "*" || other.lane === "*" || other.lane === lane)));
+
+  // Asked only now: a command before this one may have changed which tab is the session's current.
+  const tabId = await _tabOfCommand(type, payload);
+  if (tabId === null) return handleCommand(type, payload);
+  const line = _tabLines.get(tabId) || new Set();
+  _tabLines.set(tabId, line);
+  const before = [...line];
+  const mine = { type, since: Date.now(), ended: false, done: null };
+  let leave;
+  mine.done = new Promise((resolve) => {
+    leave = () => {
+      mine.ended = true;
+      line.delete(mine);
+      if (!line.size && _tabLines.get(tabId) === line) _tabLines.delete(tabId);
+      resolve();
+    };
+  });
+  line.add(mine);
+  // Also when the guard gives this command up, or a call that never settles would keep the tab.
+  entry.done.then(leave);
+  try {
+    await follow(before);
+    return await handleCommand(type, payload);
+  } finally {
+    leave();
+  }
+}
+
+// The tab a command will act on, or null when it takes none that exists already.
+async function _tabOfCommand(type, payload) {
+  if (type === "new_tab" || type === "list_tabs" || type === "reload_extension") return null;
+  await _hydrateOwnedTabs();
+  const token = _receiptTokenFromPayload(payload);
+  return (token
+    ? _receiptByToken.get(token)?.tabId
+    : _sessionTabCache.get(payload.sessionId || _DEFAULT_SESSION)?.tabId) ?? null;
+}
+
 // ========== SHARED: Execute command and send response ==========
 
-async function executeAndReply(msg, bridgeUrl = HTTP_URL) {
+async function executeAndReply(msg, bridgeUrl = HTTP_URL, run = handleCommand) {
   if (!msg || !msg.id || !msg.type) return;
 
+  const letGo = _holdAwake();
+  _watchTabs();
   let response;
   try {
-    const result = await handleCommand(msg.type, msg.payload || {});
+    // Loading new code touches no page.
+    if (msg.type !== "reload_extension") await _requireSites(msg.type);
+    const result = await run(msg.type, msg.payload || {});
     response = { type: "response", id: msg.id, result, error: null };
   } catch (err) {
     response = { type: "response", id: msg.id, result: null, error: err.message || String(err) };
@@ -1120,6 +1758,8 @@ async function executeAndReply(msg, bridgeUrl = HTTP_URL) {
       _bridgeWorkerRetiring = true;
       _pollLoopGeneration += 1;
       isConnected = false;
+      // Beside other commands a poll is open right now, and could still be handed one.
+      if (pollAbort) { try { pollAbort.abort(); } catch {} pollAbort = null; }
       _stopHeartbeat();
       setTimeout(() => {
         try {
@@ -1139,12 +1779,19 @@ async function executeAndReply(msg, bridgeUrl = HTTP_URL) {
     }
   } catch (err) {
     console.warn("Safari MCP Bridge: failed to send result to server:", err.message);
+  } finally {
+    letGo();
   }
 }
 
 // ========== COMMAND HANDLERS ==========
 
+// Numbers the commands in the order they came, so that a slow one which ends after a later one
+// does not take the session back to its own tab (_setSessionTab).
+let _commandTurn = 0;
+
 async function handleCommand(type, payload) {
+  payload._turn ??= ++_commandTurn;
   const sessionId = payload.sessionId || _DEFAULT_SESSION;
   // Worker maintenance is deliberately tab-independent. In particular, a stale
   // active-tab receipt or an unrelated Safari window must never make the one command
@@ -1154,10 +1801,13 @@ async function handleCommand(type, payload) {
     if (!/^[A-Za-z0-9_-]{24,}$/.test(reloadHandoff)) {
       throw new Error("Reload handoff authority is unavailable");
     }
-    await _hydrateOwnedTabs();
     // Checkpoint every already-authorized tab before the worker disappears. This does
-    // not grant ownership and does not move receiptOrigin across redirects.
-    await _refreshAllReceiptIdentities();
+    // not grant ownership and does not move receiptOrigin across redirects. Without access to
+    // websites no tab can be read, and what is stored stays as it is.
+    if (await _sitesAllowed()) {
+      await _hydrateOwnedTabs();
+      await _refreshAllReceiptIdentities();
+    }
     await browser.storage.local.set({
       [_BRIDGE_RELOAD_HANDOFF_KEY]: { token: reloadHandoff, issuedAt: Date.now() },
     });
@@ -1169,36 +1819,31 @@ async function handleCommand(type, payload) {
   const suppliedReceipt = (type === "new_tab" || type === "list_tabs")
     ? ""
     : _receiptTokenFromPayload(payload);
-  // getReceipt and close_tab use a receipt only to find its tab; neither runs anything in the
+  // getReceipt, close_tab and show_tab use a receipt only to find its tab; none runs anything in the
   // page. close_tab was held to the receipt's origin, so a tab a redirect or login bounce had
   // moved could be closed only after a getReceipt rotation, and a page with no http(s) origin
   // never gets one: the tab stayed open with nothing able to close it (geo-audit, 6.10.26).
-  const allowReceiptOriginChange = type === "get_tab_receipt" || type === "close_tab";
+  const allowReceiptOriginChange = type === "get_tab_receipt" || type === "close_tab" || type === "show_tab";
   let receiptResolved = false;
-  // new_tab CREATES its target, so a failure to resolve an existing one must not stop
-  // it. Once a profile holds several windows, resolution legitimately fails with
-  // "a same-URL tab exists in another window" — which used to make new_tab, the very
-  // command that recovers from that state, unusable.
   let targetTab;
-  try {
-    if (suppliedReceipt) {
-      // Throws a refusal naming the failed check; it never returns without a tab.
-      targetTab = await _resolveReceiptTab(suppliedReceipt, {
-        allowOriginChange: allowReceiptOriginChange,
-      });
-      receiptResolved = true;
-      payload._receiptTabId = targetTab.id;
-      // A valid receipt names one concrete tab. It may move a stateless session into
-      // that tab's extension-owned window, but never into an arbitrary window by URL.
-      _adoptWindowForSession(sessionId, targetTab.windowId);
-    } else {
-      targetTab = type === "get_tab_receipt"
-        ? await _getReceiptTargetTab(sessionId)
-        : await getTargetTab(null, sessionId);
-    }
-  } catch (resolveErr) {
-    if (type !== "new_tab") throw resolveErr;
+  if (type === "new_tab") {
+    // It makes its own tab. Looking for one first asked Safari about every tab of the session, and once a
+    // profile had several windows the search failed and stopped the very command that helps then.
     targetTab = { id: null, windowId: null, url: "" };
+  } else if (suppliedReceipt) {
+    // Throws a refusal naming the failed check; it never returns without a tab.
+    targetTab = await _resolveReceiptTab(suppliedReceipt, {
+      allowOriginChange: allowReceiptOriginChange,
+    });
+    receiptResolved = true;
+    payload._receiptTabId = targetTab.id;
+    // A valid receipt names one concrete tab. It may move a stateless session into
+    // that tab's extension-owned window, but never into an arbitrary window by URL.
+    _adoptWindowForSession(sessionId, targetTab.windowId);
+  } else {
+    targetTab = type === "get_tab_receipt"
+      ? await _getReceiptTargetTab(sessionId)
+      : await getTargetTab(null, sessionId);
   }
   const tabId = targetTab.id;
 
@@ -1226,8 +1871,9 @@ async function handleCommand(type, payload) {
   if (type !== "new_tab" && type !== "switch_tab" && !_readOnlyCommands.has(type) && !_isTabOwnedBySession(sessionId, tabId)) {
     if (receiptResolved) {
       // getReceipt may use an old origin-bound token only as a locator, then rotate it
-      // explicitly. switch/close verify their concrete index/target inside the helper.
-      if (type !== "get_tab_receipt" && type !== "close_tab") {
+      // explicitly. switch/close verify their concrete index/target inside the helper. show_tab
+      // changes nothing in the tab, so it gives no right to it either.
+      if (type !== "get_tab_receipt" && type !== "close_tab" && type !== "show_tab") {
         await _addOwnedTab(sessionId, tabId);
       }
     } else {
@@ -1236,57 +1882,36 @@ async function handleCommand(type, payload) {
       throw new Error(`\u26a0\ufe0f Tab safety: refusing "${type}" on tab ${tabId} (${_safeTabUrl(targetTab.url)}) \u2014 not opened by this MCP session. Use safari_new_tab first or provide its receipt.`);
     }
   }
+  if (type !== "list_tabs" && type !== "switch_tab" && _isHome(targetTab)) {
+    throw new Error(`${type} did not start: this session has no tab yet, and the window shows no website. Use safari_new_tab first.`);
+  }
 
   switch (type) {
     // --- Navigation ---
     case "navigate": {
       // Suppress onbeforeunload dialogs before navigating
-      await browser.scripting.executeScript({
+      await _withInjectionDeadline(browser.scripting.executeScript({
         target: { tabId },
         world: "MAIN",
         func: () => { window.onbeforeunload = null; },
-      }).catch(() => {});
+      })).catch(() => {});
+      const since = Date.now();
       await browser.tabs.update(tabId, { url: payload.url });
-      await waitForTabLoad(tabId, payload.timeout || 30000);
+      const still = await waitForTabLoad(tabId, payload.timeout || 30000, since);
 
-      // Smart loading detection: if page has loading indicators after load, try hard reload once
-      const hasContent = await execInTab(() => {
-        const body = document.body;
-        if (!body) return false;
-        // Check if page has meaningful content (not just spinners/loading)
-        const text = body.innerText.trim();
-        if (text.length < 50) return false; // Almost empty page
-        // Check for common loading indicators still visible
-        const loaders = document.querySelectorAll('[class*="loading"],[class*="spinner"],[class*="skeleton"],[aria-busy="true"]');
-        for (const l of loaders) {
-          const r = l.getBoundingClientRect();
-          if (r.width > 0 && r.height > 0) return false; // Visible loader = not ready
-        }
-        return true;
-      }, [], tabId).catch(() => true);
-
-      // Don't hard-reload OAuth/redirect callback pages: a sparse-but-valid callback
-      // (code=/token=/state= in the URL) would be reloaded, dropping its POST data and
-      // breaking the auth flow. Only reload normal http(s) pages without auth params.
-      const reloadable = /^https?:/i.test(payload.url || "") &&
-        !/[?&#](code|token|access_token|id_token|state|session_state)=/i.test(payload.url || "");
-      if (!hasContent && reloadable) {
-        // Try hard reload once
-        await browser.tabs.reload(tabId, { bypassCache: true });
-        await waitForTabLoad(tabId, 15000);
-      }
+      if (!still) await _untilPageShows(tabId, payload.url);
 
       const updated = await browser.tabs.get(tabId);
       // Update this session's cache with new URL so subsequent commands target this tab
-      _setSessionTab(sessionId, updated.id, updated.url);
-      return { title: updated.title, url: updated.url };
+      _setSessionTab(sessionId, updated.id, updated.url, payload._turn);
+      return { title: updated.title, url: updated.url, ...still };
     }
 
     case "go_back": {
       await browser.tabs.goBack(tabId);
       await waitForTabSettled(tabId, 3000);
       const updated = await browser.tabs.get(tabId);
-      _setSessionTab(sessionId, updated.id, updated.url);
+      _setSessionTab(sessionId, updated.id, updated.url, payload._turn);
       return { title: updated.title, url: updated.url };
     }
 
@@ -1294,15 +1919,16 @@ async function handleCommand(type, payload) {
       await browser.tabs.goForward(tabId);
       await waitForTabSettled(tabId, 3000);
       const updated = await browser.tabs.get(tabId);
-      _setSessionTab(sessionId, updated.id, updated.url);
+      _setSessionTab(sessionId, updated.id, updated.url, payload._turn);
       return { title: updated.title, url: updated.url };
     }
 
     case "reload": {
+      const since = Date.now();
       await browser.tabs.reload(tabId, { bypassCache: payload.hard || false });
-      await waitForTabLoad(tabId);
+      const still = await waitForTabLoad(tabId, 30000, since);
       const updated = await browser.tabs.get(tabId);
-      return { title: updated.title, url: updated.url };
+      return { title: updated.title, url: updated.url, ...still };
     }
 
     // --- Page Info ---
@@ -1325,7 +1951,7 @@ async function handleCommand(type, payload) {
       });
       await _addOwnedTab(sessionId, tabId);
       _adoptWindowForSession(sessionId, liveTab.windowId);
-      _setSessionTab(sessionId, tabId, liveTab.url);
+      _setSessionTab(sessionId, tabId, liveTab.url, payload._turn);
       return {
         index: liveTab.index + 1,
         safeUrl: _safeTabUrl(liveTab.url),
@@ -1349,7 +1975,7 @@ async function handleCommand(type, payload) {
       // at all. Only meaningful for the active tab (a background tab has no live window).
       let screenGeom = null;
       try {
-        const r = await browser.scripting.executeScript({
+        const r = await _withInjectionDeadline(browser.scripting.executeScript({
           target: { tabId: targetTab.id }, world: "MAIN",
           func: () => ({
             sx: window.screenX, sy: window.screenY,
@@ -1357,7 +1983,7 @@ async function handleCommand(type, payload) {
             iw: window.innerWidth, ih: window.innerHeight,
             dpr: window.devicePixelRatio,
           }),
-        });
+        }));
         if (r && r[0] && r[0].result) screenGeom = r[0].result;
       } catch {}
       return {
@@ -1430,12 +2056,20 @@ async function handleCommand(type, payload) {
 
     case "evaluate": {
       const evalTabId = tabId || (await getActiveTab()).id;
+      const inFrame = payload.frame !== undefined && payload.frame !== null && payload.frame !== "";
+      // Beside the page: the same document, cookies and storage, none of the page's own variables,
+      // and the page neither sees the script nor can change what it finds.
+      if (payload.world === "isolated") {
+        const answer = await _evaluateIn("ISOLATED", evalTabId, inFrame ? await resolveFrameId(evalTabId, payload.frame) : 0, payload.script);
+        return answer.refused ? _SCRIPTS_REFUSED : answer.value;
+      }
       // A frame selector short-circuits the page-level path: that one targets the main
       // frame, which is exactly what makes an embedded app unreachable.
-      if (payload.frame !== undefined && payload.frame !== null && payload.frame !== "") {
+      if (inFrame) {
         const _fid = await resolveFrameId(evalTabId, payload.frame);
         return await evaluateInFrame(evalTabId, _fid, payload.script);
       }
+      if (payload.readOnly === true) return await _evaluateReading(evalTabId, targetTab?.url, payload.script);
       return await _evaluateOnce(evalTabId, targetTab?.url, payload.script);
     }
 
@@ -1447,7 +2081,7 @@ async function handleCommand(type, payload) {
       return _withTabSelected(tabId, async (windowId) => {
         // Use JPEG with quality 50 to reduce size (~600KB PNG → ~60KB JPEG)
         try {
-          const dataUrl = await browser.tabs.captureVisibleTab(windowId, {
+          const dataUrl = await _captureTab(windowId, {
             format: "jpeg",
             quality: 50,
           });
@@ -1482,7 +2116,7 @@ async function handleCommand(type, payload) {
           return { left, top, width: r.width, height: r.height, viewportWidth: window.innerWidth };
         }, [payload.selector], tabId);
         if (!box) return null;
-        return browser.tabs.captureVisibleTab(windowId, { format: "png" }).catch(() => null);
+        return _captureTab(windowId, { format: "png" }).catch(() => null);
       });
       if (!box) return "Element not found: " + payload.selector;
       // Same signal as "screenshot": outside a profile the AppleScript crop can still try.
@@ -1504,6 +2138,8 @@ async function handleCommand(type, payload) {
         result = response.result;
       } catch (contentError) {
         console.warn("content click bridge unavailable:", contentError?.message || String(contentError));
+        // Both ways into this page wait behind the same busy page, and one of them may still click.
+        if (/\(the page is not answering\)/.test(contentError?.message || "")) throw contentError;
         if ((targetTab.url || "").includes("business.facebook.com")) {
           throw new Error("content click bridge unavailable: " + (contentError?.message || String(contentError)));
         }
@@ -1768,7 +2404,7 @@ async function handleCommand(type, payload) {
         await waitForTabLoad(tabId, payload.timeout || 30000);
         try {
           const updated = await browser.tabs.get(tabId);
-          _setSessionTab(sessionId, updated.id, updated.url);
+          _setSessionTab(sessionId, updated.id, updated.url, payload._turn);
         } catch {}
         return "Navigated to: " + href;
       }
@@ -1819,7 +2455,7 @@ async function handleCommand(type, payload) {
 
       // captured.popupUrl is intentionally never logged or returned. Only the newly
       // created tab's origin+path and opaque ownership receipt leave this worker.
-      return await _openPopupTabForSession(sessionId, targetTab, captured.popupUrl);
+      return await _openPopupTabForSession(sessionId, targetTab, captured.popupUrl, payload._turn);
     }
 
     // --- Click + Read (combo — saves 1 full MCP round-trip) ---
@@ -1843,12 +2479,12 @@ async function handleCommand(type, payload) {
       }
 
       const maxLen = payload.maxLength || 50000;
-      const results = await browser.scripting.executeScript({
+      const results = await _withInjectionDeadline(browser.scripting.executeScript({
         target: { tabId },
         world: "MAIN",
         func: (ml) => JSON.stringify({ title: document.title, url: location.href, text: document.body.innerText.substring(0, ml) }),
         args: [maxLen],
-      });
+      }), 10000, "the page did not hand over its text within 10s; read it with safari_read_page");
       return results[0]?.result;
     }
 
@@ -1862,6 +2498,7 @@ async function handleCommand(type, payload) {
         }
       } catch (contentError) {
         console.warn("content fill bridge unavailable:", contentError?.message || String(contentError));
+        if (/\(the page is not answering\)/.test(contentError?.message || "")) throw contentError;
         // Pages without the content bridge retain the framework-aware fallback below.
       }
       const fillFn = (selector, value) => {
@@ -2418,6 +3055,17 @@ async function handleCommand(type, payload) {
       return await _switchTabForSession(sessionId, targetTab, payload);
     }
 
+    // The one command that may take the person's focus: they pressed a button that says so.
+    // In turn with the captures, which put the selection back the way they found it.
+    case "show_tab": {
+      return await _withView(async () => {
+        const { state } = await browser.windows.get(targetTab.windowId);
+        await browser.tabs.update(tabId, { active: true });
+        await browser.windows.update(targetTab.windowId, { focused: true, ...(state === "minimized" ? { state: "normal" } : {}) });
+        return { shown: true };
+      });
+    }
+
     // --- Scroll ---
     case "scroll": {
       return await execInTab((dir, amount) => {
@@ -2430,7 +3078,8 @@ async function handleCommand(type, payload) {
     case "wait_for": {
       const timeout = payload.timeout || 10000;
       const deadline = Date.now() + timeout;
-      while (Date.now() < deadline) {
+      // Looks at least once, and once more when the time is up, and never sleeps past it.
+      for (;;) {
         const found = await execInAllFrames((selector, text) => {
           const dq = window.__mcpDeepQuery || document.querySelector.bind(document);
           if (selector && dq(selector)) return "Found: " + selector;
@@ -2439,7 +3088,9 @@ async function handleCommand(type, payload) {
           return null;
         }, [payload.selector, payload.text], tabId);
         if (found) return found;
-        await sleep(200);
+        const left = deadline - Date.now();
+        if (left <= 0) break;
+        await sleep(Math.min(200, left));
       }
       return "TIMEOUT after " + timeout + "ms waiting for " + (payload.selector ? "selector: " + payload.selector : "text: " + payload.text);
     }
@@ -2467,27 +3118,28 @@ async function handleCommand(type, payload) {
     // --- Navigate + Read (combo — saves 2 round-trips) ---
     case "navigate_and_read": {
       // Suppress onbeforeunload dialogs (same as navigate case)
-      await browser.scripting.executeScript({
+      await _withInjectionDeadline(browser.scripting.executeScript({
         target: { tabId },
         world: "MAIN",
         func: () => { window.onbeforeunload = null; },
-      }).catch(() => {});
+      })).catch(() => {});
+      const since = Date.now();
       await browser.tabs.update(tabId, { url: payload.url });
-      await waitForTabLoad(tabId, payload.timeout || 30000);
+      const still = await waitForTabLoad(tabId, payload.timeout || 30000, since);
       // Update the session cache like every other navigation command — without this,
       // the next command within TAB_CACHE_MS resolved against the PRE-navigation URL
       // and could fall through to the user's active tab.
       try {
         const updated = await browser.tabs.get(tabId);
-        _setSessionTab(sessionId, updated.id, updated.url);
+        _setSessionTab(sessionId, updated.id, updated.url, payload._turn);
       } catch {}
       const maxLen = payload.maxLength || 50000;
-      const results = await browser.scripting.executeScript({
+      const results = await _withInjectionDeadline(browser.scripting.executeScript({
         target: { tabId },
         world: "MAIN",
-        func: (ml) => JSON.stringify({ title: document.title, url: location.href, text: document.body.innerText.substring(0, ml) }),
-        args: [maxLen],
-      });
+        func: (ml, more) => JSON.stringify({ title: document.title, url: location.href, text: document.body.innerText.substring(0, ml), ...more }),
+        args: [maxLen, still || {}],
+      }), 10000, "the page did not hand over its text within 10s; read it with safari_read_page");
       return results[0]?.result;
     }
 
@@ -3218,6 +3870,7 @@ const _receiptByToken = new Map(); // token → { tabId, windowId, receiptOrigin
 const _tokenByTabId = new Map(); // concrete live tab id → token
 let _receiptMutationTail = Promise.resolve(); // serialize every mutation covered by the full persisted envelope
 let _ownedTabsHydrated = false;
+let _ownedTabsEpoch = ""; // the browser session the maps above were last read under
 let _ownedTabsHydrationPromise = null;
 let _browserSessionEpoch = "";
 let _browserEpochInitializationPromise = null;
@@ -3254,6 +3907,8 @@ function _recoverSessionWindowsFromOwnedTabs(liveTabsById) {
       if (liveTab && Number.isInteger(liveTab.windowId)) latestOwnedTab = liveTab;
     }
     if (!latestOwnedTab) continue;
+    // Read again while other commands run, storage must not move a session that knows its tab.
+    if (liveTabsById.has(_sessionTabCache.get(sid)?.tabId)) continue;
     _adoptWindowForSession(sid, latestOwnedTab.windowId);
     _setSessionTab(sid, latestOwnedTab.id, latestOwnedTab.url || "");
   }
@@ -3343,10 +3998,13 @@ function _restoreServerEpoch() {
   return _serverEpochRestorePromise;
 }
 
+let _lastEpochHint = ""; // the one that _serverBrowserEpoch was made from
 async function _noteBrowserEpochHint(hint) {
   const text = String(hint || "");
+  if (text && text === _lastEpochHint && Date.now() - _serverEpochStoredAt < _SERVER_EPOCH_REFRESH_MS) return;
   if (!/^\d{1,8}:[ -~]{8,40}$/.test(text)) return;
   const epoch = await _deriveServerEpoch(text);
+  _lastEpochHint = text;
   if (epoch === _serverBrowserEpoch) {
     if (Date.now() - _serverEpochStoredAt > _SERVER_EPOCH_REFRESH_MS) await _storeServerEpoch(epoch);
     return;
@@ -3435,6 +4093,8 @@ async function _hydrateOwnedTabs() {
     const browserEpoch = await _ensureBrowserSessionEpoch();
     let liveTabs;
     try {
+      // Also asked outside a command: by a page, by a closed tab, by the popup.
+      if (!(await _sitesAllowed())) throw new Error("no access to websites");
       liveTabs = await browser.tabs.query({});
     } catch {
       throw new Error("Could not verify live tabs for ownership recovery");
@@ -3536,6 +4196,17 @@ async function _hydrateOwnedTabs() {
     if (generation !== _browserEpochGeneration || browserEpoch !== _browserSessionEpoch) {
       throw new Error("Browser session changed during tab ownership recovery");
     }
+    // Storage proves ownership only through a receipt, and a tab that new_tab is opening in another
+    // lane has none yet. This worker opened it itself, in this same browser session, so it keeps it.
+    if (_ownedTabsEpoch === browserEpoch) {
+      for (const [sid, ids] of _sessionOwnedTabs) {
+        for (const id of ids) {
+          if (_tokenByTabId.has(id) || !liveTabsById.has(id)) continue;
+          if (!recoveredOwners.has(sid)) recoveredOwners.set(sid, new Set());
+          recoveredOwners.get(sid).add(id);
+        }
+      }
+    }
     _receiptByToken.clear();
     _tokenByTabId.clear();
     _sessionOwnedTabs.clear();
@@ -3544,6 +4215,7 @@ async function _hydrateOwnedTabs() {
     for (const [sid, restored] of recoveredOwners) _sessionOwnedTabs.set(sid, restored);
     _recoverSessionWindowsFromOwnedTabs(liveTabsById);
     _ownedTabsHydrated = true;
+    _ownedTabsEpoch = browserEpoch;
   })();
   _ownedTabsHydrationPromise = hydration;
   try {
@@ -3692,6 +4364,7 @@ async function _refreshTabReceiptIdentity(tab) {
     const nextIdentityDigest = await _digestTabUrl(tab.url || "");
     const previousWindowId = record.windowId;
     const previousIdentityDigest = record.identityDigest;
+    if (previousWindowId === Number(tab.windowId) && previousIdentityDigest === nextIdentityDigest) return;
     record.windowId = Number(tab.windowId);
     record.identityDigest = nextIdentityDigest;
     // Deliberately keep receiptOrigin unchanged. A redirect may update identity for
@@ -3796,12 +4469,12 @@ async function _resolveReceiptTab(token, { allowOriginChange = false } = {}) {
   });
 }
 
-function _addOwnedTab(sessionId, tabId) {
+function _addOwnedTab(sessionId, tabId, { stored = true } = {}) {
   return _withReceiptMutationLock(async () => {
     const sid = sessionId || _DEFAULT_SESSION;
     if (!_sessionOwnedTabs.has(sid)) _sessionOwnedTabs.set(sid, new Set());
     _sessionOwnedTabs.get(sid).add(tabId);
-    return _persistOwnedTabs();
+    return stored ? _persistOwnedTabs() : [];
   });
 }
 
@@ -3871,12 +4544,13 @@ const _readOnlyCommands = new Set([
 function _getSessionCache(sessionId) {
   const sid = sessionId || _DEFAULT_SESSION;
   if (!_sessionTabCache.has(sid)) {
+    _pruneSessionCache();
     _sessionTabCache.set(sid, { tabId: null, tabUrl: null, time: 0 });
   }
   return _sessionTabCache.get(sid);
 }
 
-// Prune stale sessions — runs every 60s
+// Prune stale sessions, whenever a new one comes
 function _pruneSessionCache() {
   const now = Date.now();
   for (const [sid, cache] of _sessionTabCache) {
@@ -3897,24 +4571,33 @@ function _pruneSessionCache() {
     }
   }
 }
-setInterval(_pruneSessionCache, 60000);
 
-function _setSessionTab(sessionId, tabId, tabUrl) {
+// `turn`: the number of the command that asks. A slow navigation that ends after a later command
+// chose another tab no longer takes the session back to its own.
+function _setSessionTab(sessionId, tabId, tabUrl, turn = _commandTurn) {
   const cache = _getSessionCache(sessionId);
+  if (cache.tabId && cache.tabId !== tabId && turn < (cache.turn || 0)) return;
+  cache.turn = turn;
   cache.tabId = tabId;
   cache.tabUrl = tabUrl || cache.tabUrl;
   cache.time = Date.now();
 }
 
-browser.tabs.onActivated.addListener(({ tabId, windowId }) => {
-  // Only track activations from the profile window
-  if (_profileWindowId && windowId !== _profileWindowId) return;
-  // Do NOT update any session cache — onActivated fires for ALL tab switches
-  // (including those triggered by other sessions). Updating here is what caused
-  // the cross-session interference. Sessions track their own tabs explicitly.
-});
+// ========== WHAT HAPPENS TO THE TABS ==========
+// Each of these events loads this script when it sleeps, and in a profile that a person uses too most of
+// them are the person's. So it listens from its first command on and not before. What has happened to the
+// agent's tabs until then is read from Safari together with the receipts (_hydrateOwnedTabs).
+let _watchingTabs = false;
+function _watchTabs() {
+  if (_watchingTabs) return;
+  _watchingTabs = true;
+  browser.tabs.onRemoved.addListener(_onTabRemoved);
+  browser.tabs.onUpdated.addListener(_onTabUpdated);
+}
 
-browser.tabs.onRemoved.addListener((tabId) => {
+function _onTabRemoved(tabId) {
+  _helpersInjected.delete(tabId);
+  _injectionBlockedTabs.delete(tabId);
   _withReceiptMutationLock(async () => {
     // A cold worker can receive tab events before its durable maps are hydrated. Never
     // persist an empty in-memory state over valid receipts/ownership from the last worker.
@@ -3927,18 +4610,26 @@ browser.tabs.onRemoved.addListener((tabId) => {
       }
     }
     // Also remove from owned tabs — prevents stale ownership on externally closed tabs
-    for (const [sid, ownedSet] of _sessionOwnedTabs) {
-      ownedSet.delete(tabId);
-    }
+    let known = false;
+    for (const ownedSet of _sessionOwnedTabs.values()) known = ownedSet.delete(tabId) || known;
     const token = _tokenByTabId.get(tabId);
-    _tokenByTabId.delete(tabId);
+    known = _tokenByTabId.delete(tabId) || known;
     if (token) _receiptByToken.delete(token);
-    await _persistOwnedTabs();
+    // Not for a tab of the person, and not again for one that close_tab has already written off: the next
+    // command would wait for that write.
+    if (known) await _persistOwnedTabs();
   }).catch(() => {});
-});
+}
 
-browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+function _onTabUpdated(tabId, changeInfo, tab) {
+  if (changeInfo.status === "loading") {
+    _helpersInjected.delete(tabId);
+    // A new page may well allow injection — never keep a tab downgraded across
+    // navigations, or one hardened page would permanently slow that tab.
+    _injectionBlockedTabs.delete(tabId);
+  }
   if (!changeInfo.url) return;
+  _addressWaiters.get(tabId)?.();
   _hydrateOwnedTabs().then(() => {
     if (!_tokenByTabId.has(tabId)) return null;
     return tab && tab.id === tabId
@@ -3947,7 +4638,7 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   }).then((resolved) => {
     if (resolved) return _refreshTabReceiptIdentity(resolved);
   }).catch(() => {});
-});
+}
 
 // Verify this extension instance is running in the expected profile.
 // Safari extensions see only their own profile's windows/tabs.
@@ -3955,7 +4646,7 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 async function _verifyProfileMatch(expectedProfile) {
   try {
     const expected = _canonicalProfileName(expectedProfile);
-    const allWindows = await browser.windows.getAll({ populate: true });
+    let allWindows = await browser.windows.getAll();
     const stored = await browser.storage.local.get("mcpVerifiedProfile").catch(() => ({}));
     const storedProfile = _canonicalProfileName(stored.mcpVerifiedProfile);
     // No window in this profile → it cannot be the profile the server drives, and probing
@@ -3985,6 +4676,11 @@ async function _verifyProfileMatch(expectedProfile) {
     // into the title of an existing background tab, let the server locate that window,
     // and restore the original title in finally. Prefer inactive web tabs so even the
     // short-lived title change stays out of the user's current page.
+    if (!(await _sitesAllowed())) {
+      console.log("Safari MCP: which profile this is can only be told with access to websites \u2014 rejecting for now");
+      return false;
+    }
+    allWindows = await browser.windows.getAll({ populate: true });
     const nonce = `mcp-profile-check-${Date.now()}`;
     const candidateTabs = allWindows
       .flatMap(window => window.tabs || [])
@@ -3994,7 +4690,7 @@ async function _verifyProfileMatch(expectedProfile) {
     let previousTitle = "";
     for (const candidate of candidateTabs) {
       try {
-        const injected = await browser.scripting.executeScript({
+        const injected = await _withInjectionDeadline(browser.scripting.executeScript({
           target: { tabId: candidate.id },
           func: (marker) => {
             const title = document.title;
@@ -4002,7 +4698,7 @@ async function _verifyProfileMatch(expectedProfile) {
             return { applied: document.title === marker, title };
           },
           args: [nonce],
-        });
+        }));
         const probe = injected?.[0]?.result;
         if (probe?.applied) {
           checkTab = candidate;
@@ -4030,13 +4726,13 @@ async function _verifyProfileMatch(expectedProfile) {
     } finally {
       // Restore only if this is still the same document and still carries our marker.
       // If the page navigated while verification ran, leave its new title untouched.
-      await browser.scripting.executeScript({
+      await _withInjectionDeadline(browser.scripting.executeScript({
         target: { tabId: checkTab.id },
         func: (marker, title) => {
           if (document.title === marker) document.title = title;
         },
         args: [nonce, previousTitle],
-      }).catch(() => {});
+      })).catch(() => {});
     }
 
     if (verifyRes && verifyRes.ok) {
@@ -4209,21 +4905,15 @@ async function getActiveTab() {
   return tabs[0];
 }
 
-// Track which tabs already have the deep query helpers injected
+// Track which tabs already have the deep query helpers injected (_onTabRemoved and _onTabUpdated clean up)
 const _helpersInjected = new Set();
-// Clean up when tabs are removed or navigated
-browser.tabs.onRemoved.addListener((tabId) => {
-  _helpersInjected.delete(tabId);
-  _injectionBlockedTabs.delete(tabId);
-});
-browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.status === "loading") {
-    _helpersInjected.delete(tabId);
-    // A new page may well allow injection — never keep a tab downgraded across
-    // navigations, or one hardened page would permanently slow that tab.
-    _injectionBlockedTabs.delete(tabId);
-  }
-});
+
+// How long an action that reached the page may wait for its answer. A heavy page is busy for a few
+// seconds and then does what it was sent; a page with an open dialog never gets to it.
+const _PAGE_ANSWER_MS = 10000;
+// The server looks for "(the page is not answering)" and then does not act a second time.
+const _PAGE_SILENT = "it was sent, and there is no answer (the page is not answering). It waits in the page and may still " +
+  "run, so check the page before repeating it. A dialog of the page (confirm, alert, prompt) may be open";
 
 async function sendContentCommand(tabId, type, payload, timeoutMs = 1500) {
   // A busy page takes the message after the wait below has ended, when the fallback is
@@ -4256,7 +4946,7 @@ async function sendContentCommand(tabId, type, payload, timeoutMs = 1500) {
     // The target is resolved before returning, though: this lookup sees only the top
     // document, so a miss must reach the caller's frame / closed-shadow fallback
     // instead of reporting "Scheduled" for an action that can never find its element.
-    const scheduled = await browser.scripting.executeScript({
+    const scheduled = await _withInjectionDeadline(browser.scripting.executeScript({
       target: { tabId },
       world: "ISOLATED",
       func: (commandType, commandPayload) => {
@@ -4337,7 +5027,7 @@ async function sendContentCommand(tabId, type, payload, timeoutMs = 1500) {
         return { scheduled: true };
       },
       args: [type, payload],
-    });
+    }), _PAGE_ANSWER_MS, _PAGE_SILENT);
     const outcome = scheduled[0]?.result;
     if (outcome?.taken) {
       // The bridge has dealt with it, so its own answer is the true one and right behind.
@@ -4465,12 +5155,12 @@ async function execInTab(func, args = [], tabId = null) {
 // introspection continue to use MAIN through execInTab().
 async function execInTabIsolated(func, args = [], tabId = null) {
   const id = tabId || (await getActiveTab()).id;
-  const execute = () => browser.scripting.executeScript({
+  const execute = () => _withInjectionDeadline(browser.scripting.executeScript({
     target: { tabId: id },
     world: "ISOLATED",
     func,
     args: _scriptArgs(args),
-  });
+  }), _PAGE_ANSWER_MS, _PAGE_SILENT);
   try {
     let results;
     try {
@@ -4894,6 +5584,23 @@ const EVAL_BUDGET_MS = 25000;
 // come after the script started (it navigated the page, say), so it is never retried.
 const _EVAL_NOT_STARTED = /does not have access|Invalid call to scripting\.executeScript|Cannot access|Missing host permission|No tab with id/i;
 
+// What a page whose policy lets no script string in answers. The server knows it by its first words.
+const _SCRIPTS_REFUSED = "Error: CSP blocked all strategies - the script did not run.";
+
+// A script that only reads, by the caller's word: starting it twice does no harm. When the page's own
+// world gives no answer, or none within this time, it is started once more beside the page, and the
+// first answer counts.
+const _READ_AGAIN_MS = 8000;
+async function _evaluateReading(tabId, pageUrl, script) {
+  const inPage = _evaluateOnce(tabId, pageUrl, script);
+  if (await Promise.race([inPage.then(() => true, () => false), sleep(_READ_AGAIN_MS)])) return inPage;
+  const beside = _evaluateIn("ISOLATED", tabId, 0, script, EVAL_BUDGET_MS - _READ_AGAIN_MS).then((answer) => {
+    if (answer.refused) throw new Error(_SCRIPTS_REFUSED);
+    return answer.value;
+  });
+  return Promise.any([inPage, beside]).catch(() => inPage);
+}
+
 async function _evaluateOnce(tabId, pageUrl, script) {
   const runId = crypto.randomUUID().replace(/-/g, "");
   const deadline = Date.now() + EVAL_BUDGET_MS;
@@ -4975,9 +5682,7 @@ async function _evaluateOnce(tabId, pageUrl, script) {
 function _evalOutcome(reply) {
   if (reply && reply.ok === true) return reply.value;
   if (reply && reply.ok === false) {
-    return reply.csp
-      ? "Error: CSP blocked all strategies - the script did not run. Falling back to AppleScript."
-      : "Error: " + reply.error;
+    return reply.csp ? _SCRIPTS_REFUSED : "Error: " + reply.error;
   }
   throw new Error("evaluate: the content bridge gave no result (" + ((reply && reply.error) || "no answer") +
     "). The script may have run in the page; it was not run again - check the page before retrying.");
@@ -5114,38 +5819,40 @@ async function _evalRunner(runId, script, keepMs) {
 // it still reads and mutates the DOM, which is what clicking and filling need.
 async function evaluateInFrame(tabId, frameId, script) {
   const id = tabId || (await getActiveTab()).id;
+  const inPage = await _evaluateIn("MAIN", id, frameId, script);
+  if (!inPage.refused) return inPage.value;
+  const beside = await _evaluateIn("ISOLATED", id, frameId, script);
+  return beside.refused
+    ? "Error: eval is blocked by CSP in both MAIN and ISOLATED worlds for this frame"
+    : beside.value;
+}
+
+// Starts a script once, in one world of one frame. `refused` means that this world lets no script
+// string in: nothing ran. A script that throws by itself - even a CSP error from an eval of its
+// own - did run, so its error is its answer.
+async function _evaluateIn(world, tabId, frameId, script, budgetMs = EVAL_BUDGET_MS) {
   const runner = async (src) => {
-    // Only a refused eval moves on to ISOLATED: it ran nothing. A script that throws by
-    // itself - even a CSP error from an eval of its own - ran, and must not run again.
-    try { (0, eval)("0"); } catch (_) { return "__CSP_BLOCKED__"; }
+    try { (0, eval)("0"); } catch (_) { return { refused: true }; }
     try {
       const result = await (0, eval)(src);
-      if (result === undefined || result === null) return null;
-      return typeof result === "object" ? JSON.stringify(result) : String(result);
+      if (result === undefined || result === null) return { value: null };
+      return { value: typeof result === "object" ? JSON.stringify(result) : String(result) };
     } catch (e) {
-      return "Error: " + String(e && e.message);
+      return { value: "Error: " + String(e && e.message) };
     }
   };
-  const run = async (world) => {
-    // Bounded by the evaluate's budget, not the 3s injection probe: a slow script is
-    // still running, and giving up on it early only invited a retry.
-    const results = await _withInjectionDeadline(browser.scripting.executeScript({
-      target: { tabId: id, frameIds: [frameId] },
-      world,
-      func: runner,
-      args: [script],
-    }), EVAL_BUDGET_MS, "evaluate in frame: no result within " + EVAL_BUDGET_MS / 1000 +
-      "s - the script may still be running; it was not run again");
-    const first = results[0];
-    if (first && first.error) throw new Error(first.error);
-    return first && first.result;
-  };
-  const mainResult = await run("MAIN");
-  if (mainResult !== "__CSP_BLOCKED__") return mainResult;
-  const isolated = await run("ISOLATED");
-  return isolated === "__CSP_BLOCKED__"
-    ? "Error: eval is blocked by CSP in both MAIN and ISOLATED worlds for this frame"
-    : isolated;
+  // Bounded by the evaluate's budget, not the 3s injection probe: a slow script is
+  // still running, and giving up on it early only invited a retry.
+  const results = await _withInjectionDeadline(browser.scripting.executeScript({
+    target: { tabId, frameIds: [frameId] },
+    world,
+    func: runner,
+    args: [script],
+  }), budgetMs, "evaluate: no result within " + budgetMs / 1000 +
+    "s - the script may still be running; it was not run again");
+  const first = results[0];
+  if (first && first.error) throw new Error(first.error);
+  return (first && first.result) || { value: null };
 }
 
 async function execInAllFrames(func, args = [], tabId = null) {
@@ -5200,7 +5907,16 @@ async function execTextAcrossFrames(func, args = [], tabId = null) {
   }
 }
 
-async function waitForTabLoad(tabId, timeout = 30000) {
+// A picture, an advert or a chat window that never comes keeps a page "loading" for as long as anyone waits
+// for it, though the page can long be read and used. So for a caller that gives `since`, the moment before
+// it sent the tab to the page, the wait is over as well when the page's own document has been complete for
+// _USABLE_AFTER_MS and shows something. The answer is then a note for the agent.
+const _USABLE_AFTER_MS = 5000;
+const _STILL_LOADING = {
+  note: "The page can be read and used, but part of it, such as a picture or an advert, has not finished loading.",
+};
+
+async function waitForTabLoad(tabId, timeout = 30000, since = 0) {
   // Check if already complete BEFORE registering listeners (prevents missing instant-complete events)
   try {
     const tab = await browser.tabs.get(tabId);
@@ -5208,29 +5924,34 @@ async function waitForTabLoad(tabId, timeout = 30000) {
   } catch { return; } // Tab already gone
 
   return new Promise((resolve) => {
-    function cleanup() {
+    let nextLook = since ? setTimeout(look, _USABLE_AFTER_MS) : null;
+    const timer = setTimeout(finish, timeout);
+
+    function finish(how) {
       clearTimeout(timer);
+      clearTimeout(nextLook);
+      nextLook = null;
       browser.tabs.onUpdated.removeListener(updateListener);
       browser.tabs.onRemoved.removeListener(removeListener);
+      resolve(how);
     }
 
-    const timer = setTimeout(() => {
-      cleanup();
-      resolve();
-    }, timeout);
-
     function updateListener(id, changeInfo) {
-      if (id === tabId && changeInfo.status === "complete") {
-        cleanup();
-        resolve();
-      }
+      if (id === tabId && changeInfo.status === "complete") finish();
     }
 
     function removeListener(id) {
-      if (id === tabId) {
-        cleanup();
-        resolve(); // Tab was closed — no point waiting
-      }
+      if (id === tabId) finish(); // Tab was closed — no point waiting
+    }
+
+    async function look() {
+      const page = await _withInjectionDeadline(browser.scripting.executeScript({ target: { tabId }, func: _lookAtPage }))
+        .then((results) => results[0]?.result, () => null);
+      if (!nextLook) return; // it has loaded meanwhile
+      // Until the new site answers, the tab still shows the page that was there before.
+      const usableMs = page?.born >= since ? page.readyMs : 0;
+      if (usableMs >= _USABLE_AFTER_MS && page.shows === "content") return finish(_STILL_LOADING);
+      nextLook = setTimeout(look, Math.max(_USABLE_AFTER_MS - usableMs, 1000));
     }
 
     browser.tabs.onUpdated.addListener(updateListener);
@@ -5238,12 +5959,67 @@ async function waitForTabLoad(tabId, timeout = 30000) {
   });
 }
 
+/** Runs in the page: when it was born, for how long its own document has been complete, and what there is to see. */
+function _lookAtPage() {
+  const root = document.body || document.documentElement;
+  const visible = (selector) => [...document.querySelectorAll(selector)].some((el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  });
+  const text = String((root && (root.innerText === undefined ? root.textContent : root.innerText)) || "").trim();
+  const spins = text.length < 50 && visible('[class*="loading"],[class*="spinner"],[class*="skeleton"],[aria-busy="true"]');
+  const readyAt = performance.getEntriesByType("navigation")[0]?.domContentLoadedEventEnd;
+  return {
+    born: performance.timeOrigin,
+    readyMs: readyAt ? performance.now() - readyAt : 0,
+    shows: spins ? "loading" : text || visible("img,svg,canvas,video,iframe,frame,object,embed,input,button,select,textarea") ? "content" : "nothing",
+  };
+}
+
+// A page can say that it has loaded before it has drawn anything, so it gets a moment for that. One
+// that stays empty is loaded once more, past the cache. Little text is not empty: a form, a picture
+// or a short answer is a whole page. An address that carries the answer of a sign-in (code=, token=,
+// state=) is never loaded again: that would lose the data it was posted with.
+const _DRAWS_ITSELF_MS = 2500;
+async function _untilPageShows(tabId, url) {
+  const end = Date.now() + _DRAWS_ITSELF_MS;
+  let shows;
+  for (;;) {
+    shows = await execInTab(_lookAtPage, [], tabId).then((page) => page.shows, () => "content");
+    const left = end - Date.now();
+    if (shows === "content" || left <= 0) break;
+    await sleep(Math.min(250, left));
+  }
+  const again = /^https?:/i.test(url || "") &&
+    !/[?&#](code|token|access_token|id_token|state|session_state)=/i.test(url || "");
+  if (shows !== "nothing" || !again) return;
+  await browser.tabs.reload(tabId, { bypassCache: true });
+  await waitForTabLoad(tabId, 12000);
+}
+
 // captureVisibleTab only sees the window's selected tab, so ours must be selected for
 // the capture — but the selection belongs to the user when they browse this window.
 // Remember what they had selected and put it back (the AppleScript path already does
 // this via _withTargetTabFronted; the extension path used to leave our tab in front).
 // `capture(windowId)` runs while the tab is selected.
-async function _withTabSelected(tabId, capture) {
+function _makeLock() {
+  let tail = Promise.resolve();
+  return (operation) => {
+    const current = tail.then(operation);
+    tail = current.then(() => undefined, () => undefined);
+    return current;
+  };
+}
+const _withView = _makeLock();
+const _CAPTURE_MS = 8000;
+function _captureTab(windowId, options) {
+  return _withInjectionDeadline(browser.tabs.captureVisibleTab(windowId, options), _CAPTURE_MS, "tab capture stalled");
+}
+
+function _withTabSelected(tabId, capture) {
+  return _withView(() => _selectAndCapture(tabId, capture));
+}
+async function _selectAndCapture(tabId, capture) {
   let windowId = _profileWindowId || null;
   let restoreTabId = null;
   if (tabId) {
@@ -5262,7 +6038,14 @@ async function _withTabSelected(tabId, capture) {
   try {
     return await capture(windowId);
   } finally {
-    if (restoreTabId !== null) browser.tabs.update(restoreTabId, { active: true }).catch(() => {});
+    if (restoreTabId !== null) {
+      // Awaited: the next capture must not start while this one still changes the selection.
+      const ours = await browser.tabs.get(tabId).catch(() => null);
+      if (ours?.active) {
+        await browser.tabs.update(restoreTabId, { active: true })
+          .catch(async () => _goHome(windowId, await browser.tabs.query({ windowId }))).catch(() => {});
+      }
+    }
   }
 }
 
@@ -5422,44 +6205,50 @@ async function waitForTabSettled(tabId, timeout = 3000) {
   // No else needed — if not loading, page is already settled
 }
 
-// ========== KEEP-ALIVE VIA ALARMS + HEARTBEAT ==========
-// Safari kills service workers after ~30s of inactivity.
-// Three-layer strategy:
-// 1. Active fetch() in pollForCommands() keeps the worker alive while connected
-// 2. Storage write every 20s keeps the worker alive between polls (Safari counts storage access as activity)
-// 3. browser.alarms (1 min minimum) re-wakes the worker if it was terminated
+// ========== THE ALARM, AND STAYING LOADED FOR AN OLDER SERVER ==========
+// A server from before the bell cannot call this script, so for such a server it must not be unloaded.
+// An event of its own every 20 seconds and the ping of a page see to that, and the alarm every minute
+// loads it again when Safari has unloaded it all the same. With a server that calls there is none of
+// this, see WHO WAKES THIS SCRIPT.
 let _heartbeatTimer = null;
 function _startHeartbeat() {
-  if (_heartbeatTimer || !_enabled || _bridgeWorkerSuperseded || _bridgeWorkerRetiring) return;
+  if (_wake !== "legacy" || _heartbeatTimer || !_enabled || _bridgeWorkerSuperseded || _bridgeWorkerRetiring) return;
+  _makeEvent();
   _heartbeatTimer = setInterval(() => {
-    if (_enabled) {
-      browser.storage.local.set({ _heartbeat: Date.now() }).catch(() => {});
-    }
+    if (_enabled) _makeEvent();
   }, 20000); // Every 20s — keeps service worker alive between alarm intervals
 }
 function _stopHeartbeat() {
   if (_heartbeatTimer) { clearInterval(_heartbeatTimer); _heartbeatTimer = null; }
 }
 
-browser.alarms.create("keepalive", { periodInMinutes: 1 });
-browser.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === "keepalive" || alarm.name === "reconnect") {
-    // Only reconnect if disconnected, enabled, and no reconnect already scheduled or in
-    // flight — a worker woken by this alarm is still connecting, not disconnected
-    if (!isConnected && !_connecting && _enabled && !_bridgeWorkerSuperseded && !_bridgeWorkerRetiring && !_reconnectTimer) {
-      scheduleReconnect();
-    }
-    // Restart heartbeat in case it was lost on worker restart
-    if (_enabled && !_bridgeWorkerSuperseded && !_bridgeWorkerRetiring && !_heartbeatTimer) _startHeartbeat();
+browser.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name !== "keepalive") return;
+  await _startupReady.catch(() => {}); // loaded for this alarm, the script does not know its role yet
+  // Only reconnect if disconnected, enabled, and no reconnect already scheduled or in
+  // flight — a worker woken by this alarm is still connecting, not disconnected
+  if (!isConnected && !_connecting && _enabled && !_bridgeWorkerSuperseded && !_bridgeWorkerRetiring && !_reconnectTimer) {
+    scheduleReconnect();
   }
+  // Restart heartbeat in case it was lost on worker restart
+  if (_enabled && !_bridgeWorkerSuperseded && !_bridgeWorkerRetiring && !_heartbeatTimer) _startHeartbeat();
+  // Nobody has taken this profile yet: it looks less and less often, in the end every 5 minutes.
+  if (!_role) _wakeEvery((minutes) => Math.min(minutes * 2, 5));
 });
 
 // ========== STARTUP ==========
 console.log("Safari MCP Bridge: service worker started");
-updateBadge("");
+browser.alarms.clear("reconnect")?.catch?.(() => {}); // an earlier version left it
 // Wait for storage to load before connecting (prevents race condition with _enabled)
 _startupReady.then(() => {
+  if (!_enabled) {
+    _wakeEvery(() => 0);
+    updateBadge("OFF");
+    return;
+  }
+  // Somebody who works with a server that calls does not see it "checking" at every command.
+  if (_wake === "legacy" || !_role) updateBadge("");
+  _liveByRole(); // also when no server answers: after a restart of Safari nothing else would wake this script
   _publishContentWakeToken().catch(() => {});
-  if (_enabled) connect();
-  else updateBadge("OFF");
+  if (_role !== "idle") connect();
 }).catch(() => connect());

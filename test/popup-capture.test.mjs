@@ -336,7 +336,7 @@ test("worker keeps the captured URL internal and never retries the click", () =>
     "\nfunction _isFrameMiss("
   );
 
-  assert.match(command, /_openPopupTabForSession\(sessionId, targetTab, captured\.popupUrl\)/);
+  assert.match(command, /_openPopupTabForSession\(sessionId, targetTab, captured\.popupUrl, payload\._turn\)/);
   assert.doesNotMatch(command, /return captured/);
   assert.doesNotMatch(command, /console\./);
   assert.equal((capture.match(/\.dispatchEvent\(event\)/g) || []).length, 1);

@@ -14,7 +14,7 @@ import assert from "node:assert";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 
-const SCRIPTS = ["background.js", "content.js", "command-content.js"];
+const SCRIPTS = ["background.js", "content.js", "command-content.js", "popup/bell.js", "popup/home.js"];
 const sources = Object.fromEntries(
   SCRIPTS.map((name) => [name, readFileSync(new URL(`../extension/${name}`, import.meta.url), "utf8")]),
 );

@@ -42,7 +42,7 @@ test("get_element and wait_for inspect child frames", () => {
 
   const waitFor = commandCase("wait_for", "hover");
   assert.match(waitFor, /execInAllFrames/);
-  assert.match(waitFor, /while \(Date\.now\(\) < deadline\)/);
+  assert.match(waitFor, /const left = deadline - Date\.now\(\);\s*if \(left <= 0\) break;/);
 });
 
 test("a snapshot ref can be clicked inside a child frame", () => {

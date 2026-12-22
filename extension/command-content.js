@@ -12,6 +12,25 @@
 // only the newest generation may execute a command, even if removing the old runtime
 // listener fails because its extension runtime has already been invalidated.
 
+// The server on this Mac opens a page of its own for a moment when it looks for this
+// profile. The background is told so, whatever it had settled on: it may be asleep, or have
+// stopped looking for a server.
+(() => {
+  try { if (window.top !== window) return; } catch (_) { return; }
+  if (!/^http:\/\/127\.0\.0\.1:(9224|9228|9232|9236)$/.test(location.origin)) return;
+  const call = () => {
+    try {
+      browser.runtime.sendMessage({ action: "mcpContentKeepalivePingV1" })?.catch?.(() => {});
+    } catch (_) {}
+  };
+  call();
+  setTimeout(call, 5000);
+  setTimeout(call, 10000);
+})();
+
+// Only for a server from before the bell (background.js, WHO WAKES THIS SCRIPT). With any
+// other server a page sends nothing and stores nothing.
+//
 // Safari may unload an MV3 service worker even while it owns an HTTP long-poll. A
 // content script lives with the page, so elect ONE top-frame page to send a narrow
 // extension-Port ping inside Safari's roughly 30-second idle window. Visible pages
@@ -379,6 +398,8 @@ function _onMcpKeepaliveVisibilityChange() {
 
 async function _initializeMcpKeepalive() {
   if (_mcpKeepaliveDisposed || !_isMcpKeepaliveTopFrame()) return;
+  const { mcpWake } = await browser.storage.local.get("mcpWake").catch(() => ({}));
+  if (mcpWake !== "legacy" || _mcpKeepaliveDisposed) return;
   document.addEventListener("visibilitychange", _onMcpKeepaliveVisibilityChange);
   browser.storage.onChanged.addListener(_onMcpKeepaliveStorageChanged);
   const enabledRevision = _mcpKeepaliveEnabledRevision;
@@ -403,6 +424,10 @@ async function _initializeMcpKeepalive() {
 
 async function _onMcpKeepaliveStorageChanged(changes, areaName) {
   if (_mcpKeepaliveDisposed || areaName !== "local") return;
+  if (changes.mcpWake && changes.mcpWake.newValue !== "legacy") {
+    _cleanupMcpKeepalive();
+    return;
+  }
   if (changes[_MCP_CONTENT_WAKE_TOKEN_KEY] || changes[_MCP_CONTENT_WAKE_BRIDGE_KEY]) {
     _stopMcpContentWakeLoop();
     if (changes[_MCP_CONTENT_WAKE_TOKEN_KEY]) {
@@ -845,9 +870,12 @@ globalThis.__mcpHandleContentFill = handleFill;
 // Ask once whether the background owns this tab; if it does, tell content.js (MAIN
 // world) to keep the page rendering while hidden. A blank tab is made first and owned
 // before it navigates, so the page's first load already answers yes; the retries cover
-// a worker that is still waking up. The message carries no data either way.
-(() => {
+// a worker that is still waking up. The message carries no data either way. In a profile
+// where no agent works nobody is asked.
+(async () => {
   try { if (window.top !== window) return; } catch (_) { return; }
+  const { mcpRole } = await browser.storage.local.get("mcpRole").catch(() => ({}));
+  if (mcpRole !== "automation") return;
   const ask = (left) => {
     let sent;
     try { sent = browser.runtime.sendMessage({ action: "mcpTabOwnedV1" }); } catch (_) { return; }

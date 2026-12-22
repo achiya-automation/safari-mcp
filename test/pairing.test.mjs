@@ -111,6 +111,7 @@ function pairingHarness({ fetch, store = {}, ports = [9224, 9228] }) {
   const api = Function(
     "BRIDGE_PORTS", "browser", "fetch", "connect", "updateBadge", "_publishContentWakeToken",
     `let _bridgeAuthTokenPromise = null; let isConnected = false; let _reconnectTimer = null; let _reconnectDelay = 60000;
+     const _publishStatus = (mcpStatus) => browser.storage.local.set({ mcpStatus });
      ${block}
      return { _bridgeAuthToken, _pairWithBridge, _showPairingNeeded, problem: () => _bridgeAuthProblem };`
   )(

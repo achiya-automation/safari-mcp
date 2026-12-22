@@ -69,9 +69,13 @@ function busyPage({ first = "message", reply = "arrives", busy = true } = {}) {
       },
     },
   };
-  const start = BACKGROUND.indexOf("async function sendContentCommand(");
-  const send = new Function("browser", "sleep", "crypto",
-    `return ${BACKGROUND.slice(start, BACKGROUND.indexOf("\n}\n", start) + 2)};`)(browser, sleep, globalThis.crypto);
+  const cut = (opening) => {
+    const start = BACKGROUND.indexOf(opening);
+    return BACKGROUND.slice(start, BACKGROUND.indexOf("\n}\n", start) + 2);
+  };
+  const send = new Function("browser", "sleep", "crypto", "_PAGE_ANSWER_MS", "_PAGE_SILENT",
+    `${cut("function _withInjectionDeadline(")} return ${cut("async function sendContentCommand(")};`
+  )(browser, sleep, globalThis.crypto, 10000, "the page is not answering");
 
   return {
     window, seen,

@@ -145,19 +145,17 @@ test("falling back to the shared window keeps first-command behaviour", () => {
 });
 
 test("new_tab survives a profile that already has several windows", () => {
-  // new_tab CREATES its target, so failing to resolve an existing one must not stop it.
-  // With several windows open, resolution legitimately throws "a same-URL tab exists in
-  // another window" — which made new_tab, the very command that recovers from that
-  // state, impossible to run.
+  // new_tab CREATES its target, so it looks for no existing one. With several windows open that
+  // search legitimately failed ("a same-URL tab exists in another window"), which made new_tab,
+  // the very command that recovers from that state, impossible to run.
   const fn = background.slice(
     background.indexOf("async function handleCommand("),
     background.indexOf("TAB OWNERSHIP GUARD")
   );
-  assert.ok(/catch \(resolveErr\)/.test(fn), "resolution failure must be catchable");
-  assert.ok(
-    /if \(type !== "new_tab"\) throw resolveErr/.test(fn),
-    "only new_tab may proceed past a resolution failure — everything else must still throw"
-  );
+  const own = fn.indexOf('if (type === "new_tab") {');
+  const search = fn.indexOf("await getTargetTab(null, sessionId)");
+  assert.ok(own > 0 && own < search, "new_tab must not wait for a search that can fail");
+  assert.ok(!fn.includes("catch ("), "a search that fails must stop every other command");
 });
 
 test("the cross-profile guard checks the session's window, not the shared one", () => {
@@ -210,6 +208,7 @@ test("worker restart recovers each session's own window from live owned tabs", (
     ]);
     const windows = new Map();
     const tabs = new Map();
+    const _sessionTabCache = tabs;
     function _adoptWindowForSession(sessionId, windowId) {
       windows.set(sessionId || _DEFAULT_SESSION, windowId);
     }
@@ -317,6 +316,7 @@ test("tab management stays inside each session's window, including last-tab prot
       },
     },
     storage: { local: { set: async () => {} } },
+    runtime: { getURL: (path) => `safari-web-extension://test/${path}` },
   };
 
   const api = Function(
@@ -378,7 +378,7 @@ test("tab management stays inside each session's window, including last-tab prot
     /^Last remaining tab blanked/
   );
   assert.deepEqual(removed, [12], "session B's last tab must be blanked, never removed");
-  assert.ok(updated.some(({ tabId, patch }) => tabId === 21 && patch.url === "about:blank"));
+  assert.ok(updated.some(({ tabId, patch }) => tabId === 21 && patch.url === "safari-web-extension://test/popup/home.html"));
 
   const rawSignedUrl = "https://b.test/new?X-Amz-Signature=ab%2fCD%2Bef&dup=1&dup=2#/route?next=%2F";
   const opened = await api.open("session-b", { url: rawSignedUrl });

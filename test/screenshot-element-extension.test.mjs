@@ -129,25 +129,32 @@ async function screenshotElement(selector, page, { decode = null, timers = { set
     },
   };
 
-  const withTabSelected = new Function(
-    "browser", "_profileWindowId",
-    `"use strict"; return (${topLevelFunction("async function _withTabSelected(")});`
-  )(browser, null);
-  const withDeadline = new Function(
+  const deadlineOn = (clock) => new Function(
     "MAIN_WORLD_INJECT_MS", "setTimeout", "clearTimeout",
     `"use strict"; return (${topLevelFunction("function _withInjectionDeadline(")});`
-  )(3000, timers.setTimeout, timers.clearTimeout);
+  )(3000, clock.setTimeout, clock.clearTimeout);
+  const { withTabSelected, captureTab } = new Function(
+    "browser", "_profileWindowId", "_withInjectionDeadline",
+    `"use strict";
+    ${sourceBetween(background, "const _CAPTURE_MS =", "\nfunction _captureTab(")}
+    ${topLevelFunction("function _makeLock(")}
+    const _withView = _makeLock();
+    ${topLevelFunction("function _captureTab(")}
+    ${topLevelFunction("function _withTabSelected(")}
+    ${topLevelFunction("async function _selectAndCapture(")}
+    return { withTabSelected: _withTabSelected, captureTab: _captureTab };`
+  )(browser, null, deadlineOn({ setTimeout, clearTimeout }));
   const cropCapture = new Function(
     "createImageBitmap", "document", "_withInjectionDeadline",
     `"use strict"; return (${topLevelFunction("async function _cropCapture(")});`
-  )(createImageBitmap, document, withDeadline);
+  )(createImageBitmap, document, deadlineOn(timers));
   const caseBody = sourceBetween(handleCommand, 'case "screenshot_element":', "\n    case ");
   const run = new Function(
-    "browser", "execInTab", "_withTabSelected", "_cropCapture", "tabId", "payload",
+    "browser", "execInTab", "_withTabSelected", "_captureTab", "_cropCapture", "tabId", "payload",
     // The newline keeps a trailing `//` comment in the extracted body from eating the braces.
     `"use strict"; return (async () => { switch ("screenshot_element") { ${caseBody}\n} })();`
   );
-  const result = await run(browser, execInTab, withTabSelected, cropCapture, 42, { selector });
+  const result = await run(browser, execInTab, withTabSelected, captureTab, cropCapture, 42, { selector });
   return { result, events };
 }
 
