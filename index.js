@@ -3845,23 +3845,11 @@ server.tool(
     // ownership here.
     const pin = _explicitReceipt(args);
     _assertTabOwnership("select_option", pin);
-    // ref path: resolve via mcpFindRef (reaches iframes/shadow DOM) on the AppleScript
-    // engine — the extension's select_option handler is selector-only.
-    if (args.ref) {
-      const refResult = await safari.selectOption({ ref: args.ref, value: args.value });
-      return { content: [{ type: "text", text: typeof refResult === 'string' ? refResult : JSON.stringify(refResult) }] };
-    }
-    let result = await extensionOrFallback(
-      "select_option", { selector: args.selector, value: args.value, ...pin },
+    const selector = args.ref ? safari.refSelector(args.ref) : args.selector;
+    return textResult(await extensionOrFallback(
+      "select_option", { selector, value: args.value, ...pin },
       () => safari.selectOption(args)
-    );
-    // If extension returned "Selected: " with empty/default value, fuzzy match may have failed.
-    // Retry via AppleScript path which has the latest fuzzy match code.
-    if (typeof result === 'string' && result.match(/^Selected:\s*$/) ) {
-      console.error('[Safari MCP] select_option returned empty value — retrying via AppleScript');
-      result = await safari.selectOption(args);
-    }
-    return textResult(result);
+    ));
   }
 );
 

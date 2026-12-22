@@ -16,6 +16,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { VIEWPORT_SCRIPT, SAFE_AREA_SCRIPT, PWA_SCRIPT, WEBKIT_COMPAT_SCRIPT, ALL_SHEETS_FN } from "./injected-validators.js";
 import { escJsSingleQuote, escAppleScriptString, profileWindowTest } from "./injected-escape.js";
 import { PAGE_FIELD_JS, redactMarkupFieldValues } from "./sensitive-fields.js";
+import { PAGE_CHOOSE_JS } from "./choose-option.js";
 import { currentSessionId } from "./session-context.js";
 import { allowUserTabs } from "./ownership-state.js";
 // Extension bridge is handled by index.js (WebSocket server on port 9223)
@@ -3392,7 +3393,6 @@ export async function selectOption({ selector, value, ref }) {
   // DOM are invisible to a top-frame document.querySelector. mcpFindRef (snapshot ref)
   // and mcpQuerySelectorDeep traverse those roots — the same finders click() uses.
   await ensureHelpers();
-  const val = String(value).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
   let finder;
   if (ref) {
     finder = `mcpFindRef('${escJsSingleQuote(ref)}')`;
@@ -3403,7 +3403,7 @@ export async function selectOption({ selector, value, ref }) {
     throw new Error("selectOption requires 'ref' or 'selector'");
   }
   return runJS(
-    `(function(){var el=${finder};if(!el)return 'Element not found';el.focus();var t=el._valueTracker;if(t)t.setValue('');var d=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value');if(d&&d.set){d.set.call(el,'${val}');}else{el.value='${val}';}var m=false;for(var i=0;i<el.options.length;i++){if(el.options[i].value==='${val}'){el.selectedIndex=i;m=true;break;}}if(!m||el.value!=='${val}'){var norm=function(s){return s.replace(/[\\u200B-\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]/g,'').replace(/[\\u2010-\\u2015\\u2212\\uFE58\\uFE63\\uFF0D]/g,'-').replace(/\\s*-\\s*/g,'-').replace(/\\s+/g,' ').trim();};var cv=norm('${val}');for(var i=0;i<el.options.length;i++){if(norm(el.options[i].value)===cv||norm(el.options[i].text)===cv){el.selectedIndex=i;if(d&&d.set){d.set.call(el,el.options[i].value);}else{el.value=el.options[i].value;}m=true;break;}}if(!m){for(var i=0;i<el.options.length;i++){var nv=norm(el.options[i].value),nt=norm(el.options[i].text);if(nv.indexOf(cv)>=0||nt.indexOf(cv)>=0||cv.indexOf(nv)>=0||cv.indexOf(nt)>=0){if(i===0&&el.options.length>1)continue;el.selectedIndex=i;if(d&&d.set){d.set.call(el,el.options[i].value);}else{el.value=el.options[i].value;}m=true;break;}}}}el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));el.dispatchEvent(new Event('blur',{bubbles:true}));return 'Selected: '+el.value+' (index '+el.selectedIndex+')';})()`
+    `(function(){${PAGE_CHOOSE_JS}var el=${finder};if(!el)return 'Element not found';return __mcpChooseOption(el,'${escJsSingleQuote(value)}');})()`
   );
 }
 
@@ -3450,12 +3450,10 @@ export async function fillForm({ fields }) {
   // Single JS call for ALL fields (instead of N separate osascript calls).
   // Same React-state-sync logic as `fill`: _valueTracker reset, prototype-correct setter,
   // InputEvent with inputType, composed events for shadow DOM, dialog-aware blur.
-  const fieldsJSON = JSON.stringify(fields.map(f => ({
-    s: escJsSingleQuote(f.selector),
-    v: f.value.replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n"),
-  })));
+  const fieldsJSON = JSON.stringify(fields.map(f => ({ s: f.selector, v: f.value })));
   return runJS(
     `(function(){
+      ${PAGE_CHOOSE_JS}
       var fields = ${fieldsJSON};
       var results = [];
       fields.forEach(function(f) {
@@ -3467,6 +3465,7 @@ export async function fillForm({ fields }) {
           }
         }
         if (!el) { results.push('Not found: ' + f.s); return; }
+        if (el.tagName === 'SELECT') { results.push(__mcpChooseOption(el, f.v)); return; }
         el.focus();
         var inDlg = !!(el.closest && el.closest('[role="dialog"]'));
         if (el.isContentEditable) {
@@ -3479,9 +3478,7 @@ export async function fillForm({ fields }) {
           el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
         } else {
           var t = el._valueTracker; if (t) t.setValue('');
-          var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype :
-                      el.tagName === 'SELECT' ? window.HTMLSelectElement.prototype :
-                      window.HTMLInputElement.prototype;
+          var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
           var setter = Object.getOwnPropertyDescriptor(proto, 'value');
           if (setter && setter.set) setter.set.call(el, f.v);
           else el.value = f.v;

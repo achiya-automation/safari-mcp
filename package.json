@@ -83,6 +83,7 @@
     "injected-validators.js",
     "injected-escape.js",
     "sensitive-fields.js",
+    "choose-option.js",
     "agent-guide.js",
     "text-window.js",
     "url-redact.js",

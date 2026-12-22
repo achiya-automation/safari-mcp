@@ -591,6 +591,8 @@ function handleFill(payload) {
       try { el = document.querySelector(payload.selector); } catch (_) {}
     }
     if (!el) return { ok: false, result: "Element not found" };
+    // The background chooses from a list (chooseInTab), one way for every tool.
+    if (el.tagName === "SELECT") return { ok: false, list: true };
     if (!claimCommand(payload.commandId)) return { ok: false, result: "Already done by the fallback" };
     if (el.disabled || el.getAttribute("aria-disabled") === "true") {
       return { ok: false, result: "Element is DISABLED \u2014 cannot fill" };
@@ -603,13 +605,6 @@ function handleFill(payload) {
         bubbles: true, composed: true, inputType: "insertText", data: value,
       }));
       return { ok: true, result: "Filled contenteditable: " + value.length + " chars" };
-    }
-
-    if (el.tagName === "SELECT") {
-      el.value = value;
-      safeDispatch(el, new Event("input", { bubbles: true, composed: true }));
-      safeDispatch(el, new Event("change", { bubbles: true, composed: true }));
-      return { ok: true, result: "Filled SELECT: " + value };
     }
 
     if (!("value" in el)) return { ok: false, result: "Element is not fillable" };
