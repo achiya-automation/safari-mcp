@@ -67,6 +67,7 @@
     "pairing.js",
     "setup.js",
     "extension-only.js",
+    "doctor.js",
     "transport.js",
     "response.js",
     "safari.js",

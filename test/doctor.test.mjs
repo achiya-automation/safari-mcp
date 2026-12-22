@@ -1,0 +1,157 @@
+#!/usr/bin/env node
+/**
+ * safari_doctor: the extension first, then what only a few tools need.
+ *
+ * It used to run six checks about macOS permissions and helper programs. Somebody who had turned the
+ * extension on, which is all that nearly every tool needs, read "2/6 checks passed" and was sent to
+ * four places in System Settings, and one of the checks made macOS ask whether a program they had
+ * never heard of may control Safari. The extension was not among the six.
+ *
+ * Run:  node --test test/doctor.test.mjs
+ */
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { doctorReport } from "../doctor.js";
+import { fakeExtension, fakeMac, freePort, serverCopy, startServer } from "./server-lab.mjs";
+
+const HIDDEN_SETTING = "Allow JavaScript from Apple Events";
+const connected = { connected: true, quiet: false, say: "", where: "Safari MCP works in the Safari profile it was turned on in." };
+const missing = { connected: false, quiet: false, say: "Open the Safari MCP app and click its button.", where: "" };
+const nothingAllowed = { automation: { state: "unasked" }, helper: { accessibility: false, screenRecording: false } };
+const report = (facts) => doctorReport({ extension: connected, safariOpen: true, extensionOnly: false, ...nothingAllowed, ...facts });
+/** The checks of a report, without what follows them. */
+const checks = (text) => text.split("\n").filter((line) => /^(✅|❌| {3}→)/.test(line));
+
+test("the extension is on and nothing else: every check passes, and what is off is no fault", () => {
+  const text = report({});
+  assert.match(text, /^Safari MCP doctor — 2\/2 checks passed\n/);
+  assert.deepEqual(checks(text), ["✅ Safari extension: connected. Safari MCP works in the Safari profile it was turned on in.", "✅ Safari: open."]);
+  assert.doesNotMatch(text, /❌|fail|denied|→/i);
+  // Each permission says what it is for and that it is off, and the hidden setting is not to be turned on.
+  assert.match(text, /What is off here is no fault/);
+  assert.match(text, /^• Automation: not asked yet\. macOS asks once, .*: safari_native_\*, safari_resize, /m);
+  assert.match(text, /^• Accessibility: off, for safari_native_\*, safari_upload_file with forceNative\. To turn it on: System Settings/m);
+  assert.match(text, /^• Screen Recording: off, for safari_save_pdf, .*\. To turn it on: System Settings/m);
+  assert.match(text, new RegExp(`^• "${HIDDEN_SETTING}" .* With the extension nothing else needs it\\.$`, "m"));
+});
+
+test("while the extension is missing it is the first thing said, with the one next step", () => {
+  const [first, step, ...others] = checks(report({ extension: missing }));
+  assert.equal(first, "❌ Safari extension: not connected.");
+  assert.equal(step, "   → Call safari_setup: it goes through it with the person. The next step is: Open the Safari MCP app and click its button.");
+  assert.deepEqual(others, ["✅ Safari: open."]);
+});
+
+test("an extension that does not answer for a moment is not called missing", () => {
+  const [first, step] = checks(report({ extension: { ...missing, quiet: true } }));
+  assert.equal(first, "❌ Safari extension: no answer right now.");
+  assert.match(step, /Call safari_setup: it waits for the extension/);
+});
+
+test("Safari is closed: one thing to do, not two", () => {
+  const said = checks(report({ extension: missing, safariOpen: false, automation: { state: "closed" } }));
+  assert.equal(said.filter((line) => line.startsWith("   →")).length, 1);
+  assert.equal(said.at(-1), "   → Open Safari. The extension connects by itself then.");
+});
+
+test("with a profile, Automation is what every tool needs, so it is a check", () => {
+  const profile = (automation) => checks(report({ profile: "Work", provesProfile: true, automation })).slice(2);
+  assert.deepEqual(profile({ state: "allowed" }), ['✅ Automation: allowed, so Safari says which window belongs to the profile "Work".']);
+  const [denied, where] = profile({ state: "denied" });
+  assert.match(denied, /^❌ Automation: macOS does not let Safari MCP ask Safari which window belongs to the profile "Work"\.$/);
+  assert.match(where, /System Settings > Privacy & Security > Automation: turn on Safari under the app that started Safari MCP/);
+  assert.match(profile({ state: "unasked" }).join("\n"), /^❌ Automation: macOS has not asked yet .*\n {3}→ It asks as soon as the extension connects\. The answer is Allow\.$/);
+  assert.match(profile({ state: "allowed", why: "AppleEvent timed out" }).join("\n"), /did not answer \(AppleEvent timed out\)/);
+  assert.deepEqual(profile({ state: "closed" }), []);
+  // A second server on this Mac does not ask Safari itself, so there it is for a few tools only.
+  const second = report({ profile: "Work", provesProfile: false, automation: { state: "denied" } });
+  assert.match(second, /^Safari MCP doctor — 2\/2 checks passed/);
+  assert.match(second, /^• Automation: off, for .*\. To turn it on: /m);
+  assert.doesNotMatch(second, new RegExp(HIDDEN_SETTING), "with a profile nothing goes through that setting");
+});
+
+test("extension-only mode: no permission is spoken of, only the tools that would need one", () => {
+  const text = report({ extensionOnly: true, automation: null, helper: null, macos: "macOS 27.3", staleNode: "This server still runs node from /gone" });
+  assert.match(text, /^Safari MCP doctor — 2\/2 checks passed/);
+  assert.match(text, /^• safari_native_\* \(a real mouse click, a real key press\): done with page events instead\.$/m);
+  assert.match(text, /^• safari_resize, safari_emulate, safari_reset_emulation \(the size of Safari's window\): not done\.$/m);
+  assert.match(text, /^• safari_upload_file with forceNative .*: not done; without forceNative the page gets the file\.$/m);
+  assert.doesNotMatch(text, /System Settings|Automation|Accessibility|Screen Recording|save_pdf|run_script|macOS 27|\/gone/);
+});
+
+test("a helper that does not answer, or is signed as another program, is said where it matters", () => {
+  const silent = report({ helper: { error: "preflight timeout" } });
+  assert.match(silent, /^Safari MCP doctor — 2\/2 checks passed/);
+  assert.match(silent, /^• Accessibility: unknown, because safari-helper does not answer, for safari_native_\*/m);
+  assert.match(silent, /^• safari-helper, .* does not answer \(preflight timeout\)\. It starts again by itself; if this stays, reinstall Safari MCP\.$/m);
+  const signed = report({ helper: { accessibility: true, screenRecording: true, signedAs: "a.out", sign: "codesign -s - x" } });
+  assert.match(signed, /^• Accessibility: allowed, for safari_native_\*, .*\.$/m);
+  assert.match(signed, /signed as "a\.out", so macOS forgets its Accessibility permission with every install\. To sign it again: codesign -s - x$/m);
+});
+
+test("without the extension the hidden setting matters, so its state is told", () => {
+  assert.match(report({ extension: missing, pageScripts: false }), new RegExp(`"${HIDDEN_SETTING}".* It is off\\.$`, "m"));
+  assert.match(report({ extension: missing, pageScripts: true }), new RegExp(`"${HIDDEN_SETTING}".* It is on\\.$`, "m"));
+});
+
+test("a pause stands right under the checks, because it stops every tool", () => {
+  const lines = report({ pause: ["", "⏸  Pause: ON"] }).split("\n");
+  assert.equal(lines.indexOf("⏸  Pause: ON"), lines.indexOf("✅ Safari: open.") + 2);
+});
+
+test("whether the Mac is locked, and whether a tab of the person's may be used", () => {
+  assert.match(report({ locked: true }), /^🔒 Screen: locked — page tools keep working, .*safari_native_\* fall back to page events/m);
+  assert.match(report({ locked: false }), /^🔓 Screen: unlocked/m);
+  assert.match(report({ userTabs: true }), /^ℹ️ Tab adoption \(SAFARI_MCP_ALLOW_USER_TABS\): ON/m);
+  assert.match(report({ userTabs: false }), /^ℹ️ Tab adoption \(SAFARI_MCP_ALLOW_USER_TABS\): off \(default\)/m);
+});
+
+// ── The real server, on a Mac of stand-ins ──────────────────────────────────
+
+const doctor = async (server) => (await server.call("safari_doctor")).content[0].text;
+
+test("the server's own report: all is well with the extension alone, and the look makes macOS ask nothing", { timeout: 60_000 }, async (t) => {
+  const mac = fakeMac(t);
+  mac.installApp();
+  mac.allows({ automation: -1744 });
+  const port = await freePort();
+  const server = await startServer(t, mac, { port, cwd: serverCopy(t, mac) });
+  const extension = fakeExtension({ port, key: mac.secret(".safari-mcp-bridge-token") });
+  t.after(() => extension.stop());
+  assert.equal(await extension.connect(), 200);
+
+  const text = await doctor(server);
+  assert.match(text, /^Safari MCP doctor — 2\/2 checks passed\n/);
+  assert.doesNotMatch(text, /❌/);
+  assert.match(text, /^• Automation: not asked yet\./m);
+  assert.match(text, /^• Accessibility: off, /m);
+  assert.match(text, /^🔌 Extension bridge\n {3}connected — worker [0-9a-f]{8}/m);
+  // The question whether it may control Safari is put to macOS. Safari itself is asked nothing.
+  const asked = mac.started().filter((line) => line.startsWith("osascript"));
+  assert.ok(asked.length > 0, "macOS was not asked");
+  assert.deepEqual(asked.filter((line) => !line.startsWith("osascript -l JavaScript -e ObjC.import")), []);
+});
+
+test("the server's own report: a profile needs Automation, and an extension that sleeps is waited for", { timeout: 60_000 }, async (t) => {
+  const mac = fakeMac(t);
+  mac.installApp();
+  mac.allows({ automation: 0, accessibility: true, screenRecording: true });
+  mkdirSync(join(mac.home, ".safari-mcp"), { recursive: true });
+  writeFileSync(join(mac.home, ".safari-mcp", "setup.json"), JSON.stringify({ v: 1, connected: { Work: { at: Date.now() - 60_000, build: "2.10.38" } } }));
+  const server = await startServer(t, mac, { port: await freePort(), cwd: serverCopy(t, mac), env: { SAFARI_PROFILE: "Work" } });
+
+  const text = await doctor(server);
+  assert.match(text, /^Safari MCP doctor — 2\/3 checks passed\n/);
+  assert.deepEqual(checks(text), [
+    "❌ Safari extension: no answer right now.",
+    "   → Call safari_setup: it waits for the extension, and says what to do if it stays away.",
+    "✅ Safari: open.",
+    '✅ Automation: allowed, so Safari says which window belongs to the profile "Work".',
+  ]);
+  assert.match(text, /^• Accessibility: allowed, /m);
+
+  mac.allows({ automation: -1743 });
+  assert.match(await doctor(server), /^❌ Automation: macOS does not let Safari MCP ask Safari which window belongs to the profile "Work"\.\n {3}→ System Settings/m);
+});

@@ -46,6 +46,17 @@ case "$name" in
   pgrep) [ -f "$FAKE_MAC/safari" ] || exit 1; echo 501 ;;
   plutil) echo 27.3 ;;
   open) ;;
+  osascript) # answers only after mac.allows(): what macOS says about the permission, then as Safari does
+    [ -f "$FAKE_MAC/automation" ] || { echo "$name is a stand-in" >&2; exit 1; }
+    case "$*" in *AEDeterminePermission*) exec cat "$FAKE_MAC/automation" ;; esac
+    [ "$(cat "$FAKE_MAC/automation")" = 0 ] || { echo "execution error: Not authorized to send Apple events to Safari. (-1743)" >&2; exit 1; }
+    case "$*" in *"count of windows"*) echo 3 ;; *) echo "execution error: an error of the stand-in (-1)" >&2; exit 1 ;; esac ;;
+  safari-helper) # a small program that stays: a line in, a line out
+    [ -f "$FAKE_MAC/helper" ] || exit 1
+    while read -r line; do
+      id=\${line##*'"id":"'}
+      printf '{"id":"%s",%s}\\n' "\${id%%'"'*}" "$(cat "$FAKE_MAC/helper")"
+    done ;;
   *) echo "$name is a stand-in" >&2; exit 1 ;;
 esac
 `;
@@ -77,6 +88,11 @@ export function fakeMac(t) {
       writeFileSync(join(extension, "Contents", "Resources", "manifest.json"), JSON.stringify({ permissions }));
       writeFileSync(join(state, "pluginkit"),
         `     ${EXTENSION_ID}(2.10.38)\tC0FFEE00-0000-4000-8000-000000000000\t2026-12-22 06:26:29 +0000\t${extension}\n (1 plug-in)\n`);
+    },
+    /** What macOS allows: the number it answers about Automation, and what it lets the helper do. */
+    allows({ automation = -1744, accessibility = false, screenRecording = false } = {}) {
+      writeFileSync(join(state, "automation"), String(automation));
+      writeFileSync(join(state, "helper"), `"result":"","accessibility":${accessibility},"screenRecording":${screenRecording}`);
     },
     secret: (name) => readFileSync(join(home, name), "utf8").trim(),
   };
@@ -141,7 +157,11 @@ export async function startServer(t, mac, { port, env = {}, command = process.ex
   };
 }
 
-/** An extension as the server sees it. It knows the key only after `pair`, or when it is given one. */
+/**
+ * An extension as the server sees it. It knows the key only after `pair`, or when it is given one.
+ *
+ * @param {{ port: number, key?: string, build?: string, run?: (command: any) => any }} options
+ */
 export function fakeExtension({ port, key = "", build = "2.10.38", run = () => ({ result: null }) }) {
   const id = randomBytes(16).toString("hex");
   const origin = "safari-web-extension://0123ABCD-0000-4000-8000-000000000000";

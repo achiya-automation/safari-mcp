@@ -25,6 +25,8 @@ export const MAX_WAIT_MS = 50_000;
 export const QUIET_WAIT_MS = 20_000;
 // How long the extension gets to connect after the right code was typed.
 const PAIRED_WAIT_MS = 30_000;
+// How long a report waits for an extension that may only be asleep.
+const GLANCE_MS = 5000;
 const LOOK_EVERY_MS = 1000;
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -96,6 +98,9 @@ const TURN_ON = "tick Safari MCP, click Turn On, then Always Allow on Every Webs
  * In the answer, `id` says whether two answers are the same step, `hint` is what usually goes wrong
  * there, `open` is what the step may open, `asks` marks a question that needs an answer first, and
  * `quiet` something that settles by itself, so nobody hears of it unless it takes too long.
+ *
+ * @returns {{ id: string, step: string, say: string, detail: string, where?: string, quiet?: boolean, asks?: boolean,
+ *   codeUntil?: number, hint?: string | (() => string), open?: { what: string, args: string[], say: string } }}
  */
 export function nextStep(facts, told = new Set()) {
   const { profile = "", extension, signs = {} } = facts;
@@ -108,7 +113,7 @@ export function nextStep(facts, told = new Set()) {
         ? "Safari MCP is on in more than one Safari profile and works in the one that connected first. If that is the wrong one, turn it " +
           "off in the others (Safari > Settings > Profiles), or set SAFARI_PROFILE to the name of the right one."
         : "Safari MCP works in the Safari profile it was turned on in.";
-    return { id: "ready", step: "ready", say: "Connected. What should I do in Safari?", detail: `${where} Open a page with safari_new_tab.` };
+    return { id: "ready", step: "ready", say: "Connected. What should I do in Safari?", where, detail: `${where} Open a page with safari_new_tab.` };
   }
 
   if (facts.platform !== "darwin") {
@@ -465,6 +470,9 @@ export function createSetup({
    * The next step. The first time a session hears a step the answer comes at once, because the
    * person has to hear it before they can do it. Asked again for the same step, the call waits for
    * it, up to 50 seconds.
+   *
+   * @param {{ open?: boolean }} [options]
+   * @param {{ signal?: AbortSignal }} [call]
    */
   async function step({ open = false } = {}, { signal } = {}) {
     const sessionId = session();
@@ -521,7 +529,28 @@ export function createSetup({
     return answer(next.say, TELL_THEN_WAIT, next.open && `Called with open: true, it also opens ${next.open.what} for them.`, next.detail);
   }
 
-  return { step, look, known, noteConnected, noteKeyless, keyless };
+  /**
+   * How it stands right now, for a report. It tells the person nothing, so the next safari_setup
+   * starts where this conversation was. Safari puts an extension to sleep after a while, and that is
+   * nothing to report: it is woken and gets a few seconds to answer.
+   */
+  async function glance() {
+    const mine = { ...memoryOf(session()) };
+    let facts = await look(null, mine);
+    let next = nextStep(facts, mine.told);
+    if (next.quiet) wake("doctor");
+    for (const until = now() + GLANCE_MS; next.quiet && now() < until;) {
+      await sleep(LOOK_EVERY_MS);
+      facts = await look(facts, mine);
+      next = nextStep(facts, mine.told);
+    }
+    return {
+      connected: next.step === "ready", quiet: next.quiet === true, say: next.say, where: next.where || "",
+      note: facts.hostVersion === undefined ? "" : hostVersionNote(facts.hostVersion, version()),
+    };
+  }
+
+  return { step, glance, look, known, noteConnected, noteKeyless, keyless };
 }
 
 // ── npx safari-mcp setup ────────────────────────────────────────────────────

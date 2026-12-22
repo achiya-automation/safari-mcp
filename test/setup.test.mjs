@@ -344,6 +344,39 @@ test("a connection that does not come back needs one click", async (t) => {
   assert.deepEqual(mac.woken, ["setup"]);
 });
 
+test("a report wakes an extension that sleeps, waits a moment for it, and tells the person nothing", async (t) => {
+  const mac = aMac(t);
+  mac.installApp();
+  mac.setup.noteConnected("2.10.38");
+  const glance = async () => {
+    const from = mac.time;
+    const seen = await mac.setup.glance();
+    return { ...seen, seconds: Math.round((mac.time - from) / SECOND) };
+  };
+  mac.after(2, mac.connect);
+  const awake = await glance();
+  assert.deepEqual([awake.connected, awake.seconds, awake.where], [true, 2, "Safari MCP works in the Safari profile it was turned on in."]);
+  assert.deepEqual(mac.woken, ["doctor"]);
+
+  mac.link = { connected: false };
+  const asleep = await glance();
+  assert.deepEqual([asleep.connected, asleep.quiet, asleep.seconds], [false, true, 5]);
+  // The next safari_setup still has its own wait, and says the step as if for the first time.
+  const { say, seconds } = await mac.ask();
+  assert.match(say, /^Click the Safari MCP icon in Safari's toolbar\. If it asks for a code/);
+  assert.equal(seconds, QUIET_WAIT_MS / SECOND);
+});
+
+test("a report knows how far this conversation is, and says a second version on the Mac", async (t) => {
+  const mac = aMac(t);
+  mac.installApp();
+  assert.match((await mac.setup.glance()).say, /^Open the Safari MCP app and click its button\./);
+  await mac.ask();
+  assert.match((await mac.setup.glance()).say, /type \d{4}-\d{4} and press Return\.$/);
+  mac.link = { connected: true, hostVersion: "2.24.0" };
+  assert.match((await mac.setup.glance()).note, /^An older copy of Safari MCP \(2\.24\.0\)/);
+});
+
 test("a server that has just started gives the extension a moment before it says to turn it on", async (t) => {
   // The extension looks for a server at growing distances. One that is on would be told "turn it on".
   const mac = aMac(t, { startedAt: T0 - 4 * SECOND });

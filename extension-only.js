@@ -31,24 +31,30 @@ export function needsMacPermission(what) {
 }
 
 // The few tools that need more than the extension, for safari_doctor. Everything else works without
-// any permission. `here` is what the tool does instead while this mode is on.
+// any permission. `needs` names what macOS has to allow, `here` is what the tool does instead while
+// this mode is on. A tool without `here` does the same thing in another way.
 export const NEEDS_MORE_THAN_THE_EXTENSION = [
   {
     tools: ["safari_native_click", "safari_native_hover", "safari_native_keyboard", "safari_native_type"],
+    name: "safari_native_*",
     what: "a real mouse click, a real key press",
-    permission: "Accessibility",
+    needs: ["automation", "accessibility"],
     here: "done with page events instead",
   },
   {
     tools: ["safari_resize", "safari_emulate", "safari_reset_emulation"],
+    name: "safari_resize, safari_emulate, safari_reset_emulation",
     what: "the size of Safari's window",
-    permission: "Automation",
+    needs: ["automation"],
     here: "not done",
   },
   {
     tools: ["safari_upload_file"],
-    what: "choosing a file in the Mac's own window (forceNative)",
-    permission: "Accessibility",
+    name: "safari_upload_file with forceNative",
+    what: "choosing the file in the Mac's own window",
+    needs: ["automation", "accessibility"],
     here: "not done; without forceNative the page gets the file",
   },
+  { tools: ["safari_save_pdf"], name: "safari_save_pdf", what: "a picture of the whole page", needs: ["automation", "screenRecording"] },
+  { tools: ["safari_run_script"], name: "safari_run_script with {action, args} steps", what: "the old kind of steps", needs: ["automation", "pageScripts"] },
 ];

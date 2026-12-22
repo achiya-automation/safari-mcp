@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { doctorReport } from "../doctor.js";
 import { escJsSingleQuote } from "../injected-escape.js";
 
 // A locked Mac shows the lock screen to every capture API, so each tool that captures the
@@ -378,7 +379,8 @@ test("the onclone fix inlines a <use> symbol and leaves an external sprite alone
 
 test("safari_doctor says whether the screen is locked and what that changes", () => {
   const body = fnBody("doctor");
-  assert.match(body, /\(await isScreenLocked\(\)\)/);
-  assert.match(body, /🔒 Screen: locked/);
-  assert.match(body, /🔓 Screen: unlocked/);
+  assert.match(body, /, locked\] = await Promise\.all\(\[[\s\S]*?\n {4}isScreenLocked\(\),\n {2}\]\);/);
+  assert.match(body, /return doctorReport\(\{[^}]*\blocked\b/);
+  assert.match(doctorReport({ safariOpen: true, locked: true }), /^🔒 Screen: locked — page tools keep working, screenshots and safari_save_pdf are drawn by the page/m);
+  assert.match(doctorReport({ safariOpen: true, locked: false }), /^🔓 Screen: unlocked/m);
 });

@@ -703,6 +703,9 @@ const _setup = createSetup({
   },
 });
 function _wakeWorker() {} // provided by polish/wake
+function _wakeReport() { return []; } // provided by polish/wake
+function _lineReport() { return []; } // provided by polish/line
+function _pauseReport() { return []; } // provided by polish/control
 
 // What safari_doctor appends about the bridge: this host's role, the lease holder, the
 // workers seen, and what each profile's extension storage holds (read-only sqlite).
@@ -5456,13 +5459,14 @@ server.tool(
 
 server.tool(
   "safari_doctor",
-  "Diagnose the macOS permission + daemon chain in one shot: Safari running, Apple Events/Automation, native helper daemon, Accessibility (native clicks), Screen Recording, and the helper's codesign identity. Returns a pass/fail checklist with the exact System Settings fix per failure, then the extension bridge: which worker holds the profile lease, every worker that tried and what the profile probe answered it, and what each Safari profile's extension storage holds. Run this FIRST when clicks/screenshots/startup 'don't work even with permissions granted' or when tools answer 'profile extension unavailable'.",
+  "What works and what is missing. First the Safari extension, which every tool goes through, with the one next step while it is not connected. Then what macOS has to allow for a few tools only (real clicks and keys, the size of the window, a PDF): information, and no fault while it is off. Then the connection in detail, for a bug report: the workers that reached this server and what became of each. It changes nothing. Run it when a tool fails for no clear reason; to connect Safari use safari_setup.",
   {},
   async () => {
-    const result = await safari.doctor();
-    // Best-effort: the permission checklist above must never be lost to a bridge error.
+    const extension = await _setup.glance().catch(() => null);
+    const result = await safari.doctor({ extension, provesProfile: _isExtensionHost && Boolean(process.env.SAFARI_PROFILE), pause: _pauseReport() });
+    // Best-effort: the report above must never be lost to a bridge error.
     const bridge = await _extensionBridgeReport().catch((e) => ["", `🔌 Extension bridge: report failed (${String(e.message || e).slice(0, 80)})`]);
-    return textResult([result, ...bridge].join("\n"));
+    return textResult([result, ...bridge, ...[..._wakeReport(), ..._lineReport()].map((line) => `   ${line}`)].join("\n"));
   }
 );
 
