@@ -301,7 +301,7 @@ function toolHandler(name) {
 
 function loadServer(safari, sendToExtension) {
   const deps = {
-    safari, sendToExtension, SESSION_ID: "daemon", currentSessionId,
+    safari, sendToExtension, SESSION_ID: "daemon", currentSessionId, sessionCtx: { getStore: () => undefined },
     process: { env: {} }, console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS, evalResult, ...scriptRepair,
     _evictOldestTab: async () => null, _trackTab: own._trackTab, _untrackTab: own._untrackTab,
     _openedTabs: own._openedTabs, _ownedTabURLs: own._ownedTabURLs, _addOwnedURL: own._addOwnedURL,

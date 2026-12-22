@@ -313,7 +313,7 @@ function setup(mode) {
   const extension = makeExtension();
   const safari = fakeSafari();
   const deps = {
-    safari, SESSION_ID: "daemon", currentSessionId: session,
+    safari, SESSION_ID: "daemon", currentSessionId: session, sessionCtx: { getStore: () => undefined },
     process: { env: mode.profile ? { SAFARI_PROFILE: mode.profile } : {} },
     console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS,
     sendToExtension: (type, payload) => extension.send(type, payload),
