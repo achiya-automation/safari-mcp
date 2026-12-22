@@ -64,9 +64,12 @@ export function makeMac() {
   const [bin, app, home] = ["bin", "app", "home"].map((name) => join(root, name));
   for (const folder of [bin, app, home]) mkdirSync(folder);
   for (const name of STAND_INS) {
-    const running = { pgrep: "4242", ps: "Tue Dec 22 12:00:00 2026" }[name];
-    writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >> "${root}/called"\n` +
-      (running ? `[ -e "${root}/running" ] && echo "${running}" && exit 0\n` : "") + "exit 1\n");
+    const says = {
+      pgrep: `[ -e "${root}/running" ] && echo 4242 && exit 0\n`,
+      ps: `[ -e "${root}/running" ] && echo "Tue Dec 22 12:00:00 2026" && exit 0\n`,
+      ioreg: "exit 0\n", // names no locked screen
+    }[name] || "";
+    writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >> "${root}/called"\n${says}exit 1\n`);
     chmodSync(join(bin, name), 0o755);
   }
   for (const file of readdirSync(CHECKOUT)) {
