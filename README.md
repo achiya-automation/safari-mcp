@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="social-preview.png" alt="Safari MCP Server — 98 native browser automation tools for AI agents on macOS" width="100%">
+<img src="social-preview.png" alt="Safari MCP Server — 99 native browser automation tools for AI agents on macOS" width="100%">
 
 <br/>
 
@@ -20,9 +20,9 @@
 [VS Code Insiders](https://insiders.vscode.dev/redirect?url=vscode-insiders:mcp/install?%7B%22safari-mcp%22%3A%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22safari-mcp%22%5D%7D%7D) ·
 [Install in Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=safari-mcp&config=%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22safari-mcp%22%5D%7D)
 
-**98 tools** · **No Chrome/Puppeteer/Playwright needed** · **~5ms per command** · **60% less CPU than Chrome**
+**99 tools** · **No Chrome/Puppeteer/Playwright needed** · **~5ms per command** · **60% less CPU than Chrome**
 
-[Quick Start](#quick-start) · [All 98 Tools](#tools-98) · [Examples](examples/) · [Why Safari MCP?](#safari-mcp-vs-alternatives) · [Architecture](#architecture) · [Changelog](CHANGELOG.md)
+[Quick Start](#quick-start) · [All 99 Tools](#tools-99) · [Examples](examples/) · [Why Safari MCP?](#safari-mcp-vs-alternatives) · [Architecture](#architecture) · [Changelog](CHANGELOG.md)
 
 ![Safari MCP Demo](https://github.com/achiya-automation/safari-mcp/raw/main/assets/safari-mcp-promo.gif)
 
@@ -40,17 +40,17 @@ Your AI agent needs to browse. So it either:
 
 Your AI drives the **Safari you're already logged into** — Gmail, GitHub, Ahrefs, Slack, banking.
 
-Native WebKit. ~60% less CPU. Background operation. 98 tools. One `npx` command. macOS only.
+Native WebKit. ~60% less CPU. Background operation. 99 tools. One `npx` command. macOS only.
 
 > 📰 **Featured on freeCodeCamp:** [How to Connect Your AI Coding Agent to a Browser on macOS](https://www.freecodecamp.org/news/how-to-connect-your-ai-coding-agent-to-a-browser-on-macos/) · [HackerNoon: Reverse-Engineering React, Shadow DOM, and CSP](https://hackernoon.com/i-had-to-reverse-engineer-react-shadow-dom-and-csp-to-automate-safari-without-chrome)
 
-> 🍎 **Apple ships an official Safari MCP** — `safaridriver --mcp`, first in Safari Technology Preview 247 (July 2026) and in stable Safari since 27.0. It drives an isolated automation session for debugging. safari-mcp drives the **real Safari you're already logged into** — your cookies and sessions, in the background, with 98 tools. See the full comparison below.
+> 🍎 **Apple ships an official Safari MCP** — `safaridriver --mcp`, first in Safari Technology Preview 247 (July 2026) and in stable Safari since 27.0. It drives an isolated automation session for debugging. safari-mcp drives the **real Safari you're already logged into** — your cookies and sessions, in the background, with 99 tools. See the full comparison below.
 
 ---
 
 ## Highlights
 
-- **98 tools** — navigation, clicks, forms, screenshots, network, storage, accessibility, and more
+- **99 tools** — navigation, clicks, forms, screenshots, network, storage, accessibility, and more
 - **Zero heat** — native WebKit on Apple Silicon, ~60% less CPU than Chrome
 - **Your real browser** — keeps all logins, cookies, sessions (Gmail, GitHub, Ahrefs, etc.)
 - **Background operation** — Safari stays in the background, no window stealing
@@ -325,7 +325,27 @@ After a click or a fill, `safari_snapshot` with `diff: true` returns only the li
 - `safari_read_page`, `safari_navigate_and_read` and `safari_click_and_read` return 20,000 characters at a time. A longer page ends with where the part stopped and the `offset` that reads the next one.
 - `safari_extract_links` leaves out the fields that say nothing (empty `rel` and `target`, `false` flags).
 
-The server also tells the agent these habits up front (MCP `instructions`, about 1,600 characters), and marks 65 of its 98 tools with MCP annotations: read-only tools carry `readOnlyHint`, so a client such as Claude Code can run them side by side, and tools that change a page without destroying anything carry `destructiveHint: false`. Tools that click, submit or delete keep the cautious defaults, and tools that read session secrets (cookies, storage, clipboard, captured request headers) are deliberately left unmarked.
+The server also tells the agent these habits up front (MCP `instructions`, about 1,600 characters), and marks 66 of its 99 tools with MCP annotations: read-only tools carry `readOnlyHint`, so a client such as Claude Code can run them side by side, and tools that change a page without destroying anything carry `destructiveHint: false`. Tools that click, submit or delete keep the cautious defaults, and tools that read session secrets (cookies, storage, clipboard, captured request headers) are deliberately left unmarked.
+
+---
+
+## You stay in charge
+
+What the agents do in your Safari is shown in Safari's toolbar, in the Mac app, and in a terminal:
+
+```bash
+npx safari-mcp status        # Claude is working in github.com.
+npx safari-mcp pause 30      # or 60 or 120 minutes; without a number, until you resume
+npx safari-mcp resume
+npx safari-mcp close-tabs    # the pages agents left open; with --all, every page they have open
+npx safari-mcp show-tabs     # brings the page an agent works in to the front
+```
+
+- **A pause stops every agent on this Mac.** What has already started finishes, and nothing new starts. A call made during the pause answers at once that you paused the agents and that nothing was done, and tells the agent not to try again or look for another way into the browser. It also holds for an agent that starts later, and ends by itself when its time is over.
+- **Only you end it.** `resume` works in a terminal, and the shell an agent runs its commands in has none. That keeps an agent from ending the pause in passing. It is no wall against a program that runs as you.
+- **An agent asks you for what only you can do:** a sign-in, the code from your phone, a CAPTCHA, a payment. `safari_ask_person` shows you one sentence and a button for when it is done, and the agent goes on from there. It is told never to ask you for the password or the code itself.
+- **The Mac app tells you when it matters:** when an agent needs you, when it cannot reach Safari, and when a job you helped with is done.
+- **Pages nobody uses close by themselves,** two hours after the agent's last call in them. Never a tab of yours, never during a pause, and never one where an agent waits for you.
 
 ---
 
@@ -420,6 +440,9 @@ What the flag deliberately does *not* do:
 | `SAFARI_MCP_RAISE_ON_NAVIGATE` | off | Let navigation bring Safari to the front, and stop the focus guard from putting your previous app back. |
 | `SAFARI_MCP_TOOLS` | all | `core` registers only the everyday tools (tabs, navigation, snapshot, reading, clicks, forms, evaluate, console, network, doctor), or give a comma list of tool names. For clients that load every tool definition up front. |
 | `SAFARI_MCP_SCREENSHOT_MAX_WIDTH` | unset | Downscale every `safari_screenshot` to this pixel width (Retina captures are 2× the viewport). Per-call `maxWidth` overrides it. |
+| `SAFARI_MCP_TAB_IDLE_MIN` | `120` | Close a page no agent has used for this many minutes. `0` = never. A page stays while you have paused the agents, and while one of them waits for you there. |
+| `SAFARI_MCP_NOTICES` | on | `off` = the Mac app sends no notifications: not when an agent needs you, not when it cannot reach Safari, not when a job you helped with is done. |
+| `SAFARI_MCP_POINTER` | on | `off` = the page in front of you does not show the agent's pointer, nor what the agent waits for. |
 | `SAFARI_MCP_KEEPALIVE_TAB` | off | Keep one daemon-served page open in the profile window so Safari never parks the extension worker between commands. |
 | `SAFARI_MCP_OPEN_WINDOW_CMD` | unset | Command run with the profile name when the profile window is absent (e.g. after a reboot). Must open the window without focusing Safari. |
 
@@ -427,7 +450,7 @@ What the flag deliberately does *not* do:
 
 ---
 
-## Tools (98)
+## Tools (99)
 
 <details>
 <summary><b>Click to expand the full tool list — organized by category</b></summary>
@@ -497,11 +520,12 @@ All three work on a locked Mac: the page draws itself with html2canvas-pro inste
 | `safari_switch_tab` | Switch to tab by index |
 | `safari_wait_for_new_tab` | Wait for a new tab (e.g. OAuth popup) and auto-switch to it |
 
-### Wait (2)
+### Wait (3)
 | Tool | Description |
 |------|-------------|
 | `safari_wait_for` | Wait for element, text, or URL change |
 | `safari_wait` | Wait for specified milliseconds |
+| `safari_ask_person` | Ask the person at the Mac for the one thing only they can do (sign in, a code from their phone), and wait until they say it is done |
 
 ### JavaScript (3)
 | Tool | Description |
@@ -664,7 +688,7 @@ Safari MCP runs locally on your Mac with minimal attack surface:
 | Your logins | ✅ Yes | ✅ Yes | ❌ No |
 | macOS native | ✅ WebKit | ❌ Chromium | ❌ Chromium/WebKit |
 | Browser dependencies | None | Chrome + debug port | Playwright runtime |
-| Tools | 98 | ~30 | ~25 |
+| Tools | 99 | ~30 | ~25 |
 | File upload | JS (no dialog) | CDP | Playwright API |
 | Image paste | JS (no clipboard) | CDP | Playwright API |
 | Focus steal | ❌ Background | ❌ Background | ❌ Headless |
@@ -688,7 +712,7 @@ On macOS 27.0 with Safari 27.0, `safaridriver --help` lists `--mcp` and its `too
 | **Runs on** | ✅ Stable Safari, every Mac | ⚠️ Safari 27 or later, or Safari Technology Preview 247+ |
 | **Background (no focus steal)** | ✅ Yes | ❌ Dedicated window with a "controlled by automation" banner |
 | **Page sees `navigator.webdriver`** | ✅ `false` — an ordinary tab | ⚠️ `true` — required of every WebDriver session |
-| **Tools** | **98** | 17 |
+| **Tools** | **99** | 17 |
 | **Storage** (cookies, localStorage, IndexedDB) | ✅ 10 tools | ❌ |
 | **Network mocking + throttling** | ✅ Yes | ❌ Read-only network inspection |
 | **Device emulation** (iPhone, iPad) | ✅ Yes | ⚠️ Viewport + media type only |
@@ -705,7 +729,7 @@ There are several "safari-mcp" projects floating around. Here's how they compare
 
 | Feature | **🦁 safari-mcp** *(this repo)* | [lxman/safari-mcp-server](https://github.com/lxman/safari-mcp-server) | [Epistates/MCPSafari](https://github.com/Epistates/MCPSafari) | [HayoDev/safari-devtools-mcp](https://github.com/HayoDev/safari-devtools-mcp) |
 |---------|:------------------------------:|:----------------------:|:------------:|:----------------------:|
-| **Tools** | **98** | ~10 | 23 | ~15 |
+| **Tools** | **99** | ~10 | 23 | ~15 |
 | **Install** | `npx safari-mcp` | Manual | Binary | `npx` |
 | **Engine** | **Dual** (Extension + AppleScript) | WebDriver | Extension only | DevTools Protocol |
 | **Keeps your real Safari logins** | ✅ Yes | ⚠️ Limited | ✅ Yes | ❌ Debug session |
