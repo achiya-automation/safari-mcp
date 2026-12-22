@@ -327,10 +327,17 @@ describe("the line to Safari", TOGETHER, () => {
       const worker = first.worker();
       await worker.connect();
       const agent = await withTab(second, worker);
+      const read = first.send("B", "read_page");
+      const running = await worker.take();
       const click = agent("safari_click", { ref: "1_1" });
+      await first.secs(6);
+      await worker.answer(running, "text");
       await worker.take();
       assert.match((await click).text, CLICK_UNANSWERED);
-      for (const server of [first, second]) assert.match((await failures(server)).join("\n"), /^click failed \(MAYBE_RAN\): waited \d\.\d s, ran 3\d\.\d s$/);
+      for (const server of [first, second]) assert.match((await failures(server)).join("\n"), /^click failed \(MAYBE_RAN\): waited [5-8]\.\d s, ran 3\d\.\d s$/);
+      // The second server says how long a call has waited, and hears how long it did in the end. One
+      // from before this says nothing about it, and hears nothing new.
+      assert.deepEqual({ ...await read, took: 0 }, { status: 200, result: "text", took: 0 });
     });
 
     test("the first server ends: what was under way may have happened, what comes next did not run, and then all is well", async (t) => {

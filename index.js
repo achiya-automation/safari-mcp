@@ -1941,8 +1941,10 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow")}
       req.on("end", async () => {
         if (bodyTooLarge) return;
         let call = { as: "", reads: false, waited: 0 };
+        let tellWait = false; // only a server that says how long its call has waited hears how long it did in the end
         try {
           const { type, payload, profile = "", as = type, waited } = JSON.parse(body);
+          tellWait = waited !== undefined;
           const name = /^[a-z_]{1,40}$/.test(as) ? as : String(type);
           call = { as: name, reads: _onlyReads(name), waited: Math.min(Math.max(Number(waited) || 0, 0), MAX_WAIT_MS) };
           const hostProfile = process.env.SAFARI_PROFILE || "";
@@ -1981,11 +1983,11 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow")}
             if (result && typeof result === "object") result = { ...result, reconnected: true };
           }
           res.writeHead(200, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ result, waited: call.waited }));
+          res.end(JSON.stringify({ result, waited: tellWait ? call.waited : undefined }));
         } catch (err) {
           const { message, dispatched, code, ran } = withAnswer(err, { type: call.as, reads: call.reads });
           res.writeHead(200, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: message, dispatched, code, ran, waited: call.waited }));
+          res.end(JSON.stringify({ error: message, dispatched, code, ran, waited: tellWait ? call.waited : undefined }));
         }
       });
       return;
