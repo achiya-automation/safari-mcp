@@ -11,6 +11,10 @@ import {
   COMPANY_MS, MAX_WAIT_MS, NO_BEAT_MS, POLL_HOLD_MS, RUN_FORGOTTEN_MS, STUCK_AFTER_MS,
 } from "../lane.js";
 
+// With the last test Node ends this process (--test-force-exit) and drops what its runner has not read
+// by then. These tests take milliseconds, and on a busy Mac 36 of the 51 were counted.
+/** @type {any} */ (process.stdout)._handle?.setBlocking?.(true);
+
 const cmd = (session, id, { type = "click", receipt } = {}) =>
   ({ id, type, payload: { sessionId: session, ...(receipt ? { receipt } : {}) } });
 const run = (command, { at = 0, over = false, as = command.type } = {}) => ({ command, as, at, over });
