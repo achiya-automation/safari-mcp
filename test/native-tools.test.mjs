@@ -193,6 +193,25 @@ test("what is wrong with the call itself is said while the user's tab is still i
   }
 });
 
+test("a key that would quit, close, hide or put away the person's Safari is not sent", async () => {
+  const sent = async (key, modifiers) => {
+    const app = mac();
+    const said = await refusal(app.call((s) => s.nativeKeyboard({ key, modifiers }))).catch(() => "sent");
+    if (said !== "sent") untouched(app, key);
+    return said;
+  };
+  assert.equal(await sent("q", ["cmd"]), "No key was sent: Command-Q would quit the person's Safari. " +
+    "For a shortcut of the page itself, safari_press_key gives the keys to the page alone.");
+  assert.equal(await sent("W", ["shift", "Cmd"]), "No key was sent: Command-W would close a tab or a window of the person's Safari. " +
+    "safari_close_tab closes this tab.");
+  for (const [key, ...modifiers] of [["h", "cmd"], ["h", "alt", "cmd"], ["m", "cmd"], ["m", "cmd", "ctrl"], ["w", "cmd", "alt"], ["q", "ctrl", "cmd"]]) {
+    assert.match(await sent(key, modifiers), /^No key was sent: Command-[QWHM] would /, `${modifiers}+${key}`);
+  }
+  for (const [key, ...modifiers] of [["w"], ["m", "shift"], ["h", "ctrl"], ["b", "cmd"], ["enter", "cmd"]]) {
+    assert.equal(await sent(key, modifiers), "sent", `${modifiers}+${key}`);
+  }
+});
+
 test("without the permission for real input it says who can give it, and gives the tab back", async () => {
   const app = mac();
   app.denied = "accessibility-not-granted";

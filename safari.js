@@ -3740,8 +3740,26 @@ export async function nativeKeyboard(args) {
   return _saying("No key was sent", async () => {
     await assertScreenUnlocked();
     if (!args || !args.key) throw new Error("nativeKeyboard requires 'key'");
-    return await _withTargetTabFronted(() => _nativeKeyboardImpl(args), { prepare: async () => { _macKeyCode(args.key); } });
+    return await _withTargetTabFronted(() => _nativeKeyboardImpl(args), { prepare: async () => {
+      _macKeyCode(args.key);
+      _leaveSafariToThePerson(args);
+    } });
   });
+}
+
+// Command with one of these, with or without Shift, Option and Control, is a key of Safari or of macOS: no page
+// gets it, and the person's own windows are the ones that go.
+const _TAKES_AWAY = {
+  q: "quit the person's Safari", w: "close a tab or a window of the person's Safari",
+  h: "hide the person's Safari", m: "put the person's Safari window into the Dock",
+};
+
+function _leaveSafariToThePerson({ key, modifiers }) {
+  const letter = String(key).toLowerCase();
+  if (!_TAKES_AWAY[letter] || !(modifiers || []).some((name) => String(name).toLowerCase() === "cmd")) return;
+  throw new Error(`Command-${letter.toUpperCase()} would ${_TAKES_AWAY[letter]}. ` + (letter === "w"
+    ? "safari_close_tab closes this tab."
+    : "For a shortcut of the page itself, safari_press_key gives the keys to the page alone."));
 }
 
 function _macKeyCode(key) {
