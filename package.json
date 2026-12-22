@@ -65,6 +65,7 @@
     "cli.js",
     "index.js",
     "pairing.js",
+    "setup.js",
     "transport.js",
     "response.js",
     "safari.js",

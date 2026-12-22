@@ -20,7 +20,7 @@ import { homedir } from "node:os";
 
 export const PAIRING_FILE = join(homedir(), ".safari-mcp-pairing");
 export const PAIRING_TTL_MS = 10 * 60 * 1000;
-// A code with less time than this is not shown again: the person still has to find where to type it.
+// A code with less time than this is not shown to someone new: they still have to find where to type it.
 const MIN_LEFT_MS = 2 * 60 * 1000;
 const MAX_TRIES = 5;
 const HOUR_MS = 60 * 60 * 1000;
@@ -31,10 +31,10 @@ const sha256 = (value) => createHash("sha256").update(value).digest();
 const inPairs = (digits) => `${digits.slice(0, 4)}-${digits.slice(4)}`;
 const clock = (ms) => new Date(ms).toTimeString().slice(0, 5);
 
-/** The bridge token, or "" when no Safari MCP has run on this Mac yet. For the command line; the server has its own copy. */
-export function readBridgeKey(file = join(homedir(), ".safari-mcp-bridge-token")) {
+/** A key file of this Mac, or "" when no Safari MCP has run here yet. For the command line; the server makes and holds its own. */
+export function readKeyFile(name = ".safari-mcp-bridge-token", home = homedir()) {
   try {
-    const key = readFileSync(file, "utf8").trim();
+    const key = readFileSync(join(home, name), "utf8").trim();
     return /^[0-9a-f]{64}$/.test(key) ? key : "";
   } catch { return ""; }
 }
@@ -110,13 +110,23 @@ export function createPairingCode({ file = PAIRING_FILE, now = Date.now(), key =
  * The code that is already waiting, or a new one. Two sessions that ask at the same time get the
  * same code: a new one would make the code in the other window useless.
  */
-export function currentPairingCode({ file = PAIRING_FILE, now = Date.now(), key = "" } = {}) {
+export function currentPairingCode({ file = PAIRING_FILE, now = Date.now(), key = "", minLeft = MIN_LEFT_MS } = {}) {
   const state = readCode(file);
-  if (key && typeof state?.salt === "string" && state.expiresAt - now >= MIN_LEFT_MS) {
+  if (key && typeof state?.salt === "string" && state.expiresAt - now > minLeft) {
     const digits = digitsFrom(key, state.salt);
     if (sha256(digits).toString("hex") === state.sha256) return { code: inPairs(digits), expiresAt: state.expiresAt };
   }
   return { code: createPairingCode({ file, now, key }), expiresAt: now + PAIRING_TTL_MS };
+}
+
+/**
+ * Whether the code that runs out at `expiresAt` was typed correctly. Then it no longer waits, though
+ * it had time left and tries left. For the one who showed it: the next step is to wait for the
+ * connection, and not to show another code.
+ */
+export function pairingCodeUsed(expiresAt, { file = PAIRING_FILE, now = Date.now() } = {}) {
+  if (!(now < expiresAt) || readCode(file)) return false;
+  return readTries(file).filter((entry) => entry.code === String(expiresAt)).length < MAX_TRIES;
 }
 
 /** @returns {"ok" | "invalid" | "expired" | "missing" | "locked"} */
@@ -165,7 +175,7 @@ export function pairingReply(verdict, token, { file = PAIRING_FILE, now = Date.n
 }
 
 export function printPairingCode() {
-  const { code, expiresAt } = currentPairingCode({ key: readBridgeKey() });
+  const { code, expiresAt } = currentPairingCode({ key: readKeyFile() });
   console.log(`Your Safari MCP code: ${code}
 
 In Safari, click the Safari MCP icon in the toolbar and type this code.
