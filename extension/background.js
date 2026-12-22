@@ -56,19 +56,16 @@ async function _bridgeAuthToken() {
       const stored = await browser.storage.local.get(_PAIRED_BRIDGE_TOKEN_KEY).catch(() => ({}));
       const paired = String(stored?.[_PAIRED_BRIDGE_TOKEN_KEY] || "");
       if (/^[0-9a-f]{64}$/.test(paired)) return paired;
-      // A locally built app has the token as a private resource (scripts/embed-bridge-token.sh).
-      // Bounded: an extension-resource fetch that never settles would wedge every
-      // connect() behind it — this is the one await before /connect with no timeout.
-      const response = await fetch(browser.runtime.getURL("bridge-auth-token"), {
-        cache: "no-store",
-        signal: AbortSignal.timeout(5000),
-      });
-      if (!response.ok) throw new Error("Safari MCP bridge authentication resource is unavailable");
-      const token = (await response.text()).trim();
-      if (!/^[0-9a-f]{64}$/.test(token)) {
-        throw new Error("Safari MCP bridge authentication resource is invalid");
+      try {
+        return await _builtInBridgeToken();
+      } catch (error) {
+        // The Mac app can read the server's own key file, so nobody has to type a code. It comes
+        // last because Safari starts a process for it. _bridgeSession turns to it as well, when a
+        // server refuses the key found here.
+        const fromApp = await _keyFromApp();
+        if (fromApp) return fromApp;
+        throw error;
       }
-      return token;
     })().catch((error) => {
       _bridgeAuthTokenPromise = null;
       throw error;
@@ -77,9 +74,27 @@ async function _bridgeAuthToken() {
   return _bridgeAuthTokenPromise;
 }
 
+// A locally built app has the token as a private resource (scripts/embed-bridge-token.sh).
+async function _builtInBridgeToken() {
+  // Bounded: an extension-resource fetch that never settles would wedge every
+  // connect() behind it — this is the one await before /connect with no timeout.
+  const response = await fetch(browser.runtime.getURL("bridge-auth-token"), {
+    cache: "no-store",
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!response.ok) throw new Error("Safari MCP bridge authentication resource is unavailable");
+  const token = (await response.text()).trim();
+  if (!/^[0-9a-f]{64}$/.test(token)) {
+    throw new Error("Safari MCP bridge authentication resource is invalid");
+  }
+  return token;
+}
+
 function _showPairingNeeded(problem) {
   _bridgeAuthProblem = problem;
   browser.storage.local.set({ mcpStatus: problem }).catch(() => {});
+  globalThis.Engine?.changed();
+  if (globalThis.Face) return Face.changed(problem); // face.js draws the toolbar button
   try {
     browser.action.setBadgeText({ text: "PAIR" });
     browser.action.setBadgeBackgroundColor({ color: "#FF9800" });
@@ -141,10 +156,10 @@ async function _pairWithBridge(code) {
 // never goes on the wire: whatever listens on a bridge port could otherwise read it, and a
 // host that cannot prove the token is never trusted with this worker's commands.
 const _BRIDGE_PROOF_LABEL = "safari-mcp-bridge-v1";
-const _bridgeSessions = new Map(); // origin -> { nonce, expiresAt }
+const _bridgeSessions = new Map(); // origin, and " control" for its control routes -> { nonce, expiresAt }
 let _bridgeHmacKey = null; // { token, key }
-async function _bridgeHmacHex(message) {
-  const token = await _bridgeAuthToken();
+async function _bridgeHmacHex(message, controlKey = "") {
+  const token = controlKey || await _bridgeAuthToken();
   if (!_bridgeHmacKey || _bridgeHmacKey.token !== token) {
     const key = await crypto.subtle.importKey(
       "raw", new TextEncoder().encode(token), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
@@ -159,13 +174,22 @@ function _bridgeError(code, message) {
   error.code = code;
   return error;
 }
-async function _bridgeSession(origin) {
-  const cached = _bridgeSessions.get(origin);
+// Asked at most once a minute, however often a key is missing or refused: every question starts a
+// process, and all servers read the same file.
+let _appKeyAskedAt = 0;
+async function _keyFromApp() {
+  if (!globalThis.Native || Date.now() - _appKeyAskedAt < 60000) return "";
+  _appKeyAskedAt = Date.now();
+  return Native.bridgeToken();
+}
+async function _bridgeSession(origin, controlKey = "") {
+  const place = controlKey ? `${origin} control` : origin;
+  const cached = _bridgeSessions.get(place);
   if (cached && cached.expiresAt > Date.now()) return cached;
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
   const clientNonce = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-  const response = await fetch(`${origin}/challenge?c=${clientNonce}`, {
+  const response = await fetch(`${origin}${controlKey ? "/control/v1" : ""}/challenge?c=${clientNonce}`, {
     cache: "no-store",
     headers: { "X-Safari-MCP-Worker": _bridgeWorkerId },
     signal: AbortSignal.timeout(1500),
@@ -175,39 +199,53 @@ async function _bridgeSession(origin) {
   const nonce = String(reply?.nonce || "");
   const port = Number(new URL(origin).port);
   if (!response.ok || !/^[0-9a-f]{48}$/.test(nonce)) throw _bridgeError("bad-challenge", "Bridge challenge failed");
-  const expected = await _bridgeHmacHex(`${_BRIDGE_PROOF_LABEL}|server|${clientNonce}|${nonce}|${port}`);
-  if (String(reply?.proof || "") !== expected) {
+  const proof = `${_BRIDGE_PROOF_LABEL}|server|${clientNonce}|${nonce}|${port}`;
+  const proves = async (key) => String(reply?.proof || "") === await _bridgeHmacHex(proof, key);
+  let proven = await proves(controlKey);
+  if (!proven && !controlKey) {
+    // Perhaps this worker's key is from an old pairing or an old build. The app reads the file the
+    // server reads, so its key is the current one. It is not kept: the app has it.
+    const current = await _keyFromApp();
+    proven = Boolean(current) && await proves(current);
+    if (proven) {
+      _bridgeAuthTokenPromise = Promise.resolve(current);
+      await browser.storage.local.remove(_PAIRED_BRIDGE_TOKEN_KEY).catch(() => {});
+    }
+  }
+  if (!proven) {
     // This host does not hold this worker's token: a stale pairing, or not a Safari MCP host.
     throw _bridgeError("token-mismatch", "The bridge host could not prove the shared token");
   }
   // Renewed well before the host's 10-minute expiry.
   const session = { nonce, expiresAt: Date.now() + 5 * 60 * 1000 };
-  _bridgeSessions.set(origin, session);
+  _bridgeSessions.set(place, session);
   return session;
 }
 
-async function _bridgeFetch(url, init = {}) {
+async function _bridgeFetch(url, init = {}, controlKey = "") {
   const target = new URL(url);
   const headers = new Headers(init.headers || {});
   const sign = async () => {
-    const session = await _bridgeSession(target.origin);
+    const session = await _bridgeSession(target.origin, controlKey);
     const method = String(init.method || "GET").toUpperCase();
     headers.set("X-Safari-MCP-Worker", _bridgeWorkerId);
     headers.set("X-Safari-MCP-Nonce", session.nonce);
     headers.set("X-Safari-MCP-Proof", await _bridgeHmacHex(
-      `${_BRIDGE_PROOF_LABEL}|client|${session.nonce}|${_bridgeWorkerId}|${Number(target.port)}|${method}|${target.pathname}`
+      `${_BRIDGE_PROOF_LABEL}|client|${session.nonce}|${_bridgeWorkerId}|${Number(target.port)}|${method}|${target.pathname}`,
+      controlKey
     ));
   };
+  const forget = () => _bridgeSessions.delete(controlKey ? `${target.origin} control` : target.origin);
   await sign();
   let response = await fetch(url, { ...init, headers });
   if (response.status === 401 && (!init.body || typeof init.body === "string")) {
     // The host restarted and forgot its nonces: one fresh handshake, once (a body stream
     // could not be sent twice; every body here is a string).
-    _bridgeSessions.delete(target.origin);
+    forget();
     await sign();
     response = await fetch(url, { ...init, headers });
   } else if (response.status === 401) {
-    _bridgeSessions.delete(target.origin);
+    forget();
   }
   // The daemon names the browser session on every authenticated response (#143). Adopt it
   // before the caller acts on the body, so a command never resolves a receipt under an
@@ -215,6 +253,7 @@ async function _bridgeFetch(url, init = {}) {
   try {
     await _noteBrowserEpochHint(response.headers.get("X-Safari-MCP-Browser-Epoch"));
   } catch {} // a failure here must never take the bridge down; the old epoch stays in force
+  globalThis.Face?.revision(response.headers.get("X-Safari-MCP-Control-Rev")); // null from an older server
   return response;
 }
 const _CONTENT_WAKE_TOKEN_STORAGE_KEY = "mcpContentWakeTokenV1";
@@ -746,11 +785,44 @@ function updateBadge(text) {
   // Also write status to storage so popup can read it
   const status = text === "ON" ? "connected" : text === "OFF" ? "paused" : text === "" ? "checking" : "disconnected";
   browser.storage.local.set({ mcpStatus: status }).catch(() => {});
+  globalThis.Engine?.changed();
+  if (globalThis.Face) return Face.changed(text); // face.js draws the toolbar button
   try {
     browser.action.setBadgeText({ text });
     if (text) browser.action.setBadgeBackgroundColor({ color: text === "ON" ? "#4CAF50" : "#FF9800" });
   } catch {}
 }
+
+// ========== FOR THE OTHER SCRIPTS OF THE EXTENSION ==========
+// The toolbar button and the popover are separate scripts in this same scope. What they need from
+// here has one door, so that everything else can change without them.
+globalThis.Engine = (() => {
+  const listeners = new Set();
+  let last = "";
+  const connection = () => ({
+    connected: isConnected, enabled: _enabled, role: isConnected ? "automation" : "idle", problem: _bridgeAuthProblem,
+  });
+  return {
+    connection,
+    /** Calls `listener` with the connection whenever it is another one. Returns the way to stop that. */
+    onChange(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    changed() {
+      const now = JSON.stringify(connection());
+      if (now === last) return;
+      last = now;
+      for (const listener of listeners) {
+        try { listener(connection()); } catch (error) { console.warn("Safari MCP Bridge:", error); }
+      }
+    },
+    /** The key this profile shares with the server, or "". Never to be stored or sent anywhere. */
+    bridgeKey: () => _bridgeAuthToken().catch(() => ""),
+    /** One request to a control route of the server in use, signed with the key made for those routes. */
+    signedFetch: (method, path, controlKey, init = {}) => _bridgeFetch(HTTP_URL + path, { ...init, method }, controlKey),
+  };
+})();
 
 // ========== HTTP LONG-POLLING TRANSPORT ==========
 

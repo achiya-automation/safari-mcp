@@ -343,6 +343,9 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted" } = {}
  */
 export async function startBridge({ lanes = 3, wake = "bell", profile = null, token = randomBytes(32).toString("hex"), holdMs = 400 } = {}) {
   const store = createChallengeStore();
+  // The control routes know another key, made from the same token.
+  const controlKey = hmacHex(token, "safari-mcp-control-v1");
+  const controlStore = createChallengeStore();
   const state = {
     lanes, wake, profile, holdMs, connects: [], beats: [], late: [], polls: 0, maxPolls: 0, refuse: null, actual: "",
     replyHeaders: {}, requests: [], bells: [],
@@ -370,6 +373,7 @@ export async function startBridge({ lanes = 3, wake = "bell", profile = null, to
       res.end(body === null ? undefined : JSON.stringify(body));
     };
     if (url.pathname === "/challenge") return answer(200, issueChallenge(store, token, url.searchParams.get("c"), port));
+    if (url.pathname === "/control/v1/challenge") return answer(200, issueChallenge(controlStore, controlKey, url.searchParams.get("c"), port));
     if (url.pathname === "/bell") {
       if (state.wake !== "bell") return answer(404);
       const ctx = url.searchParams.get("ctx");
@@ -386,6 +390,10 @@ export async function startBridge({ lanes = 3, wake = "bell", profile = null, to
       nonce: req.headers["x-safari-mcp-nonce"], proof: req.headers["x-safari-mcp-proof"],
       workerId: req.headers["x-safari-mcp-worker"], port, method: req.method, path: url.pathname,
     };
+    if (url.pathname === "/control/v1/status") {
+      const known = nonceIsCurrent(controlStore, signed.nonce) && verifyRequest(controlStore, controlKey, signed);
+      return known ? answer(200, { v: 1, state: "resting" }) : answer(401);
+    }
     if (state.refuse === 401 || !nonceIsCurrent(store, signed.nonce) || !verifyRequest(store, token, signed)) return answer(401);
     if (url.pathname === "/connect") {
       state.connects.push(Object.fromEntries(url.searchParams));
@@ -456,7 +464,7 @@ export async function startBridge({ lanes = 3, wake = "bell", profile = null, to
     return Object.assign(reply, { id });
   };
   return {
-    base, token, state, send,
+    base, token, controlKey, state, send,
     polling: () => open.size > 0,
     held: () => rings.size,
     ring: (n = 1) => { for (const bell of [...rings]) bell.ring(n); },
