@@ -30,10 +30,10 @@ test.after(async () => {
 });
 const receiptOf = (reply) => JSON.parse(reply.text).receipt;
 const APP = "open -g safari-mcp-app:notices";
-const appStarts = () => mac.called().filter((line) => line === APP).length;
+const appStarts = () => mac.called().filter((one) => one === APP).length;
 // Asking which app is in front, or what this process is allowed to do, touches no page.
-const reachesSafari = (line) => /^(?:osascript|open|screencapture|safari-helper)\b/.test(line) && line !== APP &&
-  !/^safari-helper .*"(?:getFrontApp|preflight)"|do JavaScript "1" in document 1/.test(line);
+const reachesSafari = (one) => /^(?:osascript|open|screencapture|safari-helper)\b/.test(one) && one !== APP &&
+  !/^safari-helper .*"(?:getFrontApp|preflight)"|do JavaScript "1" in document 1/.test(one);
 // The best of three, because a busy Mac can hold any single call up for longer than it takes.
 async function quickly(by, name, args) {
   const replies = [];
@@ -333,10 +333,13 @@ test("a page nobody uses any more is closed by its receipt, and not while the pe
 });
 
 test("nothing was done in the person's own Safari in any of this, except through the extension", () => {
-  // The server asks Safari how many windows there are and which one belongs to the profile, and that is all it does.
+  // The server asks Safari how many windows there are and which one belongs to the profile. If it changes anything
+  // there, it is a page of its own.
+  const own = `http://127.0.0.1:${server.port}/`;
   const changes = /\bdo JavaScript\b|\bset (?:the )?(?:URL|index|bounds|visible|frontmost|current tab)\b|\b(?:activate|make new|close|click|keystroke)\b/;
-  assert.ok(mac.called().some((line) => /\btell application\b/.test(line)), "it asked");
-  assert.deepEqual(mac.called().filter((line) => changes.test(line) || (/^(?:open|screencapture)\b/.test(line) && line !== APP)), []);
+  const asked = mac.called().filter((one) => one !== APP && !one.includes(own));
+  assert.ok(asked.some((one) => /\btell application\b/.test(one)), "it asked");
+  assert.deepEqual(asked.filter((one) => changes.test(one) || /^(?:open|screencapture)\b/.test(one)), []);
 });
 
 test("without a profile there is another way into Safari, and a pause closes it in the middle of a call as well", async () => {

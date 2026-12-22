@@ -70,7 +70,7 @@ export function makeMac() {
       ps: `[ -e "${root}/running" ] && echo "Tue Dec 22 12:00:00 2026" && exit 0\n`,
       ioreg: "exit 0\n", // names no locked screen
     }[name] || "";
-    writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >> "${root}/called"\n${says}exit 1\n`);
+    writeFileSync(join(bin, name), `#!/bin/sh\nprintf '%s\\036' "${name} $*" >> "${root}/called"\n${says}exit 1\n`);
     chmodSync(join(bin, name), 0o755);
   }
   for (const file of readdirSync(CHECKOUT)) {
@@ -81,13 +81,13 @@ export function makeMac() {
   copyFileSync(join(CHECKOUT, "package.json"), join(app, "package.json"));
   for (const name of ["extension", "node_modules"]) symlinkSync(join(CHECKOUT, name), join(app, name));
   writeFileSync(join(app, "safari-helper"),
-    `#!/bin/sh\nwhile read -r line; do echo "safari-helper $line" >> "${root}/called"; echo '{"error":"there is no Safari in this test"}'; done\n`);
+    `#!/bin/sh\nwhile read -r line; do printf '%s\\036' "safari-helper $line" >> "${root}/called"; echo '{"error":"there is no Safari in this test"}'; done\n`);
   chmodSync(join(app, "safari-helper"), 0o755);
   return {
     root, bin, app, home,
     safariRuns: () => writeFileSync(join(root, "running"), ""),
-    /** The programs that were called, each with what it was given. */
-    called: () => (existsSync(join(root, "called")) ? readFileSync(join(root, "called"), "utf8").trim().split("\n") : []),
+    /** The programs that were called, each with what it was given. A script of many lines is one of them. */
+    called: () => (existsSync(join(root, "called")) ? readFileSync(join(root, "called"), "utf8").split("\x1e").slice(0, -1) : []),
     remove: () => rmSync(root, { recursive: true, force: true, maxRetries: 3 }),
   };
 }
