@@ -55,7 +55,8 @@ export function signedClient(port, key, { signedPort = port, prefix = "/control/
 
 const CHECKOUT = fileURLToPath(new URL("..", import.meta.url));
 // Every program through which the server could reach this Mac. Its stand-in notes the call and fails, so that to
-// the server only the extension answers. Safari is closed until safariRuns() says otherwise.
+// the server only the extension answers. Safari is closed until safariRuns() says otherwise, so a test with an
+// extension says so first: one that answers without a Safari is something no server has to understand.
 const STAND_INS = ["osascript", "pgrep", "open", "ps", "ioreg", "screencapture", "pbcopy", "pbpaste", "codesign"];
 
 /** A Mac of its own for the servers of one test: a home folder, a copy of this checkout, and the stand-ins. */

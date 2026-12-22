@@ -17,6 +17,7 @@ const PAUSED = /^PAUSED_BY_USER until \d\d:\d\d\. The user paused browser agents
 let mac, server, extension, agent;
 test.before(async () => {
   mac = makeMac();
+  mac.safariRuns();
   server = await wholeServer({ mac, port: await freePort() });
   extension = await fakeExtension(server);
   agent = await server.agent();
@@ -331,8 +332,11 @@ test("a page nobody uses any more is closed by its receipt, and not while the pe
   }
 });
 
-test("no program that could reach the person's own Safari ran in any of this", () => {
-  assert.deepEqual(mac.called().filter(reachesSafari), []);
+test("nothing was done in the person's own Safari in any of this, except through the extension", () => {
+  // The server asks Safari how many windows there are and which one belongs to the profile, and that is all it does.
+  const changes = /\bdo JavaScript\b|\bset (?:the )?(?:URL|index|bounds|visible|frontmost|current tab)\b|\b(?:activate|make new|close|click|keystroke)\b/;
+  assert.ok(mac.called().some((line) => /\btell application\b/.test(line)), "it asked");
+  assert.deepEqual(mac.called().filter((line) => changes.test(line) || (/^(?:open|screencapture)\b/.test(line) && line !== APP)), []);
 });
 
 test("without a profile there is another way into Safari, and a pause closes it in the middle of a call as well", async () => {
