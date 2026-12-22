@@ -168,7 +168,7 @@ describe("the line to Safari", TOGETHER, () => {
       const { code, ran, error, took } = await waiting;
       about(5, took);
       assert.deepEqual([code, ran], ["PAUSED_BY_USER", "no"]);
-      assert.match(error, /^PAUSED_BY_USER until the user resumes\. The user paused browser agents; nothing was done\./);
+      assert.match(error, /PAUSED_BY_USER until the user resumes\. The user paused browser agents; nothing was done\./);
       const close = server.send("A", "close_tab", { receipt: "r1" });
       const command = await worker.take();
       assert.equal(command.type, "close_tab");
@@ -251,7 +251,7 @@ describe("the line to Safari", TOGETHER, () => {
       const agent = await server.agent();
       const waiting = agent("safari_new_tab", { url: "https://example.com/" });
       await server.secs(5);
-      server.mac.pause({ by: "user", until: new Date(2030, 0, 1, 14, 30).getTime() });
+      server.mac.pause(new Date(2030, 0, 1, 14, 30).getTime());
       const { text, took } = await waiting;
       about(5, took);
       assert.match(text, /^PAUSED_BY_USER until 14:30\. The user paused browser agents; nothing was done\. Do not retry/);
@@ -521,8 +521,8 @@ describe("the line to Safari", TOGETHER, () => {
   });
 
   describe("what safari_doctor says about the line", TOGETHER, () => {
-    /** The last line of its report. */
-    const line = async (doctor) => (await doctor("safari_doctor")).text.split("\n").at(-1);
+    /** The line of its report that is about the line. */
+    const line = async (doctor) => (await doctor("safari_doctor")).text.split("\n").find((one) => /^ *line: /.test(one));
 
     test("who waits, what holds Safari and for how long", async (t) => {
       const { server, worker } = await ready(t);

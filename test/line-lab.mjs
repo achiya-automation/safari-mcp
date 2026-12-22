@@ -79,8 +79,8 @@ function copyOfTheServer() {
     let source = readFileSync(join(CHECKOUT, file), "utf8")
       .replace(/"\/usr\/s?bin\/(\w+)"/g, (path, name) => (STAND_INS.includes(name) ? JSON.stringify(join(bin, name)) : path));
     if (file === "index.js") {
-      // The pause is a file here, which pause() below writes, and every wake-up of the extension is a line in the log.
-      source = around(source, "_pauseHold", "", 'try { return JSON.parse(readFileSync(join(homedir(), "pause.json"), "utf8")); } catch { return _pauseHoldItself(); }');
+      // The pause is the record that pause() below writes, and every wake-up of the extension is a line in the log.
+      source = around(source, "_pauseHold", "", 'try { return JSON.parse(readFileSync(join(homedir(), ".safari-mcp", "control.json"), "utf8")).holds.user; } catch { return _pauseHoldItself(); }');
       source = around(source, "_wakeWorker", "why", "console.error(`[lab] woken: ${why}`); return _wakeWorkerItself(why);");
       source = around(source, "_agentName", "session", "return process.env.LAB_AGENT || _agentNameItself(session);");
     }
@@ -195,7 +195,11 @@ export function makeMac(t, step = 100) {
   });
   return {
     ...copyOfTheServer(), home, clock, servers, ready,
-    pause: (hold = { by: "user", until: null }) => writeFileSync(join(home, "pause.json"), JSON.stringify(hold)),
+    /** The person pauses the agents, until a time in ms or until they resume. */
+    pause(until = null) {
+      mkdirSync(join(home, ".safari-mcp"), { recursive: true });
+      writeFileSync(join(home, ".safari-mcp", "control.json"), JSON.stringify({ v: 1, rev: 1, holds: { user: { until, at: Date.now() } } }), { mode: 0o600 });
+    },
     secret: (name) => readFileSync(join(home, name), "utf8").trim(),
   };
 }

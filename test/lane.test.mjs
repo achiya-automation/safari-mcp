@@ -432,6 +432,12 @@ describe("errors that come without a code", () => {
     assert.match(given.message, /^Not run: this command comes after/);
   });
 
+  test("a pause keeps its own words, and nothing ran", () => {
+    const paused = Object.assign(new Error("PAUSED_BY_USER until 14:30. The user paused browser agents; nothing was done."), { code: "PAUSED_BY_USER", dispatched: false });
+    assert.equal(withAnswer(paused, { type: "click" }), paused);
+    assert.deepEqual([paused.ran, paused.dispatched], ["no", false]);
+  });
+
   test("anything else, and an error that has its code, comes back as it is", () => {
     const other = new Error("Tab safety: refusing");
     assert.equal(withAnswer(other, { type: "click" }), other);

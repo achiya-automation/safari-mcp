@@ -411,6 +411,8 @@ export function lineError({ code, ran, message }, dispatched = false) {
  */
 export function withAnswer(error, { type, reads = false }) {
   if (error?.ran) return error;
+  // A pause takes a command out of the line in its own words. No worker ever had it.
+  if (error?.code === "PAUSED_BY_USER") return Object.assign(error, { ran: "no" });
   const text = String(error?.message || error);
   const took = error?.dispatched !== false;
   const timedOut = /^Extension timeout after (\d+)ms/.exec(text);
