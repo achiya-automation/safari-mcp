@@ -153,6 +153,10 @@ function startHelper() {
         if (cb) { _forgetHelperCb(cb); cb(line); }
       }
     });
+    // It can die while a line is on its way to it. Unheard, that failed write would end the whole server
+    // and every agent's connection. "exit" answers whoever waits for this helper, and starts the next one.
+    const helper = _helperProc;
+    helper.stdin.on("error", () => helper.kill());
     _helperProc.on("error", () => { _drainHelperQueue("helper process error"); _helperProc = null; _scheduleRestart(); });
     _helperProc.on("exit", (code) => { _drainHelperQueue("helper process exited (code " + code + ")"); _helperProc = null; _scheduleRestart(); });
   } catch {
