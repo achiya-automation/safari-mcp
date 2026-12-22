@@ -243,6 +243,9 @@ export function _untrackTab(tabIndex, why = "") {
   if (_closedTabs.size > 500) _closedTabs.delete(_closedTabs.keys().next().value);
   // Release the tab's claim, except what another tracked tab still claims: a close released the URL
   // two tabs shared, and the next write in the other one, this session's or another's, was refused.
-  const kept = new Set([..._openedTabs.values()].flatMap((other) => _claimedForms(other.url)));
-  for (const url of _claimedForms(info?.url)) if (!kept.has(url)) _removeOwnedURL(url);
+  // A tab that safari_navigate sent on claims the address it went to as well (`wentTo`): a look at that address, closed a
+  // moment later, took it from the tab that was already there.
+  const claims = (tab) => [tab?.url, tab?.wentTo].flatMap(_claimedForms);
+  const kept = new Set([..._openedTabs.values()].flatMap(claims));
+  for (const url of claims(info)) if (!kept.has(url)) _removeOwnedURL(url);
 }

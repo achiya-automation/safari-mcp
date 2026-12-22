@@ -2428,7 +2428,9 @@ function _sanitizeTabResult(value) {
 // site's choice (see run_script's newTab). Skipped when a call alongside has made another tab the
 // session's current one: the navigated page is not that tab's.
 function _pinNavigatedUrl(url, usedReceipt) {
-  if (_receiptToken(usedReceipt) !== _getActiveReceipt()) return;
+  const token = _receiptToken(usedReceipt);
+  for (const info of _openedTabs.values()) if (token && _receiptToken(info.receipt) === token) info.wentTo = url; // its claim goes along
+  if (token !== _getActiveReceipt()) return;
   safari.setActiveTabURL(url);
 }
 
