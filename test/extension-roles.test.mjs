@@ -153,6 +153,13 @@ test("a profile whose place is taken for minutes rests, and is not hurried", asy
   await refused(forLong);
   await until(() => forLong.safari.kept.local.mcpRole === "idle", "the rest");
   await atRest(forLong);
+  const { bridge } = forLong;
+  await until(() => bridge.state.bells.at(-1).on === "idle" && bridge.held() === 1, "the page that waits for news");
+  const looks = bridge.state.connects.length;
+  await forLong.safari.deliver({ action: "getStatus" }, POPUP);
+  assert.equal(bridge.state.connects.length, looks + 1);
+  await sleep(100);
+  assert.equal(bridge.held(), 1, "the person has looked, and now the toolbar button hears no more news");
 
   const older = await started(50, 0, null);
   t.after(() => older.stop());

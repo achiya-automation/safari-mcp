@@ -60,6 +60,7 @@ const extensionSource = [
   between(background, "function _receiptOrigin(", "\nfunction _receiptTokenFromPayload("),
   between(background, "function _isValidReceiptRecord(", "\n// Rebuild the per-session window map"),
   between(background, "async function _resolveReceiptTab(", "\nfunction _addOwnedTab("),
+  between(background, "const _homeUrl = ", "\nasync function _listTabsForSession("),
   between(background, "async function _closeTabForSession(", "\nasync function _switchTabForSession("),
 ].join("\n");
 

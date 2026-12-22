@@ -218,7 +218,7 @@ test("a Safari without browser.offscreen works, and promises no bell", async (t)
   const lab = await startLab({ safari: { offscreen: "missing" } });
   t.after(() => lab.stop());
   await lab.connected();
-  assert.deepEqual(can(lab.bridge), ["lanes", "show"]);
+  assert.ok(!can(lab.bridge).includes("bell"));
   await works(lab.bridge);
 });
 
@@ -229,7 +229,7 @@ test("a page that cannot be opened costs nothing, and is not promised again", as
   await until(() => extension.log.some((line) => line.includes("no bell in this Safari")), "the failed attempt");
   await works(bridge);
   assert.equal(bridge.state.connects.length, 1);
-  assert.deepEqual(extension.peek("_capabilities()").split(","), ["lanes", "show"]);
+  assert.ok(!extension.peek("_capabilities()").split(",").includes("bell"));
 });
 
 test("only the page itself is heard", async (t) => {

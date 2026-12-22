@@ -741,12 +741,13 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.action === "mcpContentKeepalivePingV1") {
     if (Object.keys(msg).length !== 1) return false;
     if (!Number.isInteger(sender?.tab?.id)) return false;
-    if (!_enabled || _bridgeWorkerSuperseded || _bridgeWorkerRetiring) return false;
+    if (!_enabled || _bridgeWorkerRetiring) return false;
+    // A page of the server itself is open to say that it looks for this profile, whatever its role.
+    if (_isServerPage(sender.url || sender.tab.url)) _lookNow();
+    else if (_bridgeWorkerSuperseded) return false;
     // A page pinging while this worker sits in reconnect backoff is the earliest sign that
     // the bridge is reachable again (the daemon releases wake polls while it has no verified
     // worker). Retry now instead of waiting out a backoff of up to a minute.
-    // A page of the server itself is open to say that it looks for this profile, whatever its role.
-    if (_isServerPage(sender.url || sender.tab.url)) _lookNow();
     else if (!isConnected && !_connecting && _role !== "idle") {
       if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
       connect();
@@ -969,7 +970,7 @@ function _liveByRole() {
   else if (_role === "idle") _wakeEvery(() => 0);
   else _wakeEvery((minutes) => minutes || 1); // less often each time: see the alarm
   if (!rings) return void _closeBell();
-  _ensureBell(_role).then((there) => { if (!there && _role === "automation") _wakeEvery(() => 5); });
+  _ensureBell(_role || "automation").then((there) => { if (!there && _role === "automation") _wakeEvery(() => 5); });
 }
 
 // content.js replaces three functions of a page before the page's own scripts run. Only so can an agent see
@@ -1043,11 +1044,27 @@ async function _mayRest(turnedAway, home) {
     } else if (!calling.length && !stored.mcpVerifiedProfile) return;
     await browser.storage.local.set({ [_TURNED_AWAY_KEY]: { times: times + 1, at: Date.now() } }).catch(() => {});
     if (times + 1 < enough) return;
-  }
+  } else if (!calling.length) return; // nothing new: it keeps the page that hears news for the toolbar button
   // The lowest port is the first server of this Mac, the one with the control routes.
   const [first] = calling.sort((a, b) => (a.url < b.url ? -1 : 1));
   if (first) HTTP_URL = first.url;
   _settle("idle", first?.wake === "bell" ? "bell" : "");
+}
+
+// Another script leads at the server, and this one may be the next: often it is that script's own successor,
+// and the server keeps the place of a script that is gone for some seconds. Safari can unload this one
+// meanwhile, and its timer goes with it. The alarm is not enough then: on a locked screen it once stayed away
+// for almost four hours. So a server that can call is told how before it has accepted this script. For a
+// server that works for one profile, connect() does so once the profile is proven. Any other server says only
+// that its place is taken. What this profile is stays open then, and the alarm goes on (_mayRest).
+async function _waitForThePlace(turnedAway, home) {
+  if (_role === "idle" || !["", "legacy"].includes(_wake) || !_bellPossible()) return;
+  for (const { url, held } of turnedAway) {
+    if (!held || (_role && url !== home) || !(await _knowsBells(url))) continue;
+    HTTP_URL = url;
+    await browser.storage.local.set({ mcpBridgeUrl: url }).catch(() => {});
+    return _settle(_role, "bell");
+  }
 }
 
 /** A server that has the route of the bell refuses a request without a context with 400, an older one has no such route. */
@@ -1063,6 +1080,7 @@ async function _lookNow() {
   _askAgain(); // every caller of this function was given an event
   if (isConnected || _connecting || !_enabled) return;
   if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
+  _bridgeWorkerSuperseded = false; // the one that replaced it may be gone. The server knows, and says no if not
   _reconnectDelay = 3000;
   _appKeyAskedAt = 0;
   if (!_role) _wakeEvery(() => 1);
@@ -1345,6 +1363,13 @@ async function connect({ fresh = false } = {}) {
           turnedAway.push({ url: candidate, wake: data.wake });
           continue;
         }
+        // The server of this profile can call this script from here on, whatever its next answer is: the place
+        // is taken, say, or the Mac is so busy that it comes too late (see _waitForThePlace).
+        if (storedBridge.mcpBridgeUrl !== candidate) {
+          storedBridge.mcpBridgeUrl = candidate;
+          await browser.storage.local.set({ mcpBridgeUrl: candidate }).catch(() => {});
+        }
+        _settle("automation", data.wake || "legacy");
         const verifiedResponse = await _bridgeFetch(`${HTTP_URL}/extension-verified`, {
           method: "POST",
           signal: AbortSignal.timeout(1500),
@@ -1386,7 +1411,7 @@ async function connect({ fresh = false } = {}) {
       // drop the command it had just been handed (15.9.26: every keepalive list_tabs).
       if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
       _clearOrphanPause();
-      _settle("automation", data.wake || "legacy");
+      if (!data.profile) _settle("automation", data.wake || "legacy");
       updateBadge("ON");
       _startHeartbeat(); // Keep service worker alive between polls
       _connecting = false;
@@ -1400,7 +1425,7 @@ async function connect({ fresh = false } = {}) {
   // No matching server available — retry with exponential backoff.
   if (_restartInvalidatedConnect(pollGeneration)) return;
   isConnected = false;
-  HTTP_URL = candidates[0]; // the server in use, not the last one that was asked
+  HTTP_URL = storedBridge.mcpBridgeUrl || candidates[0]; // the server in use, not the last one that was asked
   if (tokenRejected && !leaseHeld) {
     // A stale built-in token, or a pairing older than the bridge's token file: the user has
     // to pair (again). The retry stays on, since the bridge that knows this token may not be up yet.
@@ -1409,10 +1434,9 @@ async function connect({ fresh = false } = {}) {
     _bridgeAuthProblem = "";
     updateBadge("");
   }
-  if (turnedAway.length && !tokenRejected) {
-    await _mayRest(turnedAway, storedBridge.mcpBridgeUrl);
-    if (_restartInvalidatedConnect(pollGeneration)) return;
-  }
+  if (leaseHeld) await _waitForThePlace(turnedAway, storedBridge.mcpBridgeUrl);
+  if (turnedAway.length && !tokenRejected) await _mayRest(turnedAway, storedBridge.mcpBridgeUrl);
+  if (_restartInvalidatedConnect(pollGeneration)) return;
   if (leaseHeld) {
     // This worker may be the valid successor once the lease holder exits.
     _stopHeartbeat();

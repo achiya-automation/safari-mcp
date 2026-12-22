@@ -374,6 +374,7 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
       getAll: async () => { await wait(); return [...kept.alarms.values()]; },
       onAlarm: events.onAlarm,
     },
+    i18n: { getMessage: (key, values = []) => [key, ...[].concat(values)].join(" ") },
     action: {
       setBadgeText: async ({ text }) => { seen.badges.push(text); },
       setBadgeBackgroundColor: async () => {}, setIcon: async () => {}, setTitle: async () => {},
@@ -467,7 +468,7 @@ function runPage(name, { reach, tell, pauses }) {
  * @param {string|null} [options.wake]   "legacy", "tab" or "bell"; null = a server from before the bell
  * @param {number} [options.port]        a server that comes back where another one was
  */
-export async function startBridge({ lanes = 3, wake = "bell", profile = null, token = randomBytes(32).toString("hex"), holdMs = 400, port: wanted = 0 } = {}) {
+export async function startBridge({ lanes = 3, wake = "bell", profile = null, token = randomBytes(32).toString("hex"), holdMs = 400, port: wanted = 0, taken = false } = {}) {
   const store = createChallengeStore();
   // The control routes know another key, made from the same token.
   const controlKey = hmacHex(token, "safari-mcp-control-v1");
@@ -476,6 +477,8 @@ export async function startBridge({ lanes = 3, wake = "bell", profile = null, to
     lanes, wake, profile, holdMs, connects: [], beats: [], late: [], polls: 0, maxPolls: 0, refuse: null, actual: "",
     replyHeaders: {}, connectExtra: {}, requests: [], bells: [], bellSays: 0,
     slowBodies: [], // for the next commands handed out: ms between the head of the reply and its text
+    taken, turnedAway: 0, // while `taken`, another script leads and this one is sent away
+    silent: null, // the path of the requests that get no answer
   };
   const queue = [];
   const waiting = new Map(); // command id -> resolve
@@ -494,7 +497,7 @@ export async function startBridge({ lanes = 3, wake = "bell", profile = null, to
     const port = server.address().port;
     state.requests.push({ at: Date.now(), method: req.method, path: url.pathname });
     const answer = (status, body = null) => {
-      if (res.destroyed) return;
+      if (res.destroyed || url.pathname === state.silent) return;
       res.writeHead(status, { "Content-Type": "application/json", ...state.replyHeaders });
       res.end(body === null ? undefined : JSON.stringify(body));
     };
@@ -526,9 +529,12 @@ export async function startBridge({ lanes = 3, wake = "bell", profile = null, to
       return known ? answer(200, { v: 1, state: "resting" }) : answer(401);
     }
     if (state.refuse === 401 || !nonceIsCurrent(store, signed.nonce) || !verifyRequest(store, token, signed)) return answer(401);
+    // A server for one profile says that its place is taken when the profile is proven, any other at once.
+    const sendAway = () => { state.turnedAway += 1; return answer(423, { status: "worker_lease_held" }); };
     if (url.pathname === "/connect") {
       state.connects.push(Object.fromEntries(url.searchParams));
       if (state.refuse) return answer(state.refuse);
+      if (state.taken && !state.profile) return sendAway();
       if (!state.profile) worker = signed.workerId;
       return answer(200, {
         status: "connected", profile: state.profile, ...state.connectExtra,
@@ -540,7 +546,11 @@ export async function startBridge({ lanes = 3, wake = "bell", profile = null, to
       const actual = state.actual || expectedProfile;
       return answer(200, { match: actual === expectedProfile, actualProfile: actual });
     }
-    if (url.pathname === "/extension-verified") { worker = signed.workerId; return answer(200, { status: "verified" }); }
+    if (url.pathname === "/extension-verified") {
+      if (state.taken) return sendAway();
+      worker = signed.workerId;
+      return answer(200, { status: "verified" });
+    }
     if (url.pathname === "/heartbeat") {
       const body = await read(req);
       state.beats.push({ at: Date.now(), running: body ? JSON.parse(body).running : null });
@@ -555,6 +565,7 @@ export async function startBridge({ lanes = 3, wake = "bell", profile = null, to
       return answer(resolve ? 200 : 409, {});
     }
     if (url.pathname === "/poll") {
+      if (state.taken) return answer(423);
       if (signed.workerId !== worker) return answer(409);
       state.polls += 1;
       state.maxPolls = Math.max(state.maxPolls, state.polls);
@@ -625,8 +636,8 @@ const ROOT = new URL("../extension/", import.meta.url);
 const address = (path) => "safari-web-extension://0123ABCD-test/" + String(path).replace(/^\//, "");
 export const manifest = () => JSON.parse(readFileSync(new URL("manifest.json", ROOT), "utf8"));
 
-/** The background scripts as one text, for tests that change a line of it first. */
-export const backgroundSource = () => manifest().background.scripts
+/** The background scripts as one text, for tests that change a line of it first or leave some of them out. */
+export const backgroundSource = (names = manifest().background.scripts) => names
   .filter((name) => existsSync(new URL(name, ROOT)))
   .map((name) => readFileSync(new URL(name, ROOT), "utf8")).join("\n;\n");
 
