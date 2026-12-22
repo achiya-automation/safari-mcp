@@ -27,8 +27,10 @@ test.after(async () => {
   mac?.remove();
 });
 const receiptOf = (reply) => JSON.parse(reply.text).receipt;
+const APP = "open -g safari-mcp-app:notices";
+const appStarts = () => mac.called().filter((line) => line === APP).length;
 // Asking which app is in front, or what this process is allowed to do, touches no page.
-const reachesSafari = (line) => /^(?:osascript|open|screencapture|safari-helper)\b/.test(line) &&
+const reachesSafari = (line) => /^(?:osascript|open|screencapture|safari-helper)\b/.test(line) && line !== APP &&
   !/^safari-helper .*"(?:getFrontApp|preflight)"|do JavaScript "1" in document 1/.test(line);
 // The best of three, because a busy Mac can hold any single call up for longer than it takes.
 async function quickly(by, name, args) {
@@ -165,6 +167,47 @@ test("an agent asks the person, who sees the question and answers it with a pres
   await agent("safari_close_tab", { receipt });
 });
 
+test("a question that stays open starts the app in the background, once, and the end of that job is told as well", async () => {
+  const asOne = (notice) => [notice.kind, notice.what, notice.host];
+  const receipt = await newTab({ url: "https://clinic.example/", task: "Booking an appointment" });
+  assert.deepEqual([(await server.status()).notify, appStarts()], ["needs", 0]);
+  const waiting = agent("safari_ask_person", { receipt, what: "The code from your phone" });
+  await server.until("the app", () => appStarts() === 1);
+  const { notices, asks } = await server.status();
+  assert.deepEqual(notices.map(asOne), [["ask", "The code from your phone", "clinic.example"]]);
+  assert.deepEqual([notices[0].id, notices[0].since], [asks[0].id, asks[0].since]);
+  assert.deepEqual((await server.ask(`POST /control/v1/ask/${asks[0].id}/done`)).body.notices, []);
+  await waiting;
+  await agent("safari_close_tab", { receipt });
+  assert.deepEqual((await server.status()).notices.map(asOne), [["done", "Booking an appointment", "clinic.example"]]);
+  assert.equal(appStarts(), 1, "at most once in five seconds");
+  await server.until("the app for the next one", () => appStarts() === 2);
+});
+
+test("an agent that ends with its pages open has finished as well", async () => {
+  const other = await server.agent("some-other-client");
+  const receipt = await newTab({ url: "https://last.example/", task: "Checking the timetable" }, other);
+  await newTab({ url: "https://other.example/" }, other); // closed after it, so the status is made up in between
+  const waiting = other("safari_ask_person", { receipt, what: "Pick a day" });
+  await server.until("the question", async () => (await server.status()).asks.length === 1);
+  await server.ask(`POST /control/v1/ask/${(await server.status()).asks[0].id}/done`);
+  await waiting;
+  // Off and on again empties the list, else this joins what was told a moment ago.
+  for (const choice of ["off", "needs"]) await server.ask(`POST /control/v1/notify/${choice}`);
+  const before = appStarts();
+  let seen = await server.status();
+  extension.answers.close_tab = async () => { await sleep(300); return "Tab closed"; };
+  await other.client.transport.terminateSession();
+  // Whoever watches sees the pages go one after the other, with no call of an agent to bring the news.
+  for (const began = Date.now(); seen.jobs.some((job) => /^(?:last|other)\.example$/.test(job.host));) {
+    seen = (await server.ask(`GET /control/v1/watch/${seen.rev}`)).body;
+    assert.ok(Date.now() - began < 5000, "at once");
+  }
+  delete extension.answers.close_tab;
+  assert.equal(seen.notices.at(-1).what, "Checking the timetable");
+  await server.until("the app", () => appStarts() === before + 1);
+});
+
 test("every poll reply names the revision of the status, so the extension knows when to look", async () => {
   const { rev } = await server.status();
   assert.ok(rev > 0);
@@ -206,7 +249,7 @@ test("no program that could reach the person's own Safari ran in any of this", (
 test("without a profile there is another way into Safari, and a pause closes it in the middle of a call as well", async () => {
   const other = makeMac();
   other.safariRuns();
-  const plain = await wholeServer({ mac: other, port: await freePort(), profile: "" });
+  const plain = await wholeServer({ mac: other, port: await freePort(), profile: "", env: { SAFARI_MCP_NOTICES: "off" } });
   const worker = await fakeExtension(plain);
   try {
     const claude = await plain.agent();
@@ -232,6 +275,7 @@ test("without a profile there is another way into Safari, and a pause closes it 
     await sleep(300);
     await plain.ask("POST /control/v1/pause/0");
     assert.match((await script).text, /^PAUSED_BY_USER until the user resumes\. The user paused browser agents while this call was running/);
+    assert.equal((await plain.status()).notify, "off");
   } finally {
     worker.stop();
     await plain.stop();

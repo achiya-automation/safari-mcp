@@ -15,6 +15,7 @@ import { mkdirSync, readFileSync, renameSync, statSync, watch, writeFileSync } f
 import { basename, dirname } from "node:path";
 import { createChallengeStore, hmacHex, issueChallenge, verifyRequest } from "./bridge-challenge.js";
 import { agentName, createJobs, currentCall, doingOf } from "./jobs.js";
+import { createNoticeApp, createNotices, NOTIFY } from "./notices.js";
 import { errorResult, textResult } from "./response.js";
 import { canonicalProfileName } from "./worker-ledger.js";
 
@@ -28,12 +29,12 @@ export function controlKey(bridgeToken) {
   return /^[0-9a-f]{64}$/.test(String(bridgeToken || "")) ? hmacHex(bridgeToken, "safari-mcp-control-v1") : "";
 }
 
-// ---------- the pause record ----------
+// ---------- the record: the pauses, and what the person wants to be told ----------
 
 const HOLDS = ["user", "focus"]; // the person's own stop, and a Focus of the Mac that includes one
 
 function readRecord(text) {
-  const record = { v: 1, rev: 0, holds: {} };
+  const record = { v: 1, rev: 0, holds: {}, notify: NOTIFY[0], resumedAt: 0 };
   let data;
   try { data = JSON.parse(text); } catch { return record; }
   if (data?.v !== 1) return record;
@@ -44,6 +45,8 @@ function readRecord(text) {
       record.holds[by] = { until: hold.until, at: Number.isFinite(hold.at) ? hold.at : 0 };
     }
   }
+  if (NOTIFY.includes(data.notify)) record.notify = data.notify;
+  if (Number.isFinite(data.resumedAt)) record.resumedAt = data.resumedAt;
   return record;
 }
 
@@ -99,8 +102,8 @@ export function createHoldFile(file, { checkEveryMs = 250, now = Date.now, log =
   function save(change) {
     const before = load(true);
     const holds = Object.fromEntries(Object.entries(before.holds).filter(([, hold]) => hold.until === null || hold.until > now()));
-    change(holds);
-    const next = { v: 1, rev: before.rev + 1, holds };
+    const next = { ...before, rev: before.rev + 1, holds };
+    change(next);
     try {
       mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
       const temporary = `${file}.${process.pid}.tmp`;
@@ -119,18 +122,18 @@ export function createHoldFile(file, { checkEveryMs = 250, now = Date.now, log =
 
   return {
     active,
-    pause: (minutes, by = "user") => save((holds) => {
+    pause: (minutes, by = "user") => save(({ holds }) => {
       // Pressed again during a pause, it is the same pause with another end.
       holds[by] = { until: minutes > 0 ? now() + minutes * 60_000 : null, at: holds[by]?.at ?? now() };
     }),
-    resume: (/** @type {string} */ by = "") => save((holds) => {
-      for (const one of HOLDS) if (!by || one === by) delete holds[one];
+    resume: (/** @type {string} */ by = "") => save((next) => {
+      for (const one of HOLDS) if (!by || one === by) delete next.holds[one];
+      if (!by) next.resumedAt = now();
     }),
     // When somebody last ended every pause, or 0 when that is not how things stand.
-    resumedAt() {
-      if (Object.keys(load().holds).length || !stamp) return 0;
-      try { return statSync(file).mtimeMs; } catch { return 0; }
-    },
+    resumedAt: () => (Object.keys(load().holds).length ? 0 : load().resumedAt),
+    notify: () => load().notify,
+    setNotify: (value) => save((next) => { next.notify = value; }),
     // Tells of a change at once, also of one that another process made.
     onChange(listener) {
       load(true);
@@ -169,7 +172,7 @@ export function pauseText(until, { started = false } = {}) {
 
 // The same as an error, for the places inside a tool call where the pause stops it. "Tab safety:" is how the
 // server marks a refusal that must never be tried another way (extensionOrFallback), older servers included.
-function pausedError(hold, { started = false, ...extra } = {}) {
+function pausedError(hold, { started = false, ...extra } = /** @type {any} */ ({})) {
   return Object.assign(new Error(`Tab safety: ${pauseText(untilWords(hold), { started })}`), { code: "PAUSED_BY_USER", dispatched: false, ...extra });
 }
 
@@ -179,7 +182,7 @@ const pausedUntil = (text) => /PAUSED_BY_USER (until [^.]+)\./.exec(String(text 
 // ---------- the signed routes ----------
 
 const PREFIX = "/control/v1/";
-const ACTION = /^(?:(pause)\/(0|30|60|120)|(resume)|(focus)\/(on|off)|(close-tabs)\/(idle|all)|(show-tabs)|(show)\/([a-z][0-9a-z]{1,12})|(ask)\/([a-z][0-9a-z]{1,12})\/done|(reconnect))$/;
+const ACTION = /^(?:(pause)\/(0|30|60|120)|(resume)|(focus)\/(on|off)|(close-tabs)\/(idle|all)|(show-tabs)|(show)\/([a-z][0-9a-z]{1,12})|(ask)\/([a-z][0-9a-z]{1,12})\/done|(notify)\/(needs|all|off)|(reconnect))$/;
 const WATCH_MS = 25_000;
 
 /**
@@ -189,8 +192,8 @@ const WATCH_MS = 25_000;
  * @param {object} deps
  * @param {string} deps.key
  * @param {() => number} deps.port
- * @param {() => object} deps.status
- * @param {(rev: number, answer: (status: object) => void) => (() => void)} deps.watch
+ * @param {(fromApp: boolean) => object} deps.status
+ * @param {(rev: number, answer: (status: object) => void, fromApp: boolean) => (() => void)} deps.watch
  * @param {(action: string, argument: string) => unknown} deps.act resolves to false when it could not be done
  */
 export function createControlRoutes({ key, port, status, watch: watchFor, act }) {
@@ -219,11 +222,12 @@ export function createControlRoutes({ key, port, status, watch: watchFor, act })
       workerId: req.headers["x-safari-mcp-worker"], port: port(), method: req.method, path,
     });
     if (!signed) return send(401);
+    const fromApp = req.headers["x-safari-mcp-control-as"] === "app";
     if (req.method === "GET") {
-      if (name === "status") return send(200, status());
+      if (name === "status") return send(200, status(fromApp));
       const known = /^watch\/(\d{1,15})$/.exec(name);
       if (!known) return send(404);
-      const stop = watchFor(Number(known[1]), (current) => send(200, current));
+      const stop = watchFor(Number(known[1]), (current) => send(200, current), fromApp);
       res.on("close", stop);
       return true;
     }
@@ -233,7 +237,7 @@ export function createControlRoutes({ key, port, status, watch: watchFor, act })
     // 409: understood, and it could not be done (the page is gone, Safari is closed). The body says how
     // things stand either way.
     Promise.resolve().then(() => act(action, argument))
-      .then((done) => send(done === false ? 409 : 200, status()), () => send(500, status()));
+      .then((done) => send(done === false ? 409 : 200, status(fromApp)), () => send(500, status(fromApp)));
     return true;
   };
 }
@@ -284,8 +288,12 @@ export function createControl(deps) {
   const idleMs = (deps.idleMin ?? 120) * 60_000;
   const askHoldMs = deps.askHoldMs || ASK_HOLD_MS;
   const holds = createHoldFile(deps.file, { now, log });
+  const notices = createNotices({ now });
+  const noticeApp = createNoticeApp({ now, start: () => deps.openApp?.() });
+  const notify = () => (deps.notices === false ? "off" : holds.notify());
   const jobs = createJobs({
     now, openedTabs: deps.openedTabs, newest, addressOf: deps.originOf,
+    ended: (job) => { notices.ended(job, notify()); changed(true); },
     // Safari is known to be closed only when no process of that name runs and its extension is silent too.
     browser: () => deps.safariSession() || (bridge.present() ? null : ""),
   });
@@ -295,10 +303,12 @@ export function createControl(deps) {
   let extensionSeen = false; // it has answered this process before
   let missing = null; // { since, look } once a call needed an extension that is not there
   let trouble = null; // { code, since, at }
+  const waiting = new Map(); // the calls that wait for the extension right now → { since, agent }
   function extensionIsHere() {
     if (!bridge.present()) return false;
     extensionSeen = true;
     missing = trouble = null;
+    waiting.clear();
     return true;
   }
   const wasHere = () => extensionSeen || bridge.generation() > 0;
@@ -383,11 +393,16 @@ export function createControl(deps) {
   // ---------- an extension that does not answer ----------
 
   // Called whenever a call needs the extension. While it is there this is one comparison.
-  function expectExtension() {
-    if (extensionIsHere() || missing) return;
+  function expectExtension(/** @type {any} */ call = currentCall.getStore()) {
+    if (extensionIsHere()) return;
+    if (call && !waiting.has(call)) waiting.set(call, { since: now(), agent: call.agent ?? null });
+    if (missing) return;
     missing = { since: now(), look: 0 };
     lookLater(missing);
   }
+
+  // The call that has been waiting the longest, or null when none is.
+  const longestWait = () => [...waiting.values()].reduce((longest, wait) => (longest && longest.since <= wait.since ? longest : wait), null);
 
   function lookLater(which) {
     const timer = setTimeout(() => void lookForExtension(which), Math.max(0, which.since + LOOK_AT_MS[which.look] - now()));
@@ -422,15 +437,21 @@ export function createControl(deps) {
   const watchers = new Set();
   const stateListeners = new Set();
   let tellSoon = null;
-  let watchTimer = null;
+  let newsTimer = null;
+  let noticesChangeAt = Infinity;
 
   function status() {
     const hold = pauseHold();
     if (!hold) held.sessions.clear();
+    const stuck = currentTrouble();
     const next = jobs.status({
-      rev, trouble: currentTrouble(), held: held.sessions.size,
+      rev, trouble: stuck, held: held.sessions.size,
       paused: hold && { by: hold.by, until: hold.until, since: hold.since },
     });
+    next.notify = notify();
+    const told = notices.look({ notify: next.notify, asks: jobs.openAsks(), trouble: stuck && { since: stuck.since, waiting: longestWait() } });
+    next.notices = told.list;
+    noticesChangeAt = told.next;
     // The time of the last call moves all the time and is no news, nor is the order that follows from it.
     const seen = JSON.stringify([{ ...next, rev: 0, jobs: 0 }, next.jobs.map(({ at: _at, ...job }) => job).sort((a, b) => (a.id < b.id ? -1 : 1))]);
     if (seen !== shape) {
@@ -447,22 +468,25 @@ export function createControl(deps) {
   }
 
   // Something a person could see may have changed. Without anybody watching it is found at the next look. `tell`
-  // marks what the toolbar icon shows, which is worth telling a listener without being asked.
+  // marks what is worth telling without being asked: what the toolbar icon shows, and what can become a notice.
   function changed(tell = false) {
-    if (tellSoon || !(watchers.size || (tell && stateListeners.size))) return;
-    tellSoon = setTimeout(() => { tellSoon = null; answerWatchers(); }, 30);
+    if (tellSoon || !(watchers.size || tell)) return;
+    tellSoon = setTimeout(() => { tellSoon = null; tellNews(); }, 30);
     tellSoon.unref?.();
   }
 
-  function answerWatchers() {
-    clearTimeout(watchTimer);
+  // Answers whoever watches, starts the app when there is something new to tell, and sleeps until the next change
+  // that comes by itself: a notice is due, a held request runs out, or a page becomes one that was left behind.
+  function tellNews() {
+    clearTimeout(newsTimer);
     const current = status();
     for (const watcher of [...watchers]) if (watcher.rev !== current.rev || watcher.until <= now()) watcher.end(current);
-    if (!watchers.size) return;
-    // What happens next by itself: a held request runs out, or a page becomes one that was left behind.
-    const next = Math.min(jobs.nextChangeAt(), ...[...watchers].map((watcher) => watcher.until));
-    watchTimer = setTimeout(answerWatchers, Math.max(10, next - now() + 1));
-    watchTimer.unref?.();
+    // Only the process that holds the extension answers the app, so only that one starts it.
+    let next = Math.min(noticesChangeAt, bridge.isHost() ? noticeApp.call(current.notices) : Infinity);
+    if (watchers.size) next = Math.min(next, jobs.nextChangeAt(), ...[...watchers].map((watcher) => watcher.until));
+    if (next === Infinity) return;
+    newsTimer = setTimeout(tellNews, Math.max(10, next - now() + 1));
+    newsTimer.unref?.();
   }
 
   function watchFor(known, answer) {
@@ -471,7 +495,7 @@ export function createControl(deps) {
     if (watchers.size >= 32) [...watchers][0].end(status());
     const watcher = { rev: known, until: now() + (deps.watchMs || WATCH_MS), end: (current) => { watchers.delete(watcher); answer(current); } };
     watchers.add(watcher);
-    answerWatchers();
+    tellNews();
     return () => watchers.delete(watcher);
   }
 
@@ -532,6 +556,7 @@ export function createControl(deps) {
         if (paused) return refuse(run, session, untilWords(paused));
         throw err;
       } finally {
+        waiting.delete(run);
         jobs.end(record, facts);
         changed();
         closeUnusedLater(idleMs);
@@ -606,6 +631,7 @@ export function createControl(deps) {
       idleMs: theirIdleMs, counts: !hold && !HARMLESS.has(type),
     });
     changed();
+    expectExtension(record);
     let facts = {};
     try {
       const result = await send();
@@ -615,6 +641,7 @@ export function createControl(deps) {
       facts = { error: String(err?.message || err) };
       throw err;
     } finally {
+      waiting.delete(record);
       jobs.end(record, facts);
       changed();
       // Their own server closes their pages. This one does after it, for a process that is gone by then.
@@ -821,7 +848,7 @@ export function createControl(deps) {
   // ---------- the person's buttons ----------
 
   async function act(action, argument) {
-    log(`the person asked: ${action}${/^(?:pause|focus|close-tabs)$/.test(action) ? ` ${argument}` : ""}`);
+    log(`the person asked: ${action}${/^(?:pause|focus|close-tabs|notify)$/.test(action) ? ` ${argument}` : ""}`);
     if (action === "pause") holds.pause(Number(argument), "user");
     else if (action === "focus") argument === "on" ? holds.pause(0, "focus") : holds.resume("focus");
     else if (action === "resume") {
@@ -837,14 +864,26 @@ export function createControl(deps) {
       const answered = jobs.answer(argument);
       changed(true);
       return answered;
-    } else if (action === "reconnect") deps.reconnect();
+    } else if (action === "notify") holds.setNotify(argument);
+    else if (action === "reconnect") deps.reconnect();
     return true;
   }
 
   const personRoutes = createControlRoutes({
     key: controlKey(deps.token), port: () => deps.port, act,
-    status: () => { personLooks = true; return status(); },
-    watch: (known, answer) => { personLooks = true; return watchFor(known, answer); },
+    status(fromApp) {
+      personLooks = true;
+      const current = status();
+      if (fromApp) noticeApp.told(current.notices);
+      return current;
+    },
+    watch(known, answer, fromApp) {
+      personLooks = true;
+      if (!fromApp) return watchFor(known, answer);
+      const left = noticeApp.watches();
+      const stop = watchFor(known, (current) => { left(); noticeApp.told(current.notices); answer(current); });
+      return () => { left(); stop(); };
+    },
   });
   holds.onChange(pauseChanged);
   if (wasPaused) pauseChanged();
@@ -882,7 +921,7 @@ export function createControl(deps) {
     },
     close() {
       holds.close();
-      for (const timer of [closer, endTimer, watchTimer, tellSoon]) clearTimeout(timer);
+      for (const timer of [closer, endTimer, newsTimer, tellSoon]) clearTimeout(timer);
     },
   };
 }

@@ -110,6 +110,9 @@ const NO_PAGE = new Set("new_tab list_tabs doctor setup reload_extension clipboa
 // commands arrive one by one, and not what their agent is doing.
 const AROUND = new Set(["mark_tab", "get_url", "get_title"]);
 
+// A page that disappears during one of these was closed by its agent.
+const CLOSES = new Set(["close_tab", "run_script"]);
+
 // These replies may name another tab than the one the call was made on.
 const OPENS_ANOTHER = new Set(["new_tab", "click_open_popup", "wait_for_new_tab", "switch_tab"]);
 
@@ -118,7 +121,7 @@ const TAB_IS_GONE = /Tab safety:.*(?:tab is closed|no record of that receipt|ear
 
 // ---------- the record ----------
 
-const shortId = (letter) => letter + randomBytes(4).toString("hex");
+export const shortId = (letter) => letter + randomBytes(4).toString("hex");
 
 /**
  * @param {object} [deps]
@@ -128,6 +131,8 @@ const shortId = (letter) => letter + randomBytes(4).toString("hex");
  * @param {(receipt: string) => string} [deps.newest] a receipt's current name, after the renewals it went through
  * @param {(receipt: string) => string | null} [deps.addressOf] the origin a receipt is valid on
  * @param {() => string | null} [deps.browser] names the running Safari; "" while it is closed, null when unknown
+ * @param {(job: { agent: string | null, task: string | null, host: string | null, answered: boolean, tookMs: number }) => void} [deps.ended]
+ *   told of every page its agent was done with
  */
 export function createJobs({
   now = Date.now,
@@ -135,23 +140,24 @@ export function createJobs({
   newest = (receipt) => String(receipt || ""),
   addressOf = () => null,
   browser = () => null,
+  ended = () => {},
 } = {}) {
-  const sessions = new Map(); // session key → { agent, at, workedAt, running, ended, idleMs }
-  const pages = new Map(); // id → { id, session, receipt, marker, opened, host, task, doing, since, at, running, browser }
+  const sessions = new Map(); // session key → { agent, at, workedAt, running, closing, ended, left, idleMs }
+  const pages = new Map(); // id → { id, session, receipt, marker, opened, host, task, doing, since, at, running, browser, answered }
   const gone = new Set(); // tabs the server still tracks although their page is closed
-  const asks = new Map(); // id → { id, session, receipt, what, host, since, at, waiting, answer }
+  const asks = new Map(); // id → { id, session, agent, receipt, what, host, since, at, waiting, answer, seen, heard }
   let done = [];
 
   function sessionOf(key) {
     let session = sessions.get(key);
-    if (!session) sessions.set(key, session = { agent: null, at: 0, workedAt: 0, running: 0, ended: false, idleMs: undefined });
+    if (!session) sessions.set(key, session = { agent: null, at: 0, workedAt: 0, running: 0, closing: 0, ended: false, left: false, idleMs: undefined });
     return session;
   }
 
   function addPage(fields) {
     const page = {
       id: shortId("j"), session: "", receipt: "", marker: "", opened: undefined, host: null, task: null, doing: "opening",
-      since: now(), at: now(), running: 0, browser: "", ...fields,
+      since: now(), at: now(), running: 0, browser: "", answered: false, ...fields,
     };
     pages.set(page.id, page);
     return page;
@@ -177,11 +183,18 @@ export function createJobs({
     return pages.delete(page.id);
   }
 
-  // A page that is done with: closed by its agent, by the tab limit, by its session's end or by the person.
-  function finish(page) {
+  // A page that is done with: closed by its agent, by its session's end, by the tab limit or by the person. Only
+  // the first two mean that the agent is done with what it did there.
+  function finish(page, byAgent = isDone(page.session)) {
     if (!drop(page)) return;
     for (const ask of asks.values()) if (sameTarget(ask, page)) settle(ask, "closed");
     done = [{ task: page.task, host: page.host, at: now() }, ...done].slice(0, LIST_MAX);
+    if (byAgent) ended({ agent: agentOf(page.session), task: page.task, host: page.host, answered: page.answered, tookMs: now() - page.since });
+  }
+
+  function isDone(key) {
+    const session = sessions.get(key);
+    return Boolean(session && (session.closing > 0 || (session.ended && !session.left)));
   }
 
   // Follows the tabs the server tracks. The server is told of every opening and closing in one place
@@ -237,8 +250,9 @@ export function createJobs({
     if (agent) session.agent = agent;
     if (idleMs !== undefined) session.idleMs = idleMs;
     sync();
-    const call = { session: key, op, receipt, counts, task: null, page: counts && !NO_PAGE.has(op) ? pageFor(key, receipt) : null, over: false };
+    const call = { session: key, agent: session.agent, op, receipt, counts, task: null, page: counts && !NO_PAGE.has(op) ? pageFor(key, receipt) : null, over: false };
     if (counts) { session.running++; session.workedAt = t; }
+    if (CLOSES.has(op)) session.closing++;
     if (call.page) {
       const page = call.page;
       // A receipt is a capability: whoever uses it now holds the page, also after a reconnect gave the
@@ -262,11 +276,16 @@ export function createJobs({
    * The call ended. `receipt` is the one its reply carries (a tab it opened, or a renewed receipt),
    * `url` the page it reports, and `error` why it failed.
    */
-  function end(call, { receipt = "", url = "", error = "" } = {}) {
+  function end(call, facts = {}) {
     if (call.over) return;
     call.over = true;
-    const t = now();
     const session = sessionOf(call.session);
+    noteEnd(call, session, facts);
+    if (CLOSES.has(call.op)) session.closing = Math.max(0, session.closing - 1);
+  }
+
+  function noteEnd(call, session, { receipt = "", url = "", error = "" }) {
+    const t = now();
     session.at = t;
     if (call.counts) { session.running = Math.max(0, session.running - 1); session.workedAt = t; }
     const before = new Set(pages.keys());
@@ -307,7 +326,12 @@ export function createJobs({
 
   function sessionEnded(key) {
     const session = sessions.get(key);
-    if (session) { session.ended = true; session.running = 0; }
+    if (session) {
+      // After a long silence its pages were left behind, and nothing in them is finished by this.
+      if (!session.ended) session.left = now() - session.at >= QUIET_MS;
+      session.ended = true;
+      session.running = session.closing = 0;
+    }
     for (const ask of [...asks.values()]) if (ask.session === key) settle(ask, "closed");
     sync();
     prune();
@@ -318,13 +342,16 @@ export function createJobs({
   const sameTarget = (ask, page) => (ask.receipt ? newest(ask.receipt) === newest(page.receipt) : false);
 
   // One question per page (per session for a call without a receipt). Asked again, it is the same question.
-  function ask({ session, receipt = "", what }) {
+  function ask({ session, receipt = "", what, agent = agentOf(session) }) {
     prune();
     const token = newest(receipt);
     let entry = [...asks.values()].find((one) => (token ? newest(one.receipt) === token : !one.receipt && one.session === session));
     const page = token ? pageByReceipt(token) : null;
     if (!entry) {
-      entry = { id: shortId("a"), session, receipt: token, what: "", host: null, since: now(), at: now(), waiting: 0, answer: "", heard: new Set() };
+      entry = {
+        id: shortId("a"), session, agent, receipt: token, what: "", host: null, since: now(), at: now(), waiting: 0, answer: "",
+        seen: false, heard: new Set(),
+      };
       asks.set(entry.id, entry);
     }
     entry.at = now();
@@ -351,6 +378,9 @@ export function createJobs({
     const entry = asks.get(id);
     if (!entry || entry.answer) return false;
     entry.at = now();
+    // They wait for what comes of it now, so they are told when the agent is done there (notices.js).
+    const page = pageFor(entry.session, entry.receipt);
+    if (page) page.answered = true;
     settle(entry, "done");
     return true;
   }
@@ -381,12 +411,15 @@ export function createJobs({
     return sessions.get(session)?.agent ?? null;
   }
 
+  // The questions nobody answered yet, oldest first.
+  const openAsks = () => [...asks.values()].filter((entry) => !entry.answer).sort((a, b) => a.since - b.since);
+
   function status({ rev = 0, paused = null, trouble = null, held = 0 } = {}) {
     const t = now();
     sync();
     const shown = visiblePages();
     const left = shown.filter((page) => isLeft(page, t));
-    const open = [...asks.values()].filter((entry) => !entry.answer).sort((a, b) => a.since - b.since);
+    const open = openAsks();
     const working = [...sessions.values()].some((session) => session.running > 0 || (session.workedAt && t - session.workedAt < WORKING_MS));
     const names = new Set([...sessions.values()].map((session) => session.agent));
     return {
@@ -446,7 +479,7 @@ export function createJobs({
 
   return {
     begin, end, noteTask: noteCallTask, sessionEnded, status, nextChangeAt, unused,
-    ask, openAsk, answer, collect,
+    ask, openAsk, openAsks, answer, collect,
     // Everything open, or only what was left behind.
     pages: (which) => visiblePages().filter((page) => which === "all" || isLeft(page, now())).map(describe),
     find: (id) => {
@@ -455,7 +488,8 @@ export function createJobs({
       const entry = asks.get(id);
       return entry ? { id, receipt: newest(entry.receipt), marker: "", sessionId: entry.session, opened: undefined } : null;
     },
-    finished: (id) => { const page = pages.get(id); if (page) finish(page); },
+    // Closed for the person or by the server, and not because its agent was done.
+    finished: (id) => { const page = pages.get(id); if (page) finish(page, false); },
     lost: (id) => { const page = pages.get(id); if (page) drop(page); },
     receiptOf: (key) => pageFor(key, "")?.receipt || "",
   };

@@ -1187,6 +1187,10 @@ const _control = createControl({
   send: (type, payload, timeoutMs) => sendToExtension(type, payload, timeoutMs),
   wake: (why) => _wakeWorker(why),
   reconnect: () => _wakeWorker("the person asked"),
+  notices: process.env.SAFARI_MCP_NOTICES !== "off",
+  // In the background, without a window. An app from before the notices does not know the address: `open` then
+  // fails, and nothing happens.
+  openApp: () => execFile("/usr/bin/open", ["-g", "safari-mcp-app:notices"], { timeout: 10_000 }, () => {}),
 });
 // Null, or { by, until } while the person has paused the agents. A wait for the extension ends early then.
 function _pauseHold() {
@@ -5654,8 +5658,10 @@ if (!process.env.SAFARI_PROFILE) _startMemoryMonitor();
 // SAFARI_MCP_HTTP=1 (many Claude sessions → one process). buildServer is the per-session factory.
 const transportHandle = await startTransport(buildServer, process.env, {
   onSessionClosed: async (sessionId) => {
+    const key = `${SESSION_ID}:${sessionId}`;
+    _control.sessionEnded(key); // before its tabs close, which is how they count as finished and not as taken away
     await _closeSessionTabs(sessionId);
-    _control.sessionEnded(`${SESSION_ID}:${sessionId}`);
+    _control.sessionEnded(key);
   },
 });
 

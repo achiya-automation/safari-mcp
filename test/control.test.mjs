@@ -119,6 +119,25 @@ test("a record that cannot be written still stops the process it was asked of", 
   }
 });
 
+test("what the person wants to be told is kept beside the pause, and neither touches the other", () => {
+  let t = 1_000_000;
+  const file = newFile();
+  const holds = createHoldFile(file, { now: () => t, checkEveryMs: 0 });
+  assert.equal(holds.notify(), "needs");
+  holds.pause(0);
+  holds.setNotify("all");
+  assert.deepEqual([holds.active()?.by, JSON.parse(readFileSync(file, "utf8")).notify], ["user", "all"]);
+  assert.equal(holds.resumedAt(), 0);
+  holds.resume();
+  assert.deepEqual([holds.active(), holds.notify(), holds.resumedAt()], [null, "all", t]);
+  t += MIN;
+  holds.setNotify("off");
+  assert.equal(holds.resumedAt(), t - MIN, "changing this is no resume");
+  assert.equal(createHoldFile(file).notify(), "off", "in every process");
+  writeFileSync(file, '{"v":1,"rev":9,"holds":{},"notify":"loudly"}');
+  assert.equal(holds.notify(), "needs");
+});
+
 // ---------- the words ----------
 
 test("the pause reply is word for word what every tool answers", () => {
@@ -139,9 +158,10 @@ const text = (reply) => reply.content.map((part) => part.text).join("\n");
 const ok = (value) => ({ content: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value) }] });
 
 function world(options = {}) {
+  /** @type {any} */
   const w = {
     file: newFile(), session: "s1", active: "", opened: new Map(), origins: new Map(), sent: [], closed: [], forgotten: [], log: [], woken: [],
-    safari: "101:start", statuses: [], reads: 0, queue: [], closeOutcome: () => "closed", reconnects: 0,
+    safari: "101:start", statuses: [], reads: 0, queue: [], closeOutcome: () => "closed", reconnects: 0, appStarts: 0,
     bridge: { host: true, ready: true, present: true, generation: 1, refused: false }, onSend: () => ({}), ...options,
   };
   const server = { server: { getClientVersion: () => ({ name: w.client || "claude-code" }) } };
@@ -163,6 +183,7 @@ function world(options = {}) {
     forgetTab: (key) => { w.forgotten.push(key); w.opened.delete(key); },
     send: async (type, payload) => { w.sent.push({ type, payload }); return w.onSend(type, payload); },
     wake: (why) => { w.woken.push(why); w.onWake?.(); }, reconnect: () => { w.reconnects += 1; },
+    notices: w.notices, openApp: () => { w.appStarts += 1; },
   });
   // A tool as index.js registers it, and a command as every tool sends it.
   w.tool = (name, handler) => w.control.gate(name, server, handler);
@@ -202,7 +223,7 @@ async function waitForExtension(w, timeoutMs = 5000) {
 }
 
 // Runs a signed-in button press without a server: the routes end in the same function.
-async function press(w, path) {
+async function press(w, path, options = undefined) {
   const { createServer } = await import("node:http");
   const { signedClient } = await import("./control-harness.mjs");
   if (!w.http) {
@@ -211,7 +232,7 @@ async function press(w, path) {
     test.after(() => { w.http.closeAllConnections(); w.http.close(); });
   }
   // The proof names the port the server believes it has.
-  return signedClient(w.http.address().port, controlKey("ab".repeat(32)), { signedPort: w.port || 9 })(path);
+  return signedClient(w.http.address().port, controlKey("ab".repeat(32)), { signedPort: w.port || 9 })(path, options);
 }
 
 test("a call during a pause answers in under 100 ms, says so, and does nothing", async () => {
@@ -577,6 +598,140 @@ test("a question ends with its page, and with a client that gave up", async () =
   client.abort();
   assert.match(text(await given), /^still waiting/);
   assert.equal(w.control.status().asks.length, 1, "it stays open for the next call");
+});
+
+// ---------- what the person is told while they look elsewhere ----------
+
+const kinds = (w) => w.control.status().notices.map((notice) => notice.kind);
+
+test("a question that stays open becomes a notice and starts the app once; the answer takes it back", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_766_400_000_000 });
+  const w = world({ now: () => Date.now() });
+  await w.newTab({ url: "https://clinic.example", task: "Booking an appointment" }, {});
+  const waiting = w.tool("safari_ask_person", w.control.askPerson)({ what: "The code from your phone", receipt: RECEIPT_A }, {});
+  await tick(t, 2900, 100);
+  const { rev, notices, notify } = w.control.status();
+  assert.deepEqual([notify, notices, w.appStarts], ["needs", [], 0]);
+  await tick(t, 300, 100);
+  const status = w.control.status();
+  const [question] = status.asks;
+  assert.deepEqual(status.notices, [{ id: question.id, kind: "ask", agent: "Claude", what: question.what, host: "clinic.example", since: question.since }]);
+  assert.deepEqual([status.rev, w.appStarts], [rev + 1, 1]);
+  await tick(t, MIN);
+  assert.equal(w.appStarts, 1);
+
+  await w.control.status();
+  t.mock.timers.reset();
+  const answered = await press(w, `POST /control/v1/ask/${question.id}/done`);
+  assert.deepEqual(answered.body.notices, []);
+  await waiting;
+});
+
+test("a job is told as finished when its agent closed it after the person's answer, and not when the page was taken from it", async () => {
+  const w = world({ askHoldMs: 30 });
+  const answered = async (receipt) => {
+    await w.newTab({ url: "https://clinic.example", receipt, task: "Booking an appointment" }, {});
+    await w.tool("safari_ask_person", w.control.askPerson)({ what: "The code", receipt }, {});
+    await press(w, `POST /control/v1/ask/${w.control.status().asks[0].id}/done`);
+  };
+  const close = w.tool("safari_close_tab", async ({ receipt }) => { w.opened.delete(receipt); return ok("closed"); });
+  await answered(RECEIPT_A);
+  await press(w, "POST /control/v1/close-tabs/all");
+  assert.deepEqual(kinds(w), [], "the person closed it");
+  await answered(RECEIPT_B);
+  await close({ receipt: RECEIPT_B }, {});
+  const [notice] = w.control.status().notices;
+  assert.deepEqual([notice.kind, notice.what, notice.host], ["done", "Booking an appointment", "clinic.example"]);
+  await sleep(60);
+  assert.equal(w.appStarts, 1);
+
+  // Without a question nobody waits for it.
+  await w.newTab({ url: "https://news.example", receipt: RECEIPT_A, task: "Reading the news" }, {});
+  await close({ receipt: RECEIPT_A }, {});
+  assert.equal(w.control.status().notices.length, 1);
+});
+
+test("a job also ends with its session, unless its page had been left behind", async () => {
+  let t = 1_766_400_000_000;
+  const w = world({ now: () => t });
+  await press(w, "POST /control/v1/notify/all");
+  const endsAfter = async (ms) => {
+    await w.newTab({ url: "https://shop.example", task: "Checking prices" }, {});
+    t += 2 * MIN;
+    await w.tool("safari_read_page", async () => ok("read"))({ receipt: RECEIPT_A }, {});
+    t += ms;
+    w.control.sessionEnded("s1");
+    w.opened.clear();
+    w.control.sessionEnded("s1");
+    return kinds(w);
+  };
+  assert.deepEqual(await endsAfter(11 * MIN), []);
+  assert.deepEqual(await endsAfter(MIN), ["done"]);
+});
+
+test("trouble is told when a call waited twenty seconds for an extension that did not come, and taken back when it does", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_766_400_000_000 });
+  const w = world({ profile: "Work", now: () => Date.now(), bridge: { host: true, ready: false, present: false, generation: 0, refused: false } });
+  const call = (ms) => assert.rejects(w.tool("safari_new_tab", () => waitForExtension(w, ms))({}, {}), /Extension not connected/);
+  const short = call(8000);
+  await tick(t, 25_000, 50);
+  await short;
+  assert.deepEqual([w.control.status().state, kinds(w), w.appStarts], ["trouble", [], 0], "it gave up before that");
+  const long = call(28_000);
+  await tick(t, 19_000, 50);
+  assert.deepEqual(kinds(w), []);
+  await tick(t, 2000, 50);
+  assert.deepEqual([kinds(w), w.appStarts], [["trouble"], 1]);
+  assert.equal(w.control.status().notices[0].agent, "Claude");
+  await tick(t, 10_000, 50);
+  await long;
+  assert.deepEqual(kinds(w), ["trouble"]);
+  w.bridge.present = w.bridge.ready = true;
+  assert.deepEqual(kinds(w), []);
+});
+
+test("a command that another process sent through this one waits like a call of its own", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_766_400_000_000 });
+  const w = world({ now: () => Date.now(), bridge: { host: true, ready: true, present: false, generation: 1, refused: false } });
+  const failed = assert.rejects(w.control.proxied({ type: "read_page", payload: { sessionId: "theirs" }, agent: "codex" }, () => waitForExtension(w, 30_000)));
+  await tick(t, 21_000, 50);
+  assert.deepEqual(w.control.status().notices.map(({ kind, agent }) => [kind, agent]), [["trouble", "codex"]]);
+  await tick(t, 10_000, 50);
+  await failed;
+});
+
+test("an app that watches is told and not started, and a process without the extension starts none", async () => {
+  const asks = (w) => w.tool("safari_ask_person", w.control.askPerson)({ what: "Sign in", receipt: RECEIPT_A }, {});
+  const w = world({ askHoldMs: 3500 });
+  await w.newTab({ url: "https://example.com" }, {});
+  const app = { headers: { "x-safari-mcp-control-as": "app" } };
+  const waiting = asks(w);
+  // Its answer to the question's own appearance, then to the notice.
+  let rev = (await press(w, "GET /control/v1/status", app)).body.rev;
+  const seen = [];
+  while (!seen.at(-1)?.notices.length) {
+    seen.push((await press(w, `GET /control/v1/watch/${rev}`, app)).body);
+    rev = seen.at(-1).rev;
+  }
+  assert.equal(seen.at(-1).notices[0].kind, "ask");
+  await waiting;
+  assert.equal(w.appStarts, 0);
+
+  const other = world({ askHoldMs: 3200, port: 1 });
+  other.bridge.host = false;
+  await other.newTab({ url: "https://example.com" }, {});
+  await asks(other);
+  assert.deepEqual([kinds(other), other.appStarts], [["ask"], 0]);
+});
+
+test("the person chooses what they are told; the server's own switch says off whatever they chose", async () => {
+  const w = world();
+  const reply = await press(w, "POST /control/v1/notify/all");
+  assert.deepEqual([reply.code, reply.body.notify], [200, "all"]);
+  assert.equal((await press(w, "POST /control/v1/notify/loudly")).code, 404);
+  assert.equal(w.person.notify(), "all");
+  const quiet = world({ file: w.file, notices: false });
+  assert.equal(quiet.control.status().notify, "off");
 });
 
 // ---------- the person's other buttons ----------

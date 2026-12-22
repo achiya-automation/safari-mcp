@@ -419,6 +419,8 @@ What the flag deliberately does *not* do:
 | `SAFARI_MCP_RAISE_ON_NAVIGATE` | off | Let navigation bring Safari to the front, and stop the focus guard from putting your previous app back. |
 | `SAFARI_MCP_TOOLS` | all | `core` registers only the everyday tools (tabs, navigation, snapshot, reading, clicks, forms, evaluate, console, network, doctor), or give a comma list of tool names. For clients that load every tool definition up front. |
 | `SAFARI_MCP_SCREENSHOT_MAX_WIDTH` | unset | Downscale every `safari_screenshot` to this pixel width (Retina captures are 2× the viewport). Per-call `maxWidth` overrides it. |
+| `SAFARI_MCP_TAB_IDLE_MIN` | `120` | Close a page no agent has used for this many minutes. `0` = never. A page stays while you have paused the agents, and while one of them waits for you there. |
+| `SAFARI_MCP_NOTICES` | on | `off` = the Mac app sends no notifications: not when an agent needs you, not when it cannot reach Safari, not when a job you helped with is done. |
 | `SAFARI_MCP_KEEPALIVE_TAB` | off | Keep one daemon-served page open in the profile window so Safari never parks the extension worker between commands. |
 | `SAFARI_MCP_OPEN_WINDOW_CMD` | unset | Command run with the profile name when the profile window is absent (e.g. after a reboot). Must open the window without focusing Safari. |
 

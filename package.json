@@ -89,6 +89,7 @@
     "output-file.js",
     "control.js",
     "jobs.js",
+    "notices.js",
     "safari-helper",
     "safari-helper.entitlements",
     "safari-helper.swift",
