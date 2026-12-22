@@ -5563,10 +5563,10 @@ server.tool(
 
 server.tool(
   "safari_resize",
-  "Resize the Safari window",
+  "Sets the size of the Safari window that holds this tab, and moves that window to the top left corner of the screen. The other tabs in it change with it, and nothing sets it back. For the size of a phone or a tablet use safari_emulate, which safari_reset_emulation takes back.",
   {
-    width: z.coerce.number().describe("Window width"),
-    height: z.coerce.number().describe("Window height"),
+    width: z.coerce.number().describe("Of the whole window, in points"),
+    height: z.coerce.number().describe("Of the whole window, in points"),
   },
   async (args) => {
     _assertTabOwnership("resize", _explicitReceipt(args));
