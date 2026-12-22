@@ -2426,10 +2426,11 @@ function _pinNavigatedUrl(url, usedReceipt) {
 // caller itself asked for used to strand every following call ("not valid for this
 // origin", ~80×/week). The caller chose the destination, so rotating here is safe —
 // hand back the new receipt instead of letting the caller discover the trap. Every
-// navigation a caller asks for goes through here: safari_navigate, safari_navigate_and_read
-// and run_script's navigate and navigateAndRead steps. `usedReceipt` is the receipt the
-// navigation carried, read before it waited: a call alongside that names another tab makes
-// that tab the session's current one, and the rotation has to name the tab that navigated.
+// navigation a caller asks for goes through here: safari_navigate, safari_navigate_and_read,
+// run_script's navigate and navigateAndRead steps, and _historyNavigation below. `usedReceipt`
+// is the receipt the navigation carried, read before it waited: a call alongside that names
+// another tab makes that tab the session's current one, and the rotation has to name the tab
+// that navigated.
 // navigate_and_read answers with its page as a JSON string; a rotated result is an object.
 async function _rotateReceiptAfterNavigate(result, usedReceipt, oldUrl) {
   let page = result;
@@ -2453,6 +2454,17 @@ async function _rotateReceiptAfterNavigate(result, usedReceipt, oldUrl) {
     }
   } catch { /* the navigation itself succeeded — a failed rotation must not fail the tool */ }
   return result;
+}
+
+// Back, forward and reload, for their tools and for run_script's steps. They land on another origin
+// too: the site before an outbound link, the login a reload is sent to.
+async function _historyNavigation(extensionType, payload, receipt, fallbackFn) {
+  const oldUrl = safari.getActiveTabURL();
+  const usedReceipt = _receiptToken(receipt || _getActiveReceipt());
+  const result = await extensionOrFallback(
+    extensionType, { ...payload, ..._explicitReceipt({ receipt: usedReceipt }) }, fallbackFn
+  );
+  return _rotateReceiptAfterNavigate(result, usedReceipt, oldUrl);
 }
 
 function _isBatchSemanticFailure(result) {
@@ -2763,16 +2775,13 @@ async function _runExtensionBatchAction(action, args = {}) {
       ));
 
     case "reload":
-      return syncResultUrl(await extensionOrFallback(
-        "reload", { hard: args.hard },
-        () => safari.reload(args.hard)
-      ));
+      return syncResultUrl(await _historyNavigation("reload", { hard: args.hard }, "", () => safari.reload(args.hard)));
 
     case "goBack":
-      return syncResultUrl(await extensionOrFallback("go_back", {}, () => safari.goBack()));
+      return syncResultUrl(await _historyNavigation("go_back", {}, "", () => safari.goBack()));
 
     case "goForward":
-      return syncResultUrl(await extensionOrFallback("go_forward", {}, () => safari.goForward()));
+      return syncResultUrl(await _historyNavigation("go_forward", {}, "", () => safari.goForward()));
 
     default:
       throw new Error(`Unsupported extension batch action: ${action}`);
@@ -3199,30 +3208,30 @@ server.tool(
 
 server.tool(
   "safari_go_back",
-  "Go back in browser history",
+  "Go back in browser history. Like safari_navigate, returns a fresh `receipt` when the origin changed.",
   { receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"), },
   async ({ receipt }) => {
-    const result = await extensionOrFallback("go_back", { ..._explicitReceipt({ receipt }) }, () => safari.goBack());
+    const result = await _historyNavigation("go_back", {}, receipt, () => safari.goBack());
     return textResult(redactUrlFields(result));
   }
 );
 
 server.tool(
   "safari_go_forward",
-  "Go forward in browser history",
+  "Go forward in browser history. Like safari_navigate, returns a fresh `receipt` when the origin changed.",
   { receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"), },
   async ({ receipt }) => {
-    const result = await extensionOrFallback("go_forward", { ..._explicitReceipt({ receipt }) }, () => safari.goForward());
+    const result = await _historyNavigation("go_forward", {}, receipt, () => safari.goForward());
     return textResult(redactUrlFields(result));
   }
 );
 
 server.tool(
   "safari_reload",
-  "Reload the current page",
+  "Reload the current page. Like safari_navigate, returns a fresh `receipt` when the origin changed.",
   { hard: z.boolean().optional().describe("Hard reload (bypass cache)"), receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"), },
   async ({ hard, receipt }) => {
-    const result = await extensionOrFallback("reload", { hard, ..._explicitReceipt({ receipt }) }, () => safari.reload(hard));
+    const result = await _historyNavigation("reload", { hard }, receipt, () => safari.reload(hard));
     return textResult(redactUrlFields(result));
   }
 );
