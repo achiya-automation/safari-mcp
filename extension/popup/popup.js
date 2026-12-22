@@ -1,79 +1,312 @@
-const $ = (id) => document.getElementById(id);
-const VIEWS = {
-  connected: ["connected", "Connected", "Port 9224"],
-  paused: ["paused", "Paused", "Toggle to resume"],
-  checking: ["checking", "Connecting...", "Trying port 9224..."],
-  disconnected: ["disconnected", "Not connected", "Start the MCP server to connect"],
-  unpaired: ["unpaired", "Not paired", "Pair this extension with your Safari MCP server:"],
-  rejected: ["unpaired", "Pairing needed", "The Safari MCP server did not accept this extension. Pair it again:"],
-};
-function show(status) {
-  const [dot, text, info] = VIEWS[status] || VIEWS.disconnected;
-  $("statusDot").className = "dot " + dot;
-  $("statusText").textContent = text;
-  $("info").textContent = info;
-  $("pairForm").hidden = status !== "unpaired" && status !== "rejected";
-}
-async function getVal(k, d) {
-  try { const r = await browser.storage.local.get(k); return r[k] !== undefined ? r[k] : d; }
-  catch { return d; }
-}
-async function currentStatus() {
-  if (!(await getVal("mcpEnabled", true))) return "paused";
-  // Ask background script for real-time status first, then fall back to storage
-  try {
-    const resp = await browser.runtime.sendMessage({ action: "getStatus" });
-    if (resp?.connected) return "connected";
-    if (resp && !resp.enabled) return "paused";
-    if (resp?.auth) return resp.auth;
-  } catch {}
-  return getVal("mcpStatus", null);
-}
-async function check() {
-  $("enableToggle").checked = await getVal("mcpEnabled", true);
-  show(await currentStatus());
-}
-function say(kind, text) {
-  $("pairMessage").className = "pair-message " + kind;
-  $("pairMessage").textContent = text;
-}
-$("enableToggle").addEventListener("change", async (e) => {
-  await browser.storage.local.set({ mcpEnabled: e.target.checked });
-  try { browser.runtime.sendMessage({ action: "setEnabled", enabled: e.target.checked }); } catch {}
-  setTimeout(check, 500);
-});
-$("copyCommand").addEventListener("click", async () => {
-  try {
-    await navigator.clipboard.writeText($("pairCommand").textContent);
-    $("copyCommand").textContent = "Copied";
-  } catch {
-    getSelection().selectAllChildren($("pairCommand")); // Cmd+C still works
+// The popover: shows what is happening while it is open and passes on what the person presses.
+//
+// It draws what was true a moment ago at once, then follows the server until it closes. Closing it ends the page and
+// everything the page waits for, so nothing here runs while nobody looks.
+//
+// A plain script (see state.js for why). Only ASCII outside comments.
+(function (root) {
+  "use strict";
+
+  const { browser, document, FaceState, FaceControl, FaceRender } = root;
+
+  // Not "<all_urls>": WebKit does not recognise that in a permission it stored as *://*/*.
+  const EVERY_SITE = { origins: ["*://*/*"] };
+  // Site names and questions stay in memory, never on disk. Safari empties this area when it quits.
+  const LAST = "mcpFaceLast"; // written by the background as well (face.js)
+  const VISITED = "mcpFaceVisited";
+  const FRESH_MS = 2 * 60 * 1000;
+  const PATIENCE_MS = 3000;
+
+  const message = (key, values) => browser.i18n.getMessage(key, values);
+  const lang = message("lang") || "en";
+  const container = document.getElementById("face");
+  const closing = new AbortController();
+  const opened = Date.now();
+  const control = FaceControl.create({ tokens: FaceControl.ownTokens });
+
+  let status = null;
+  let seenAt = 0;
+  let page = null;
+  const connection = {
+    link: "moment", enabled: true, here: false, sites: true, auth: "", agent: "",
+    shown: [], repair: "", refused: false, failed: false,
+  };
+
+  // ---------- drawing ----------
+
+  let acts = [];
+  let steadyAt = 0;
+  let at = null;
+  function draw() {
+    const view = FaceState.describe(status, {
+      lang, locale: root.navigator.language || lang, now: Date.now(), seenAt, page, connection, message,
+    });
+    // A button that has just turned into another one is not pressed by the click that was meant for the first:
+    // two quick clicks on Stop would otherwise stop and continue.
+    const now = [view.primary?.act, view.secondary?.act];
+    if (now.some((act, index) => act && acts[index] && act !== acts[index])) steadyAt = Date.now() + 500;
+    acts = now;
+    at = FaceRender.render(view, container, press);
+    at.face.toggleAttribute("data-busy", busy);
   }
-  setTimeout(() => { $("copyCommand").textContent = "Copy"; }, 1500);
-});
-// Shown as XXXX-XXXX however it is typed or pasted.
-$("pairCode").addEventListener("input", () => {
-  const raw = $("pairCode").value.toUpperCase().replace(/[^0-9A-Z]/g, "").slice(0, 8);
-  $("pairCode").value = raw.length > 4 ? `${raw.slice(0, 4)}-${raw.slice(4)}` : raw;
-});
-$("pairForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  $("pairButton").disabled = true;
-  say("", "Pairing...");
-  let result;
-  try {
-    result = await browser.runtime.sendMessage({ action: "pairBridge", code: $("pairCode").value });
-  } catch {
-    result = { ok: false, error: "The extension did not answer. Close this popup and try again." };
+
+  // ---------- what is known ----------
+
+  const ask = (question) => browser.runtime.sendMessage(question).catch(() => null);
+
+  async function recall() {
+    const [kept, before] = await Promise.all([
+      browser.storage.local.get(["mcpEnabled", "mcpFaceAgent"]).catch(() => ({})),
+      Promise.resolve(browser.storage.session?.get([LAST, VISITED])).catch(() => ({})),
+    ]);
+    connection.enabled = kept?.mcpEnabled !== false;
+    connection.agent = String(kept?.mcpFaceAgent || "");
+    if (Array.isArray(before?.[VISITED])) connection.shown = before[VISITED];
+    const last = before?.[LAST];
+    if (last?.status && Date.now() - Number(last.at) < FRESH_MS) {
+      status = last.status;
+      seenAt = Number(last.at);
+      connection.link = "live";
+    }
   }
-  $("pairButton").disabled = false;
-  if (!result?.ok) {
-    say("error", result?.error || "Pairing failed. Try again.");
-    return;
+
+  function remember() {
+    const open = new Set((status?.asks || []).map((one) => one?.id));
+    connection.shown = connection.shown.filter((id) => open.has(id));
+    return Promise.resolve(browser.storage.session?.set({ [LAST]: { status, at: seenAt }, [VISITED]: connection.shown })).catch(() => {});
   }
-  say("ok", "Paired. Connecting...");
-  $("pairCode").value = "";
-  setTimeout(check, 1500);
-  setTimeout(check, 4000);
-});
-check();
+
+  function learn(next) {
+    status = next;
+    seenAt = Date.now();
+    connection.link = "live";
+    if (next.state !== "trouble") connection.repair = "";
+    if (next.agent && next.agent !== connection.agent) {
+      connection.agent = next.agent;
+      browser.storage.local.set({ mcpFaceAgent: next.agent }).catch(() => {});
+    }
+    void remember();
+    draw();
+  }
+
+  // The background knows whether agents work through this profile, and whether the switch of an earlier version is off.
+  async function askBackground() {
+    const reply = await ask({ action: "getStatus" });
+    if (!reply) return;
+    connection.enabled = reply.enabled !== false;
+    connection.here = reply.connected === true;
+    connection.auth = String(reply.auth || "");
+  }
+
+  async function lookAround() {
+    const allowed = await browser.permissions.contains(EVERY_SITE).catch(() => true);
+    // A profile no agent works in has nothing to ask the person for.
+    const idle = await browser.storage.local.get("mcpOrphanStreakV1").then((kept) => Number(kept?.mcpOrphanStreakV1) > 0, () => false);
+    connection.sites = allowed || idle;
+    // Without that permission even a question about the page in front would make Safari ask the person first.
+    if (allowed) {
+      const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+      const reply = await ask({ type: "mcpFacePage", tabId: tab?.id });
+      page = tab?.url ? { host: new URL(tab.url).hostname, owned: reply?.owned === true } : null;
+    }
+    draw();
+  }
+
+  // ---------- following the server ----------
+
+  let wake = null;
+  const rest = (ms) => new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    wake = () => { clearTimeout(timer); resolve(); };
+  });
+
+  async function follow() {
+    let rev = null;
+    let pause = 500;
+    while (!closing.signal.aborted) {
+      const asked = Date.now();
+      const { link, status: next } = await (rev === null
+        ? control.status({ signal: closing.signal })
+        : control.watch(rev, { signal: closing.signal })).catch(() => ({ link: "none", status: null }));
+      if (closing.signal.aborted) return;
+      if (next) {
+        const news = next.rev !== rev;
+        rev = next.rev;
+        pause = 500;
+        learn(next);
+        // The server holds an unchanged answer for up to 25 s. One that comes back at once is not asked for at once.
+        if (!news && Date.now() - asked < 1000) await rest(1000);
+        continue;
+      }
+      rev = null;
+      await askBackground();
+      if (closing.signal.aborted) return;
+      notLive(link);
+      await rest(pause);
+      pause = Math.min(pause * 2, 5000);
+    }
+  }
+
+  function notLive(link) {
+    // A server that restarts is away for a moment. What was true a second ago is still the best thing to show.
+    if (status && Date.now() - seenAt < PATIENCE_MS) return;
+    status = null;
+    const early = Date.now() - opened < PATIENCE_MS;
+    // The background may have been asleep and is only now connecting, so "not here" needs a moment to be true.
+    const starting = link === "old" && early && connection.enabled && !connection.here && !connection.auth;
+    // "live" without a status is a server that answers and cannot say more yet.
+    connection.link = link !== "live" && !starting ? link : early ? "moment" : "connecting";
+    draw();
+  }
+
+  // ---------- what the person presses ----------
+
+  let busy = false;
+  const until = async (test, limitMs) => {
+    const end = Date.now() + limitMs;
+    while (!test() && Date.now() < end && !closing.signal.aborted) await new Promise((resolve) => setTimeout(resolve, 100));
+  };
+
+  // The switch in the background, which is all a server from before the control channel has.
+  async function setSwitch(enabled) {
+    await browser.storage.local.set({ mcpEnabled: enabled });
+    connection.enabled = enabled;
+    return Boolean(await ask({ action: "setEnabled", enabled }));
+  }
+
+  async function order(path, worked = () => true) {
+    const { status: next } = await control.act(path, { signal: closing.signal });
+    if (next) learn(next);
+    return Boolean(next) && worked(next);
+  }
+
+  const actions = {
+    pause: () => (connection.link === "live" ? order("pause/0", (next) => Boolean(next.paused)) : setSwitch(false)),
+    async resume() {
+      if (!connection.enabled && !(await setSwitch(true))) return false;
+      wake?.();
+      return status?.paused ? order("resume", (next) => !next.paused) : true;
+    },
+    async show({ id }) {
+      if (!(await order(`show/${id}`))) return false;
+      connection.shown.push(id);
+      await remember();
+      root.close();
+      return true;
+    },
+    done: ({ id }) => order(`ask/${id}/done`),
+    close: () => order("close-tabs/idle"),
+    async fix() {
+      connection.repair = "trying";
+      draw();
+      // Both ends try: this profile's extension looks for the server, and the server looks for its extension.
+      await Promise.all([setSwitch(true), order("reconnect")]);
+      wake?.();
+      await until(() => status?.state !== "trouble", 6000);
+      if (status?.state === "trouble") connection.repair = "failed";
+      return true;
+    },
+    // Safari shows its own question, and only as the direct answer to a click: nothing may come before it.
+    async allow() {
+      const allowed = await browser.permissions.request(EVERY_SITE);
+      connection.refused = !allowed;
+      connection.sites = allowed;
+      if (allowed) await setSwitch(true);
+      wake?.();
+      return true;
+    },
+    async code({ code, say }) {
+      const tell = (reply) => say(FaceState.codeReply(reply, { agent: connection.agent || "Claude", message }));
+      if (!code) return tell("empty");
+      tell("checking");
+      const reply = await ask({ action: "pairBridge", code });
+      tell(reply);
+      if (reply?.ok) {
+        control.forget();
+        wake?.();
+      }
+    },
+  };
+
+  async function press(button) {
+    if (busy || Date.now() < steadyAt) return;
+    busy = true;
+    connection.failed = false;
+    at?.face.toggleAttribute("data-busy", true);
+    let worked;
+    try {
+      worked = await actions[button.act](button);
+    } catch {
+      worked = false;
+    }
+    busy = false;
+    connection.failed = worked === false;
+    draw();
+  }
+
+  // ---------- keyboard ----------
+
+  const LATIN = /^[a-z0-9]$/i;
+  // The code is typed by key as well as by letter: with a Hebrew or Arabic layout the same key gives another sign,
+  // and a French one gives digits only with Shift.
+  function typed(event) {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing || LATIN.test(event.key) || event.key.length > 1) return "";
+    const [, digit, letter] = /^(?:(?:Digit|Numpad)(\d)|Key([A-Z]))$/.exec(event.code) || [];
+    return digit || (letter && !/\p{Script=Latin}/u.test(event.key) ? letter : "") || "";
+  }
+
+  // Digits of any script become 0-9, and the code is shown as XXXX-XXXX however it is typed or pasted.
+  function tidy(value) {
+    const plain = value.normalize("NFKC").replace(/\p{Nd}/gu, (sign) => {
+      let zero = sign.codePointAt(0);
+      while (/\p{Nd}/u.test(String.fromCodePoint(zero - 1))) zero -= 1;
+      return String(sign.codePointAt(0) - zero);
+    }).toUpperCase().replace(/[^0-9A-Z]/g, "").slice(0, 8);
+    return plain.length > 4 ? `${plain.slice(0, 4)}-${plain.slice(4)}` : plain;
+  }
+
+  document.addEventListener("keydown", (event) => {
+    if (event.target === at?.field) {
+      const sign = typed(event);
+      if (sign) {
+        event.preventDefault();
+        at.field.setRangeText(sign, at.field.selectionStart, at.field.selectionEnd, "end");
+        at.field.value = tidy(at.field.value);
+      }
+    } else if (event.key === "Enter" && !event.target?.closest?.("button") && at?.primary.view?.main) {
+      // Return presses the main button, as in any Mac window.
+      event.preventDefault();
+      at.primary.click();
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (at && !at.code.hidden) FaceRender.typing(at, false);
+      else root.close();
+    }
+  });
+  document.addEventListener("input", (event) => {
+    if (event.target === at?.field && at.field.value !== tidy(at.field.value)) at.field.value = tidy(at.field.value);
+  }, true);
+
+  // ---------- start ----------
+
+  root.addEventListener("pagehide", () => closing.abort());
+  document.title = message("app_name");
+  document.documentElement.lang = lang;
+
+  void (async () => {
+    await recall();
+    draw();
+    document.documentElement.dir = at.face.dir;
+    setTimeout(() => {
+      if (connection.link !== "moment") return;
+      connection.link = "connecting";
+      draw();
+    }, Math.max(0, opened + PATIENCE_MS - Date.now()));
+    void lookAround().catch(() => {});
+    // Asked twice: the first question may be what wakes the background, and it says "not connected" while it starts.
+    void askBackground().then(draw);
+    setTimeout(() => { if (!connection.here && !closing.signal.aborted) void askBackground().then(draw); }, 1500);
+    void follow();
+  })();
+})(globalThis);

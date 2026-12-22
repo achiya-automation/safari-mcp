@@ -1,0 +1,130 @@
+/* The look of the popover. This file and render.js are all of it.
+   Safari draws the popover's own material. Nothing here paints a page background, so it shows through. */
+
+:root { color-scheme: light dark; }
+
+/* A floor, not a fixed width: Safari measures the page and makes the popover fit. */
+body { margin: 0; min-width: 320px; }
+
+.face {
+  /* Softer than the main text and still 6:1 or better on the popover, which the system's own secondary color is not. */
+  --quiet: color-mix(in srgb, -apple-system-label 76%, transparent);
+  --line: -apple-system-separator;
+  --fill: -apple-system-quaternary-label;
+  --hover: -apple-system-quinary-label;
+
+  box-sizing: border-box;
+  inline-size: 320px;
+  overflow-x: clip;
+  padding: 14px;
+  font: -apple-system-body;
+  color: -apple-system-label;
+  cursor: default;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.face * { box-sizing: border-box; }
+.face [hidden] { display: none !important; }
+.face :is(p, ul) { margin: 0; padding: 0; overflow-wrap: anywhere; text-wrap: pretty; }
+/* The longest site name fits a row of the list, and not the larger type of the sentence. */
+.face .whole, .jobs .long { white-space: nowrap; }
+
+/* 1. What is happening, in one sentence. */
+.top { display: flex; align-items: flex-start; gap: 10px; }
+.words { flex: 1; min-inline-size: 0; padding-block-start: 6px; }
+.sentence { font: -apple-system-title3; font-weight: 600; text-wrap: balance; }
+.words :is(.detail, .place, .here) { margin-block-start: 3px !important; }
+.words .place, .here, .more, .last, .jobs .place { color: var(--quiet); }
+[data-kind="working"] .detail, [data-kind="resting"] .detail { color: var(--quiet); }
+
+.mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  inline-size: 32px;
+  block-size: 32px;
+  border-radius: 50%;
+  background: var(--fill);
+}
+.mark::before {
+  content: "";
+  inline-size: 18px;
+  block-size: 16px;
+  background: -apple-system-label;
+  -webkit-mask: var(--glyph) center / contain no-repeat;
+  mask: var(--glyph) center / contain no-repeat;
+}
+[data-icon="resting"] { --glyph: url("../images/toolbar/resting.svg"); }
+[data-icon="working"] { --glyph: url("../images/toolbar/working.svg"); }
+[data-icon="needs"] { --glyph: url("../images/toolbar/needs.svg"); }
+[data-icon="paused"] { --glyph: url("../images/toolbar/paused.svg"); }
+[data-icon="trouble"] { --glyph: url("../images/toolbar/trouble.svg"); }
+/* One thing in the person's own accent color at a time: the mark while something works, otherwise the main button. */
+[data-icon="working"] .mark { background: AccentColor; }
+[data-icon="working"] .mark::before { background: white; }
+
+/* 2. One main button at most. These are Safari's own push buttons, only given the size of the text around them. */
+.face button { margin: 0; font: inherit; }
+.face :is(.actions, .left, .code) button { flex: none; min-block-size: 24px; padding-inline: 12px; }
+.actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin: 12px 0 0; }
+.face[data-busy] button { opacity: .5; transition: opacity 0s .25s; }
+.failed { margin-block-start: 8px !important; }
+
+/* 3. Up to three pages, as rows of a menu. Pressing one goes there. */
+.jobs { margin: 10px -8px 0 !important; border-block-start: 0; list-style: none; }
+.jobs button {
+  appearance: none;
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 8px;
+  inline-size: 100%;
+  padding-block: 5px;
+  padding-inline: 8px 26px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+/* The arrow that says a row leads somewhere. */
+.jobs button::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 10.5px;
+  inset-inline-end: 12px;
+  inline-size: 6px;
+  block-size: 6px;
+  border: solid -apple-system-tertiary-label;
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+}
+[dir="rtl"] .jobs button::after { transform: rotate(-135deg); }
+.jobs button:hover { background: var(--hover); }
+.jobs button:active { background: var(--fill); }
+.more, .last { margin-block-start: 8px !important; }
+.jobs + .more { margin-block-start: 5px !important; }
+
+/* 4. Pages nobody uses any more. */
+.left { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-block-start: 12px; padding-block-start: 10px; border-block-start: 1px solid var(--line); }
+
+/* 5. The code, for a Mac where the two did not find each other by themselves. */
+.face .link { appearance: none; display: block; margin: 10px -4px 0; padding: 2px 4px; border: 0; border-radius: 4px; background: none; color: var(--quiet); text-align: start; text-decoration: underline; text-underline-offset: 2px; }
+.code { margin: 10px 0 0; }
+.code .row { display: flex; gap: 8px; margin-block-start: 5px; }
+.code input { flex: 1; min-inline-size: 0; block-size: 26px; margin: 0; padding-inline: 8px; font: inherit; font-variant-numeric: tabular-nums; letter-spacing: 1px; }
+.answer { margin-block-start: 6px !important; }
+
+/* The words fade in once when the state changes. Nothing moves otherwise, and nothing repeats. */
+@media (prefers-reduced-motion: no-preference) {
+  .face[data-turn="a"] .top { animation: appear-a .16s ease-out; }
+  .face[data-turn="b"] .top { animation: appear-b .16s ease-out; }
+  @keyframes appear-a { from { opacity: 0; } }
+  @keyframes appear-b { from { opacity: 0; } }
+}
+
+@media (prefers-contrast: more) {
+  .face { --quiet: -apple-system-label; --line: -apple-system-container-border; --hover: -apple-system-quaternary-label; }
+  .mark { outline: 1px solid -apple-system-container-border; }
+}

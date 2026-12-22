@@ -77,6 +77,7 @@ async function _bridgeAuthToken() {
 function _showPairingNeeded(problem) {
   _bridgeAuthProblem = problem;
   browser.storage.local.set({ mcpStatus: problem }).catch(() => {});
+  if (globalThis.Face) return Face.changed(problem); // face.js draws the toolbar button
   try {
     browser.action.setBadgeText({ text: "PAIR" });
     browser.action.setBadgeBackgroundColor({ color: "#FF9800" });
@@ -212,6 +213,7 @@ async function _bridgeFetch(url, init = {}) {
   try {
     await _noteBrowserEpochHint(response.headers.get("X-Safari-MCP-Browser-Epoch"));
   } catch {} // a failure here must never take the bridge down; the old epoch stays in force
+  globalThis.Face?.revision(response.headers.get("X-Safari-MCP-Control-Rev")); // null from an older server
   return response;
 }
 const _CONTENT_WAKE_TOKEN_STORAGE_KEY = "mcpContentWakeTokenV1";
@@ -724,6 +726,7 @@ function updateBadge(text) {
   // Also write status to storage so popup can read it
   const status = text === "ON" ? "connected" : text === "OFF" ? "paused" : text === "" ? "checking" : "disconnected";
   browser.storage.local.set({ mcpStatus: status }).catch(() => {});
+  if (globalThis.Face) return Face.changed(text); // face.js draws the toolbar button
   try {
     browser.action.setBadgeText({ text });
     if (text) browser.action.setBadgeBackgroundColor({ color: text === "ON" ? "#4CAF50" : "#FF9800" });

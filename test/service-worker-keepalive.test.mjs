@@ -26,11 +26,9 @@ function keepaliveSource() {
 }
 
 test("Safari uses a wakeable nonpersistent background page", () => {
-  assert.deepEqual(manifest.background, {
-    scripts: ["background.js"],
-    persistent: false,
-  });
-  assert.equal(Object.hasOwn(manifest.background, "service_worker"), false);
+  assert.deepEqual(Object.keys(manifest.background).sort(), ["persistent", "scripts"]);
+  assert.equal(manifest.background.persistent, false);
+  assert.equal(manifest.background.scripts.at(-1), "background.js", "the scripts it uses are loaded before it");
 });
 
 function createContentHarness({

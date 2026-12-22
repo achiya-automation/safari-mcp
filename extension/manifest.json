@@ -1,7 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Safari MCP Bridge",
-  "description": "Connects AI agents to Safari — fast JS execution, screenshots, clicks with your real cookies/logins",
+  "name": "__MSG_app_name__",
+  "description": "__MSG_app_description__",
+  "default_locale": "en",
   "version": "2.10.38",
   "icons": {
     "48": "images/icon-48.png",
@@ -10,15 +11,39 @@
   },
   "background": {
     "scripts": [
+      "native.js",
+      "popup/state.js",
+      "popup/control.js",
+      "face.js",
       "background.js"
     ],
     "persistent": false
   },
   "action": {
     "default_popup": "popup/popup.html",
-    "default_icon": {
-      "16": "images/icon-48.png",
-      "32": "images/icon-48.png"
+    "default_icon": "images/toolbar/resting.svg"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "mac": "Command+MacCtrl+M"
+      },
+      "description": "__MSG_cmd_open__"
+    },
+    "toggle-pause": {
+      "suggested_key": {
+        "mac": "Command+MacCtrl+P"
+      },
+      "description": "__MSG_cmd_pause__"
+    },
+    "show-agent-tabs": {
+      "suggested_key": {
+        "mac": "Command+MacCtrl+T"
+      },
+      "description": "__MSG_cmd_show__"
+    },
+    "close-idle-agent-tabs": {
+      "description": "__MSG_cmd_close__"
     }
   },
   "content_security_policy": {
@@ -29,7 +54,9 @@
     "scripting",
     "tabs",
     "alarms",
-    "storage"
+    "storage",
+    "menus",
+    "nativeMessaging"
   ],
   "host_permissions": [
     "<all_urls>"

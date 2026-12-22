@@ -16,8 +16,8 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { JSDOM } from "jsdom";
 import { createPairingCode, consumePairingCode, normalizePairingCode, PAIRING_TTL_MS } from "../pairing.js";
+import { fakeBrowser, fakeServer, popover } from "./face-harness.mjs";
 
 const tempFile = () => join(mkdtempSync(join(tmpdir(), "safari-mcp-pairing-")), "pairing");
 
@@ -86,8 +86,6 @@ test("a damaged pairing file never pairs", () => {
 });
 
 const worker = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
-const popupHtml = readFileSync(new URL("../extension/popup/popup.html", import.meta.url), "utf8");
-const popupJs = readFileSync(new URL("../extension/popup/popup.js", import.meta.url), "utf8");
 const embedScript = new URL("../scripts/embed-bridge-token.sh", import.meta.url).pathname;
 
 const TOKEN = "c".repeat(64);
@@ -209,36 +207,46 @@ test("a connected worker clears the pairing problem, and only the popup may pair
   assert.match(worker, /auth: _bridgeAuthProblem/);
 });
 
+/**
+ * The popup on a background that says `status`, beside a server from before the control channel: everything it shows
+ * then comes from the background. `sent` holds what the person asked for, not what the popup asks by itself.
+ */
 function openPopup({ status, pair = async () => ({ ok: true }) }) {
-  const dom = new JSDOM(popupHtml.replace('<script src="popup.js"></script>', ""), { runScripts: "outside-only" });
   const sent = [];
-  dom.window.browser = {
-    storage: { local: { get: async () => ({}), set: async () => {} } },
-    runtime: {
-      sendMessage: async (message) => {
-        sent.push(message);
+  const opening = popover({
+    server: fakeServer({ mode: "old" }),
+    browser: fakeBrowser({
+      background: (message) => {
         if (message.action === "getStatus") return status;
-        if (message.action === "pairBridge") return pair(message.code);
+        if (message.action) sent.push(message);
+        return message.action === "pairBridge" ? pair(message.code) : undefined;
       },
+    }),
+  });
+  const parts = { pairCode: "#code", pairForm: "form.code", pairMessage: ".answer" };
+  const popup = {
+    sent, dom: null, page: null,
+    $: (id) => popup.page.document.querySelector(parts[id]),
+    async settle() {
+      popup.page ??= await opening;
+      popup.dom ??= { window: popup.page.window };
+      await popup.page.time.pass(20);
     },
   };
-  dom.window.eval(popupJs);
-  const $ = (id) => dom.window.document.getElementById(id);
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
-  return { dom, sent, $, settle };
+  return popup;
 }
 
 test("the popup asks for a code only when the extension is unpaired or rejected", async () => {
   for (const [status, text, form] of [
-    [{ connected: false, enabled: true, auth: "unpaired" }, "Not paired", true],
-    [{ connected: false, enabled: true, auth: "rejected" }, "Pairing needed", true],
-    [{ connected: true, enabled: true, auth: "" }, "Connected", false],
-    [{ connected: false, enabled: false, auth: "" }, "Paused", false],
+    [{ connected: false, enabled: true, auth: "unpaired" }, "Almost done. Just connect Claude", true],
+    [{ connected: false, enabled: true, auth: "rejected" }, "Claude has to be connected again", true],
+    [{ connected: true, enabled: true, auth: "" }, "Claude is connected to Safari", false],
+    [{ connected: false, enabled: false, auth: "" }, "You stopped it. Safari is yours", false],
   ]) {
     const popup = openPopup({ status });
     await popup.settle();
-    assert.equal(popup.$("statusText").textContent, text);
-    assert.equal(popup.$("pairForm").hidden, !form, `form for ${text}`);
+    assert.equal(popup.page.sentence().replace(/\u2060/g, ""), text);
+    assert.equal(popup.page.buttons().includes("I Have a Code"), form, `form for ${text}`);
   }
 });
 
@@ -246,6 +254,7 @@ test("the popup formats the code, pairs through the worker, and shows its answer
   let answer = { ok: false, error: "That pairing code has expired." };
   const popup = openPopup({ status: { connected: false, enabled: true, auth: "unpaired" }, pair: async () => answer });
   await popup.settle();
+  await popup.page.press("I Have a Code");
   const input = popup.$("pairCode");
   input.value = " k7qf 3mzd ";
   input.dispatchEvent(new popup.dom.window.Event("input"));
@@ -254,15 +263,12 @@ test("the popup formats the code, pairs through the worker, and shows its answer
   popup.$("pairForm").dispatchEvent(new popup.dom.window.Event("submit", { cancelable: true }));
   await popup.settle();
   assert.deepEqual({ ...popup.sent.at(-1) }, { action: "pairBridge", code: "K7QF-3MZD" });
-  assert.equal(popup.$("pairMessage").textContent, "That pairing code has expired.");
-  assert.equal(popup.$("pairMessage").className, "pair-message error");
+  assert.equal(popup.$("pairMessage").textContent, "That code no longer works. Ask for a new one.");
 
   answer = { ok: true };
   popup.$("pairForm").dispatchEvent(new popup.dom.window.Event("submit", { cancelable: true }));
   await popup.settle();
-  assert.match(popup.$("pairMessage").textContent, /^Paired/);
-  assert.equal(input.value, "");
-  assert.equal(popup.$("pairButton").disabled, false);
+  assert.equal(popup.sent.length, 2, "it can be tried again at once");
 });
 
 function runEmbed(env) {
