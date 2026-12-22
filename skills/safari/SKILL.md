@@ -71,7 +71,7 @@ Steps with no decision between them go in one `safari_run_script`. With `url` it
 
 ## 5. Forms
 
-- `<select>`: `safari_select_option {selector, value}`. A drawn dropdown: click it, snapshot, click the option.
+- `<select>`: `safari_select_option {selector, value}`, where `value` is what the option says. A drawn dropdown: click it, snapshot, click the option.
 - A rich text editor: `safari_fill`, then see that the page noticed it (a counter, an enabled button). If not, or for formatted text: [references/editors.md](references/editors.md).
 - A file: `safari_upload_file {selector, filePath}`, with no click on the field itself. If the page has no such field yet, its own "add photo" brings it. Then check that the page shows the file.
 - "Are you sure?" is answered before the click that asks it: `safari_handle_dialog {action:"accept"}`.
