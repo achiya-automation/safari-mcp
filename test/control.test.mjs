@@ -12,6 +12,7 @@ import { noteTask } from "../jobs.js";
 
 const RECEIPT_A = "receipt_AAAAAAAAAAAAAAAAAAAA1";
 const RECEIPT_B = "receipt_BBBBBBBBBBBBBBBBBBBB2";
+const RECEIPT_D = "receipt_DDDDDDDDDDDDDDDDDDDD4";
 const MIN = 60_000;
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
@@ -637,6 +638,20 @@ test("a question and a pause: a new one is not asked, an open one can still be a
   assert.match(text(await open), /^done: .*PAUSED_BY_USER/s);
 });
 
+test("stopped is what the person hears first, also with a question open, and the question comes back when they let the agent go on", async () => {
+  const w = world({ askHoldMs: 40 });
+  await w.newTab({ url: "https://bank.example" }, {});
+  const ask = w.tool("safari_ask_person", w.control.askPerson);
+  await ask({ what: "Sign in", receipt: RECEIPT_A }, {});
+  assert.equal(w.control.status().state, "waiting");
+  const { body } = await press(w, "POST /control/v1/pause/0");
+  assert.deepEqual([body.state, body.asks.length, body.held], ["paused", 1, 1], "the job with the question is one that waits");
+  // Nothing on this Mac shows the question now. The agent hears when it is asked again.
+  assert.match(text(await ask({ what: "Sign in", receipt: RECEIPT_A }, {})), /^still waiting: .*PAUSED_BY_USER.*The question is shown again when they let you go on/s);
+  const { body: after } = await press(w, "POST /control/v1/resume");
+  assert.deepEqual([after.state, after.asks[0].id, after.held], ["waiting", body.asks[0].id, 0]);
+});
+
 test("a question ends with its page, and with a client that gave up", async () => {
   const w = world({ askHoldMs: 3000 });
   await w.newTab({ url: "https://example.com" }, {});
@@ -674,6 +689,14 @@ test("a question that stays open becomes a notice and starts the app once; the a
   assert.deepEqual([status.rev, w.appStarts], [rev + 1, 1]);
   await tick(t, MIN);
   assert.equal(w.appStarts, 1);
+
+  // Nobody who stopped everything is called to a question. It is told again once they let the agents go on.
+  w.person.pause(0);
+  await tick(t, 1000);
+  assert.deepEqual(kinds(w), []);
+  w.person.resume();
+  await tick(t, 1000);
+  assert.deepEqual(kinds(w), ["ask"]);
 
   await w.control.status();
   t.mock.timers.reset();
@@ -735,11 +758,13 @@ test("the answer takes the question off the page a moment later, whatever it was
   assert.deepEqual(pointers(w).slice(-1).map(({ state, words }) => [state, words]), [["waiting", "Pick a photo"]]);
 });
 
-test("a pause shows on the pages an agent works in, and so does its end; an open question stays", async () => {
+test("a pause shows on the pages an agent works in, and so does its end; an open question comes back with it", async () => {
   let clock = Date.now();
   const w = world({ askHoldMs: 30, now: () => clock });
   w.bridge.pointer = true;
   await w.newTab({ url: "https://old.example", receipt: "receipt_CCCCCCCCCCCCCCCCCCCC3" }, {});
+  await w.newTab({ url: "https://asked.example", receipt: RECEIPT_D }, {});
+  await w.tool("safari_ask_person", w.control.askPerson)({ what: "Pick a photo", receipt: RECEIPT_D }, {});
   clock += 61_000;
   await w.newTab({ url: "https://one.example", receipt: RECEIPT_A }, {});
   await w.newTab({ url: "https://two.example", receipt: RECEIPT_B }, {});
@@ -750,12 +775,13 @@ test("a pause shows on the pages an agent works in, and so does its end; an open
     await sleep(20);
     return Object.fromEntries(pointers(w).map(({ receipt, state }) => [receipt, state]));
   };
-  assert.deepEqual(await after("pause/0"), { [RECEIPT_A]: "stopped", [RECEIPT_B]: "waiting" });
+  const all = (state) => ({ [RECEIPT_A]: state, [RECEIPT_B]: state, [RECEIPT_D]: state });
+  assert.deepEqual(await after("pause/0"), all("stopped"), "no page goes on asking");
   assert.deepEqual(await after("pause/30"), {}, "another end of the same pause is no news");
-  assert.deepEqual(await after("resume"), { [RECEIPT_A]: "working", [RECEIPT_B]: "waiting" });
+  assert.deepEqual(await after("resume"), { ...all("waiting"), [RECEIPT_A]: "working" });
   await after("pause/0");
   clock += 61_000;
-  assert.deepEqual(await after("resume"), {}, "nobody has worked there for a minute, so no pointer comes back");
+  assert.deepEqual(await after("resume"), { [RECEIPT_B]: "waiting", [RECEIPT_D]: "waiting" }, "nobody has worked in the first for a minute, so no pointer comes back");
 });
 
 test("a question that nobody waits for any more goes from the page", async (t) => {

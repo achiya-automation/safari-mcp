@@ -19,7 +19,7 @@ const PORTS = [9224, 9228, 9232, 9236]; // where the extension and the Mac app l
 const ANSWER_MS = 3000;
 const PAGES_MS = 75_000; // the extension may have to wake up first, and every page takes its moment
 const WORKING_MS = 60_000;
-const STATES = ["waiting", "trouble", "paused", "working", "left", "resting"]; // the most urgent first
+const STATES = ["paused", "waiting", "trouble", "working", "left", "resting"]; // what is told first
 
 const USAGE = "Use one of: safari-mcp status | pause [30|60|120] | resume | close-tabs [--all] | show-tabs";
 const OLDER = "A Safari MCP from before the last update is still running";

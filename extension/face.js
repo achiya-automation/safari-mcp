@@ -185,15 +185,16 @@
 
   // ---------- the menu and the shortcuts ----------
 
+  // The item in the menu names its hour. The keys stop until they are pressed again, as the button in the popover does.
   const ORDERS = {
-    pause: "pause/60", resume: "resume", "show-agent-tabs": "show-tabs", "close-idle-agent-tabs": "close-tabs/idle",
+    pause: "pause/60", stop: "pause/0", resume: "resume", "show-agent-tabs": "show-tabs", "close-idle-agent-tabs": "close-tabs/idle",
   };
   async function run(name) {
     let answer = null;
     // The switch of an earlier version is not the server's to turn: the popover does that.
     if (switchedOn()) {
       const stopped = name === "toggle-pause" && Boolean((await server().status()).status?.paused);
-      const order = ORDERS[name === "toggle-pause" ? (stopped ? "resume" : "pause") : name];
+      const order = ORDERS[name === "toggle-pause" ? (stopped ? "resume" : "stop") : name];
       if (!order) return;
       answer = await server().act(order);
       if (answer.status) return void (await learn(answer));
@@ -227,9 +228,13 @@
       revision = next;
       soon();
     },
-    /** "Let Claude go on", pressed in the sentence on the page itself. True when the server took it. */
+    /**
+     * "Let Claude go on", pressed in the sentence on the page itself. True when the server took it. A page keeps its
+     * sentence when everything was stopped while this script slept, and the word on it is true then, too.
+     */
     async answered(ask) {
-      const answer = await server().act(`ask/${ask}/done`);
+      let answer = await server().act(`ask/${ask}/done`);
+      if (answer.status?.paused) answer = await server().act("resume");
       if (!answer.status) return false;
       await learn(answer);
       return true;

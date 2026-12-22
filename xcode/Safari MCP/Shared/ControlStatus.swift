@@ -7,7 +7,7 @@ import Foundation
 struct ControlStatus: Equatable, Sendable {
     /// The one thing worth saying, chosen by the other side: the first of these that is true.
     enum State: String, Sendable, CaseIterable {
-        case waiting, trouble, paused, working, left, resting
+        case paused, waiting, trouble, working, left, resting
     }
 
     struct Pause: Equatable, Sendable {

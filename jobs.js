@@ -448,7 +448,9 @@ export function createJobs({
     return {
       v: 1,
       rev,
-      state: open.length ? "waiting" : trouble ? "trouble" : paused ? "paused" : working ? "working" : left.length ? "left" : "resting",
+      // Stopped comes first: whoever pressed Stop looks for exactly that, and nothing of the rest needs them until they
+      // let the agents go on.
+      state: paused ? "paused" : open.length ? "waiting" : trouble ? "trouble" : working ? "working" : left.length ? "left" : "resting",
       agent: names.size === 1 ? [...names][0] : null,
       paused,
       trouble,
@@ -505,8 +507,12 @@ export function createJobs({
     ask, openAsk, openAsks, answer, collect,
     // The question nobody answered yet about one page, or null.
     askAbout: (receipt) => openAsks().find((entry) => sameTarget(entry, { receipt })) || null,
-    // The pages an agent works in: with a call in the last minute.
-    recent: () => visiblePages().filter((page) => page.receipt && (busy(page) || now() - page.at < WORKING_MS)).map(describe),
+    // The pages an agent works in, with a call in the last minute, and those with a question open.
+    recent() {
+      const open = openAsks();
+      return visiblePages().filter((page) => page.receipt
+        && (busy(page) || now() - page.at < WORKING_MS || open.some((entry) => sameTarget(entry, page)))).map(describe);
+    },
     // Everything open, or only what was left behind.
     pages: (which) => visiblePages().filter((page) => which === "all" || isLeft(page, now())).map(describe),
     find: (id) => {

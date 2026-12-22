@@ -226,7 +226,7 @@ function ago(ms) {
  * Decides when and how to wake the extension.
  *
  * @param {{
- *   mode?: string, hasProfile?: boolean, clock?: typeof systemClock, log?: (line: string) => void,
+ *   mode?: string, hasProfile?: boolean, canOpenTab?: boolean, clock?: typeof systemClock, log?: (line: string) => void,
  *   line: () => { listening: boolean, waiting: boolean, running: boolean, lifeAt: number,
  *     connected: boolean, met: boolean },
  *   bells: { ringAutomation: () => boolean, ring: (bell: any) => void,
@@ -239,11 +239,11 @@ function ago(ms) {
  *   nobody has taken. running: one the extension has taken and not answered. lifeAt: its last sign of
  *   life, taking a command included. connected: a worker leads. met: the extension has been here before.
  *   safariGone: Safari is closed, so what was under way there is settled before it is opened again.
- *   openTab: "opened", or why not (a key of NO_PAGE). closeTab: how many it closed.
+ *   openTab: "opened", or why not (a key of NO_PAGE). closeTab: how many it closed. canOpenTab: false where it never can.
  *   lost: the extension did not come back, so it no longer counts as connected.
  */
 export function createWaker({
-  mode = "bell", hasProfile = false, clock = systemClock, log = () => {},
+  mode = "bell", hasProfile = false, canOpenTab = true, clock = systemClock, log = () => {},
   line, bells, safariRunning, openSafari, safariGone = () => {}, openTab, closeTab,
   openWindow = () => {}, pingPages = () => false, mayLead = () => true, lost = () => {},
 }) {
@@ -501,7 +501,9 @@ export function createWaker({
     },
     /** The answer to /connect: how this server will wake the worker. `can` is what it offers, or null. */
     tell(workerId, can) {
-      const answer = mode === "bell" && !String(can || "").split(",").includes("bell") ? "tab" : mode;
+      const bell = mode === "bell" && String(can || "").split(",").includes("bell");
+      // One that nothing here could wake stays awake by itself, as it did before there was any of this.
+      const answer = bell ? "bell" : mode === "legacy" || !canOpenTab ? "legacy" : "tab";
       // One that offers nothing is an extension from before this: it keeps its own alarm.
       remember(told, workerId, can === null ? "legacy" : answer);
       return answer;
@@ -568,7 +570,8 @@ export function createWaker({
         mode === "legacy" ? "wake: legacy (SAFARI_MCP_WAKE), so only the extension's own alarm wakes it, once a minute"
           : automation ? `wake: bell, held${others}, so a command wakes the extension at once`
             : mode === "tab" ? "wake: tab (SAFARI_MCP_WAKE), so a command opens a local page for a moment to wake the extension"
-              : "wake: no bell held (it needs Safari 27.3 and a current extension), so a command opens a local page for a moment to wake the extension",
+              : `wake: no bell held (it needs Safari 27.3 and a current extension), so ${
+                canOpenTab ? "a command opens a local page for a moment to wake the extension" : "the extension stays awake by itself"}`,
       ];
       if (last) lines.push(`last wake: ${ago(now - last.at)}, ${describe(last)}`);
       if (lastFailure) lines.push(`last failed wake: ${ago(now - lastFailure.at)} (${lastFailure.tried}): ${lastFailure.why}`);
