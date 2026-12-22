@@ -307,6 +307,29 @@ test("the person's commands in a terminal stop the agents, show the page and clo
   assert.deepEqual(await type("close-tabs --all"), [0, "The agents have no page open."]);
 });
 
+test("a page nobody uses any more is closed by its receipt, and not while the person has paused the agents", async () => {
+  const other = await wholeServer({ mac, port: await freePort(), env: { SAFARI_MCP_TAB_IDLE_MIN: "0.03" } });
+  let browser;
+  try {
+    browser = await fakeExtension(other);
+    const claude = await other.agent();
+    const closed = () => browser.sent("close_tab").map((one) => one.payload.receipt);
+    const first = await newTab({}, claude);
+    await other.until("the first page's end", () => closed().length === 1);
+    assert.equal((await other.status()).tabs.open, 0);
+    const second = await newTab({}, claude);
+    await other.ask("POST /control/v1/pause/0");
+    await sleep(2500);
+    assert.deepEqual(closed(), [first], "nobody could have used the page during the pause");
+    await other.ask("POST /control/v1/resume");
+    await other.until("the second page's end", () => closed().length === 2);
+    assert.deepEqual(closed(), [first, second]);
+  } finally {
+    browser?.stop();
+    await other.stop();
+  }
+});
+
 test("no program that could reach the person's own Safari ran in any of this", () => {
   assert.deepEqual(mac.called().filter(reachesSafari), []);
 });

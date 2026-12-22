@@ -493,7 +493,7 @@ export function createJobs({
       if (!page.receipt || !(allowed > 0) || busy(page) || sessions.get(page.session)?.running) continue;
       const at = Math.max(lastCall(page), floor) + allowed;
       if (at <= t && !asked(page)) due.push(describe(page));
-      else next = Math.min(next, Math.max(at, t + 60_000));
+      else next = Math.min(next, at > t ? at : t + 60_000); // one with an open question is looked at again in a minute
     }
     return { due, next };
   }
