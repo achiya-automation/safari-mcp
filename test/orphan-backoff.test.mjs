@@ -65,7 +65,7 @@ test("the pause lives in storage, so a restarted worker keeps it, and a connecti
 test("connect() honours the pause and only a profile refusal counts as an orphan scan", () => {
   const body = SOURCE.slice(SOURCE.indexOf("async function connect("), SOURCE.indexOf("function scheduleReconnect("));
   assert.match(body, /if \(fresh\) \{\s*await _clearOrphanPause\(\);\s*\} else if \(await _orphanPauseActive\(\)\)/);
-  assert.equal((SOURCE.match(/connect\(\{ fresh: true \}\)/g) || []).length, 2, "pairing and switching on look at once");
+  assert.equal((SOURCE.match(/connect\(\{ fresh: true \}\)/g) || []).length, 3, "pairing, switching on and new access to websites look at once");
   assert.match(body, /identityRejected = true;/);
   assert.match(body, /identityRejected && !tokenRejected[\s\S]*_noteOrphanScan\(\)/);
   assert.match(body, /_clearOrphanPause\(\);/, "a successful connect clears the pause");

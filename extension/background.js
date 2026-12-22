@@ -824,6 +824,40 @@ globalThis.Engine = (() => {
   };
 })();
 
+// ========== ACCESS TO WEBSITES ==========
+// Until the person has said yes or no to a website, an ordinary tabs or scripting call that touches it
+// makes Safari ask them, and that question blocks all of Safari until somebody answers it, at night
+// too. Replacing the app forgets every answer. So every command looks first, which asks nobody. Only
+// "every website" counts, because one command reads all tabs of the profile (its receipt is checked
+// against them). Asking for it is up to the popup, where the person clicks. The answer is not kept
+// here, so a person who has just allowed it is believed at once.
+let _siteGate = true; // `siteGate: false` in the server's /connect reply takes this look away
+
+async function _sitesAllowed() {
+  if (!_siteGate || !browser.permissions?.contains) return true;
+  try {
+    if (await browser.permissions.contains({ origins: ["*://*/*"] })) return true;
+    // Safari may have written the same answer down in another way.
+    const given = new Set((await browser.permissions.getAll())?.origins || []);
+    return given.has("<all_urls>") || given.has("*://*/*") || (given.has("http://*/*") && given.has("https://*/*"));
+  } catch {
+    return true; // a look that fails must not stop what works today
+  }
+}
+
+// The server knows a script that never ran by the words "evaluate did not start".
+async function _requireSites(type) {
+  if (await _sitesAllowed()) return;
+  throw new Error(`SITE_ACCESS_NEEDED: ${type} did not start, because Safari does not let Safari MCP work on websites. ` +
+    "Ask the person at this Mac to click the Safari MCP button in Safari's toolbar and allow it on every website. " +
+    "Do not try again before they have.");
+}
+
+browser.permissions?.onAdded?.addListener(() => {
+  // A profile that could not be told apart without it can be now.
+  if (!isConnected) connect({ fresh: true });
+});
+
 // ========== HTTP LONG-POLLING TRANSPORT ==========
 
 let _connecting = false; // re-entrancy lock — the startup promise and the alarm can race into connect()
@@ -949,6 +983,7 @@ async function connect({ fresh = false } = {}) {
       if (!res.ok) continue;
 
       const data = await res.json().catch(() => ({}));
+      _siteGate = data.siteGate !== false;
       if (data.profile) {
         _targetProfile = data.profile;
         // Safari runs a separate service worker per profile. Reject this daemon and
@@ -1336,6 +1371,8 @@ async function executeAndReply(msg, bridgeUrl = HTTP_URL, run = handleCommand) {
 
   let response;
   try {
+    // Loading new code touches no page.
+    if (msg.type !== "reload_extension") await _requireSites(msg.type);
     const result = await run(msg.type, msg.payload || {});
     response = { type: "response", id: msg.id, result, error: null };
   } catch (err) {
@@ -1402,10 +1439,13 @@ async function handleCommand(type, payload) {
     if (!/^[A-Za-z0-9_-]{24,}$/.test(reloadHandoff)) {
       throw new Error("Reload handoff authority is unavailable");
     }
-    await _hydrateOwnedTabs();
     // Checkpoint every already-authorized tab before the worker disappears. This does
-    // not grant ownership and does not move receiptOrigin across redirects.
-    await _refreshAllReceiptIdentities();
+    // not grant ownership and does not move receiptOrigin across redirects. Without access to
+    // websites no tab can be read, and what is stored stays as it is.
+    if (await _sitesAllowed()) {
+      await _hydrateOwnedTabs();
+      await _refreshAllReceiptIdentities();
+    }
     await browser.storage.local.set({
       [_BRIDGE_RELOAD_HANDOFF_KEY]: { token: reloadHandoff, issuedAt: Date.now() },
     });
@@ -3687,6 +3727,8 @@ async function _hydrateOwnedTabs() {
     const browserEpoch = await _ensureBrowserSessionEpoch();
     let liveTabs;
     try {
+      // Also asked outside a command: by a page, by a closed tab, by the popup.
+      if (!(await _sitesAllowed())) throw new Error("no access to websites");
       liveTabs = await browser.tabs.query({});
     } catch {
       throw new Error("Could not verify live tabs for ownership recovery");
@@ -4223,7 +4265,7 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 async function _verifyProfileMatch(expectedProfile) {
   try {
     const expected = _canonicalProfileName(expectedProfile);
-    const allWindows = await browser.windows.getAll({ populate: true });
+    let allWindows = await browser.windows.getAll();
     const stored = await browser.storage.local.get("mcpVerifiedProfile").catch(() => ({}));
     const storedProfile = _canonicalProfileName(stored.mcpVerifiedProfile);
     // No window in this profile → it cannot be the profile the server drives, and probing
@@ -4253,6 +4295,11 @@ async function _verifyProfileMatch(expectedProfile) {
     // into the title of an existing background tab, let the server locate that window,
     // and restore the original title in finally. Prefer inactive web tabs so even the
     // short-lived title change stays out of the user's current page.
+    if (!(await _sitesAllowed())) {
+      console.log("Safari MCP: which profile this is can only be told with access to websites \u2014 rejecting for now");
+      return false;
+    }
+    allWindows = await browser.windows.getAll({ populate: true });
     const nonce = `mcp-profile-check-${Date.now()}`;
     const candidateTabs = allWindows
       .flatMap(window => window.tabs || [])

@@ -79,8 +79,9 @@ function makePage(url) {
 /**
  * @param {object} [options]
  * @param {"granted"|"unknown"|"denied"} [options.sites]  what the person said about access to websites
+ * @param {string} [options.siteWords]  how Safari wrote down that every website is allowed
  */
-export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted" } = {}) {
+export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteWords = "*://*/*" } = {}) {
   const tabs = new Map();
   const windows = new Map(); // id -> { id, focused }
   const pages = new Map(); // tab id -> page
@@ -308,7 +309,8 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted" } = {}
       getRegisteredContentScripts: async () => { await wait(); return structuredClone([...kept.scripts.values()]); },
     },
     permissions: {
-      contains: async () => { await wait(); return access === "granted"; },
+      contains: async () => { await wait(); return access === "granted" && siteWords === "*://*/*"; },
+      getAll: async () => { await wait(); return { permissions: ["tabs", "scripting"], origins: access === "granted" ? [siteWords] : [] }; },
       onAdded: events.permissionAdded, onRemoved: events.permissionRemoved,
     },
     offscreen: {
@@ -365,7 +367,7 @@ export async function startBridge({ lanes = 3, wake = "bell", profile = null, to
   const controlStore = createChallengeStore();
   const state = {
     lanes, wake, profile, holdMs, connects: [], beats: [], late: [], polls: 0, maxPolls: 0, refuse: null, actual: "",
-    replyHeaders: {}, requests: [], bells: [],
+    replyHeaders: {}, connectExtra: {}, requests: [], bells: [],
     slowBodies: [], // for the next commands handed out: ms between the head of the reply and its text
   };
   const queue = [];
@@ -417,7 +419,7 @@ export async function startBridge({ lanes = 3, wake = "bell", profile = null, to
       if (state.refuse) return answer(state.refuse);
       if (!state.profile) worker = signed.workerId;
       return answer(200, {
-        status: "connected", profile: state.profile,
+        status: "connected", profile: state.profile, ...state.connectExtra,
         ...(state.lanes === null ? {} : { lanes: state.lanes }), ...(state.wake === null ? {} : { wake: state.wake }),
       });
     }
@@ -626,9 +628,13 @@ export function startExtension({ safari, bridges, known = true, token = bridges[
   };
 }
 
-/** A profile with the person's own page in front, a bridge and the extension connected to it. */
-export async function startLab({ bridge: bridgeOptions, safari: safariOptions, window = true, ...options } = {}) {
+/**
+ * A profile with the person's own page in front, a bridge and the extension connected to it.
+ * `stored`: what an earlier background left in storage.local.
+ */
+export async function startLab({ bridge: bridgeOptions, safari: safariOptions, window = true, stored = {}, ...options } = {}) {
   const safari = fakeSafari(safariOptions);
+  Object.assign(safari.kept.local, stored);
   const mine = window ? safari.openTab({ url: "https://person.example/", active: true, windowId: safari.openWindow({ focused: true }) }) : null;
   const bridge = await startBridge(bridgeOptions);
   let extension;

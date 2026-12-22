@@ -573,6 +573,7 @@ test("a session epoch generation change prevents stale hydration from repopulati
     const _resolveHydratedReceiptTab = (tabsById, claimed, record, epoch) =>
       record.browserEpoch === epoch && !claimed.has(record.tabId) ? tabsById.get(record.tabId) : null;
     const _recoverSessionWindowsFromOwnedTabs = () => {};
+    const _sitesAllowed = async () => true;
     ${source}
     return {
       hydrate: _hydrateOwnedTabs,
@@ -635,6 +636,7 @@ test("worker hydration retries after live-tab or durable-storage read failures",
     const _isValidReceiptRecord = () => false;
     const _resolveHydratedReceiptTab = () => null;
     const _recoverSessionWindowsFromOwnedTabs = () => {};
+    const _sitesAllowed = async () => true;
     ${source}
     return { hydrate: _hydrateOwnedTabs, state: () => ({ hydrated: _ownedTabsHydrated, pending: _ownedTabsHydrationPromise }) };
   `)(browser);
@@ -767,7 +769,7 @@ test("getReceipt is locator-only rotation and never mutates or returns the live 
   assert.ok(!block.includes("url: liveTab.url"));
 
   const handler = extract(background, "async function handleCommand(", "\n// ========== HELPERS ==========");
-  assert.ok(handler.includes('const allowReceiptOriginChange = type === "get_tab_receipt" || type === "close_tab";'));
+  assert.ok(handler.includes('const allowReceiptOriginChange = type === "get_tab_receipt" || type === "close_tab" || type === "show_tab";'));
   assert.ok(handler.includes("allowOriginChange: allowReceiptOriginChange"));
 
   const batch = extract(index, "async function _runExtensionBatchAction(", "\n// Try the profile-verified extension first");
