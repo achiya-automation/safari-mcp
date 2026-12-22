@@ -153,8 +153,14 @@ test("what came of a call is told apart from the words of its reply", async () =
   await assert.rejects(outcome({ steps: [{ do: "fly" }] }), { code: "USAGE", ran: "no" });
   await assert.rejects(outcome({ url: URL_, timeout: 1000, steps: [] }, { look: async () => null }), { code: "BUSY", ran: "no" });
 
-  const words = async (tell) => (await outcome({ steps: [{ do: "click" }, { do: "read" }], return: tell })).said.map((block) => block.text);
+  const words = async (tell) => (await outcome({ steps: [{ do: "click" }, { do: "read" }], return: tell })).said.map(({ block }) => block.text);
   assert.deepEqual([await words(), await words("all"), await words("bare")], [["read_page did it"], ["click: click did it", "read_page did it"], ["click did it", "read_page did it"]]);
+  const moved = (answer) => () => ({ content: [answer, { type: "text", text: "The tab had moved." }] });
+  const picture = { type: "image", data: "/9j/", mimeType: "image/jpeg" };
+  const { said } = await outcome({ steps: [{ do: "click" }, { do: "shot" }], return: "bare" }, { handlers: { click: moved({ type: "text", text: "Clicked" }), screenshot: moved(picture) } });
+  assert.deepEqual(said.map(({ block, from, aside }) => [from, aside, block.text ?? block.type]), [
+    ["safari_click", false, "Clicked"], ["safari_click", true, "The tab had moved."], ["safari_screenshot", false, "image"], ["safari_screenshot", true, "The tab had moved."],
+  ], "a script gets the answer alone, and what the server says about it apart from it");
 });
 
 test("the address and the title of the page are asked for only by a caller who shows them, and only of a tab that is there", async () => {

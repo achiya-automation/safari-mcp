@@ -87,6 +87,7 @@
     "registry.js",
     "batch.js",
     "host.js",
+    "endpoint.js",
     "describe.js",
     "script-repair.js",
     "text-window.js",

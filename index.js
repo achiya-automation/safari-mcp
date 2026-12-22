@@ -34,6 +34,7 @@ import { SERVER_INSTRUCTIONS, annotationsFor } from "./agent-guide.js";
 import { ACTS_ON_NO_TAB, withReceipt } from "./registry.js";
 import { runBatch } from "./batch.js";
 import { createBatchHost } from "./host.js";
+import { announce, createCommandLine } from "./endpoint.js";
 import { runnableScript, stayInPage, markedScript, newMark, thrownBy, wasItAValue, scriptThrew, scriptTookTooLong } from "./script-repair.js";
 import { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } from "./text-window.js";
 import { redactUrl, redactPath, redactUrlFields, redactRequestList, redactLinks } from "./url-redact.js";
@@ -1787,6 +1788,8 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow")}
       return;
     }
 
+    if (_commandLine.routes(req, res)) return;
+
     res.writeHead(404);
     res.end("Not found");
   });
@@ -1797,6 +1800,7 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow")}
     binding = false;
     _isExtensionHost = true;
     console.error(`[Safari MCP] HTTP server listening on port ${HTTP_PORT} (extension host)`);
+    announce(OWNERSHIP_DIR, { port: HTTP_PORT, profile: process.env.SAFARI_PROFILE || "", version: _pkgVersion });
   });
   httpServer.on("error", (err) => {
     binding = false;
@@ -3555,8 +3559,8 @@ const _TASK_PARAM = z.string().optional().describe("What this is for, in a few p
 function noteTask() {} // provided by polish/control
 
 // A look is over: its tab closes, and nothing is kept of its session. True when all of its tabs are closed.
-async function _endLook(id) {
-  await _closeSessionTabs(id, "with the safari_run_script call that opened it");
+async function _endLook(id, why = "with the safari_run_script call that opened it") {
+  await _closeSessionTabs(id, why);
   const key = `${SESSION_ID}:${id}`;
   if (_sessionTabs(key).length) return false;
   safari._dropSession(id);
@@ -3570,7 +3574,25 @@ const _batchHost = createBatchHost({
   safeUrl: _safeUrlForOutput, missed: _isBatchSemanticFailure, noteTask, endSession: _endLook,
 });
 
-function buildServer() {
+// The same steps from a shell (endpoint.js). Its tools belong to a server that no client is connected to, so each command
+// says itself who sent it.
+let _toolsOfShells = null;
+function _shellTools() {
+  if (_toolsOfShells) return _toolsOfShells;
+  _toolsOfShells = new Map();
+  buildServer(_toolsOfShells).server.getClientVersion = () => ({ name: sessionCtx.getStore()?.agent || "", version: "" });
+  return _toolsOfShells;
+}
+const _commandLine = createCommandLine({
+  authorized: (req) => _tokenMatches(req.headers["x-local-token"]), maxBody: MAX_BODY_SIZE, context: sessionCtx,
+  hostFor: (signal) => _batchHost(_shellTools(), { signal }), tabsOf: (session) => _sessionTabs(`${SESSION_ID}:${session}`),
+  forget: (receipt) => { for (const [key, info] of _openedTabs) if (receipt && _receiptToken(info.receipt) === receipt) _untrackTab(key); },
+  fresh: _receiptToken, howItClosed: _howItClosed, safeUrl: _safeUrlForOutput, endSession: _endLook,
+});
+
+// `tools` receives every tool by its name, as a client's call reaches it: what a step of safari_run_script can be. Those that
+// SAFARI_MCP_TOOLS leaves out are among them.
+function buildServer(tools = new Map()) {
 const server = new McpServer(
   {
     name: "safari-mcp",
@@ -3579,9 +3601,6 @@ const server = new McpServer(
   },
   { instructions: SERVER_INSTRUCTIONS },
 );
-// Every tool by its name, as a client's call reaches it: what a step of safari_run_script can be. Those that
-// SAFARI_MCP_TOOLS leaves out are among them.
-const tools = new Map();
 const finish = (name, definition) => {
   const [description, shape, handler] = withReceipt(name, definition, { param: _RECEIPT_PARAM, useTab: (receipt) => _explicitReceipt({ receipt }) });
   const tool = { description, shape, handler: (args, extra) => _runTool(name, handler, args, extra) };

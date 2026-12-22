@@ -161,14 +161,15 @@ function tabNote({ receipt, stays, closed }, failure) {
 /** The call's reply. A client may show an agent only the first text of an error, so all that was read before it is there. */
 function replyOf({ failure, said, notes, done, opened }) {
   const note = [...notes, opened && tabNote(opened, failure)].filter(Boolean).join(" ");
+  const blocks = said.map(({ block }) => block);
   if (failure) {
-    const read = said.filter((block) => block.type === "text").map((block) => block.text);
+    const read = blocks.filter((block) => block.type === "text").map((block) => block.text);
     const what = [`${failure.at}${failure.why}`, failure.rest, note].filter(Boolean).join(" ");
     const text = [what, ...(read.length ? ["What was read before that:", ...read] : [])].join("\n\n");
-    return { isError: true, content: [say(text), ...said.filter((block) => block.type !== "text")] };
+    return { isError: true, content: [say(text), ...blocks.filter((block) => block.type !== "text")] };
   }
-  if (!said.length) return { content: [say(`${done} ${done === 1 ? "step" : "steps"} ran. ${note}`.trim())] };
-  return { content: note ? [...said, say(note)] : said };
+  if (!blocks.length) return { content: [say(`${done} ${done === 1 ? "step" : "steps"} ran. ${note}`.trim())] };
+  return { content: note ? [...blocks, say(note)] : blocks };
 }
 
 /** One call of safari_run_script. `host` is the server's side of it (host.js). */
@@ -180,8 +181,9 @@ export async function runBatch(args, host) {
 /**
  * The steps of one call, run. What came of them is not in words yet: an agent gets a reply (replyOf), a shell a line and an
  * exit code (endpoint.js). It throws when nothing could begin.
- *   said     what the steps were asked for, as MCP content. `return: "all"` adds what the others answered, each after its
- *            name, and "bare" adds the same without the names
+ *   said     what the steps were asked for: { block, from, aside }, an MCP content block, the action that gave it, and
+ *            whether it is what the server added to that action's answer. `return: "all"` adds what the others answered,
+ *            each after its name, and "bare" adds the same without the names
  *   notes    what else the caller should hear
  *   failure  null, or the step that stopped: { at, why, rest, code, ran, error }. `rest` tells of the steps around it
  *   done     how many steps ran
@@ -213,7 +215,7 @@ export async function runSteps({ url, receipt, steps, keepOpen, return: tell, ti
 async function perform({ plan, actions, url, receipt, keepOpen, tell, task, asksPage }, { host, place, time }) {
   const { now, sleep } = host;
   const deadline = now() + time.limit;
-  const said = []; // what the steps were asked for, as MCP content
+  const said = [];
   const notes = [];
   let tab = receipt || (url ? "" : host.current());
   let opened = null; // the receipt of the tab this call opened
@@ -274,31 +276,29 @@ async function perform({ plan, actions, url, receipt, keepOpen, tell, task, asks
   };
 
   const run = async ({ verb, name, params, takesReceipt }) => {
-    if (name === "safari_help") {
-      said.push(say(describe(actions, params.tool ? toolName(params.tool).replace("safari_", "") : params.word)));
-      return;
-    }
+    // A tool's answer is its first block, so that a caller can parse it. A text after that is about it: where the tab is now, for one.
+    const add = (...content) => { said.push(...content.map((block, at) => ({ block, from: name, aside: at > 0 && block.type === "text" }))); };
+    if (name === "safari_help") return add(say(describe(actions, params.tool ? toolName(params.tool).replace("safari_", "") : params.word)));
     if (name === "safari_wait") {
       const began = now();
       const gave = await wait(params);
-      if (gave !== undefined && gave !== "true") said.push(say(gave));
-      else if (tell === "all") said.push(say(`${verb}: done after ${seconds(now() - began)}`));
-      return;
+      if (gave !== undefined && gave !== "true") add(say(gave));
+      else if (tell === "all") add(say(`${verb}: done after ${seconds(now() - began)}`));
+      return undefined;
     }
     // A switch names the tab to go to, and not the one to work in.
     const pinned = tab && takesReceipt && !params.receipt && name !== "safari_switch_tab";
     const { content, isError } = await host.tools.get(name).handler({ ...params, ...(pinned ? { receipt: tab } : {}) }, host.extra);
-    if (time.signal.aborted) return; // the reply says already that nobody knows how this step ended
+    if (time.signal.aborted) return undefined; // the reply says already that nobody knows how this step ended
     const text = textOf(content);
     if (missed(name, { isError }, text, host)) {
       throw isError ? new Error(text) : coded(text, text.startsWith("TIMEOUT") ? "TIMEOUT" : "MISS", "no");
     }
     if (TURNS.has(name) || (name === "safari_close_tab" && !params.receipt)) tab = host.current();
-    if (asks(name) || (TURNS.has(name) && !place.closes)) said.push(...content);
-    else if (tell === "all" || tell === "bare") {
-      said.push(say(tell === "all" ? `${verb}: ${text}` : text), ...content.filter((block) => block.type !== "text"));
-    }
+    if (tell === "bare" || asks(name) || (TURNS.has(name) && !place.closes)) add(...content);
+    else if (tell === "all") add(say(`${verb}: ${text}`), ...content.filter((block) => block.type !== "text"));
     else notes.push(...content.slice(1).filter((block) => block.type === "text").map((block) => block.text)); // the tab had moved
+    return undefined;
   };
 
   try {

@@ -497,7 +497,7 @@ export async function startSafari({ profile = "", http = false, extension = true
       worker.start();
     }
     return {
-      safari, client, close, root,
+      safari, client, close, root, port,
       call: async (name, args = {}, by = first, options = undefined) => outcome(await by.callTool({ name, arguments: args }, undefined, options)),
       tools: async (by = first) => (await by.listTools()).tools,
       lock: (locked) => (locked ? writeFileSync(join(root, "locked"), "") : rmSync(join(root, "locked"), { force: true })),
