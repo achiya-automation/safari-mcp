@@ -398,8 +398,9 @@ export function createJobs({
       trouble,
       asks: open.slice(0, LIST_MAX).map(({ id, what, host, since }) => ({ id, what, host, since })),
       jobs: shown.slice(0, LIST_MAX).map((page) => ({
-        id: page.id, agent: agentOf(page.session), host: page.host, task: page.task, doing: page.doing, since: page.since,
-        at: busy(page) ? t : page.at,
+        id: page.id, agent: agentOf(page.session), host: page.host, task: page.task,
+        doing: open.some((entry) => sameTarget(entry, page)) ? "waiting" : page.doing,
+        since: page.since, at: busy(page) ? t : page.at,
       })),
       left: { tabs: left.length, hosts: [...new Set(left.map((page) => page.host).filter(Boolean))].slice(0, LIST_MAX) },
       held,

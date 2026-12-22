@@ -142,6 +142,29 @@ test("a script stops at the step where the pause began, and says so", async () =
   assert.equal(extension.sent("click").length, clicks);
 });
 
+test("an agent asks the person, who sees the question and answers it with a press", async () => {
+  const receipt = await newTab({ url: "https://www.linkedin.com/feed" });
+  const { tools } = await agent.client.listTools();
+  const tool = tools.find((one) => one.name === "safari_ask_person");
+  assert.deepEqual([tool.inputSchema.required, tool.annotations], [["what"], { destructiveHint: false }]);
+
+  const before = extension.commands.length;
+  const waiting = agent("safari_ask_person", { receipt, what: "Sign in to LinkedIn at https://www.linkedin.com/login?next=abc" });
+  await server.until("the question", async () => (await server.status()).asks.length === 1);
+  const status = await server.status();
+  const [question] = status.asks;
+  assert.deepEqual([status.state, question.what, question.host], ["waiting", "Sign in to LinkedIn at linkedin.com", "linkedin.com"]);
+  assert.equal(status.jobs.find((job) => job.host === "linkedin.com").doing, "waiting");
+  const { code, body } = await server.ask(`POST /control/v1/ask/${question.id}/done`);
+  assert.deepEqual([code, body.asks], [200, []]);
+  const reply = await waiting;
+  assert.match(reply.text, /^done: the person says it is taken care of\. Look at the page again/);
+  assert.equal(reply.isError, false);
+  assert.equal(extension.commands.length, before, "asking does nothing in the page");
+  assert.equal((await server.ask(`POST /control/v1/ask/${question.id}/done`)).code, 409, "answered once");
+  await agent("safari_close_tab", { receipt });
+});
+
 test("every poll reply names the revision of the status, so the extension knows when to look", async () => {
   const { rev } = await server.status();
   assert.ok(rev > 0);

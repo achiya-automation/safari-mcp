@@ -3382,7 +3382,7 @@ async function _explainScriptError(err) {
 // every tool. A client that loads every definition up front pays for all of them on each turn.
 const _CORE_TOOLS = `
   new_tab close_tab list_tabs switch_tab wait_for_new_tab navigate navigate_and_read go_back
-  reload snapshot read_page screenshot get_element extract_links click click_and_wait
+  reload snapshot read_page screenshot get_element extract_links click click_and_wait ask_person
   fill fill_form type_text press_key select_option scroll hover upload_file
   handle_dialog wait_for evaluate run_script get_console network doctor
 `.trim().split(/\s+/).map((name) => `safari_${name}`);
@@ -5241,6 +5241,18 @@ server.tool(
     const result = await safari.waitForTime({ ms });
     return textResult(result);
   }
+);
+
+// ========== ASK THE PERSON ==========
+
+server.tool(
+  "safari_ask_person",
+  "Ask the person at this Mac for the one thing only they can do in this page: sign in, type the code from their phone, solve a CAPTCHA, confirm a payment. They see your sentence on their screen with a button to press when it is done. Holds up to 50 s and answers \"done\" or \"still waiting\"; call it again with the same receipt to go on waiting. Never ask them to give you a password or a code.",
+  {
+    what: z.string().describe("What they should do, in one short sentence that makes sense without this conversation (e.g. 'Sign in to LinkedIn'). No addresses, no secrets"),
+    receipt: _RECEIPT_PARAM,
+  },
+  _control.askPerson
 );
 
 // ========== NETWORK CAPTURE (Detailed) ==========

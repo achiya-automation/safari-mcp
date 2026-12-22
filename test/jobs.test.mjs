@@ -338,6 +338,7 @@ test("a question: one per page, open for half an hour after its last call, answe
   const again = w.jobs.ask({ session: "s1", receipt: RECEIPT_A, what: "Sign in to LinkedIn" });
   assert.equal(first.id, again.id);
   assert.equal(w.jobs.status().asks.length, 1);
+  assert.equal(w.jobs.status().jobs[0].doing, "waiting", "the page waits for the person, whatever was done in it last");
   w.t += 29 * 60_000;
   assert.equal(w.jobs.status().asks.length, 1);
   w.t += 60_000;
