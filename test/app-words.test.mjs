@@ -1,11 +1,8 @@
 // The words of the Mac app: every one of them is translated, none is left over, and none of them is a word
 // that only the people who wrote the program would understand.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { noSwift, sourcesIn, syncedCatalog } from "./app/swift.mjs";
-
-const noTool = noSwift || (spawnSync("/usr/bin/xcrun", ["-f", "xcstringstool"]).status === 0 ? false : "needs Xcode, not only its command-line tools");
+import { noWords, sourcesIn, syncedCatalog } from "./app/swift.mjs";
 
 /** All texts of one language of an entry: one, or one for each plural form. */
 function texts(entry, language) {
@@ -21,7 +18,7 @@ function variables(text) {
   return found.sort((a, b) => a[0] - b[0]).map((pair) => pair[1]);
 }
 
-test("the app speaks two languages, in words that people know", { skip: noTool }, async (t) => {
+test("the app speaks two languages, in words that people know", { skip: noWords }, async (t) => {
   const { strings } = syncedCatalog("App/Localizable.xcstrings", sourcesIn("Shared", "App"));
   const forPeople = Object.entries(strings).filter(([, entry]) => entry.shouldTranslate !== false);
 

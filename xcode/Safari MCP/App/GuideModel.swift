@@ -1,14 +1,14 @@
 import AppKit
 import SwiftUI
-import WidgetKit
 
 /// Finds out what is true on this Mac and does what the person asks for. What the window shows follows
 /// from the facts alone: see Guide.
 @MainActor
 final class GuideModel: ObservableObject {
-    @Published private(set) var screen = Guide.Screen.moment
+    @Published private(set) var page = Guide.Page(moment: .unknown)
 
     private var facts = Guide.Facts()
+    private var screen = Guide.Screen.moment
     private let feed: ControlFeed
     private let board: NotificationBoard
     /// The calls that are on their way.
@@ -23,7 +23,7 @@ final class GuideModel: ObservableObject {
 
     /// What the window remembers from one time to the next.
     private enum Memory {
-        static let isFinished = "isFinished", wasOn = "wasOn", sites = "sitesAllowedIn", hidesTip = "hidesSwitchTip"
+        static let isFinished = "isFinished", wasOn = "wasOn", sites = "sitesAllowedIn"
     }
 
     init(feed: ControlFeed, board: NotificationBoard) {
@@ -40,6 +40,7 @@ final class GuideModel: ObservableObject {
 
     /// Runs for as long as the window is open.
     func follow() async {
+        defer { update { $0.hasJustFinished = false } }
         async let safari: Void = repeating { await self.lookAtSafari() }
         async let rest: Void = repeating { await self.lookAtTheRest() }
         _ = await (safari, rest)
@@ -90,11 +91,6 @@ final class GuideModel: ObservableObject {
         lookAround()
         let permission = await board.permission()
         update { $0.permission = permission }
-        if #available(macOS 26.0, *), case .now(let now) = screen, now.mark == .resting {
-            let isAdded = (try? await ControlCenter.shared.currentControls())?.contains { $0.kind == AgentsControlKind.name }
-            let hidesTip = UserDefaults.standard.bool(forKey: Memory.hidesTip)
-            update { $0.canAddSwitch = isAdded == false && !hidesTip }
-        }
         return .seconds(isIdle ? 5 : 1)
     }
 
@@ -120,37 +116,38 @@ final class GuideModel: ObservableObject {
             if status.state != .trouble { $0.fixedAt = nil }
             $0.visited.formIntersection(status.asks.map(\.id))
         }
-        if Guide.hasWorked(facts), !facts.isFinished, facts.extensionSwitch == .on { finish() }
+        if Guide.hasWorked(facts), !facts.isFinished, facts.extensionSwitch == .on { finish(itWorks: true) }
     }
 
     private func update(_ change: (inout Guide.Facts) -> Void) {
         change(&facts)
         facts.now = Date()
-        let next = Guide.screen(for: facts)
-        guard next != screen else { return }
-        let was = screen
-        screen = next
+        screen = Guide.screen(for: facts)
         feed.isAwaited = isWaiting
-        if let news = next.news(after: was) { tell(news, isStepDone: next.stepsDone > was.stepsDone) }
+        let next = Guide.page(for: facts), was = page
+        guard next != was else { return }
+        page = next
+        if next.moment != was.moment, was.moment != .unknown { tell(next, after: was) }
     }
 
-    /// Says what changed to somebody who does not see the window.
-    private func tell(_ news: LocalizedStringResource, isStepDone: Bool) {
-        if let window = NSApp.mainWindow ?? NSApp.windows.first(where: \.isVisible) {
+    /// Something else is going on. Somebody who does not see the window hears it.
+    private func tell(_ page: Guide.Page, after last: Guide.Page) {
+        if let sentence = page.sentence, let window = NSApp.mainWindow ?? NSApp.windows.first(where: \.isVisible) {
             NSAccessibility.post(element: window, notification: .announcementRequested, userInfo: [
-                .announcement: String(localized: news), .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+                .announcement: sentence.spoken(in: .current), .priority: NSAccessibilityPriorityLevel.medium.rawValue,
             ])
         }
-        guard isStepDone else { return }
+        guard case .steps(let done) = page.moment, case .steps(let before) = last.moment, done > before else { return }
         WindowPlace.comeBack()
-        if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
+        // The last step is done when a page opens in Safari, and that is what the person looks at.
+        if done < 3, !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
     }
 
     // MARK: Doing
 
     func perform(_ act: Guide.Act) {
         switch act {
-        case .turnOn, .openSettingsAgain: openSafariSettings()
+        case .turnOn: openSafariSettings()
         case .sitesAllowed:
             UserDefaults.standard.set(Self.version, forKey: Memory.sites)
             // What the extension reported before this moment no longer counts.
@@ -164,8 +161,8 @@ final class GuideModel: ObservableObject {
             let question = String(localized: "Open Wikipedia in Safari and tell me in one sentence what today’s featured article is", comment: "The first question for Claude. It is written into Claude’s window, and the person sends it.")
             WindowPlace.stepAside()
             if let address = ClaudeApp.ask(question), NSWorkspace.shared.open(address) { update { $0.triedAt = Date() } } else { fail() }
-        case .finish: finish()
-        case .stop, .stopAll: send(.pause(minutes: 0))
+        case .finish: finish(itWorks: false)
+        case .stop: send(.pause(minutes: 0))
         case .goOn: send(.resume)
         case .show(let id):
             SafariApp.isNext()
@@ -175,9 +172,6 @@ final class GuideModel: ObservableObject {
         case .close: send(.closeTabs(all: false))
         case .openClaude: openApp(ClaudeApp.id)
         case .openSafari: openApp(SafariApp.id)
-        case .hideTip:
-            UserDefaults.standard.set(true, forKey: Memory.hidesTip)
-            update { $0.canAddSwitch = false }
         case .callMe(let isOn): if isOn { turnCallsOn() } else { send(.notify(.off)) }
         case .openNotificationSettings:
             open("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=" + (Bundle.main.bundleIdentifier ?? ""))
@@ -228,10 +222,10 @@ final class GuideModel: ObservableObject {
         }
     }
 
-    private func finish() {
+    private func finish(itWorks: Bool) {
         UserDefaults.standard.set(true, forKey: Memory.isFinished)
         WindowPlace.comeBack()
-        update { $0.isFinished = true }
+        update { $0.isFinished = true; $0.hasJustFinished = itWorks }
     }
 
     /// A second press on the same button while the first is on its way does nothing. Another button always
@@ -244,7 +238,6 @@ final class GuideModel: ObservableObject {
                 feed.tell(.status(try await feed.control.send(call)))
                 failedAt = nil
                 update { change(&$0); $0.hasFailed = false }
-                if #available(macOS 26.0, *) { ControlCenter.shared.reloadControls(ofKind: AgentsControlKind.name) }
             } catch {
                 fail()
             }

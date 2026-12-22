@@ -1,14 +1,14 @@
 // The Mac tells the person when an agent needs them. Safari MCP decides what is worth telling and starts the
 // app for it; here the app's real code posts, takes back and leaves, with a notification center made of paper.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { after, describe, test } from "node:test";
 import { EMPTY, startControlServer } from "./app/control-server.mjs";
-import { APP, compileTool, noSwift, temporaryFolder } from "./app/swift.mjs";
+import { addWords, compileTool, noSwift, noWords, temporaryFolder } from "./app/swift.mjs";
 
 const BRIDGE = randomBytes(32).toString("hex");
 const SINCE = 1766408400000;
@@ -21,7 +21,7 @@ const cleanup = [];
 after(async () => { for (const stop of cleanup.reverse()) await stop(); });
 
 let tool;
-const compiled = () => tool ??= compileTool("background-app", ["Shared/TokenFile.swift", "Shared/ControlStatus.swift", "Shared/ControlClient.swift", "App/Guide.swift", "App/ControlFeed.swift", "App/Notices.swift"]);
+const compiled = () => tool ??= compileTool("background-app", ["Shared/TokenFile.swift", "Shared/ControlStatus.swift", "Shared/ControlClient.swift", "App/Guide.swift", "App/GuidePage.swift", "App/Sentence.swift", "App/ControlFeed.swift", "App/Notices.swift"]);
 
 let folders = 0;
 const newFolder = () => temporaryFolder(`notices-${folders++}`);
@@ -264,14 +264,12 @@ describe("the person presses a notification", { skip: noSwift, concurrency: true
   });
 });
 
-describe("the words of a notification", { skip: noSwift }, () => {
+describe("the words of a notification", { skip: noWords }, () => {
   let command;
-  /** The tool finds its translations beside itself, the way the app finds them in its bundle. */
   function translated() {
-    const folder = temporaryFolder("words"), copy = join(folder, "background-app");
+    const copy = join(temporaryFolder("words"), "background-app");
     copyFileSync(compiled(), copy);
-    execFileSync("/usr/bin/xcrun", ["xcstringstool", "compile", join(APP, "App/Localizable.xcstrings"), "--output-directory", folder]);
-    return copy;
+    return addWords(copy);
   }
 
   const words = async (notice, language) => {

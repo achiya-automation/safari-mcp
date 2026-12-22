@@ -4,7 +4,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const APP = fileURLToPath(new URL("../../xcode/Safari MCP/", import.meta.url));
@@ -25,6 +25,8 @@ function findCompiler() {
 const compiler = findCompiler();
 /** For node:test's `skip`: false when Swift can be compiled here, else the reason. */
 export const noSwift = compiler ? false : "needs the Swift compiler of Xcode or its command-line tools";
+/** For `skip`: false when the catalog with the app's words can be read here, else the reason. */
+export const noWords = noSwift || (spawnSync("/usr/bin/xcrun", ["-f", "xcstringstool"]).status === 0 ? false : "needs Xcode, not only its command-line tools");
 /** The major version of the macOS SDK, 0 without one. Controls and intents need 26. */
 export const sdkMajor = compiler?.major ?? 0;
 
@@ -47,17 +49,23 @@ export function temporaryFolder(name) {
   return path;
 }
 
-/** Compiles files of the app and one driver of this folder, and returns the path of the tool. */
-export function compileTool(driver, sources) {
+/** Compiles files of the app and one driver of this folder, with what it needs from here, and returns the path of the tool. */
+export function compileTool(driver, sources, helpers = []) {
   const tool = join(temporaryFolder("tools"), driver);
   const { status, stderr } = spawnSync(compiler.swiftc, [
     "-parse-as-library", "-swift-version", "6", "-Onone",
     "-sdk", compiler.sdk, "-target", `${arch}-apple-macos13.0`,
-    ...sources.map((file) => join(APP, file)), join(DRIVERS, `${driver}.swift`), "-o", tool,
+    ...sources.map((file) => join(APP, file)), ...[driver, ...helpers].map((name) => join(DRIVERS, `${name}.swift`)), "-o", tool,
     // The linker notes the version of the SDK only when it finds it here, and macOS treats a tool without that
     // note like an app from years ago.
   ], { encoding: "utf8", env: { ...process.env, SDKROOT: compiler.sdk } });
   if (status !== 0) throw new Error(`swiftc could not compile ${driver}:\n${stderr}`);
+  return tool;
+}
+
+/** Puts the app's words beside a tool, where it finds them the way an app finds them in its bundle. */
+export function addWords(tool) {
+  run("/usr/bin/xcrun", ["xcstringstool", "compile", join(APP, "App/Localizable.xcstrings"), "--output-directory", dirname(tool)]);
   return tool;
 }
 

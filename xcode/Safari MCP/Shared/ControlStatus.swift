@@ -179,14 +179,18 @@ private struct Anything: Decodable {
 }
 
 private extension String {
-    /// Some of these words were written by an agent or come from a web address. Control characters and
-    /// the marks that turn text around could make our window say something it does not mean.
+    /// Some of these words were written by an agent or come from a web address. Control characters, the
+    /// marks that turn text around and the letters that mean something in our own sentences could make our
+    /// window say something it does not mean. The two joiners stay, because names and pictures need them.
     var shown: String {
-        let turning: Set<UInt32> = [0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069]
-        let kept = unicodeScalars.map { scalar -> Character in
-            scalar.properties.generalCategory == .control ? " " : Character(scalar)
+        var text = UnicodeScalarView()
+        for scalar in unicodeScalars {
+            switch scalar.properties.generalCategory {
+            case .control, .lineSeparator, .paragraphSeparator, .spaceSeparator: text.append(" ")
+            case .format where scalar != "\u{200C}" && scalar != "\u{200D}", .privateUse: break
+            default: text.append(scalar)
+            }
         }
-        let plain = String(String.UnicodeScalarView(String(kept).unicodeScalars.filter { !turning.contains($0.value) }))
-        return String(plain.trimmingCharacters(in: .whitespacesAndNewlines).prefix(160))
+        return String(String(text).split(separator: " ").joined(separator: " ").prefix(160))
     }
 }

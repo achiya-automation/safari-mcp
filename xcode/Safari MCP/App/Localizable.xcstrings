@@ -5,6 +5,17 @@
       "comment" : "Do not translate.",
       "shouldTranslate" : false
     },
+    "%@ and it connects by itself." : {
+      "comment" : "After “Claude isn’t open”. The variable is “Open it”, to press.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@, והחיבור נוצר לבד."
+          }
+        }
+      }
+    },
     "%@ can’t reach Safari" : {
       "comment" : "The state in one sentence. The variable is the name of an AI agent.",
       "localizations" : {
@@ -16,19 +27,41 @@
         }
       }
     },
-    "%@ goes on by itself at %@." : {
-      "comment" : "The first variable is the name of an AI agent, the second is a time of day.",
+    "%@ in System Settings, then come back here." : {
+      "comment" : "Below “This Safari is too old”. The variable is “Update it”, to press.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ בהגדרות המערכת, ואז לחזור לכאן."
+          }
+        }
+      }
+    },
+    "%@ is clicking on %@" : {
+      "comment" : "What an AI agent does right now. The first variable is its name, the second is the name of a website.",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "%1$@ goes on by itself at %2$@."
+            "value" : "%1$@ is clicking on %2$@"
           }
         },
         "he" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ ימשיך לבד ב‑%2$@."
+            "value" : "%1$@ לוחץ ב‑%2$@"
+          }
+        }
+      }
+    },
+    "%@ is connected" : {
+      "comment" : "The second step of the setup is done. It goes on with the sentence “On in Safari, Claude is connected, and try it.” The variable is the name of an AI agent.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ מחובר"
           }
         }
       }
@@ -55,6 +88,40 @@
         }
       }
     },
+    "%@ is filling in a form on %@" : {
+      "comment" : "What an AI agent does right now. The first variable is its name, the second is the name of a website.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ is filling in a form on %2$@"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ ממלא טופס ב‑%2$@"
+          }
+        }
+      }
+    },
+    "%@ is looking at %@" : {
+      "comment" : "What an AI agent does right now. The first variable is its name, the second is the name of a website.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ is looking at %2$@"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ מסתכל על %2$@"
+          }
+        }
+      }
+    },
     "%@ is opening" : {
       "comment" : "The state in one sentence. The variable is the name of an AI agent, which is also an app.",
       "localizations" : {
@@ -62,6 +129,57 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ נפתח"
+          }
+        }
+      }
+    },
+    "%@ is opening %@" : {
+      "comment" : "What an AI agent does right now. The first variable is its name, the second is the name of a website.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ is opening %2$@"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ פותח את %2$@"
+          }
+        }
+      }
+    },
+    "%@ is reading %@" : {
+      "comment" : "What an AI agent does right now. The first variable is its name, the second is the name of a website.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ is reading %2$@"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ קורא ב‑%2$@"
+          }
+        }
+      }
+    },
+    "%@ is waiting for %@ to load" : {
+      "comment" : "What an AI agent does right now. The first variable is its name, the second is the name of a website.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ is waiting for %2$@ to load"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ מחכה לטעינה של %2$@"
           }
         }
       }
@@ -124,6 +242,23 @@
         }
       }
     },
+    "%@ is working on %@" : {
+      "comment" : "What an AI agent does right now. The first variable is its name, the second is the name of a website.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ is working on %2$@"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ עובד ב‑%2$@"
+          }
+        }
+      }
+    },
     "%@ isn’t connected to Safari" : {
       "comment" : "The state in one sentence. The variable is the name of an AI agent.",
       "localizations" : {
@@ -164,6 +299,74 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ מחכה לך"
+          }
+        }
+      }
+    },
+    "%@ needs you on %@" : {
+      "comment" : "The state in one sentence: an AI agent waits for something only the person can do. The first variable is its name, the second is the name of a website.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ needs you on %2$@"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ מחכה לך ב‑%2$@"
+          }
+        }
+      }
+    },
+    "%@ or %@" : {
+      "comment" : "Two things to press, for example “Take me there” or “stop everything”.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ or %2$@"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ או %2$@"
+          }
+        }
+      }
+    },
+    "%@ or, if it’s done, %@" : {
+      "comment" : "The person has been to the page the agent asks about. The variables are “Take me there” and “let Claude go on”, both to press.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ or, if it’s done, %2$@"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@, ואם זה כבר מוכן, %2$@"
+          }
+        }
+      }
+    },
+    "%@, %@, and %@." : {
+      "comment" : "The setup in one sentence. The variables are its three steps: “Turn it on in Safari”, “connect Claude” and “try it”, and once they are done “On in Safari”, “Claude is connected” and “it works”.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@, %2$@, and %3$@."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@, %2$@, %3$@."
           }
         }
       }
@@ -232,7 +435,7 @@
         }
       }
     },
-    "%lld jobs are waiting." : {
+    "%lld jobs are waiting" : {
       "comment" : "How many agents were stopped in the middle of something.",
       "localizations" : {
         "en" : {
@@ -241,13 +444,13 @@
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "One job is waiting."
+                  "value" : "One job is waiting"
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld jobs are waiting."
+                  "value" : "%lld jobs are waiting"
                 }
               }
             }
@@ -259,19 +462,19 @@
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "עבודה אחת מחכה."
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld עבודות מחכות."
+                  "value" : "עבודה אחת מחכה"
                 }
               },
               "two" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "שתי עבודות מחכות."
+                  "value" : "שתי עבודות מחכות"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld עבודות מחכות"
                 }
               }
             }
@@ -326,6 +529,53 @@
         }
       }
     },
+    "%lld pages were left open" : {
+      "comment" : "Below what an agent does right now: other agents ended without closing their pages.",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "One page was left open"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pages were left open"
+                }
+              }
+            }
+          }
+        },
+        "he" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "דף אחד נשאר פתוח"
+                }
+              },
+              "two" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "שני דפים נשארו פתוחים"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld דפים נשארו פתוחים"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld pages were left open, and nobody is using them" : {
       "comment" : "The state in one sentence: agents ended without closing their pages.",
       "localizations" : {
@@ -373,28 +623,6 @@
         }
       }
     },
-    "A Claude window opens, click **Install** there" : {
-      "comment" : "What happens after the button “Connect Claude”. The words between ** are bold. “Install” is the button in Claude’s own window, which is in English.",
-      "localizations" : {
-        "he" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "נפתח חלון של קלוד, ושם לוחצים על **Install**"
-          }
-        }
-      }
-    },
-    "A Safari window opens and you approve there" : {
-      "comment" : "What happens after the button “Turn On in Safari”.",
-      "localizations" : {
-        "he" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "נפתח חלון של ספארי, ושם מאשרים"
-          }
-        }
-      }
-    },
     "About %@" : {
       "comment" : "Menu item. The variable is the name of the app.",
       "localizations" : {
@@ -406,13 +634,13 @@
         }
       }
     },
-    "All set" : {
-      "comment" : "Title of the third step, once the first two are done.",
+    "Always Allow on Every Website" : {
+      "comment" : "The button in Safari’s settings, in Safari’s own words. It is part of a small drawing of that window.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "הכול מוכן"
+            "value" : "הרשאה קבועה בכל אתר"
           }
         }
       }
@@ -464,6 +692,17 @@
         }
       }
     },
+    "Ask %@ for something in Safari." : {
+      "comment" : "The third step of the setup, when the person works with another app than Claude. The variable is the name of an AI agent.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "מבקשים מ‑%@ משהו בספארי."
+          }
+        }
+      }
+    },
     "Bigger Text" : {
       "comment" : "Menu item in the View menu.",
       "localizations" : {
@@ -486,13 +725,13 @@
         }
       }
     },
-    "Call me when Claude needs me" : {
-      "comment" : "A switch: macOS shows a notification when the agent waits for the person.",
+    "Call me when %@ needs me" : {
+      "comment" : "A switch: macOS shows a notification when the agent waits for the person. The variable is the name of an AI agent. In Hebrew a hyphen stands before it, and it disappears by itself before a Hebrew name.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "לקרוא לי כשקלוד צריך אותי"
+            "value" : "לקרוא לי כש‑%@ צריך אותי"
           }
         }
       }
@@ -520,7 +759,7 @@
       }
     },
     "Claude acts only in tabs it opened" : {
-      "comment" : "Below the heading of the setup window. It calms the person: the agent does not touch their own tabs.",
+      "comment" : "Below what to do in Safari’s settings. It calms the person: the agent does not touch their own tabs.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
@@ -530,68 +769,46 @@
         }
       }
     },
-    "Claude hasn’t connected yet" : {
-      "comment" : "A minute passed since the person was asked to press Install.",
+    "Claude hasn’t connected yet. Try once more, and click **Install** in its window." : {
+      "comment" : "A minute passed since the person was asked to press Install. The words between ** are bold. “Install” is the button in Claude’s own window, which is in English.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "קלוד עוד לא התחבר"
+            "value" : "קלוד עוד לא התחבר. מנסים עוד פעם, ולוחצים על **Install** בחלון שלו."
           }
         }
       }
     },
-    "Claude hasn’t connected yet. Quit Claude, open it, and try again." : {
-      "comment" : "The second try did not work either.",
-      "localizations" : {
-        "he" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "קלוד עוד לא התחבר. סוגרים את קלוד, פותחים אותו ומנסים שוב."
-          }
-        }
-      }
-    },
-    "Claude is connected" : {
-      "comment" : "The second step is done.",
-      "localizations" : {
-        "he" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "קלוד מחובר"
-          }
-        }
-      }
-    },
-    "Claude isn’t installed on this Mac" : {
+    "Claude isn’t on this Mac yet." : {
       "comment" : "The second step cannot start.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "קלוד לא מותקן במק הזה"
+            "value" : "קלוד עוד לא מותקן במק הזה."
           }
         }
       }
     },
-    "Claude’s window has a first question in it. Press Return there to send it." : {
-      "comment" : "After the button “Try It Now”.",
+    "Claude opens with a first question in it. Press Return there to send it." : {
+      "comment" : "What happens after “try it”, and what to do then.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "בחלון של קלוד מחכה שאלה ראשונה. נשאר ללחוץ שם על Return כדי לשלוח אותה."
+            "value" : "קלוד נפתח עם שאלה ראשונה מוכנה. לוחצים שם על Return כדי לשלוח אותה."
           }
         }
       }
     },
-    "Click **Always Allow on Every Website** and confirm" : {
-      "comment" : "What to do in Safari’s settings. The words between ** are bold. “Always Allow on Every Website” is the button there, in Safari’s own words.",
+    "Claude still hasn’t connected. Quit Claude, open it, and try again." : {
+      "comment" : "The second try did not work either.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "לוחצים על **הרשאה קבועה בכל אתר** ומאשרים"
+            "value" : "קלוד עדיין לא התחבר. סוגרים את קלוד, פותחים אותו ומנסים שוב."
           }
         }
       }
@@ -629,8 +846,8 @@
         }
       }
     },
-    "Close It" : {
-      "comment" : "Button: closes the one page that was left open.",
+    "close it" : {
+      "comment" : "Words to press: closes the one page that was left open.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
@@ -640,8 +857,8 @@
         }
       }
     },
-    "Close Them" : {
-      "comment" : "Button: closes the pages that were left open.",
+    "close them" : {
+      "comment" : "Words to press: closes the pages that were left open.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
@@ -651,8 +868,8 @@
         }
       }
     },
-    "Connect Claude" : {
-      "comment" : "Button and step: connects the Claude app to Safari.",
+    "connect Claude" : {
+      "comment" : "The second step of the setup, to press. It goes on with the sentence “Turn it on in Safari, connect Claude, and try it.”",
       "localizations" : {
         "he" : {
           "stringUnit" : {
@@ -662,24 +879,35 @@
         }
       }
     },
-    "Connecting them again…" : {
-      "comment" : "Safari and the agent are being connected again.",
+    "Connect it" : {
+      "comment" : "Words to press, after “Claude isn’t connected to Safari”: begins to connect it.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "מחבר ביניהם מחדש…"
+            "value" : "לחבר אותו"
           }
         }
       }
     },
-    "Continue" : {
-      "comment" : "Button: lets the agents work in Safari again.",
+    "Connect them again" : {
+      "comment" : "Words to press: connects the agent and Safari again.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "להמשיך"
+            "value" : "לחבר מחדש"
+          }
+        }
+      }
+    },
+    "Connecting…" : {
+      "comment" : "Safari and the agent are being connected again. The words stand where “Connect them again” was pressed.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "מתחבר…"
           }
         }
       }
@@ -695,17 +923,6 @@
         }
       }
     },
-    "Done today" : {
-      "comment" : "Heading of a short list of what the agents finished today.",
-      "localizations" : {
-        "he" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "מה נעשה היום"
-          }
-        }
-      }
-    },
     "Filling in a form on %@" : {
       "comment" : "What an agent does right now. The variable is the name of a website.",
       "localizations" : {
@@ -713,17 +930,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ממלא טופס ב‑%@"
-          }
-        }
-      }
-    },
-    "Fix It" : {
-      "comment" : "Button: connects the agent and Safari again.",
-      "localizations" : {
-        "he" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "לתקן"
           }
         }
       }
@@ -739,13 +945,35 @@
         }
       }
     },
-    "Get Claude" : {
-      "comment" : "Button: opens the page where the Claude app can be downloaded.",
+    "get Claude" : {
+      "comment" : "The second step of the setup when the Claude app is not on this Mac, to press: opens the page where it can be downloaded. It goes on with the sentence “On in Safari, get Claude, and try it.”",
       "localizations" : {
         "he" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "להוריד את קלוד"
+          }
+        }
+      }
+    },
+    "go on" : {
+      "comment" : "Words to press: the next step. They end the sentence “When it’s done, go on”.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "להמשיך"
+          }
+        }
+      }
+    },
+    "go there" : {
+      "comment" : "Words to press: brings the page an agent works in to the front.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "לעבור לשם"
           }
         }
       }
@@ -783,30 +1011,30 @@
         }
       }
     },
-    "Hide This Tip" : {
-      "comment" : "Quiet button below a tip.",
+    "In Claude’s window, click **Install**." : {
+      "comment" : "What to do to connect Claude. The words between ** are bold. “Install” is the button in Claude’s own window, which is in English.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "להסתיר את הטיפ"
+            "value" : "בחלון של קלוד לוחצים על **Install**."
           }
         }
       }
     },
-    "I’m Done" : {
-      "comment" : "Button: the person did what the agent was waiting for.",
+    "In Safari’s settings, tick **Safari MCP** and click **Turn On**. Then click **Always Allow on Every Website**." : {
+      "comment" : "What to do in Safari’s settings. The words between ** are bold. “Turn On” and “Always Allow on Every Website” are the buttons there, in Safari’s own words.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "סיימתי"
+            "value" : "בהגדרות של ספארי מסמנים את **Safari MCP** ולוחצים על **הפעלה**. אחר כך לוחצים על **הרשאה קבועה בכל אתר**."
           }
         }
       }
     },
     "It connects by itself in a moment." : {
-      "comment" : "Below “Claude is opening”.",
+      "comment" : "After “Claude is opening”.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
@@ -816,13 +1044,63 @@
         }
       }
     },
-    "It’s connected. Just ask it for something in Safari." : {
-      "comment" : "Below “Claude isn’t using Safari now”, before anything was ever done.",
+    "it works" : {
+      "comment" : "The third step of the setup is done. It ends the sentence “On in Safari, Claude is connected, and it works.” In Hebrew the “and” belongs to it.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "החיבור מוכן. פשוט מבקשים ממנו משהו בספארי."
+            "value" : "וזה עובד"
+          }
+        }
+      }
+    },
+    "It’s ready. Just ask it for something." : {
+      "comment" : "After “Claude isn’t using Safari now”, before anything was ever done.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "הכול מוכן, אפשר לבקש ממנו משהו."
+          }
+        }
+      }
+    },
+    "just now" : {
+      "comment" : "When something was done: less than a minute ago.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ממש עכשיו"
+          }
+        }
+      }
+    },
+    "Last: %@, %@" : {
+      "comment" : "The last thing an agent did. The first variable is what it was, the second is when, for example “20 minutes ago”.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Last: %1$@, %2$@"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "אחרון: %1$@, %2$@"
+          }
+        }
+      }
+    },
+    "let %@ go on" : {
+      "comment" : "Words to press: lets the agents work in Safari again, or says that the thing they waited for is done. The variable is the name of an AI agent. In Hebrew a hyphen stands before it, and it disappears by itself before a Hebrew name.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ש‑%@ ימשיך"
           }
         }
       }
@@ -860,17 +1138,6 @@
         }
       }
     },
-    "No window? Open it again" : {
-      "comment" : "Quiet button, when Safari’s settings did not open or were closed.",
-      "localizations" : {
-        "he" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "החלון לא נפתח? לפתוח שוב"
-          }
-        }
-      }
-    },
     "Normal Text Size" : {
       "comment" : "Menu item in the View menu.",
       "localizations" : {
@@ -882,41 +1149,52 @@
         }
       }
     },
-    "Not ticked yet" : {
-      "comment" : "Read aloud before a line of the first step that is still open.",
+    "Not now" : {
+      "comment" : "Quiet words to press: leaves the setup without trying.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "עוד לא מסומן"
+            "value" : "לא עכשיו"
           }
         }
       }
     },
-    "Open **Control Center**, click **Edit Controls** and add **Agents in Safari**. Then Control-click it to add it to the menu bar." : {
-      "comment" : "The tip. The words between ** are bold. “Edit Controls” and the name of the switch are written as macOS and this app show them.",
+    "On in Safari" : {
+      "comment" : "The first step of the setup is done. It opens the sentence “On in Safari, connect Claude, and try it.”",
       "localizations" : {
         "he" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "פותחים את **מרכז הבקרה**, לוחצים על **עריכת הפקדים** ומוסיפים את **סוכנים בספארי**. לחיצה עליו עם Control מוסיפה אותו לשורת התפריטים."
+            "value" : "דולק בספארי"
           }
         }
       }
     },
-    "Open Claude" : {
-      "comment" : "Button: opens the Claude app.",
+    "One more click there: **Always Allow on Every Website**." : {
+      "comment" : "What is left to do in Safari’s settings. The words between ** are bold. They are the button there, in Safari’s own words.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "לפתוח את קלוד"
+            "value" : "עוד לחיצה אחת שם: **הרשאה קבועה בכל אתר**."
+          }
+        }
+      }
+    },
+    "Open it" : {
+      "comment" : "Words to press: opens the Claude app. They open the sentence “Open it and it connects by itself.”",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "לפתוח אותו"
           }
         }
       }
     },
     "Open it and it connects by itself." : {
-      "comment" : "Below “Claude isn’t open”.",
+      "comment" : "After “The agent isn’t open”.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
@@ -927,7 +1205,7 @@
       }
     },
     "Open Safari" : {
-      "comment" : "Button: opens Safari.",
+      "comment" : "Words to press: opens Safari.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
@@ -1003,17 +1281,6 @@
         }
       }
     },
-    "Safari" : {
-      "comment" : "Title of the first step.",
-      "localizations" : {
-        "he" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ספארי"
-          }
-        }
-      }
-    },
     "Safari hasn’t noticed the extension yet. Quit Safari, open it, and try again." : {
       "comment" : "Safari’s list of extensions does not have ours yet.",
       "localizations" : {
@@ -1032,28 +1299,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ספארי סגור. הוא נפתח לבד כשצריך אותו."
-          }
-        }
-      }
-    },
-    "Safari is ready" : {
-      "comment" : "The first step is done.",
-      "localizations" : {
-        "he" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ספארי מוכן"
-          }
-        }
-      }
-    },
-    "Safari isn’t answering. The button connects them again." : {
-      "comment" : "Why the agent cannot reach Safari. The button is called Fix It.",
-      "localizations" : {
-        "he" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ספארי לא עונה. הכפתור מחבר ביניהם מחדש."
           }
         }
       }
@@ -1113,28 +1358,6 @@
         }
       }
     },
-    "Step %lld of 3" : {
-      "comment" : "Read aloud before the title of a step.",
-      "localizations" : {
-        "he" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "שלב %lld מתוך 3"
-          }
-        }
-      }
-    },
-    "Step %lld of 3, done" : {
-      "comment" : "Read aloud before the title of a step.",
-      "localizations" : {
-        "he" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "שלב %lld מתוך 3, הושלם"
-          }
-        }
-      }
-    },
     "Still no answer. Quit Safari and open it again." : {
       "comment" : "Connecting again did not help.",
       "localizations" : {
@@ -1146,30 +1369,8 @@
         }
       }
     },
-    "Stop" : {
-      "comment" : "Button: stops the agents in Safari until the person lets them continue.",
-      "localizations" : {
-        "he" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "לעצור"
-          }
-        }
-      }
-    },
-    "Stop and continue from the menu bar" : {
-      "comment" : "Title of a tip about the switch for Control Center and the menu bar.",
-      "localizations" : {
-        "he" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "לעצור ולהמשיך משורת התפריטים"
-          }
-        }
-      }
-    },
-    "Stop Everything" : {
-      "comment" : "Button: stops all agents in Safari, not only the one that waits for the person.",
+    "stop everything" : {
+      "comment" : "Words to press: stops all agents in Safari, not only the one that waits for the person.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
@@ -1179,24 +1380,24 @@
         }
       }
     },
-    "Take Me There" : {
-      "comment" : "Button: brings the page an agent asks about to the front.",
+    "stop it" : {
+      "comment" : "Words to press: stops the agents in Safari until the person lets them go on.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "לעצור"
+          }
+        }
+      }
+    },
+    "Take me there" : {
+      "comment" : "Words to press: brings the page an agent asks about to the front. They open a sentence.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "לעבור לשם"
-          }
-        }
-      }
-    },
-    "Tell Claude what to do and it does it in Safari" : {
-      "comment" : "The third step.",
-      "localizations" : {
-        "he" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "אומרים לקלוד מה לעשות, והוא עושה את זה בספארי"
           }
         }
       }
@@ -1212,6 +1413,17 @@
         }
       }
     },
+    "the agent" : {
+      "comment" : "Stands for the name of an AI agent when it is not known, inside a sentence.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "הסוכן"
+          }
+        }
+      }
+    },
     "The agent" : {
       "comment" : "Stands for the name of an AI agent when it is not known, at the beginning of a sentence.",
       "localizations" : {
@@ -1223,13 +1435,13 @@
         }
       }
     },
-    "The connection fell asleep. The button wakes it up." : {
-      "comment" : "Why the agent cannot reach Safari. The button is called Fix It.",
+    "The connection fell asleep." : {
+      "comment" : "Why the agent cannot reach Safari.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "החיבור נרדם. הכפתור מעיר אותו."
+            "value" : "החיבור נרדם."
           }
         }
       }
@@ -1256,24 +1468,46 @@
         }
       }
     },
-    "The pages stayed as they were." : {
+    "The pages stayed as they were" : {
       "comment" : "Nothing was closed when the agents were stopped.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "הדפים נשארו כמו שהיו."
+            "value" : "הדפים נשארו כמו שהיו"
           }
         }
       }
     },
-    "They have to be connected again." : {
+    "The Safari MCP button in Safari’s toolbar shows what %@ is doing, and stops it." : {
+      "comment" : "Below “On in Safari, Claude is connected, and it works.” The variable is the name of an AI agent.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "הכפתור של Safari MCP בסרגל הכלים של ספארי מראה מה %@ עושה, ועוצר אותו."
+          }
+        }
+      }
+    },
+    "There’s no answer." : {
+      "comment" : "Why the agent cannot reach Safari: it does not answer.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "אין תשובה."
+          }
+        }
+      }
+    },
+    "They aren’t connected any more." : {
       "comment" : "Why the agent cannot reach Safari. “They” are Safari and the agent.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "צריך לחבר ביניהם מחדש."
+            "value" : "הם כבר לא מחוברים זה לזה."
           }
         }
       }
@@ -1289,29 +1523,7 @@
         }
       }
     },
-    "Tick **Safari MCP** and click **Turn On**" : {
-      "comment" : "What to do in Safari’s settings. The words between ** are bold. “Turn On” is the button there, in Safari’s own words.",
-      "localizations" : {
-        "he" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "מסמנים את **Safari MCP** ולוחצים על **הפעלה**"
-          }
-        }
-      }
-    },
-    "Ticked" : {
-      "comment" : "Read aloud before a line of the first step that is done.",
-      "localizations" : {
-        "he" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "מסומן"
-          }
-        }
-      }
-    },
-    "To stop it or let it continue, use the Safari MCP button in Safari’s toolbar." : {
+    "To stop it or let it go on, use the Safari MCP button in Safari’s toolbar." : {
       "comment" : "Shown when an older version of the background program runs, which this window cannot stop.",
       "localizations" : {
         "he" : {
@@ -1322,8 +1534,8 @@
         }
       }
     },
-    "Try Again" : {
-      "comment" : "Button: does the same step once more.",
+    "Try again" : {
+      "comment" : "Words to press: does the same once more.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
@@ -1333,30 +1545,19 @@
         }
       }
     },
-    "Try it" : {
-      "comment" : "Title of the third step, before the first two are done.",
+    "try it" : {
+      "comment" : "The third step of the setup, to press. It ends the sentence “Turn it on in Safari, connect Claude, and try it.” In Hebrew the “and” belongs to it.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "לנסות"
+            "value" : "ולנסות"
           }
         }
       }
     },
-    "Try It Now" : {
-      "comment" : "Button: opens Claude with a first question written in it.",
-      "localizations" : {
-        "he" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "לנסות עכשיו"
-          }
-        }
-      }
-    },
-    "Turn On in Safari" : {
-      "comment" : "Button: opens the list of extensions in Safari’s settings.",
+    "Turn it on in Safari" : {
+      "comment" : "The first step of the setup, to press. It opens the sentence “Turn it on in Safari, connect Claude, and try it.”",
       "localizations" : {
         "he" : {
           "stringUnit" : {
@@ -1367,7 +1568,7 @@
       }
     },
     "Turn on in System Settings" : {
-      "comment" : "Quiet button: opens the page where macOS lets this app show notifications.",
+      "comment" : "Quiet words to press: opens the page where macOS lets this app show notifications.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
@@ -1377,41 +1578,19 @@
         }
       }
     },
-    "Two clicks and Claude is in Safari" : {
-      "comment" : "Heading of the setup window.",
+    "Update it" : {
+      "comment" : "Words to press: opens Software Update in System Settings. They open the sentence “Update it in System Settings, then come back here.”",
       "localizations" : {
         "he" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "שתי לחיצות וקלוד בספארי"
-          }
-        }
-      }
-    },
-    "Update" : {
-      "comment" : "Button: opens Software Update in System Settings.",
-      "localizations" : {
-        "he" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "לעדכן"
-          }
-        }
-      }
-    },
-    "Update it in System Settings, then come back here." : {
-      "comment" : "Below “This Safari is too old”.",
-      "localizations" : {
-        "he" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "מעדכנים אותו בהגדרות המערכת וחוזרים לכאן."
+            "value" : "לעדכן אותו"
           }
         }
       }
     },
     "Using another app?" : {
-      "comment" : "Quiet button: opens a help page about AI apps other than Claude.",
+      "comment" : "Quiet words to press: opens a help page about AI apps other than Claude.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
@@ -1432,17 +1611,6 @@
         }
       }
     },
-    "Waiting for **Install** in Claude’s window" : {
-      "comment" : "The words between ** are bold. “Install” is the button in Claude’s own window, which is in English.",
-      "localizations" : {
-        "he" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "מחכה ללחיצה על **Install** בחלון של קלוד"
-          }
-        }
-      }
-    },
     "Waiting for %@ to load" : {
       "comment" : "What an agent does right now. The variable is the name of a website.",
       "localizations" : {
@@ -1450,6 +1618,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "מחכה לטעינה של %@"
+          }
+        }
+      }
+    },
+    "When it’s done, %@" : {
+      "comment" : "The person comes back from Safari’s settings. The variable is “go on”, to press.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "כשזה מוכן, %@"
+          }
+        }
+      }
+    },
+    "Whenever you like, %@" : {
+      "comment" : "The person stopped the agents and can let them go on. The variable is “let Claude go on”, to press.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "מתי שנוח, %@"
           }
         }
       }
@@ -1483,6 +1673,45 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "עובד ב‑%@"
+          }
+        }
+      }
+    },
+    "You can %@" : {
+      "comment" : "The variable is something to press, such as “stop it” or “close them”.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "אפשר %@"
+          }
+        }
+      }
+    },
+    "You can %@ or %@" : {
+      "comment" : "The variables are two things to press: “stop it” and “go there”.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "You can %1$@ or %2$@"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "אפשר %1$@ או %2$@"
+          }
+        }
+      }
+    },
+    "You stopped it until %@. Safari is yours" : {
+      "comment" : "The state in one sentence: the person stopped the agents for a while. The variable is a time of day.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "עצרת עד %@. ספארי אצלך"
           }
         }
       }

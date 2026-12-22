@@ -92,6 +92,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         content.sizingOptions = [.preferredContentSize]
         let window = NSWindow(contentViewController: content)
         window.title = "Safari MCP"
+        // The sentence is what the window says. Its name is for the Window menu and for those who hear it.
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
         window.styleMask = [.titled, .closable, .miniaturizable]
         window.collectionBehavior = [.moveToActiveSpace]
         window.isReleasedWhenClosed = false
@@ -148,8 +151,8 @@ struct GuideWindow: View {
     var body: some View {
         // Bigger text can need more height than the screen has. Only then does the window scroll.
         ViewThatFits(in: .vertical) {
-            GuideView(screen: model.screen, icon: icon, perform: model.perform)
-            ScrollView { GuideView(screen: model.screen, icon: icon, perform: model.perform) }
+            GuideView(page: model.page, icon: icon, perform: model.perform)
+            ScrollView { GuideView(page: model.page, icon: icon, perform: model.perform) }
         }
         .environment(\.textScale, scale)
     }
