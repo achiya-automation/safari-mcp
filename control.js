@@ -260,6 +260,7 @@ const LOOK_AT_MS = [1000, 5000, 15_000, 30_000]; // when a missing extension is 
 const TROUBLE_AFTER_MS = 4500;
 const TROUBLE_FORGET_MS = 10 * 60_000;
 const SWITCH_READ_MS = 10_000;
+const STILL_WAITS_MS = 5000; // how often a process says again that a call of its own waits for the extension
 const POINTER_WAIT_MS = 1000; // nobody waits longer for what the pointer on a page answers
 const POINTER_LINE_MS = 10_000; // and it waits no longer than this for a page that is still busy
 const ANSWER_SHOWN_MS = 1700; // the page says for 1.5 s that the agent goes on, when that is where the person pressed
@@ -311,6 +312,8 @@ export function createControl(deps) {
   let missing = null; // { since, look } once a call needed an extension that is not there
   let trouble = null; // { code, since, at }
   const waiting = new Map(); // the calls that wait for the extension right now → { since, agent }
+  const elsewhere = new Map(); // the processes that have such a call → { agent, timer }
+  let saidWaitingAt = -Infinity;
   function extensionIsHere() {
     if (!bridge.present()) return false;
     extensionSeen = true;
@@ -408,6 +411,10 @@ export function createControl(deps) {
   function expectExtension(/** @type {any} */ call = currentCall.getStore()) {
     if (extensionIsHere()) return;
     if (call && !waiting.has(call)) waiting.set(call, { since: now(), agent: call.agent ?? null });
+    if (call && now() - saidWaitingAt >= STILL_WAITS_MS) {
+      saidWaitingAt = now();
+      void tellHost({ kind: "waits", session: String(process.pid), agent: longestWait().agent });
+    }
     if (missing) return;
     missing = { since: now(), look: 0 };
     lookLater(missing);
@@ -415,6 +422,19 @@ export function createControl(deps) {
 
   // The call that has been waiting the longest, or null when none is.
   const longestWait = () => [...waiting.values()].reduce((longest, wait) => (longest && longest.since <= wait.since ? longest : wait), null);
+
+  // A call waits in another process, which says so again for as long as that is true. The person looks here for what
+  // keeps their agent, and only the process that holds the extension's place can wake the extension.
+  function waitsElsewhere(session, agent) {
+    if (extensionIsHere() || pauseHold()) return;
+    const call = elsewhere.get(session) || { agent: agentName(agent), timer: null };
+    elsewhere.set(session, call);
+    clearTimeout(call.timer);
+    call.timer = setTimeout(() => { elsewhere.delete(session); waiting.delete(call); changed(true); }, 2 * STILL_WAITS_MS);
+    call.timer.unref?.();
+    deps.wake("a call of another process waits");
+    expectExtension(call);
+  }
 
   function lookLater(which) {
     const timer = setTimeout(() => void lookForExtension(which), Math.max(0, which.since + LOOK_AT_MS[which.look] - now()));
@@ -699,6 +719,10 @@ export function createControl(deps) {
       if (message.kind === "held") {
         const hold = pauseHold();
         if (hold) noteHeld(session, hold);
+        return send(200);
+      }
+      if (message.kind === "waits") {
+        waitsElsewhere(session, message.agent);
         return send(200);
       }
       if (message.kind !== "ask") return send(400);

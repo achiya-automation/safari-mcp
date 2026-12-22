@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { controlKey, createControl, createHoldFile, idleMinutes, pauseText } from "../control.js";
 import { noteTask } from "../jobs.js";
 
@@ -1069,6 +1070,58 @@ test("a question of another process is asked where the person looks, and its ans
   });
   assert.equal(stranger.status, 403);
   assert.deepEqual(host.control.status().asks, []);
+});
+
+// What another process says to this one (POST /control/peer), with no server in between.
+const fromAnother = (w, message) => new Promise((resolve) => {
+  const req = Object.assign(Readable.from([JSON.stringify({ profile: w.profile ?? "", ...message })]), {
+    method: "POST", url: "/control/peer", headers: { "x-local-token": "peer-token" },
+  });
+  let code;
+  w.control.routes(req, { on() {}, writeHead(status) { code = status; }, end: () => resolve(code) });
+});
+
+test("an agent of another process that waits for Safari is shown and told where the person looks, and Safari is woken for it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_766_400_000_000 });
+  const away = { host: true, ready: false, present: false, generation: 0, refused: false };
+  const w = world({ profile: "Work", now: () => Date.now(), bridge: { ...away } });
+  const says = async (seconds) => {
+    for (let i = 0; i < seconds; i += 5) { assert.equal(await fromAnother(w, { kind: "waits", session: "4242", agent: "codex-mcp-client" }), 200); await tick(t, 5000, 50); }
+  };
+  await says(15);
+  assert.deepEqual([w.control.status().state, kinds(w), w.woken.length], ["trouble", [], 3]);
+  await says(10);
+  assert.deepEqual(w.control.status().notices.map(({ kind, agent }) => [kind, agent]), [["trouble", "codex-mcp-client"]]);
+
+  // It gave up a while ago, and later another one waits: that one is told of only after its own twenty seconds.
+  const gaveUp = world({ profile: "Work", now: () => Date.now(), bridge: { ...away } });
+  assert.equal(await fromAnother(gaveUp, { kind: "waits", session: "4242", agent: "codex" }), 200);
+  await tick(t, 15_000, 50);
+  assert.equal(await fromAnother(gaveUp, { kind: "waits", session: "4242", agent: "codex" }), 200);
+  await tick(t, 6000, 50);
+  assert.deepEqual([gaveUp.control.status().state, kinds(gaveUp)], ["trouble", []]);
+
+  // Nobody is woken while the person has paused the agents, for an extension that is here, or for another profile.
+  const quiet = world({ profile: "Work", now: () => Date.now() });
+  await fromAnother(quiet, { kind: "waits", session: "4242" });
+  quiet.bridge.present = quiet.bridge.ready = false;
+  quiet.person.pause(0);
+  await tick(t, 1000);
+  await fromAnother(quiet, { kind: "waits", session: "4242" });
+  quiet.person.resume();
+  await tick(t, 1000);
+  assert.equal(await fromAnother(quiet, { kind: "waits", session: "4242", profile: "Home" }), 409);
+  assert.deepEqual([quiet.woken, quiet.control.status().trouble], [[], null]);
+});
+
+test("a process without the extension says so while a call waits there, and not with every look", async () => {
+  const host = world({ profile: "Work", bridge: { host: true, ready: false, present: false, generation: 0, refused: false } });
+  await press(host, "GET /control/v1/status");
+  const other = world({ profile: "Work", port: host.http.address().port, bridge: { host: false, ready: false, present: false, generation: 0, refused: false } });
+  await assert.rejects(other.tool("safari_new_tab", () => waitForExtension(other, 400))({}, {}), /Extension not connected/);
+  assert.equal(host.woken.length, 1);
+  await assert.rejects(host.tool("safari_new_tab", () => waitForExtension(host, 100))({}, {}), /Extension not connected/);
+  assert.equal(host.woken.length, 1, "the one that holds the extension's place tells nobody");
 });
 
 async function signedPress(port, path) {
