@@ -87,6 +87,8 @@
     "text-window.js",
     "url-redact.js",
     "output-file.js",
+    "control.js",
+    "jobs.js",
     "safari-helper",
     "safari-helper.entitlements",
     "safari-helper.swift",
