@@ -51,6 +51,7 @@ const tmpHome = mkdtempSync(join(tmpdir(), "smcp-fresh-"));
 process.env.HOME = tmpHome;
 const own = await import("../ownership-state.js");
 const { textResult, errorResult, evalResult } = await import("../response.js");
+const scriptRepair = await import("../script-repair.js");
 const { redactPath, redactUrlFields, redactRequestList } = await import("../url-redact.js");
 const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../text-window.js");
 const { escJsSingleQuote, escAppleScriptString } = await import("../injected-escape.js");
@@ -220,7 +221,7 @@ const tableNames = [...new Set([
 function loadSafari(window) {
   const safari = new Function(
     "AsyncLocalStorage", "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
-    "refreshTargetWindow", "console", "SAFARI_PROFILE", "escAppleScriptString", "escJsSingleQuote",
+    "refreshTargetWindow", "console", "SAFARI_PROFILE", "escAppleScriptString", "escJsSingleQuote", "parses",
     "_HELPERS_ESCAPED", "fakeWindow", "setTimeout", ...tableNames,
     `${safariParts.replace(/^export /gm, "")}
     // click, fill, select and native input: one page script each, through the real runJS().
@@ -233,7 +234,7 @@ function loadSafari(window) {
       ${safariExports.join(", ")} };`
   )(
     AsyncLocalStorage, () => sid, () => "sess0001-0000-4000-8000-000000000000", window.run, window.run,
-    () => "front window", async () => {}, { error() {} }, null, escAppleScriptString, escJsSingleQuote,
+    () => "front window", async () => {}, { error() {} }, null, escAppleScriptString, escJsSingleQuote, scriptRepair.parses,
     // The fake page has always finished loading, so the page-load polls need not wait.
     "/*mcp helpers*/", window, (fn) => setImmediate(fn)
   );
@@ -291,7 +292,7 @@ function loadServer(safari, extension = NO_EXTENSION, profile = "") {
   const commands = [];
   const deps = {
     ...lineStubs, safari, SESSION_ID: "daemon", currentSessionId: () => sid,
-    process: { env: profile ? { SAFARI_PROFILE: profile } : {} }, console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS, evalResult,
+    process: { env: profile ? { SAFARI_PROFILE: profile } : {} }, console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS, evalResult, ...scriptRepair,
     sendToExtension: async (type, payload) => {
       commands.push({ type, payload });
       return extension.send(type, payload);

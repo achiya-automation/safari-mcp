@@ -292,6 +292,32 @@ test("a task is what the agent said: from a parameter, from noteTask, and for th
   assert.doesNotThrow(() => noteTask("outside any call"));
 });
 
+test("a script with an address works in a page of its own, and says nothing about the page the session is on", () => {
+  const w = world();
+  w.newTab(RECEIPT_A, "https://one.example/", { task: "Writing a letter" });
+  w.t += 11 * 60_000;
+  const look = w.jobs.begin({ session: "s1", name: "safari_run_script", url: "https://two.example/", receipt: RECEIPT_A, task: "Comparing prices" });
+  let [page] = w.jobs.status().jobs;
+  assert.deepEqual([w.jobs.status().state, page.task, page.doing, page.at], ["working", "Writing a letter", "opening", START]);
+  w.jobs.end(look);
+  [page] = w.jobs.status().jobs;
+  assert.deepEqual([page.host, page.task, page.at], ["one.example", "Writing a letter", START]);
+  const here = w.jobs.begin({ session: "s1", name: "safari_run_script", receipt: RECEIPT_A, task: "Sending the letter" });
+  assert.equal(w.jobs.status().jobs[0].task, "Sending the letter", "without one it works in the session's page");
+  w.jobs.end(here);
+});
+
+test("a click that opens a page has the word of a click, and the new page is another one", () => {
+  const w = world();
+  w.newTab(RECEIPT_A, "https://shop.example/");
+  for (const [name, receipt] of [["safari_click_and_open_popup", RECEIPT_B], ["click_open_popup", "receipt_CCCCCCCCCCCCCCCCCCCC3"]]) {
+    const click = w.jobs.begin({ session: "s1", name, receipt: RECEIPT_A });
+    assert.equal(w.jobs.status().jobs.find((job) => job.host === "shop.example").doing, "clicking", name);
+    w.jobs.end(click, { receipt, url: "https://login.example/" });
+  }
+  assert.deepEqual(w.jobs.status().jobs.map((job) => job.host).sort(), ["login.example", "login.example", "shop.example"]);
+});
+
 test("two tabs opened at once each keep their own task", () => {
   const w = world();
   const first = w.jobs.begin({ session: "s1", name: "safari_new_tab", url: "https://one.example/", task: "One" });

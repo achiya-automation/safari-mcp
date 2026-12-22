@@ -30,6 +30,7 @@ import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { answerMarkerScan, isMarkerScan } from "./fake-safari-scripts.mjs";
+import * as scriptRepair from "../script-repair.js";
 import "./no-pause.mjs";
 
 // ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
@@ -182,7 +183,7 @@ function toolHandler(name) {
 
 function loadServer(safari, sendToExtension) {
   const deps = {
-    safari, sendToExtension, SESSION_ID: "daemon", currentSessionId: () => "s1",
+    safari, sendToExtension, SESSION_ID: "daemon", currentSessionId: () => "s1", sessionCtx: { getStore: () => undefined },
     process: { env: {} }, console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS,
     _evictOldestTab: async () => null, _trackTab: own._trackTab, _untrackTab: own._untrackTab,
     _openedTabs: own._openedTabs, _ownedTabURLs: own._ownedTabURLs, _addOwnedURL: own._addOwnedURL,
@@ -190,7 +191,7 @@ function loadServer(safari, sendToExtension) {
     BLANK_TAB_SENTINEL: own.BLANK_TAB_SENTINEL,
     // The default mode, with the extension connected.
     _preferAppleScript: false, _extensionConnected: true, _primaryHasExtension: false,
-    _profileExtensionVerified: true, _commandTimeouts: {},
+    _profileExtensionVerified: true, _commandTimeouts: {}, ...scriptRepair,
   };
   return new Function(
     ...Object.keys(deps),

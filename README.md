@@ -438,7 +438,7 @@ What the flag deliberately does *not* do:
 | `MCP_MAX_TABS` | `6` | Tabs one session may keep open. Opening one more closes that session's oldest tab, and `safari_new_tab` or a run_script `newTab` step names it in `evictedTab` (its `receipt` when the Safari extension opened it, and the `safeUrl` it was opened on). |
 | `SAFARI_MCP_LANES` | `3` | Commands the Safari extension may be given at once, each in another tab, from `1` to `3`. Commands of one tab always run in the order they were sent. `1` = one at a time, which is also what an extension gets that cannot do more. |
 | `SAFARI_MCP_RAISE_ON_NAVIGATE` | off | Let navigation bring Safari to the front, and stop the focus guard from putting your previous app back. |
-| `SAFARI_MCP_TOOLS` | all | `core` registers only the everyday tools (tabs, navigation, snapshot, reading, clicks, forms, evaluate, console, network, doctor), or give a comma list of tool names. For clients that load every tool definition up front. |
+| `SAFARI_MCP_TOOLS` | all | `core` registers only the everyday tools (tabs, navigation, snapshot, reading, clicks, forms, evaluate, console, network, doctor), or give a comma list of tool names. For clients that load every tool definition up front. The steps of `safari_run_script` reach the other tools all the same. |
 | `SAFARI_MCP_SCREENSHOT_MAX_WIDTH` | unset | Downscale every `safari_screenshot` to this pixel width (Retina captures are 2× the viewport). Per-call `maxWidth` overrides it. |
 | `SAFARI_MCP_TAB_IDLE_MIN` | `120` | Close a page no agent has used for this many minutes. `0` = never. A page stays while you have paused the agents, and while one of them waits for you there. |
 | `SAFARI_MCP_NOTICES` | on | `off` = the Mac app sends no notifications: not when an agent needs you, not when it cannot reach Safari, not when a job you helped with is done. |
@@ -518,7 +518,7 @@ All three work on a locked Mac: the page draws itself with html2canvas-pro inste
 | `safari_new_tab` | Open new tab (background, no focus steal) |
 | `safari_close_tab` | Close tab |
 | `safari_switch_tab` | Switch to tab by index |
-| `safari_wait_for_new_tab` | Wait for a new tab (e.g. OAuth popup) and auto-switch to it |
+| `safari_wait_for_new_tab` | Wait for a tab that opens from now on, and say which one it is |
 
 ### Wait (3)
 | Tool | Description |
@@ -530,8 +530,8 @@ All three work on a locked Mac: the page draws itself with html2canvas-pro inste
 ### JavaScript (3)
 | Tool | Description |
 |------|-------------|
-| `safari_evaluate` | Execute arbitrary JavaScript, return result |
-| `safari_eval_file` | Execute JavaScript read from a file path (avoids huge inline scripts) |
+| `safari_evaluate` | Run JavaScript in the page and return its value; `return` and `await` work at the top level, and a script that threw is an error |
+| `safari_eval_file` | Run the JavaScript in a file on the Mac the same way (for a script too long to pass inline) |
 | `safari_list_frames` | List every document in the tab (main page + each iframe) with frameId, URL and text length — pass a frameId to `safari_evaluate`'s `frame` to run inside a cross-origin iframe |
 
 ### Element Inspection (4)
@@ -574,16 +574,16 @@ All three work on a locked Mac: the page draws itself with html2canvas-pro inste
 ### Cookies & Storage (11)
 | Tool | Description |
 |------|-------------|
-| `safari_get_cookies` | Get all cookies |
+| `safari_get_cookies` | Cookies the page's scripts can see (not the HttpOnly ones) |
 | `safari_set_cookie` | Set cookie with all options |
-| `safari_delete_cookies` | Delete one or all cookies |
+| `safari_delete_cookies` | Delete one of those cookies, or all of them |
 | `safari_local_storage` | Read localStorage |
 | `safari_set_local_storage` | Write localStorage |
 | `safari_delete_local_storage` | Delete/clear localStorage |
 | `safari_session_storage` | Read sessionStorage |
 | `safari_set_session_storage` | Write sessionStorage |
 | `safari_delete_session_storage` | Delete/clear sessionStorage |
-| `safari_export_storage` | Export all storage as JSON (backup/restore sessions) |
+| `safari_export_storage` | Those cookies, localStorage and sessionStorage as JSON |
 | `safari_import_storage` | Import storage state from JSON |
 
 ### Clipboard (2)
@@ -614,7 +614,7 @@ All three work on a locked Mac: the page draws itself with html2canvas-pro inste
 | Tool | Description |
 |------|-------------|
 | `safari_performance_metrics` | Navigation timing, Web Vitals, memory |
-| `safari_throttle_network` | Simulate slow-3g/fast-3g/4g/offline |
+| `safari_throttle_network` | Delay the page's `fetch` (slow-3g/fast-3g/4g), or fail it (offline) |
 
 ### Data Extraction (4)
 | Tool | Description |
@@ -638,7 +638,15 @@ All three work on a locked Mac: the page draws itself with html2canvas-pro inste
 ### Automation (1)
 | Tool | Description |
 |------|-------------|
-| `safari_run_script` | Run multiple actions in a single call (batch) |
+| `safari_run_script` | Several steps in one call: open a page in a tab of its own, read, act, take pictures, and close it |
+
+One look at a page is one call. It opens a background tab, waits for the page, runs the steps, and closes the tab, also when a step fails:
+
+```json
+{ "url": "https://example.com", "steps": [{ "do": "read" }, { "do": "shot" }, { "do": "eval", "js": "return document.links.length" }] }
+```
+
+A step is any tool by its name (`read`, `see`, `shot`, `eval`, `go` and `wait` are short for the common ones) with that tool's parameters. `receipt` in place of `url` runs the steps in a tab you already have, and `{ "do": "help" }` lists every action.
 
 ### Native Input — CGEvent (4)
 | Tool | Description |
@@ -1058,7 +1066,7 @@ When an AI agent drives Safari MCP, it gets things a headless browser can't:
 - **Real authenticated sessions** — Gmail, GitHub, Ahrefs, Slack, banking dashboards are all already logged in
 - **Framework-aware form filling** — `safari_fill_and_submit` calls React/Vue/Angular setters natively, no guessing whether `input` events fired
 - **Background operation** — the agent works in parallel while you keep using your Mac
-- **One MCP call per workflow** — `safari_run_script` batches navigation + clicks + extraction into a single roundtrip
+- **One MCP call per workflow** — `safari_run_script` opens a page, waits, clicks and reads in a single round trip, and closes its tab
 
 The pattern holds across models: **drive the browser the human already trusts** — you inherit logins, cookies, extensions, and the user's exact environment in one step.
 

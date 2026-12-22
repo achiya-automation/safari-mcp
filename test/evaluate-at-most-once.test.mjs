@@ -304,7 +304,10 @@ describe("an evaluate starts its script at most once", { concurrency: true }, ()
 test("safari_eval_file takes a receipt and hands it on, like safari_evaluate", () => {
   const tool = index.slice(index.indexOf('"safari_eval_file"'), index.indexOf("// ========== ELEMENT INFO =========="));
   assert.match(tool, /receipt: (?:z\.string\(\)\.optional\(\)|_RECEIPT_PARAM)/);
-  assert.match(tool, /\{ script, \.\.\._explicitReceipt\(args\) \}/);
+  assert.match(tool, /_evaluateScript\(\{ script: safari\.readScriptFile\(path\), \.\.\.args \}\)/);
+  const shared = index.slice(index.indexOf("async function _evaluateScript("), index.indexOf("const _besideTold"));
+  assert.match(shared, /const target = _explicitReceipt\(args\);/);
+  assert.match(shared, /"evaluate",\n\s*\{[^\n]*\.\.\.target \}/, "the receipt goes with the script");
 });
 
 test("AppleScript never re-runs an evaluate the extension may have started", () => {
@@ -312,8 +315,11 @@ test("AppleScript never re-runs an evaluate the extension may have started", () 
   const fallback = index.slice(start, index.indexOf("\nasync function ", start + 1));
   assert.match(
     fallback,
-    /extensionType === "evaluate" && err\?\.dispatched !== false && !\/evaluate did not start\/\.test\(err\.message\)/
+    /extensionType === "evaluate" && !call\.reads && err\?\.dispatched !== false && !\/evaluate did not start\/\.test\(err\.message\)/
   );
+  // `reads` is said by the wait of safari_run_script, whose questions change nothing, and never by an agent's script.
+  assert.match(index, /async function _evaluateScript\(\{ script, frame, \.\.\.args \}, \{ reads = false \} = \{\}\)/);
+  for (const [call] of index.matchAll(/_evaluateReply\(await _evaluateScript\(.*\)\)/g)) assert.doesNotMatch(call, /reads/);
   // A result that merely mentions CSP is the script's own error once it ran; only the
   // extension's own "nothing ran" marker, as the reply's opening words, may send an
   // evaluate on to AppleScript.

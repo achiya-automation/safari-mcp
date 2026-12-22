@@ -1,31 +1,28 @@
 #!/usr/bin/env node
 /**
- * A tab whose page took it to another origin gets its receipt back the way the refusal says,
- * with or without SAFARI_PROFILE.
+ * A tab whose page took it to another origin keeps working under the receipt it was opened with,
+ * with or without SAFARI_PROFILE, and run_script's getReceipt step still renews one by hand.
  *
- * Found by code reading on 29.9.26. The extension binds every receipt to the origin it was
- * minted on, and only get_tab_receipt and close_tab may follow a tab across origins (handleCommand and
- * _resolveReceiptTab in extension/background.js). When the page moves the tab by itself — a
- * clicked link, a JS or server redirect, a login bounce — the next call carrying the receipt is
- * refused, and extensionOrFallback appended: "Rotate it with safari_run_script
- * [{"action":"getReceipt","receipt":"<old receipt>"}], or reopen with safari_new_tab."
+ * The extension binds every receipt to the origin it was minted on, and only get_tab_receipt and
+ * close_tab may follow a tab across origins (handleCommand and _resolveReceiptTab in
+ * extension/background.js). When the page moves the tab by itself — a clicked link, a JS or server
+ * redirect, a login bounce — the next call carrying the receipt is refused. The refusal used to name a
+ * run_script step that renews it; the server takes that step by itself now (_followTab in index.js).
+ *
+ * The step stays for callers that learned it, and has to do the right thing for them:
  *   1. Without SAFARI_PROFILE, safari_run_script runs safari.js's legacy action table, which had no
- *      getReceipt: the step came back "Unknown action: getReceipt", and the batch went on. With
- *      safari_navigate and safari_switch_tab refusing the same receipt before they run, the
- *      session had no way to get a receipt that works on the tab's new origin.
- *   2. The advice put the receipt beside "action" instead of in "args", and the tool's schema
- *      drops it there. In a profile the step then rotated whichever tab the session had used last,
- *      and a caller that had reconnected since the refusal was refused.
- * Routed to the extension, the step has to name its tab without a profile (the batch's own
- * AppleScript newTab and switchTab leave the session's receipt naming a tab the batch has left), and
- * the server's ownership check leaves it to the extension, as a profile does: the URL safari.js holds
- * for the tab can be one the session never registered, after a redirect during an AppleScript load.
+ *      getReceipt: the step came back "Unknown action: getReceipt", and the batch went on.
+ *   2. Routed to the extension, the step has to name its tab without a profile (the batch's own
+ *      AppleScript newTab and switchTab leave the session's receipt naming a tab the batch has left),
+ *      and the server's ownership check leaves it to the extension, as a profile does: the URL safari.js
+ *      holds for the tab can be one the session never registered, after a redirect during an AppleScript
+ *      load.
  *
  * Both sides are the real code: the extension's handleCommand preflight, its get_tab_receipt
  * handler, _resolveReceiptTab, _issueTabReceipt, _getReceiptTargetTab and _switchTabForSession
- * over a fake Safari window; index.js's tool handlers, extensionOrFallback with its guard, and
- * safari_run_script with safari.js's real runScript(), fed the advice through the tool's own zod
- * schema.
+ * over a fake Safari window; index.js's tool handlers inside its wrapper (_runTool), extensionOrFallback
+ * with its guard, and safari_run_script with safari.js's real runScript(), fed through the tool's own
+ * zod schema.
  *
  * Run:  node --test test/receipt-rotation-default-mode.test.mjs
  */
@@ -33,6 +30,7 @@ import assert from "node:assert/strict";
 import { test, beforeEach, after } from "node:test";
 import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { autoWaitFrom } from "./auto-wait-harness.mjs";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { lineStubs } from "./line-lab.mjs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -45,6 +43,7 @@ const tmpHome = mkdtempSync(join(tmpdir(), "smcp-rotate-"));
 process.env.HOME = tmpHome;
 const own = await import("../ownership-state.js");
 const { textResult, errorResult } = await import("../response.js");
+const { ACTS_ON_NO_TAB } = await import("../registry.js");
 const { redactPath, redactUrlFields, redactRequestList } = await import("../url-redact.js");
 const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../text-window.js");
 after(() => rmSync(tmpHome, { recursive: true, force: true }));
@@ -183,6 +182,8 @@ function makeExtension() {
       case "click":
         ran.push({ type, tabId: target.id, url: live(target.id).url });
         return "Clicked";
+      case "read_page":
+        return JSON.stringify({ title: "", url: live(target.id).url, text: `The text of ${live(target.id).url}` });
       default:
         throw new Error(`the fake extension does not model "${type}"`);
     }
@@ -260,6 +261,7 @@ const indexParts = [
   between(index, "const _noOwnershipCheck = new Set([", "\n// Origin of a URL"),
   between(index, "function _originOf(", "\nasync function _runExtensionBatchAction("),
   between(index, "async function _runExtensionBatchAction(", "\n// The cookie / localStorage / sessionStorage tools"),
+  between(index, "async function _explainScriptError(", "\n// SAFARI_MCP_TOOLS (idea from PR #204"),
 ].join("\n");
 
 // The handler and the input schema a server.tool(...) call registers.
@@ -275,7 +277,8 @@ function toolHandler(name) {
 function toolSchema(name) {
   const from = index.indexOf("\n  {\n", toolAt(name));
   const to = index.indexOf("\n  },\n  async (", from);
-  return new Function("z", `return z.object(${index.slice(from, to)}\n  });`)(z);
+  const text = z.string().optional();
+  return new Function("z", "_RECEIPT_PARAM", "_TASK_PARAM", `return z.object(${index.slice(from, to)}\n  });`)(z, text, text);
 }
 const runScriptSchema = toolSchema("safari_run_script");
 
@@ -289,7 +292,7 @@ function setup(mode) {
   const extension = makeExtension();
   const safari = fakeSafari();
   const deps = {
-    ...lineStubs, safari, SESSION_ID: "daemon", currentSessionId: () => sid,
+    ...lineStubs, safari, SESSION_ID: "daemon", currentSessionId: () => sid, sessionCtx: new AsyncLocalStorage(), ACTS_ON_NO_TAB,
     process: { env: mode.profile ? { SAFARI_PROFILE: mode.profile } : {} },
     console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS,
     sendToExtension: (type, payload) => extension.send(type, payload),
@@ -298,6 +301,7 @@ function setup(mode) {
     _openedTabs: own._openedTabs, _ownedTabURLs: own._ownedTabURLs, _addOwnedURL: own._addOwnedURL,
     _removeOwnedURL: own._removeOwnedURL, _markBlankTabOpened: own._markBlankTabOpened,
     _isURLOwned: own._isURLOwned, _trackedAtIndex: own._trackedAtIndex, _sessionTabs: own._sessionTabs,
+    _closedTabs: own._closedTabs,
     allowUserTabs: own.allowUserTabs, BLANK_TAB_SENTINEL: own.BLANK_TAB_SENTINEL,
     // A named profile is extension-only; without one, AppleScript is the fallback.
     _preferAppleScript: !!mode.profile, _extensionConnected: true, _profileExtensionVerified: true,
@@ -309,7 +313,7 @@ function setup(mode) {
     return {
       // Safari restarted the profile's worker: calls wait until it has verified again.
       setVerified(value) { _profileExtensionVerified = value; },
-      ${TOOLS.map((name) => `${name}: ${toolHandler(name)}`).join(",\n")}
+      ${TOOLS.map((name) => `${name}: (args) => _runTool("${name}", ${toolHandler(name)}, args)`).join(",\n")}
     };`
   )(...Object.values(deps));
   return { server, extension, safari };
@@ -325,59 +329,72 @@ async function outcome(call) {
 }
 const json = (result) => JSON.parse(result.content[0].text);
 
-// Open a tab the way a caller does, and let its page take it to `movesTo`.
+// Open a tab the way a caller does, read its page, and let that page take it to `movesTo`.
 async function strandedTab(server, extension, movesTo = LOGIN) {
   const { receipt } = json(await server.safari_new_tab({ url: SHOP }));
   const tab = extension.tabs.at(-1);
+  await server.safari_read_page({ receipt });
   extension.pageMoves(tab.id, movesTo);
   return { receipt, tab };
 }
 
-// The refusal's advice, taken literally: its run_script step, with the caller's receipt where it
-// says "<old receipt>", as the MCP server hands it to the tool once its schema has parsed it.
-function advisedSteps(refusal, receipt) {
-  const advice = /safari_run_script (\[.*\])/.exec(refusal);
-  assert.ok(advice, `the refusal names no run_script step: ${refusal}`);
-  return runScriptSchema.parse({ steps: JSON.parse(advice[1].replace("<old receipt>", receipt)) });
-}
+const MOVED_TO = (from, to) => `Tab safety: nothing ran. The tab moved from ${from} to ${to} since your last call (a redirect or a login page). ` +
+  "Your receipt works again; repeat the call if that is the page you mean.";
+const NOT_RUN = MOVED_TO("https://shop.example", "https://login.example/sso"); // without the query of the login page
+const CLICKED = JSON.stringify(textResult("Clicked"));
 
-// ---------- 1. the advice gets the session back to its tab ----------
+// run_script's own step, as the MCP server hands it to the tool once its schema has parsed it.
+const getReceipt = (receipt) => runScriptSchema.parse({ steps: [{ action: "getReceipt", args: { receipt } }] });
+
+// ---------- 1. the server gets the session back to its tab ----------
 
 for (const mode of MODES) {
-  test(`${mode.name}: the refusal's advice rotates the receipt of a tab its page took to another origin`, async () => {
+  test(`${mode.name}: the receipt of a tab its page took to another origin is renewed, and the click is left to the caller`, async () => {
     const { server, extension, safari } = setup(mode);
     const { receipt, tab } = await strandedTab(server, extension);
 
-    const refusal = await outcome(() => server.safari_click({ selector: "#continue", receipt }));
-    assert.match(refusal, /^Tab safety: receipt is not valid for this origin\. Likely cause: the tab moved to another origin/);
-    // Nothing else reaches the tab with the receipt the session holds.
-    assert.match(await outcome(() => server.safari_navigate({ url: SHOP, receipt })), /not valid for this origin/);
-    assert.match(await outcome(() => server.safari_switch_tab({ receipt })), /not valid for this origin/);
-    assert.deepEqual(extension.ran, [], "a refused call ran in the tab");
-
-    const steps = advisedSteps(refusal, receipt);
-    assert.deepEqual(steps.steps, [{ action: "getReceipt", args: { receipt } }], "the tool's schema dropped the advice's receipt");
-    const [step] = json(await server.safari_run_script(steps));
-    assert.equal(step.error, undefined, `getReceipt failed: ${step.error}`);
-    assert.equal(step.result.safeUrl, "https://login.example/sso", "the tab where it is now, without its query");
-    assert.match(step.result.receipt, /^[A-Za-z0-9_-]{24,}$/);
-    assert.notEqual(step.result.receipt, receipt, "a rotation mints a new receipt");
+    assert.equal(await outcome(() => server.safari_click({ selector: "#continue", receipt })), NOT_RUN);
+    assert.deepEqual(extension.ran, [], "the click ran on a site its caller has not seen");
 
     // The caller carries on with the receipt it holds: the server resolves it to the new one.
-    assert.equal(await outcome(() => server.safari_click({ selector: "#continue", receipt })), JSON.stringify(textResult("Clicked")));
-    assert.equal(await outcome(() => server.safari_click({ selector: "#continue", receipt: step.result.receipt })), JSON.stringify(textResult("Clicked")));
-    assert.deepEqual(extension.ran, [
-      { type: "click", tabId: tab.id, url: LOGIN },
-      { type: "click", tabId: tab.id, url: LOGIN },
-    ]);
+    assert.equal(await outcome(() => server.safari_click({ selector: "#continue", receipt })), CLICKED);
+    assert.deepEqual(extension.ran, [{ type: "click", tabId: tab.id, url: LOGIN }]);
     assert.deepEqual(safari.appleScript, [], "AppleScript touched no tab");
   });
 
-  test(`${mode.name}: the rotated receipt is bound to the new origin, and the extension retired the old one`, async () => {
+  test(`${mode.name}: a read, a navigation and a switch go on where the tab is now`, async () => {
+    const { server, extension } = setup(mode);
+    const read = await strandedTab(server, extension);
+    const reply = await server.safari_read_page({ receipt: read.receipt });
+    assert.match(reply.content[0].text, /The text of https:\/\/login\.example\/sso/);
+    assert.equal(reply.content.at(-1).text, "The tab had moved from https://shop.example to https://login.example/sso, so this call ran there; its receipt still works.");
+
+    const sent = await strandedTab(server, extension);
+    const landed = json(await server.safari_navigate({ url: SHOP, receipt: sent.receipt }));
+    assert.equal(landed.url, SHOP);
+    assert.match(landed.receipt ?? "", /^[A-Za-z0-9_-]{24,}$/, "the navigation left the login page's origin again");
+    assert.deepEqual(extension.receiptsOf(sent.tab.id).map((r) => [r.token, r.receiptOrigin]), [[landed.receipt, "https://shop.example"]]);
+
+    const picked = await strandedTab(server, extension);
+    assert.doesNotMatch(await outcome(() => server.safari_switch_tab({ receipt: picked.receipt })), /Tab safety/);
+    assert.equal(await outcome(() => server.safari_click({ selector: "#continue" })), CLICKED);
+    assert.deepEqual(extension.ran.at(-1), { type: "click", tabId: picked.tab.id, url: LOGIN });
+  });
+
+  test(`${mode.name}: the first command after opening an address goes on where its redirect ended`, async () => {
+    const { server, extension } = setup(mode);
+    const { receipt } = json(await server.safari_new_tab({ url: SHOP }));
+    const tab = extension.tabs.at(-1);
+    extension.pageMoves(tab.id, LOGIN); // before anyone has seen the page
+    const reply = await server.safari_click({ selector: "#continue", receipt });
+    assert.deepEqual([reply.content[0].text, reply.content.length], ["Clicked", 2]);
+    assert.deepEqual(extension.ran, [{ type: "click", tabId: tab.id, url: LOGIN }]);
+  });
+
+  test(`${mode.name}: the renewed receipt is bound to the new origin, and the extension retired the old one`, async () => {
     const { server, extension } = setup(mode);
     const { receipt, tab } = await strandedTab(server, extension);
-    const refusal = await outcome(() => server.safari_click({ selector: "#continue", receipt }));
-    const [{ result }] = json(await server.safari_run_script(advisedSteps(refusal, receipt)));
+    await outcome(() => server.safari_click({ selector: "#continue", receipt }));
 
     // Presented to the extension as it is, bypassing the server's alias, the old receipt is gone.
     await assert.rejects(
@@ -386,62 +403,64 @@ for (const mode of MODES) {
     );
     assert.deepEqual(extension.receiptsOf(tab.id).map((r) => r.receiptOrigin), ["https://login.example"]);
 
-    // When the page moves on again, the new receipt is refused there too, and rotates the same way.
+    // When the page moves on again, the new receipt is refused there too, and is renewed the same way.
     extension.pageMoves(tab.id, THIRD);
-    const again = await outcome(() => server.safari_click({ selector: "#next", receipt: result.receipt }));
-    assert.match(again, /not valid for this origin/);
-    const [{ result: third }] = json(await server.safari_run_script(advisedSteps(again, result.receipt)));
-    assert.equal(third.safeUrl, THIRD);
-    assert.doesNotMatch(await outcome(() => server.safari_click({ selector: "#next", receipt })), /Tab safety/);
+    assert.equal(await outcome(() => server.safari_click({ selector: "#next", receipt })), MOVED_TO("https://login.example", THIRD));
+    assert.equal(await outcome(() => server.safari_click({ selector: "#next", receipt })), CLICKED);
     assert.deepEqual(extension.ran, [{ type: "click", tabId: tab.id, url: THIRD }]);
   });
 
-  test(`${mode.name}: the advice rotates the tab it names, not the tab the session used last`, async () => {
+  test(`${mode.name}: the tab a call names is the one renewed, not the tab the session used last`, async () => {
     const { server, extension } = setup(mode);
     const stranded = await strandedTab(server, extension);
-    const refusal = await outcome(() => server.safari_click({ selector: "#continue", receipt: stranded.receipt }));
     // The session opens another tab and works there before it comes back for the first one.
     const { receipt: other } = json(await server.safari_new_tab({ url: "https://docs.example/" }));
     const docs = extension.tabs.at(-1);
     await server.safari_click({ selector: "#read", receipt: other });
 
-    const [{ result, error }] = json(await server.safari_run_script(advisedSteps(refusal, stranded.receipt)));
-    assert.equal(error, undefined, `getReceipt failed: ${error}`);
-    assert.equal(result.safeUrl, "https://login.example/sso", "the stranded tab was rotated");
+    assert.equal(await outcome(() => server.safari_click({ selector: "#continue", receipt: stranded.receipt })), NOT_RUN);
     assert.deepEqual(extension.receiptsOf(docs.id).map((r) => r.token), [other], "the other tab kept its receipt");
 
-    // No receipt: the rotated tab is the session's current one now.
+    // No receipt: the tab the call named is the session's current one now.
     await server.safari_click({ selector: "#continue" });
     assert.deepEqual(extension.ran.at(-1), { type: "click", tabId: stranded.tab.id, url: LOGIN });
   });
 
-  test(`${mode.name}: the advice still rotates the receipt once the session has switched to the tab by index`, async () => {
+  test(`${mode.name}: the receipt is still renewed once the session has switched to the tab by index`, async () => {
     const { server, extension } = setup(mode);
     const { receipt, tab } = await strandedTab(server, extension);
-    const refusal = await outcome(() => server.safari_click({ selector: "#continue", receipt }));
     // The extension switches to a tab the session owns by its index, and hands back no receipt for
     // it on its new origin.
     const switched = await outcome(() => server.safari_switch_tab({ index: extension.tabs.indexOf(tab) + 1 }));
     assert.doesNotMatch(switched, /Tab safety|receipt/);
 
-    const [{ result, error }] = json(await server.safari_run_script(advisedSteps(refusal, receipt)));
-    assert.equal(error, undefined, `getReceipt failed: ${error}`);
-    assert.equal(result.safeUrl, "https://login.example/sso");
-    assert.doesNotMatch(await outcome(() => server.safari_click({ selector: "#continue", receipt })), /Tab safety/);
+    assert.equal(await outcome(() => server.safari_click({ selector: "#continue", receipt })), NOT_RUN);
+    assert.equal(await outcome(() => server.safari_click({ selector: "#continue", receipt })), CLICKED);
     assert.deepEqual(extension.ran, [{ type: "click", tabId: tab.id, url: LOGIN }]);
   });
 
-  test(`${mode.name}: a caller that reconnected since the refusal recovers its tab with the receipt it kept`, async () => {
+  test(`${mode.name}: a caller that reconnected recovers its tab with the receipt it kept`, async () => {
     const { server, extension } = setup(mode);
     const { receipt, tab } = await strandedTab(server, extension);
-    const refusal = await outcome(() => server.safari_click({ selector: "#continue", receipt }));
 
     sid = "agent-after-reconnect"; // a new MCP session: no current tab, no receipt of its own
-    const [{ result, error }] = json(await server.safari_run_script(advisedSteps(refusal, receipt)));
-    assert.equal(error, undefined, `getReceipt failed: ${error}`);
-    assert.equal(result.safeUrl, "https://login.example/sso");
-    assert.doesNotMatch(await outcome(() => server.safari_click({ selector: "#continue", receipt })), /Tab safety/);
+    assert.equal(await outcome(() => server.safari_click({ selector: "#continue", receipt })), NOT_RUN);
+    assert.equal(await outcome(() => server.safari_click({ selector: "#continue", receipt })), CLICKED);
     assert.deepEqual(extension.ran, [{ type: "click", tabId: tab.id, url: LOGIN }]);
+  });
+
+  test(`${mode.name}: run_script's getReceipt step hands the caller the renewed receipt`, async () => {
+    const { server, extension } = setup(mode);
+    const { receipt, tab } = await strandedTab(server, extension);
+    const [step] = json(await server.safari_run_script(getReceipt(receipt)));
+    assert.equal(step.error, undefined, `getReceipt failed: ${step.error}`);
+    assert.equal(step.result.safeUrl, "https://login.example/sso", "the tab where it is now, without its query");
+    assert.match(step.result.receipt, /^[A-Za-z0-9_-]{24,}$/);
+    assert.notEqual(step.result.receipt, receipt, "a rotation mints a new receipt");
+    for (const held of [receipt, step.result.receipt]) {
+      assert.equal(await outcome(() => server.safari_click({ selector: "#continue", receipt: held })), CLICKED);
+    }
+    assert.deepEqual(extension.ran.map((r) => [r.tabId, r.url]), [[tab.id, LOGIN], [tab.id, LOGIN]]);
   });
 
   // ---------- 2. a rotation, never an ownership bootstrap ----------
@@ -479,16 +498,11 @@ for (const mode of MODES) {
   test(`${mode.name}: a getReceipt step whose receipt is not one is refused, and rotates no tab`, async () => {
     const { server, extension } = setup(mode);
     const stranded = await strandedTab(server, extension);
-    const refusal = await outcome(() => server.safari_click({ selector: "#continue", receipt: stranded.receipt }));
     // The session opens another tab, which becomes its current one.
     const { receipt: other } = json(await server.safari_new_tab({ url: "https://docs.example/" }));
     const docs = extension.tabs.at(-1);
 
-    for (const steps of [
-      advisedSteps(refusal, "<old receipt>"), // the advice pasted as it is
-      runScriptSchema.parse({ steps: [{ action: "getReceipt", args: { receipt: stranded.receipt.slice(0, 12) } }] }),
-      runScriptSchema.parse({ steps: [{ action: "getReceipt", args: { receipt: 12345 } }] }),
-    ]) {
+    for (const steps of [getReceipt("<old receipt>"), getReceipt(stranded.receipt.slice(0, 12)), getReceipt(12345)]) {
       steps.steps.push({ action: "click", args: { selector: "#continue" } });
       const results = json(await server.safari_run_script(steps));
       assert.equal(results.length, 1, `the step after a refused getReceipt ran: ${JSON.stringify(results)}`);
@@ -520,10 +534,9 @@ test("without SAFARI_PROFILE, a getReceipt step that names no tab rotates none, 
 test("without SAFARI_PROFILE, getReceipt never falls back to AppleScript, and a failed one stops the batch", async () => {
   const { server, extension, safari } = setup(MODES[0]);
   const { receipt } = await strandedTab(server, extension);
-  const refusal = await outcome(() => server.safari_click({ selector: "#continue", receipt }));
 
   extension.down = true;
-  const steps = advisedSteps(refusal, receipt);
+  const steps = getReceipt(receipt);
   steps.steps.push({ action: "click", args: { selector: "#continue" } });
   const results = json(await server.safari_run_script(steps));
   assert.equal(results.length, 1, `the step after a failed getReceipt ran: ${JSON.stringify(results)}`);
@@ -531,11 +544,12 @@ test("without SAFARI_PROFILE, getReceipt never falls back to AppleScript, and a 
   assert.deepEqual(safari.appleScript, [], "AppleScript touched a tab");
 });
 
-test("without SAFARI_PROFILE, the advice rotates the receipt of a tab the batch's own AppleScript load saw redirected", async () => {
+test("without SAFARI_PROFILE, a tab the batch's own AppleScript load saw redirected is read and clicked on where it is", async () => {
   const { server, extension, safari } = setup(MODES[0]);
   const { receipt } = json(await server.safari_new_tab({ url: SHOP }));
   const tab = extension.tabs.at(-1);
-  // safari.js's navigate() records the URL the tab landed on, here the login page it bounced to.
+  // safari.js's navigate() records the URL the tab landed on, here the login page it bounced to. The session never
+  // registered that URL, and a guard that goes by it refused every action on the tab.
   safari.does.navigate = async () => {
     extension.pageMoves(tab.id, LOGIN);
     safari.setActiveTabURL(LOGIN);
@@ -544,12 +558,8 @@ test("without SAFARI_PROFILE, the advice rotates the receipt of a tab the batch'
   const [load] = json(await server.safari_run_script({ steps: [{ action: "navigate", args: { url: "https://shop.example/account" } }] }));
   assert.equal(load.error, undefined, `the load failed: ${load.error}`);
 
-  const refusal = await outcome(() => server.safari_read_page({}));
-  assert.match(refusal, /not valid for this origin/);
-  const [{ result, error }] = json(await server.safari_run_script(advisedSteps(refusal, receipt)));
-  assert.equal(error, undefined, `getReceipt failed: ${error}`);
-  assert.equal(result.safeUrl, "https://login.example/sso");
-  assert.doesNotMatch(await outcome(() => server.safari_click({ selector: "#continue", receipt })), /Tab safety/);
+  assert.match(await outcome(() => server.safari_read_page({})), /The text of https:\/\/login\.example\/sso/);
+  assert.equal(await outcome(() => server.safari_click({ selector: "#continue", receipt })), CLICKED);
   assert.deepEqual(extension.ran, [{ type: "click", tabId: tab.id, url: LOGIN }]);
   assert.deepEqual(safari.appleScript, ["navigate"]);
 });
@@ -588,8 +598,10 @@ test("in a named profile, a getReceipt that names no receipt rotates the tab the
 test("in a named profile, a getReceipt that names no receipt follows a rotation another session made, and keeps that session's receipt working", async () => {
   const { server, extension } = setup(MODES[1]);
   const { receipt, tab } = await strandedTab(server, extension);
-  sid = "subagent"; // a second client of the daemon, handed the receipt
-  assert.match(await outcome(() => server.safari_click({ selector: "#continue", receipt })), /not valid for this origin/);
+  sid = "subagent"; // a second client of the daemon, handed the receipt: the tab is its current one now
+  extension.pageMoves(tab.id, SHOP);
+  await server.safari_read_page({ receipt });
+  extension.pageMoves(tab.id, LOGIN);
   sid = "agent";
   const [{ result: first }] = json(await server.safari_run_script({ steps: [{ action: "getReceipt", args: { receipt } }] }));
 

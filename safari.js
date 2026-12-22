@@ -19,6 +19,7 @@ import { safariSessionHint } from "./safari-session-hint.js";
 import { openWakePageScript, closeWakePageScript } from "./wake-page.js";
 import { PAGE_FIELD_JS, redactMarkupFieldValues } from "./sensitive-fields.js";
 import { currentSessionId } from "./session-context.js";
+import { parses } from "./script-repair.js";
 import { allowUserTabs } from "./ownership-state.js";
 // Extension bridge is handled by index.js (WebSocket server on port 9223)
 
@@ -5383,6 +5384,18 @@ export function _buildEvalExpr(js) {
   return { isAsync, expr };
 }
 
+// The expression for an agent's script (safari_evaluate). runJS sends everything on one line: there a `//` comment takes
+// the rest of the script with it, and two statements that only a line break kept apart no longer parse. AppleScript
+// reports neither, only an empty value. As a string for eval the script keeps its lines, and Safari's own words when it
+// cannot be read. The plain form is for a page that refuses eval, and is left out where one line breaks it.
+const EVAL_REFUSED = '__MCP_EVAL_REFUSED__';
+export function _exactEvalExpr(js) {
+  const { expr } = _buildEvalExpr(js);
+  const line = expr.replace(/^\s*\/\/[^\n]*$/gm, '').replace(/[\n\t]/g, ' ').replace(/\r/g, '');
+  const plain = parses(`(${line})`) ? line : `'${EVAL_REFUSED}'`;
+  return `(function(){ try { (0,eval)('0') } catch(_e) { return (${plain}); } return (0,eval)(${JSON.stringify(js)}); })()`;
+}
+
 // Async scripts can't be awaited through AppleScript `do JavaScript` — it returns
 // the moment the synchronous portion finishes, handing back an unsettled Promise.
 // So the work is started fire-and-forget into a page global, then that global is
@@ -5394,11 +5407,17 @@ function _newEvalSlot() {
   return 'window.__mcpEval_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 }
 
+// Page-side text for what a script threw: "Error: " and its message, or, for a caller that passes a `mark`, that mark
+// with the error's name and message, which no value can look like (script-repair.js).
+const _thrownJs = (error, mark) => (mark
+  ? `(${JSON.stringify(mark)} + JSON.stringify([String((${error}&&${error}.name)||''),String((${error}&&${error}.message)||${error})]))`
+  : `'Error: ' + ${error}.message`);
+
 // Page-side statement that awaits `valueJs` and records the outcome in `slot`.
-function _settleIntoSlot(slot, valueJs) {
+function _settleIntoSlot(slot, valueJs, mark = "") {
   return `(async function(){try{var __v=await (${valueJs});` +
     `${slot}.val=(__v===undefined||__v===null)?null:(typeof __v==='object'?JSON.stringify(__v):String(__v));` +
-    `}catch(__e){${slot}.err=(__e&&__e.message)||String(__e);}` +
+    `}catch(__e){${slot}.err=${mark ? _thrownJs("__e", mark) : "(__e&&__e.message)||String(__e)"};}` +
     `finally{${slot}.done=true;}})();`;
 }
 
@@ -5418,7 +5437,7 @@ async function _evaluateAsync(expr) {
 }
 
 // Poll the result global until the async work settles (35s budget).
-async function _awaitEvalSlot(slot) {
+async function _awaitEvalSlot(slot, mark = "") {
   const pollJs =
     `(function(){var s=${slot};if(!s)return '__MCP_GONE__';` +
     `if(!s.done)return '';return JSON.stringify({v:s.val,e:s.err});})()`;
@@ -5439,7 +5458,7 @@ async function _awaitEvalSlot(slot) {
   }
   try {
     const parsed = JSON.parse(raw);
-    if (parsed.e) return 'Error: ' + parsed.e;
+    if (parsed.e) return (mark ? '' : 'Error: ') + parsed.e;
     return parsed.v !== undefined && parsed.v !== null ? String(parsed.v) : '(no return value)';
   } catch {
     return raw;
@@ -5452,22 +5471,27 @@ async function _awaitEvalSlot(slot) {
 // is a thenable (`Promise.resolve(5)`, an async IIFE with no inner await). Such a value is
 // awaited in place into a slot: the script already ran, and evaluating it again — as this
 // used to on "[object Promise]" — repeated every side effect in it.
-export function _buildSyncEvalJs(expr, slot) {
+export function _buildSyncEvalJs(expr, slot, mark = "") {
   return `(function(){ try { var __r = (${expr}); ` +
-    `if (__r && typeof __r.then === 'function') { ${slot}={done:false}; ${_settleIntoSlot(slot, '__r')} return '__MCP_EVAL_PENDING__'; } ` +
-    `return __r; } catch(__mcpErr) { return 'Error: ' + __mcpErr.message; } })()`;
+    `if (__r && typeof __r.then === 'function') { ${slot}={done:false}; ${_settleIntoSlot(slot, '__r', mark)} return '__MCP_EVAL_PENDING__'; } ` +
+    `return ${mark ? "(__r && typeof __r === 'object') ? JSON.stringify(__r) : __r" : "__r"}; } ` +
+    `catch(__mcpErr) { return ${_thrownJs("__mcpErr", mark)}; } })()`;
 }
 
-export async function evaluate({ script }) {
+export async function evaluate({ script, mark = "" }) {
   const js = (script || '').trim();
   if (!js) return '(no return value)';
-  const { isAsync, expr } = _buildEvalExpr(js);
+  const { isAsync, expr } = mark ? { expr: _exactEvalExpr(js) } : _buildEvalExpr(js);
   if (isAsync) return _evaluateAsync(expr);
   const slot = _newEvalSlot();
-  const wrappedJs = _buildSyncEvalJs(expr, slot);
+  const wrappedJs = _buildSyncEvalJs(expr, slot, mark);
   if (process.env.MCP_DEBUG) console.error('[evaluate] wrapped:', wrappedJs.substring(0, 300));
   const result = await runJS(wrappedJs);
-  if (typeof result === 'string' && result.trim() === '__MCP_EVAL_PENDING__') return _awaitEvalSlot(slot);
+  if (typeof result === 'string' && result.trim() === '__MCP_EVAL_PENDING__') return _awaitEvalSlot(slot, mark);
+  if (mark && result === EVAL_REFUSED) {
+    throw new Error("safari_evaluate: nothing ran. This page refuses eval, and without it AppleScript passes a script on one line, " +
+      "where this one cannot be read. End every statement with a semicolon and leave out // comments.");
+  }
   if (result === null || result === undefined || result === '') {
     return '(no return value)';
   }
@@ -7536,23 +7560,24 @@ export async function clickAndWait({ selector, text, waitFor: waitSelector, time
   let clickedInfo = '';
   try { const c = JSON.parse(clickResult); if (c.error) return clickResult; clickedInfo = c.clicked || ''; } catch {}
   // Step 2: wait from Node — `do JavaScript` can't await an in-page loop.
-  const deadline = Date.now() + Number(timeout);
   await new Promise(r => setTimeout(r, 300));
-  while (Date.now() < deadline) {
+  const deadline = Date.now() + Number(timeout);
+  let came = false;
+  while (!came && Date.now() < deadline) {
     try {
-      if (safeWait) {
-        if (await _inTab(tab, `document.querySelector('${safeWait}')?'1':''`, { stamp: true, timeout: 5000 }) === '1') break;
-      } else if (await _inTab(tab, 'document.readyState', { stamp: true, timeout: 5000 }) === 'complete') {
-        break;
-      }
+      came = safeWait
+        ? await _inTab(tab, `document.querySelector('${safeWait}')?'1':''`, { stamp: true, timeout: 5000 }) === '1'
+        : await _inTab(tab, 'document.readyState', { stamp: true, timeout: 5000 }) === 'complete';
     } catch (err) {
       if (err.tabUnproven) throw err;
       /* page navigating */
     }
-    await new Promise(r => setTimeout(r, 200));
+    if (!came) await new Promise(r => setTimeout(r, 200));
   }
   const final = await _inTab(tab, `JSON.stringify({title:document.title,url:location.href})`, { stamp: true, timeout: 5000 });
-  try { const p = JSON.parse(final); p.clicked = clickedInfo; return JSON.stringify(p); } catch { return final; }
+  // A wait that ended at its deadline used to answer as one that found its element, and the caller went on.
+  const missing = came ? {} : { error: `TIMEOUT after ${timeout}ms waiting for ${waitSelector ? `selector: ${waitSelector}` : "the page to load"}. The click was done.` };
+  try { return JSON.stringify({ ...missing, ...JSON.parse(final), clicked: clickedInfo }); } catch { return final; }
 }
 
 // Fill form + submit — common for login, search, etc.

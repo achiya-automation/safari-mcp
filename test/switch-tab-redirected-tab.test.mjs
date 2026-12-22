@@ -44,6 +44,7 @@ const tmpHome = mkdtempSync(join(tmpdir(), "smcp-switch-"));
 process.env.HOME = tmpHome;
 const own = await import("../ownership-state.js");
 const { textResult, errorResult, evalResult } = await import("../response.js");
+const scriptRepair = await import("../script-repair.js");
 const { redactPath, redactUrlFields, redactRequestList } = await import("../url-redact.js");
 const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../text-window.js");
 after(() => rmSync(tmpHome, { recursive: true, force: true }));
@@ -303,7 +304,7 @@ function setup(mode) {
   const deps = {
     safari, SESSION_ID: "daemon", currentSessionId: () => sid,
     process: { env: mode.profile ? { SAFARI_PROFILE: mode.profile } : {} },
-    console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS, evalResult,
+    console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS, evalResult, ...scriptRepair,
     sendToExtension: (type, payload) => extension.send(type, payload),
     _evictOldestTab: async () => null, _trackTab: own._trackTab, _untrackTab: own._untrackTab,
     _openedTabs: own._openedTabs, _ownedTabURLs: own._ownedTabURLs, _addOwnedURL: own._addOwnedURL,

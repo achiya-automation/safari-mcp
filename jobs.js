@@ -93,8 +93,8 @@ const DOING = new Map(Object.entries({
     css_coverage webkit_compat check_pwa detect_forms analyze_page verify_state react_select_list_options`,
   looking: `snapshot accessibility_snapshot screenshot screenshot_element save_pdf inspect_viewport safe_area_insets
     scroll scroll_to scroll_to_element`,
-  clicking: `click click_open_popup double_click right_click native_click click_and_wait click_and_read hover native_hover
-    drag handle_dialog`,
+  clicking: `click click_open_popup click_and_open_popup double_click right_click native_click click_and_wait
+    click_and_read hover native_hover drag handle_dialog`,
   filling: `fill fill_form fill_and_submit clear_field type_text native_type native_keyboard press_key select_option
     react_select_set replace_editor upload_file paste_image`,
   waiting: "wait wait_for wait_for_new_tab ask_person",
@@ -106,8 +106,10 @@ export function doingOf(name) {
   return DOING.get(String(name).replace(/^safari_/, "")) || "running";
 }
 
-// These name no page of their own, so they say nothing about the page the session is on.
+// These name no page of their own, so they say nothing about the page the session is on. A script with an address
+// works in a page that it opens for itself.
 const NO_PAGE = new Set("new_tab list_tabs doctor setup reload_extension clipboard_read clipboard_write ask_person".split(" "));
+const usesNoPage = (op, url) => NO_PAGE.has(op) || (op === "run_script" && Boolean(url));
 
 // What the server asks a page around a tool's own command. Seen for the sessions of other processes, whose
 // commands arrive one by one, and not what their agent is doing.
@@ -120,7 +122,7 @@ const ACTS = new Set(["opening", "clicking", "filling"]);
 const CLOSES = new Set(["close_tab", "run_script"]);
 
 // These replies may name another tab than the one the call was made on.
-const OPENS_ANOTHER = new Set(["new_tab", "click_open_popup", "wait_for_new_tab", "switch_tab"]);
+const OPENS_ANOTHER = new Set(["new_tab", "click_open_popup", "click_and_open_popup", "wait_for_new_tab", "switch_tab"]);
 
 // The extension's words for a receipt whose tab no longer exists or is no longer an agent's.
 const TAB_IS_GONE = /Tab safety:.*(?:tab is closed|no record of that receipt|earlier browser session|to a live tab|no MCP session owns it)/s;
@@ -259,7 +261,7 @@ export function createJobs({
     if (agent) session.agent = agent;
     if (idleMs !== undefined) session.idleMs = idleMs;
     sync();
-    const call = { session: key, agent: session.agent, op, receipt, counts, task: null, page: counts && !NO_PAGE.has(op) ? pageFor(key, receipt) : null, over: false };
+    const call = { session: key, agent: session.agent, op, receipt, counts, task: null, page: counts && !usesNoPage(op, url) ? pageFor(key, receipt) : null, over: false };
     if (counts) { session.running++; session.workedAt = t; }
     if (CLOSES.has(op)) session.closing++;
     if (call.page) {

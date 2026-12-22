@@ -671,7 +671,9 @@ export function createControl(deps) {
 
   function aboutCall() {
     const run = currentCall.getStore();
-    return { agent: run?.agent ?? undefined, task: run?.task() ?? undefined, idleMin: idleMs / 60_000 };
+    let task = null; // the step's own words, else those of the script it belongs to
+    for (let one = run; one && !task; one = one.outer) task = one.task();
+    return { agent: run?.agent ?? undefined, task: task ?? undefined, idleMin: idleMs / 60_000 };
   }
 
   async function proxied({ type, payload, agent, task, idleMin }, send) {
@@ -867,15 +869,15 @@ export function createControl(deps) {
   }
 
   // Closes pages one after the other, each by what it was opened with. One that cannot be closed now stays on
-  // the list. Returns how many are gone.
-  async function closePages(list, timeoutMs = Infinity) {
+  // the list. Returns how many are gone. An agent that comes back to one of them is told `why` it is closed.
+  async function closePages(list, why, timeoutMs = Infinity) {
     const until = now() + timeoutMs;
     let closed = 0;
     for (const page of list) {
       if (now() >= until) break;
       const outcome = await deps.closeTab({ receipt: page.receipt, marker: page.marker, sessionId: page.sessionId });
       if (outcome === "failed") continue;
-      if (page.opened !== undefined) deps.forgetTab(page.opened);
+      if (page.opened !== undefined) deps.forgetTab(page.opened, outcome === "closed" ? why : "");
       jobs.finished(page.id);
       closed += 1;
     }
@@ -887,7 +889,7 @@ export function createControl(deps) {
   async function closeTabs(which) {
     const list = jobs.pages(which);
     if (list.some((page) => page.receipt)) await extensionReady(15_000, "close pages");
-    const closed = await closePages(list, 20_000);
+    const closed = await closePages(list, "the user closed it", 20_000);
     if (list.length) log(`closed ${closed} of the ${list.length} page(s) the person asked to close`);
     return closed === list.length;
   }
@@ -916,7 +918,7 @@ export function createControl(deps) {
       // A call may have come in, or the person paused everything, while the extension woke up.
       const still = new Set(unused().due.map((page) => page.id));
       const list = pauseHold() ? [] : due.filter((page) => still.has(page.id));
-      const closed = await closePages(list);
+      const closed = await closePages(list, `no call had used it for ${Math.round(idleMs / 60_000)} min`);
       if (closed) log(`closed ${closed} page(s) that no agent used any more (SAFARI_MCP_TAB_IDLE_MIN)`);
       if (closed === list.length) again = Math.max(1, (list.length ? unused().next : next) - now());
     } finally {

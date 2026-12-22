@@ -181,7 +181,7 @@ function world(options = {}) {
       for (const waiting of w.queue.splice(0).filter((one) => matches(one.type) || (w.queue.push(one), false))) waiting.reject(error());
     },
     closeTab: async (page) => { w.closed.push(page); return w.closeOutcome(page); },
-    forgetTab: (key) => { w.forgotten.push(key); w.opened.delete(key); },
+    forgetTab: (key, why) => { w.forgotten.push(key); w.why = why; w.opened.delete(key); },
     send: async (type, payload) => { w.sent.push({ type, payload }); return w.onSend(type, payload); },
     wake: (why) => { w.woken.push(why); w.onWake?.(); }, reconnect: () => { w.reconnects += 1; },
     notices: w.notices, openApp: () => { w.appStarts += 1; },
@@ -929,13 +929,14 @@ test("close-tabs: only the pages that were left behind, or all of them, and an a
   assert.deepEqual([reply.code, w.closed.map((page) => page.receipt), w.forgotten], [200, [RECEIPT_A], [RECEIPT_A]]);
   assert.deepEqual([reply.body.tabs.open, reply.body.done[0].host], [1, "old.example"]);
   assert.equal(w.closed[0].sessionId, "s1", "as the session that opened it, which is what the extension checks");
+  assert.equal(w.why, "the user closed it", "which its agent is told when it comes back");
 
   w.closeOutcome = () => "failed";
   reply = await press(w, "POST /control/v1/close-tabs/all");
   assert.deepEqual([reply.code, reply.body.tabs.open], [409, 1]);
   w.closeOutcome = () => "lost";
   reply = await press(w, "POST /control/v1/close-tabs/all");
-  assert.deepEqual([reply.code, reply.body.tabs.open], [200, 0]);
+  assert.deepEqual([reply.code, reply.body.tabs.open, w.why], [200, 0, ""], "a page that was gone already was closed by nobody here");
   assert.equal((await press(w, "POST /control/v1/close-tabs/all")).code, 200, "nothing to close is not a failure");
 });
 
@@ -1037,7 +1038,7 @@ test("an extension that sleeps is woken for it; one that stays away is tried aga
   assert.deepEqual([w.closed.length, w.woken.length], [0, 1]);
   w.onWake = () => { w.bridge.ready = w.bridge.present = true; };
   await tick(t, 10 * MIN);
-  assert.deepEqual([w.closed.length, w.woken.length], [1, 2]);
+  assert.deepEqual([w.closed.length, w.woken.length, w.why], [1, 2, "no call had used it for 10 min"]);
 
   await w.newTab({ url: "https://two.example", receipt: RECEIPT_B }, {});
   w.bridge.ready = w.bridge.present = false;
@@ -1062,6 +1063,16 @@ test("what the agents of another process do is listed with its words, and refuse
   const before = w.control.status();
   await assert.rejects(w.control.proxied({ type: "click", payload: theirs, ...about }, () => w.command("click")), /Tab safety: PAUSED_BY_USER/);
   assert.equal(w.control.status().held, before.held + 1);
+});
+
+test("a command goes to another process with the words of its step, else with those of the script it belongs to", async () => {
+  const w = world();
+  const about = [];
+  const step = w.tool("safari_click", async () => { about.push(w.control.aboutCall().task); return ok(""); });
+  const script = w.tool("safari_run_script", async () => { await step({}); await step({ task: "Adding it to the basket" }); return ok(""); });
+  await script({ task: "Comparing prices" }, {});
+  await step({}, {});
+  assert.deepEqual(about, ["Comparing prices", "Adding it to the basket", undefined]);
 });
 
 test("a page of a process that is gone is closed when that process would have, and never for one that did not say when", async (t) => {
