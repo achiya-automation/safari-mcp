@@ -4367,6 +4367,8 @@ export function domShotScript({ fullPage = false, selector = null, key = _SHOT_K
     `if(!(el instanceof HTMLElement)){var r=el.getBoundingClientRect(),a=el.parentElement;` +
     `while(a&&!(a instanceof HTMLElement))a=a.parentElement;if(!a)return 'missing';var ar=a.getBoundingClientRect();` +
     `crop={x:r.left-ar.left,y:r.top-ar.top,width:Math.max(1,Math.ceil(r.width)),height:Math.max(1,Math.ceil(r.height))};el=a;}` +
+    // A frame has nothing to draw but the page in it, and html2canvas would leave that white.
+    `if(el.contentDocument){var v=el.contentWindow;crop={x:v.scrollX,y:v.scrollY,width:v.innerWidth,height:v.innerHeight};el=v.document.documentElement;}` +
     `${put("{state:'running'}")};var full=${fullPage ? "true" : "false"};` +
     `var w=innerWidth,ht=full?document.documentElement.scrollHeight:innerHeight;var o=${options};` +
     `if(crop){o.x=crop.x;o.y=crop.y;o.width=crop.width;o.height=crop.height;}` +
