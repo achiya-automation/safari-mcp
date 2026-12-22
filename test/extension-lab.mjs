@@ -40,14 +40,21 @@ function event() {
   };
 }
 
-// A page with just enough of a document for the functions the background injects.
+// A page with just enough of a document for the functions the background injects. What kind of page
+// it is stands in its address: "?says=Hi" its whole text, "?draws=300" the ms until it shows any,
+// "?spins" a loading sign, "?picture" one picture, "?refuses=page" (or "all") a policy that lets no
+// script string into the page's own world (or into the extension's beside it either).
 function makePage(url) {
   const listeners = new Map();
+  const kind = new URLSearchParams(url.split("?")[1] || "");
+  const box = { getBoundingClientRect: () => ({ width: 10, height: 10, left: 0, top: 0 }) };
+  const text = kind.has("says") ? kind.get("says") : "text of " + url + " ".repeat(60) + ".";
   const document = {
     title: "title of " + url, readyState: "complete", visibilityState: "visible",
-    body: { innerText: "text of " + url + " ".repeat(60) + "." },
+    body: { innerText: kind.has("draws") ? "" : text },
     documentElement: { outerHTML: "<html></html>" },
-    querySelector: () => null, querySelectorAll: () => [], getElementById: () => null,
+    querySelector: () => null, getElementById: () => null,
+    querySelectorAll: (selector) => ((kind.has("spins") && /spinner/.test(selector)) || (kind.has("picture") && /\bimg\b/.test(selector)) ? [box] : []),
     addEventListener: (type, listener) => { listeners.set(type, [...(listeners.get(type) || []), listener]); },
     removeEventListener: () => {},
     dispatchEvent(ev) {
@@ -56,10 +63,17 @@ function makePage(url) {
       return !prevented;
     },
   };
-  const world = { document, location: { href: url }, Event, URL, setTimeout, clearTimeout, console, messages: [] };
-  world.window = world.top = world.self = world;
-  world.postMessage = (message) => world.messages.push(message);
-  return { url, world: vm.createContext(world), clicks: 0, blocked: null };
+  if (kind.has("draws")) setTimeout(() => { document.body.innerText = text; }, Number(kind.get("draws")));
+  const made = (own, strings) => {
+    const world = { document, location: { href: url }, Event, URL, setTimeout, clearTimeout, console, ...own };
+    world.window = world.top = world.self = world;
+    return vm.createContext(world, { codeGeneration: { strings, wasm: false } });
+  };
+  const messages = [];
+  const world = made({ messages, postMessage: (message) => messages.push(message) }, !kind.has("refuses"));
+  // The extension's own world: the same document, and none of the page's variables.
+  const beside = made({}, kind.get("refuses") !== "all");
+  return { url, world, beside, clicks: 0, blocked: null };
 }
 
 /**
@@ -77,7 +91,7 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted" } = {}
   const kept = { local: {}, session: {}, page: new Map(), scripts: new Map(), alarms: new Map(), bell: null };
   const seen = {
     asked: [], captures: 0, windowsCreated: 0, writes: [], lastTabClosed: 0, loads: 0, maxLoads: 0,
-    badges: [], reloads: [], focused: [], selected: [],
+    badges: [], reloads: [], focused: [], selected: [], injected: [],
   };
   let access = sites;
   let nextTab = 100;
@@ -240,7 +254,7 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted" } = {}
         await wait();
         if (options.populate) await asks("windows.get");
         if (!windows.has(id)) throw new Error("no window " + id);
-        return { ...windows.get(id), ...(options.populate ? { tabs: inWindow(id).map(copy) } : {}) };
+        return { state: "normal", ...windows.get(id), ...(options.populate ? { tabs: inWindow(id).map(copy) } : {}) };
       },
       getAll: async (options = {}) => {
         await wait();
@@ -261,19 +275,22 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted" } = {}
           for (const win of windows.values()) win.focused = win.id === id;
           seen.focused.push(id);
         }
+        if (change.state) windows.get(id).state = change.state;
         return { ...windows.get(id) };
       },
     },
     scripting: {
-      executeScript: async ({ target, func, args = [], files }) => {
+      executeScript: async ({ target, func, args = [], files, world = "ISOLATED" }) => {
         await wait();
         need(target.tabId);
         await asks("scripting.executeScript");
+        seen.injected.push({ tab: target.tabId, world, args });
         return onPage(target.tabId, async (page) => {
           if (files) return [{ frameId: 0, result: null }];
           if (page.slowMs) await sleep(page.slowMs);
-          const run = vm.runInContext(`(${String(func)})`, page.world);
+          const run = vm.runInContext(`(${String(func)})`, world === "MAIN" ? page.world : page.beside);
           const result = await run(...structuredClone(args));
+          if (world === "MAIN" && page.losesAnswers) return new Promise(() => {});
           return [{ frameId: 0, result: result === undefined ? null : structuredClone(result) }];
         });
       },
@@ -614,7 +631,13 @@ export async function startLab({ bridge: bridgeOptions, safari: safariOptions, w
   const safari = fakeSafari(safariOptions);
   const mine = window ? safari.openTab({ url: "https://person.example/", active: true, windowId: safari.openWindow({ focused: true }) }) : null;
   const bridge = await startBridge(bridgeOptions);
-  const extension = startExtension({ safari, bridges: [bridge], ...options });
+  let extension;
+  try {
+    extension = startExtension({ safari, bridges: [bridge], ...options });
+  } catch (error) {
+    await bridge.stop(); // or the open server would keep the test file running for ever
+    throw error;
+  }
   const lab = {
     safari, bridge, extension, mine,
     connected: () => until(() => bridge.polling(), "the extension's first poll"),

@@ -875,7 +875,7 @@ async function _clearOrphanPause() {
 // What this worker can do beyond what every host knows, told on /connect. A host from before this
 // ignores the parameter, and its reply then says nothing about any of it.
 function _capabilities() {
-  return ["lanes"].join(",");
+  return ["lanes", "show"].join(",");
 }
 
 // `fresh`: the user just paired or switched the bridge on, a reason to look now.
@@ -1275,6 +1275,8 @@ const _TURN_WAIT_MS = 10000;
 const _ENDS_A_STUCK_COMMAND = new Set(["close_tab", "reload_extension"]);
 
 async function _runInTurn(entry, ahead, type, payload) {
+  // A person asked to see the tab, perhaps because the command in it takes so long.
+  if (type === "show_tab") return handleCommand(type, payload);
   const until = Date.now() + _TURN_WAIT_MS;
   const follow = async (before) => {
     const free = Promise.all(before.map((other) => other.done)).then(() => true);
@@ -1415,11 +1417,11 @@ async function handleCommand(type, payload) {
   const suppliedReceipt = (type === "new_tab" || type === "list_tabs")
     ? ""
     : _receiptTokenFromPayload(payload);
-  // getReceipt and close_tab use a receipt only to find its tab; neither runs anything in the
+  // getReceipt, close_tab and show_tab use a receipt only to find its tab; none runs anything in the
   // page. close_tab was held to the receipt's origin, so a tab a redirect or login bounce had
   // moved could be closed only after a getReceipt rotation, and a page with no http(s) origin
   // never gets one: the tab stayed open with nothing able to close it (geo-audit, 6.10.26).
-  const allowReceiptOriginChange = type === "get_tab_receipt" || type === "close_tab";
+  const allowReceiptOriginChange = type === "get_tab_receipt" || type === "close_tab" || type === "show_tab";
   let receiptResolved = false;
   // new_tab CREATES its target, so a failure to resolve an existing one must not stop
   // it. Once a profile holds several windows, resolution legitimately fails with
@@ -1472,8 +1474,9 @@ async function handleCommand(type, payload) {
   if (type !== "new_tab" && type !== "switch_tab" && !_readOnlyCommands.has(type) && !_isTabOwnedBySession(sessionId, tabId)) {
     if (receiptResolved) {
       // getReceipt may use an old origin-bound token only as a locator, then rotate it
-      // explicitly. switch/close verify their concrete index/target inside the helper.
-      if (type !== "get_tab_receipt" && type !== "close_tab") {
+      // explicitly. switch/close verify their concrete index/target inside the helper. show_tab
+      // changes nothing in the tab, so it gives no right to it either.
+      if (type !== "get_tab_receipt" && type !== "close_tab" && type !== "show_tab") {
         await _addOwnedTab(sessionId, tabId);
       }
     } else {
@@ -1495,32 +1498,7 @@ async function handleCommand(type, payload) {
       await browser.tabs.update(tabId, { url: payload.url });
       await waitForTabLoad(tabId, payload.timeout || 30000);
 
-      // Smart loading detection: if page has loading indicators after load, try hard reload once
-      const hasContent = await execInTab(() => {
-        const body = document.body;
-        if (!body) return false;
-        // Check if page has meaningful content (not just spinners/loading)
-        const text = body.innerText.trim();
-        if (text.length < 50) return false; // Almost empty page
-        // Check for common loading indicators still visible
-        const loaders = document.querySelectorAll('[class*="loading"],[class*="spinner"],[class*="skeleton"],[aria-busy="true"]');
-        for (const l of loaders) {
-          const r = l.getBoundingClientRect();
-          if (r.width > 0 && r.height > 0) return false; // Visible loader = not ready
-        }
-        return true;
-      }, [], tabId).catch(() => true);
-
-      // Don't hard-reload OAuth/redirect callback pages: a sparse-but-valid callback
-      // (code=/token=/state= in the URL) would be reloaded, dropping its POST data and
-      // breaking the auth flow. Only reload normal http(s) pages without auth params.
-      const reloadable = /^https?:/i.test(payload.url || "") &&
-        !/[?&#](code|token|access_token|id_token|state|session_state)=/i.test(payload.url || "");
-      if (!hasContent && reloadable) {
-        // Try hard reload once
-        await browser.tabs.reload(tabId, { bypassCache: true });
-        await waitForTabLoad(tabId, 15000);
-      }
+      await _untilPageShows(tabId, payload.url);
 
       const updated = await browser.tabs.get(tabId);
       // Update this session's cache with new URL so subsequent commands target this tab
@@ -1676,12 +1654,20 @@ async function handleCommand(type, payload) {
 
     case "evaluate": {
       const evalTabId = tabId || (await getActiveTab()).id;
+      const inFrame = payload.frame !== undefined && payload.frame !== null && payload.frame !== "";
+      // Beside the page: the same document, cookies and storage, none of the page's own variables,
+      // and the page neither sees the script nor can change what it finds.
+      if (payload.world === "isolated") {
+        const answer = await _evaluateIn("ISOLATED", evalTabId, inFrame ? await resolveFrameId(evalTabId, payload.frame) : 0, payload.script);
+        return answer.refused ? _SCRIPTS_REFUSED : answer.value;
+      }
       // A frame selector short-circuits the page-level path: that one targets the main
       // frame, which is exactly what makes an embedded app unreachable.
-      if (payload.frame !== undefined && payload.frame !== null && payload.frame !== "") {
+      if (inFrame) {
         const _fid = await resolveFrameId(evalTabId, payload.frame);
         return await evaluateInFrame(evalTabId, _fid, payload.script);
       }
+      if (payload.readOnly === true) return await _evaluateReading(evalTabId, targetTab?.url, payload.script);
       return await _evaluateOnce(evalTabId, targetTab?.url, payload.script);
     }
 
@@ -2667,6 +2653,17 @@ async function handleCommand(type, payload) {
       return await _switchTabForSession(sessionId, targetTab, payload);
     }
 
+    // The one command that may take the person's focus: they pressed a button that says so.
+    // In turn with the captures, which put the selection back the way they found it.
+    case "show_tab": {
+      return await _withView(async () => {
+        const { state } = await browser.windows.get(targetTab.windowId);
+        await browser.tabs.update(tabId, { active: true });
+        await browser.windows.update(targetTab.windowId, { focused: true, ...(state === "minimized" ? { state: "normal" } : {}) });
+        return { shown: true };
+      });
+    }
+
     // --- Scroll ---
     case "scroll": {
       return await execInTab((dir, amount) => {
@@ -2679,7 +2676,8 @@ async function handleCommand(type, payload) {
     case "wait_for": {
       const timeout = payload.timeout || 10000;
       const deadline = Date.now() + timeout;
-      while (Date.now() < deadline) {
+      // Looks at least once, and once more when the time is up, and never sleeps past it.
+      for (;;) {
         const found = await execInAllFrames((selector, text) => {
           const dq = window.__mcpDeepQuery || document.querySelector.bind(document);
           if (selector && dq(selector)) return "Found: " + selector;
@@ -2688,7 +2686,9 @@ async function handleCommand(type, payload) {
           return null;
         }, [payload.selector, payload.text], tabId);
         if (found) return found;
-        await sleep(200);
+        const left = deadline - Date.now();
+        if (left <= 0) break;
+        await sleep(Math.min(200, left));
       }
       return "TIMEOUT after " + timeout + "ms waiting for " + (payload.selector ? "selector: " + payload.selector : "text: " + payload.text);
     }
@@ -5169,6 +5169,23 @@ const EVAL_BUDGET_MS = 25000;
 // come after the script started (it navigated the page, say), so it is never retried.
 const _EVAL_NOT_STARTED = /does not have access|Invalid call to scripting\.executeScript|Cannot access|Missing host permission|No tab with id/i;
 
+// What a page whose policy lets no script string in answers. The server knows it by its first words.
+const _SCRIPTS_REFUSED = "Error: CSP blocked all strategies - the script did not run.";
+
+// A script that only reads, by the caller's word: starting it twice does no harm. When the page's own
+// world gives no answer, or none within this time, it is started once more beside the page, and the
+// first answer counts.
+const _READ_AGAIN_MS = 8000;
+async function _evaluateReading(tabId, pageUrl, script) {
+  const inPage = _evaluateOnce(tabId, pageUrl, script);
+  if (await Promise.race([inPage.then(() => true, () => false), sleep(_READ_AGAIN_MS)])) return inPage;
+  const beside = _evaluateIn("ISOLATED", tabId, 0, script, EVAL_BUDGET_MS - _READ_AGAIN_MS).then((answer) => {
+    if (answer.refused) throw new Error(_SCRIPTS_REFUSED);
+    return answer.value;
+  });
+  return Promise.any([inPage, beside]).catch(() => inPage);
+}
+
 async function _evaluateOnce(tabId, pageUrl, script) {
   const runId = crypto.randomUUID().replace(/-/g, "");
   const deadline = Date.now() + EVAL_BUDGET_MS;
@@ -5250,9 +5267,7 @@ async function _evaluateOnce(tabId, pageUrl, script) {
 function _evalOutcome(reply) {
   if (reply && reply.ok === true) return reply.value;
   if (reply && reply.ok === false) {
-    return reply.csp
-      ? "Error: CSP blocked all strategies - the script did not run. Falling back to AppleScript."
-      : "Error: " + reply.error;
+    return reply.csp ? _SCRIPTS_REFUSED : "Error: " + reply.error;
   }
   throw new Error("evaluate: the content bridge gave no result (" + ((reply && reply.error) || "no answer") +
     "). The script may have run in the page; it was not run again - check the page before retrying.");
@@ -5389,38 +5404,40 @@ async function _evalRunner(runId, script, keepMs) {
 // it still reads and mutates the DOM, which is what clicking and filling need.
 async function evaluateInFrame(tabId, frameId, script) {
   const id = tabId || (await getActiveTab()).id;
+  const inPage = await _evaluateIn("MAIN", id, frameId, script);
+  if (!inPage.refused) return inPage.value;
+  const beside = await _evaluateIn("ISOLATED", id, frameId, script);
+  return beside.refused
+    ? "Error: eval is blocked by CSP in both MAIN and ISOLATED worlds for this frame"
+    : beside.value;
+}
+
+// Starts a script once, in one world of one frame. `refused` means that this world lets no script
+// string in: nothing ran. A script that throws by itself - even a CSP error from an eval of its
+// own - did run, so its error is its answer.
+async function _evaluateIn(world, tabId, frameId, script, budgetMs = EVAL_BUDGET_MS) {
   const runner = async (src) => {
-    // Only a refused eval moves on to ISOLATED: it ran nothing. A script that throws by
-    // itself - even a CSP error from an eval of its own - ran, and must not run again.
-    try { (0, eval)("0"); } catch (_) { return "__CSP_BLOCKED__"; }
+    try { (0, eval)("0"); } catch (_) { return { refused: true }; }
     try {
       const result = await (0, eval)(src);
-      if (result === undefined || result === null) return null;
-      return typeof result === "object" ? JSON.stringify(result) : String(result);
+      if (result === undefined || result === null) return { value: null };
+      return { value: typeof result === "object" ? JSON.stringify(result) : String(result) };
     } catch (e) {
-      return "Error: " + String(e && e.message);
+      return { value: "Error: " + String(e && e.message) };
     }
   };
-  const run = async (world) => {
-    // Bounded by the evaluate's budget, not the 3s injection probe: a slow script is
-    // still running, and giving up on it early only invited a retry.
-    const results = await _withInjectionDeadline(browser.scripting.executeScript({
-      target: { tabId: id, frameIds: [frameId] },
-      world,
-      func: runner,
-      args: [script],
-    }), EVAL_BUDGET_MS, "evaluate in frame: no result within " + EVAL_BUDGET_MS / 1000 +
-      "s - the script may still be running; it was not run again");
-    const first = results[0];
-    if (first && first.error) throw new Error(first.error);
-    return first && first.result;
-  };
-  const mainResult = await run("MAIN");
-  if (mainResult !== "__CSP_BLOCKED__") return mainResult;
-  const isolated = await run("ISOLATED");
-  return isolated === "__CSP_BLOCKED__"
-    ? "Error: eval is blocked by CSP in both MAIN and ISOLATED worlds for this frame"
-    : isolated;
+  // Bounded by the evaluate's budget, not the 3s injection probe: a slow script is
+  // still running, and giving up on it early only invited a retry.
+  const results = await _withInjectionDeadline(browser.scripting.executeScript({
+    target: { tabId, frameIds: [frameId] },
+    world,
+    func: runner,
+    args: [script],
+  }), budgetMs, "evaluate: no result within " + budgetMs / 1000 +
+    "s - the script may still be running; it was not run again");
+  const first = results[0];
+  if (first && first.error) throw new Error(first.error);
+  return (first && first.result) || { value: null };
 }
 
 async function execInAllFrames(func, args = [], tabId = null) {
@@ -5511,6 +5528,36 @@ async function waitForTabLoad(tabId, timeout = 30000) {
     browser.tabs.onUpdated.addListener(updateListener);
     browser.tabs.onRemoved.addListener(removeListener);
   });
+}
+
+// A page can say that it has loaded before it has drawn anything, so it gets a moment for that. One
+// that stays empty is loaded once more, past the cache. Little text is not empty: a form, a picture
+// or a short answer is a whole page. An address that carries the answer of a sign-in (code=, token=,
+// state=) is never loaded again: that would lose the data it was posted with.
+const _DRAWS_ITSELF_MS = 2500;
+async function _untilPageShows(tabId, url) {
+  const end = Date.now() + _DRAWS_ITSELF_MS;
+  let shows;
+  for (;;) {
+    shows = await execInTab(() => {
+      const root = document.body || document.documentElement;
+      const visible = (selector) => [...document.querySelectorAll(selector)].some((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+      const text = String((root && (root.innerText === undefined ? root.textContent : root.innerText)) || "").trim();
+      if (text.length < 50 && visible('[class*="loading"],[class*="spinner"],[class*="skeleton"],[aria-busy="true"]')) return "loading";
+      return text || visible("img,svg,canvas,video,iframe,frame,object,embed,input,button,select,textarea") ? "content" : "nothing";
+    }, [], tabId).catch(() => "content");
+    const left = end - Date.now();
+    if (shows === "content" || left <= 0) break;
+    await sleep(Math.min(250, left));
+  }
+  const again = /^https?:/i.test(url || "") &&
+    !/[?&#](code|token|access_token|id_token|state|session_state)=/i.test(url || "");
+  if (shows !== "nothing" || !again) return;
+  await browser.tabs.reload(tabId, { bypassCache: true });
+  await waitForTabLoad(tabId, 12000);
 }
 
 // captureVisibleTab only sees the window's selected tab, so ours must be selected for
