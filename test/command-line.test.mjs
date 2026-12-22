@@ -10,7 +10,9 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { controlKey } from "../control.js";
 import { jpegSize } from "../image-size.js";
+import { signedClient } from "./control-harness.mjs";
 import { sleep, startSafari } from "./fake-extension.mjs";
 
 const SHOP = "https://shop.test/basket";
@@ -142,6 +144,32 @@ test("what may be a secret in an address is not printed", () => withSafari({ pro
   assert.doesNotMatch(out, /5up3r/);
   assert.doesNotMatch((await run(["tabs"])).out, /5up3r/);
   assert.equal(s.safari.opened[0].url, `${SHOP}?token=5up3r-s3cret&page=2`);
+}));
+
+/** What the toolbar's button and the Mac app are told, and what they send: `person(s)("POST ask/a1/done")`. */
+function person(s) {
+  const send = signedClient(s.port, controlKey(readFileSync(join(s.root, "home/.safari-mcp-bridge-token"), "utf8").trim()));
+  return async (line = "GET status") => (await send(line.replace(" ", " /control/v1/"))).body;
+}
+
+test("the person reads what a command is for, also when its tab was open before", () => withSafari({ profile: "Automation" }, async (s, run) => {
+  const jobs = async () => (await person(s)()).jobs.map(({ agent, host, task }) => [agent, host, task]);
+  assert.equal((await run(["open", SHOP])).code, 0);
+  assert.deepEqual(await jobs(), [["a shell", "shop.test", null]]);
+  assert.equal((await run(["click", "Buy", "--task", "Ordering a keyboard"])).code, 0);
+  assert.deepEqual(await jobs(), [["a shell", "shop.test", "Ordering a keyboard"]]);
+}));
+
+test("what a shell asks the person stays open between its commands, also without a tab", () => withSafari({ profile: "Automation" }, async (s, run) => {
+  const ask = () => run(["call", "safari_ask_person", JSON.stringify({ what: "Plug in the scanner" }), "--timeout", "2"]);
+  const tell = person(s);
+  assert.notEqual((await ask()).code, 0, "nobody has answered");
+  const [first] = (await tell()).asks;
+  assert.equal(first?.what, "Plug in the scanner");
+  await ask();
+  assert.deepEqual((await tell()).asks, [first], "it is the same question, and the person is not called again");
+  assert.deepEqual((await tell(`POST ask/${first.id}/done`)).asks, []);
+  assert.match((await ask()).out, /^done: the person says it is taken care of/m);
 }));
 
 test("Ctrl-C in the shell stops the steps that are still to come", () => withSafari({ profile: "Automation" }, async (s, run) => {

@@ -39,7 +39,7 @@ function door({ handlers = {}, ends = async () => true, closedHow = {}, renewed 
   const line = createCommandLine({
     authorized: (req) => req.headers["x-local-token"] === "right", maxBody: 2000, context, tabsOf, fresh,
     forget: (receipt) => { for (const [session, tabs] of open) open.set(session, tabs.filter(([, tab]) => tab.receipt !== receipt)); },
-    howItClosed: (receipt) => closedHow[receipt] || "", safeUrl: (url) => String(url).replace(/code=\w+/, "code=[redacted]"),
+    asks: () => false, howItClosed: (receipt) => closedHow[receipt] || "", safeUrl: (url) => String(url).replace(/code=\w+/, "code=[redacted]"),
     endSession: async (session, why) => {
       ended.push({ session, why });
       const closed = await ends(session);
@@ -90,11 +90,11 @@ test("a field that is not one is named, and nothing runs", async () => {
   assert.match(message, /^Nothing ran\. .*step/);
 });
 
-test("every step works in the session of its caller, and the server learns which agent it is", async () => {
+test("every step works in the session of its caller, and the server learns which agent it is and what for", async () => {
   const { ask, ran } = door();
-  const { ok, answer, page, tab, tabs } = await ask({ agent: "claude", url: `${URL_}?code=abc`, keepOpen: true, page: true, steps: [{ do: "read" }] });
+  const { ok, answer, page, tab, tabs } = await ask({ agent: "claude", task: "Ordering", url: `${URL_}?code=abc`, keepOpen: true, page: true, steps: [{ do: "read" }] });
   assert.deepEqual([ok, answer, page], [true, [{ text: "read_page did it" }], { url: URL_, title: "Basket" }]);
-  assert.deepEqual([ran[0].by.sessionId, ran[0].by.agent], [SESSION, "claude"]);
+  assert.deepEqual([ran[0].by.sessionId, ran[0].by.agent, ran[0].by.task], [SESSION, "claude", "Ordering"]);
   assert.deepEqual(tabs.map(({ id, url }) => [id, url]), [[tab, `${URL_}?code=[redacted]`]], "the address is masked");
   assert.match(tab, /^[0-9a-f]{12}$/);
 });
@@ -209,6 +209,16 @@ test("the tabs of a shell that has been silent for half an hour close, and not a
 
 test("a shell that leaves no tab open is forgotten at once", async () => {
   const { ask, ended } = door();
+  await ask({ steps: [{ do: "read" }] });
+  assert.deepEqual(ended.map(({ session }) => session), [SESSION]);
+});
+
+test("a shell that waits for the person is not forgotten before they had their time to answer", async () => {
+  let asked = true;
+  const { ask, ended } = door({ asks: (session) => session === SESSION && asked });
+  await ask({ steps: [{ do: "read" }] });
+  assert.deepEqual(ended, []);
+  asked = false;
   await ask({ steps: [{ do: "read" }] });
   assert.deepEqual(ended.map(({ session }) => session), [SESSION]);
 });

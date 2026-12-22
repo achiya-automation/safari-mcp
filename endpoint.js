@@ -117,17 +117,19 @@ const bodyOf = (req, most) => new Promise((resolve, reject) => {
  * What the server lends to the command line:
  *   authorized   whether a request carries the private token
  *   maxBody      the longest request, in characters
- *   context      the AsyncLocalStorage that says which session a call belongs to
- *   wall         what keeps a call out of the sites that the person has listed; it goes along in that context
+ *   context      the AsyncLocalStorage that says which session a call belongs to; the agent's name and what the command is for
+ *                go along in it, because each of its steps is a call of its own
+ *   wall         what keeps a call out of the sites that the person has listed; it goes along in that context, too
  *   hostFor      the server's side of the steps (host.js), for a call that can be taken back by a signal
  *   tabsOf       the open tabs of a session, oldest first: [key, { receipt, url }]
+ *   asks         whether a session has asked the person something that is not over yet
  *   forget       drops a tab from that list which the person has closed
  *   fresh        the newest name of a receipt
  *   howItClosed  how a tab that this server closed came to be closed, or ""
  *   safeUrl      an address without what may be a secret in it
  *   endSession   closes a session's tabs, for a reason, and says whether they are all closed
  */
-export function createCommandLine({ authorized, maxBody, context, wall, hostFor, tabsOf, forget, fresh, howItClosed, safeUrl, endSession }) {
+export function createCommandLine({ authorized, maxBody, context, wall, hostFor, tabsOf, asks, forget, fresh, howItClosed, safeUrl, endSession }) {
   const callers = new Map(); // session → { running, due, ending }
   let sweep = null;
 
@@ -157,7 +159,7 @@ export function createCommandLine({ authorized, maxBody, context, wall, hostFor,
   }
 
   /** Runs `work` in the session of a caller, which counts as silent from its end. */
-  async function asCaller(session, agent, work) {
+  async function asCaller(session, { agent, task }, work) {
     const caller = callers.get(session) || { running: 0, due: 0, ending: null };
     callers.set(session, caller);
     caller.running++;
@@ -167,18 +169,18 @@ export function createCommandLine({ authorized, maxBody, context, wall, hostFor,
     }
     try {
       await caller.ending;
-      return await context.run({ sessionId: session, agent, wall }, work);
+      return await context.run({ sessionId: session, agent, task, wall }, work);
     } finally {
       caller.running--;
       caller.due = Date.now() + SILENT_MS;
-      if (!caller.running && !tabsOf(session).length) await end(session, caller); // nothing is left to keep for it
+      if (!caller.running && !tabsOf(session).length && !asks(session)) await end(session, caller); // nothing is left to keep for it
     }
   }
 
   async function run({ caller, agent, known, v: _v, ...call }, signal) {
     const session = `cli:${caller}`;
     const lost = []; // tabs that turned out to be closed
-    const reply = await asCaller(session, agent, async () => {
+    const reply = await asCaller(session, { agent, task: call.task }, async () => {
       if (!call.url && !call.steps.length) return { ok: true, answer: [], notes: [] }; // it only brings its names in step
       let outcome;
       try {

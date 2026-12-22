@@ -581,7 +581,7 @@ export function createControl(deps) {
       // Without a profile AppleScript would do the work although the switch in the toolbar is off.
       if (!hold && !exempt && !deps.profile && !bridge.ready()) hold = await pauseHoldWithSwitch();
       const record = jobs.begin({
-        session, agent, name, url: args.url, task: args.task, counts: !hold && !EXEMPT.has(name),
+        session, agent, name, url: args.url, task: args.task || deps.task?.(), counts: !hold && !EXEMPT.has(name),
         receipt: newest(args.receipt) || deps.activeReceipt(),
       });
       const run = {
@@ -1005,6 +1005,7 @@ export function createControl(deps) {
     gate, refuseCommand, whileWaiting, beforeStep, beforeAppleScript, askPerson, aboutCall, proxied, status,
     // The name to show for the agent of a session, or "" when it gave none.
     agentOf: (session) => jobs.agentOf(session) || "",
+    hasAsk: jobs.hasAsk,
     routes: (req, res) => personRoutes(req, res) || peerRoute(req, res),
     sessionEnded: (key) => { jobs.sessionEnded(key); changed(true); },
     // Null, or { by, until } while the person has paused the agents.

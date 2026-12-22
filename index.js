@@ -1386,6 +1386,7 @@ const _control = createControl({
   originOf: (receipt) => _receiptOrigins.get(_receiptToken(receipt)) || "",
   activeReceipt: () => _getActiveReceipt(),
   sessionKey: () => _receiptSessionKey(),
+  task: () => sessionCtx.getStore()?.task, // a command from a shell says it once for all of its steps
   safariSession: () => _safariSessionHint(),
   storedStatuses: _storedExtensionStatuses,
   bridge: {
@@ -4251,7 +4252,7 @@ function _shellTools() {
 const _commandLine = createCommandLine({
   authorized: (req) => _tokenMatches(req.headers["x-local-token"]), maxBody: MAX_BODY_SIZE, context: sessionCtx, wall: _wall,
   hostFor: (signal) => { _noteWork(); return _batchHost(_shellTools(), { signal }); },
-  tabsOf: (session) => _sessionTabs(`${SESSION_ID}:${session}`),
+  tabsOf: (session) => _sessionTabs(`${SESSION_ID}:${session}`), asks: (session) => _control.hasAsk(`${SESSION_ID}:${session}`),
   forget: (receipt) => { for (const [key, info] of _openedTabs) if (receipt && _receiptToken(info.receipt) === receipt) _untrackTab(key); },
   fresh: _receiptToken, howItClosed: _howItClosed, safeUrl: _safeUrlForOutput, endSession: _endLook,
 });

@@ -510,6 +510,8 @@ export function createJobs({
   return {
     begin, end, noteTask: noteCallTask, sessionEnded, status, nextChangeAt, asksEndAt, unused, agentOf,
     ask, openAsk, openAsks, answer, collect,
+    // Whether a session has a question that is open, or answered while no call waited for it.
+    hasAsk: (key) => [...asks.values()].some((entry) => entry.session === key),
     // The question nobody answered yet about one page, or null.
     askAbout: (receipt) => openAsks().find((entry) => sameTarget(entry, { receipt })) || null,
     // The pages an agent works in, with a call in the last minute, and those with a question open.
