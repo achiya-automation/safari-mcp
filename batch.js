@@ -10,7 +10,12 @@ import { describe } from "./describe.js";
 // ---------- the steps ----------
 
 const SHORT = { read: "read_page", see: "snapshot", shot: "screenshot", eval: "evaluate", go: "navigate" };
-const FORMER = { getElementInfo: "get_element", querySelectorAll: "query_all", waitForTime: "wait" };
+// The actions of the first version whose tool goes by another name.
+const FORMER = {
+  getElementInfo: "get_element", querySelectorAll: "query_all", getPageSource: "get_source", waitForTime: "wait",
+  getLocalStorage: "local_storage", getSessionStorage: "session_storage", getAccessibilityTree: "accessibility_snapshot",
+  getPerformanceMetrics: "performance_metrics", replaceEditorContent: "replace_editor", mockNetworkRoute: "mock_route",
+};
 const snake = (verb) => verb.replace(/^.*safari_/, "").replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
 
 /** The tool that a step calls "shot", "readPage" or "safari_read_page". */

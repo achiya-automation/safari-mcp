@@ -32,7 +32,7 @@ import { diffSnapshots, findInSnapshot, interactiveOnly, capSnapshot, SNAPSHOT_D
 import { saveOutput, pageAsText } from "./output-file.js";
 import { SERVER_INSTRUCTIONS, annotationsFor } from "./agent-guide.js";
 import { ACTS_ON_NO_TAB, withReceipt } from "./registry.js";
-import { runBatch } from "./batch.js";
+import { runBatch, toolName } from "./batch.js";
 import { createBatchHost } from "./host.js";
 import { runnableScript, stayInPage, markedScript, newMark, thrownBy, wasItAValue, scriptThrew, scriptTookTooLong } from "./script-repair.js";
 import { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } from "./text-window.js";
@@ -2786,24 +2786,16 @@ function _onlyReads(type) {
   return _READS_OWN_TAB.has(type) || (_noOwnershipCheck.has(type) && !["new_tab", "switch_tab", "reload_extension"].includes(type));
 }
 
-// run_script action names (camelCase) that don't require an owned tab — strictly
-// read-only steps, plus newTab/switchTab/listTabs which mirror _noOwnershipCheck
-// (switchTab still has to prove its tab: by the session's marker in safari.js switchTab(),
-// or through the extension, which knows the tabs it opened by their id).
-// Everything that can change page or tab state (navigate, evaluate, reload, goBack,
-// closeTab, ...) is asserted PER STEP while the batch runs (see the run_script
-// handler): a batch can change the active tab mid-run, so a single pre-flight
-// check is not enough. "evaluate" in particular was exempt here while the
-// standalone safari_evaluate tool was guarded — an inconsistency that allowed
-// arbitrary JS in an unowned tab via batching.
-const _RUNSCRIPT_OWNERSHIP_EXEMPT = new Set([
-  "newTab", "switchTab", "listTabs",
-  "readPage", "getPageSource", "screenshot", "screenshotElement",
-  "waitFor", "waitForTime", "getElementInfo", "querySelectorAll",
-  "extractTables", "extractMeta", "extractImages", "extractLinks",
-  "analyzePage", "detectForms", "getAccessibilityTree", "getPerformanceMetrics",
-  "getLocalStorage", "getSessionStorage", "getCookies",
-]);
+// run_script action names (its first form, {action, args}) have no list of their own for this: a step needs a tab of this
+// session's own exactly when the tool it is named after does. There was a list, and it drifted: waitFor told a session
+// without a tab what stands on the page the user looks at, cookies and storage were kept back only by a guard further in,
+// and verifyState was refused where its tool is not. Asked PER STEP while the batch runs (see the run_script handler): a
+// batch can change the active tab mid-run, so a single pre-flight check is not enough. (switchTab still has to prove its
+// tab: by the session's marker in safari.js switchTab(), or through the extension, which knows the tabs it opened by id.)
+function _stepNeedsOwnTab(action) {
+  const tool = toolName(String(action));
+  return !ACTS_ON_NO_TAB.has(tool) && !_noOwnershipCheck.has(tool.replace("safari_", ""));
+}
 
 // Origin of a URL, or "" when it has none (about:blank, "missing value", junk).
 // An empty result must never compare equal to another empty result at a call site.
@@ -5721,7 +5713,7 @@ server.tool(
         }
         // A closeTab step is a close_tab, so every refusal that belongs to closing applies to it,
         // the one for a tab adopted from the user included (#92, condition 2).
-        if (!_RUNSCRIPT_OWNERSHIP_EXEMPT.has(action)) {
+        if (_stepNeedsOwnTab(action)) {
           _assertTabOwnership(action === "closeTab" ? "close_tab" : `run_script:${action}`);
         }
       };

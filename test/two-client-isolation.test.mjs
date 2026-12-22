@@ -41,6 +41,8 @@ const tmpHome = mkdtempSync(join(tmpdir(), "smcp-isolation-"));
 process.env.HOME = tmpHome;
 const own = await import("../ownership-state.js");
 const { textResult, errorResult, evalResult } = await import("../response.js");
+const { ACTS_ON_NO_TAB } = await import("../registry.js");
+const { toolName } = await import("../batch.js");
 const scriptRepair = await import("../script-repair.js");
 const { redactPath, redactUrlFields, redactRequestList } = await import("../url-redact.js");
 const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../text-window.js");
@@ -267,7 +269,7 @@ const NO_EXTENSION = { name: "no extension", connected: false };
 function loadServer(safari, extension = NO_EXTENSION) {
   const commands = [];
   const deps = {
-    safari, SESSION_ID: "daemon", currentSessionId: () => sid,
+    safari, SESSION_ID: "daemon", currentSessionId: () => sid, ACTS_ON_NO_TAB, toolName,
     process: { env: {} }, console: { error() {} }, textResult, errorResult, evalResult, ...scriptRepair,
     redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS,
     sendToExtension: async (type, payload) => {
