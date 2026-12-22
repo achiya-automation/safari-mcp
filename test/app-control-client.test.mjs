@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import { createServer } from "node:http";
 import { connect, createServer as createSocketServer } from "node:net";
 import { createInterface } from "node:readline";
@@ -10,6 +11,7 @@ import { after, describe, test } from "node:test";
 import { controlKey, EMPTY, startControlServer } from "./app/control-server.mjs";
 import { compileTool, noSwift } from "./app/swift.mjs";
 
+const REAL = new URL("../control.js", import.meta.url);
 const BRIDGE = randomBytes(32).toString("hex");
 const cleanup = [];
 const later = (stop) => { cleanup.push(stop); };
@@ -310,6 +312,32 @@ describe("the app reads the status", { skip: noSwift }, () => {
     assert.equal(answer.jobs[0].task, "Pay evil now");
     assert.equal(answer.jobs[0].host.length, 160);
   });
+});
+
+test("the app and the server's own channel understand each other", { skip: noSwift || (existsSync(REAL) ? false : "the server has no such channel yet") }, async () => {
+  const { createControlRoutes } = await import(REAL.href);
+  const done = [], server = createServer();
+  await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
+  later(() => { server.closeAllConnections(); return new Promise((over) => server.close(over)); });
+  const { port } = server.address();
+  const answer = createControlRoutes({
+    key: controlKey(BRIDGE), port: () => port,
+    status: () => EMPTY,
+    watch: (known, tell) => { const timer = setTimeout(() => tell({ ...EMPTY, rev: known + 1 }), 20); return () => clearTimeout(timer); },
+    // What cannot be done is said with a false, and the page of j9 is gone.
+    act: (action, about) => { done.push(about ? `${action}/${about}` : action); return about !== "j9"; },
+  });
+  server.on("request", (req, res) => { if (!answer(req, res)) res.writeHead(404).end(); });
+
+  const call = client([await closedPort(), port], BRIDGE, "app");
+  assert.equal((await call("status")).state, "resting");
+  assert.equal((await call("watch 1")).rev, 2);
+  for (const line of ["pause 0", "pause 60", "resume", "focus on", "close idle", "close all", "show-tabs", "show j7", "answered a3", "notify all", "reconnect"]) {
+    assert.equal((await call(line)).error, undefined, line);
+  }
+  assert.deepEqual(done, ["pause/0", "pause/60", "resume", "focus/on", "close-tabs/idle", "close-tabs/all", "show-tabs", "show/j7", "ask/a3", "notify/all", "reconnect"]);
+  assert.equal((await call("show j9")).error, "refused(409)");
+  assert.equal((await client([port], randomBytes(32).toString("hex"))("status")).error, "notRunning", "with another secret");
 });
 
 test("the stand-in keeps the rules of the real channel", async () => {
