@@ -61,6 +61,10 @@ function lookSessions({ context, endSession }) {
 // answer in a moment.
 const notYet = (error) => error?.code === "TAB" && error.ran === "no" && !error.closed;
 
+// A page answers in milliseconds, or it is one that cannot be asked.
+const PAGE = `JSON.stringify([location.href, document.title.replace(/\\s+/g, " ").trim().slice(0, 80)])`;
+const PAGE_MS = 1500;
+
 const STATE = `[document.readyState, ((document.body || {}).innerText || "").trim() ? "text" : "", location.href].join(" ")`;
 
 const plain = (address) => {
@@ -148,6 +152,17 @@ export function createBatchHost({ context, send, waitFor, evaluate, reaches, use
         if (notYet(error)) return {};
         if (kind === "js" && error?.code === "THREW") return { why: error.message }; // it may find next time what it misses now
         throw error;
+      }
+    },
+
+    /** The address and the title of a tab's page, or null when it does not say in a moment. */
+    async page(receipt) {
+      const told = await within(PAGE_MS, asking(() => ask(PAGE, receipt)).catch(() => null));
+      try {
+        const [address, title] = JSON.parse(told.answer);
+        return { address: safeUrl(address), title, moved: told.moved };
+      } catch {
+        return null;
       }
     },
 

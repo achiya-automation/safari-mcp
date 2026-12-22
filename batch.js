@@ -46,12 +46,12 @@ const TURNS = names("new_tab switch_tab wait_for_new_tab click_and_open_popup");
 const PICTURES = names("screenshot screenshot_element");
 const MOST_PICTURES = 3;
 
-const unusable = (text) => Object.assign(new Error(`Nothing ran. ${text}`), { code: "USAGE", ran: "no" });
+const coded = (text, code, ran) => Object.assign(new Error(text), { code, ran });
+const unusable = (text) => coded(`Nothing ran. ${text}`, "USAGE", "no");
 const sentence = (text) => (/[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`);
 
 /** The steps as calls of tools, or an error that says which of them cannot be run, and why. */
 function planOf(steps, actions) {
-  if (!steps.length) throw unusable("Give `url` to look at a page, or `steps` to work in your tab.");
   const plan = steps.map(({ do: named, args, ...rest }, at) => {
     const given = { ...args, ...rest };
     const verb = String(named ?? given.action ?? "");
@@ -150,12 +150,21 @@ function whatRan(done, count) {
   return text && `${text[0].toUpperCase()}${text.slice(1)}.`;
 }
 
+/** What an agent hears of the tab that the call opened. */
+function tabNote({ receipt, stays, closed }, failure) {
+  const name = receipt && ` receipt: ${receipt}`;
+  if (stays) return `The tab is open.${name}`;
+  if (!closed) return `The tab could not be closed yet; safari_close_tab closes it.${name}`;
+  return failure ? "The tab was closed." : "";
+}
+
 /** The call's reply. A client may show an agent only the first text of an error, so all that was read before it is there. */
-function replyOf({ failure, said, notes, done }) {
-  const note = notes.join(" ");
+function replyOf({ failure, said, notes, done, opened }) {
+  const note = [...notes, opened && tabNote(opened, failure)].filter(Boolean).join(" ");
   if (failure) {
     const read = said.filter((block) => block.type === "text").map((block) => block.text);
-    const text = [`${failure} ${note}`.trim(), ...(read.length ? ["What was read before that:", ...read] : [])].join("\n\n");
+    const what = [`${failure.at}${failure.why}`, failure.rest, note].filter(Boolean).join(" ");
+    const text = [what, ...(read.length ? ["What was read before that:", ...read] : [])].join("\n\n");
     return { isError: true, content: [say(text), ...said.filter((block) => block.type !== "text")] };
   }
   if (!said.length) return { content: [say(`${done} ${done === 1 ? "step" : "steps"} ran. ${note}`.trim())] };
@@ -163,27 +172,45 @@ function replyOf({ failure, said, notes, done }) {
 }
 
 /** One call of safari_run_script. `host` is the server's side of it (host.js). */
-export async function runBatch({ url, receipt, steps, keepOpen, return: tell, timeout, task }, host) {
+export async function runBatch(args, host) {
+  const steps = args.steps?.length ? args.steps : args.url ? [{ do: "read" }] : [];
+  return replyOf(await runSteps({ ...args, steps }, host));
+}
+
+/**
+ * The steps of one call, run. What came of them is not in words yet: an agent gets a reply (replyOf), a shell a line and an
+ * exit code (endpoint.js). It throws when nothing could begin.
+ *   said     what the steps were asked for, as MCP content. `return: "all"` adds what the others answered, each after its
+ *            name, and "bare" adds the same without the names
+ *   notes    what else the caller should hear
+ *   failure  null, or the step that stopped: { at, why, rest, code, ran, error }. `rest` tells of the steps around it
+ *   done     how many steps ran
+ *   tab      the receipt of the tab they worked in last
+ *   page     its { address, title }, when `page` asks for them and the page answers
+ *   opened   null, or the tab that `url` opened: { receipt, stays, closed }
+ */
+export async function runSteps({ url, receipt, steps, keepOpen, return: tell, timeout, task, page }, host) {
   if (url && receipt) {
     throw unusable('`url` opens a tab of its own and `receipt` works in yours, so give one of them. To send your tab to an address, start with {do:"go", url}.');
   }
   if (url && !/^https?:\/\//i.test(url)) throw unusable(`\`url\` has to be a whole web address, with its https:// or http://. This is "${url.slice(0, 40)}".`);
+  if (!url && !steps.length) throw unusable("Give `url` to look at a page, or `steps` to work in your tab.");
   const actions = new Map([...host.tools, ...OWN]);
   actions.delete("safari_run_script"); // it runs the steps, and cannot be one
-  const plan = planOf(steps?.length ? steps : url ? [{ do: "read" }] : [], actions);
+  const plan = planOf(steps, actions);
   const time = timeFor(Math.min(Math.max(Number(timeout) || 45_000, 1000), 110_000), host.cancelled);
   try {
     const place = url && !keepOpen ? await host.look(time.signal) : host.here;
     if (!place) {
-      throw Object.assign(new Error(`Nothing ran. Other calls were looking at three pages already, and none of them ended within ${seconds(time.limit)}. Repeat the call.`), { code: "BUSY", ran: "no" });
+      throw coded(`Nothing ran. Other calls were looking at three pages already, and none of them ended within ${seconds(time.limit)}. Repeat the call.`, "BUSY", "no");
     }
-    return await place.run(() => perform({ plan, actions, url, receipt, keepOpen, tell, task }, { host, place, time }));
+    return await place.run(() => perform({ plan, actions, url, receipt, keepOpen, tell, task, asksPage: page }, { host, place, time }));
   } finally {
     time.clear();
   }
 }
 
-async function perform({ plan, actions, url, receipt, keepOpen, tell, task }, { host, place, time }) {
+async function perform({ plan, actions, url, receipt, keepOpen, tell, task, asksPage }, { host, place, time }) {
   const { now, sleep } = host;
   const deadline = now() + time.limit;
   const said = []; // what the steps were asked for, as MCP content
@@ -192,7 +219,7 @@ async function perform({ plan, actions, url, receipt, keepOpen, tell, task }, { 
   let opened = null; // the receipt of the tab this call opened
   let done = 0;
   let at = "";
-  let failure = "";
+  let failure = null;
   let running = null; // what the end of the call's time overtook
 
   const inTime = async (work) => {
@@ -235,11 +262,11 @@ async function perform({ plan, actions, url, receipt, keepOpen, tell, task }, { 
       if (now() >= end) {
         const waited = seconds(now() - began);
         const where = await host.address(tab);
-        throw new Error([
+        throw coded([
           `${NOT_COME[kind](wanted)} in ${patience <= left ? waited : `the ${waited} that were left of this call (${LONGER})`}.`,
           where && `The tab is on ${where}.`,
           why && sentence(why),
-        ].filter(Boolean).join(" "));
+        ].filter(Boolean).join(" "), "TIMEOUT", "no");
       }
       await sleep(Math.min(pause, end - now()));
     }
@@ -263,10 +290,14 @@ async function perform({ plan, actions, url, receipt, keepOpen, tell, task }, { 
     const { content, isError } = await host.tools.get(name).handler({ ...params, ...(pinned ? { receipt: tab } : {}) }, host.extra);
     if (time.signal.aborted) return; // the reply says already that nobody knows how this step ended
     const text = textOf(content);
-    if (missed(name, { isError }, text, host)) throw new Error(text);
+    if (missed(name, { isError }, text, host)) {
+      throw isError ? new Error(text) : coded(text, text.startsWith("TIMEOUT") ? "TIMEOUT" : "MISS", "no");
+    }
     if (TURNS.has(name) || (name === "safari_close_tab" && !params.receipt)) tab = host.current();
     if (asks(name) || (TURNS.has(name) && !place.closes)) said.push(...content);
-    else if (tell === "all") said.push(say(`${verb}: ${text}`), ...content.filter((block) => block.type !== "text"));
+    else if (tell === "all" || tell === "bare") {
+      said.push(say(tell === "all" ? `${verb}: ${text}` : text), ...content.filter((block) => block.type !== "text"));
+    }
     else notes.push(...content.slice(1).filter((block) => block.type === "text").map((block) => block.text)); // the tab had moved
   };
 
@@ -274,7 +305,7 @@ async function perform({ plan, actions, url, receipt, keepOpen, tell, task }, { 
     if (task && !url) host.noteTask(task);
     if (url) {
       const answer = await inTime(host.open(url, task));
-      if (answer === OVER) throw new Error(`The page did not open within ${seconds(time.limit)}. safari_doctor says what is wrong.`);
+      if (answer === OVER) throw coded(`The page did not open within ${seconds(time.limit)}. safari_doctor says what is wrong.`, "TIMEOUT", "no");
       opened = tab = answer.receipt;
       if (keepOpen && answer.note) notes.push(answer.note);
       await inTime(load());
@@ -282,21 +313,24 @@ async function perform({ plan, actions, url, receipt, keepOpen, tell, task }, { 
     for (const step of plan) {
       at = `Step ${done + 1} of ${plan.length} (${step.verb}): `;
       const over = `the ${seconds(time.limit)} of this call were over`;
-      if (time.signal.aborted) throw new Error(`${over} before it (${LONGER}).`);
-      if (await inTime(run(step)) === OVER) throw new Error(`${over} before it was done, and it may still finish (${LONGER}).`);
+      if (time.signal.aborted) throw coded(`${over} before it (${LONGER}).`, "TIMEOUT", "no");
+      if (await inTime(run(step)) === OVER) throw coded(`${over} before it was done, and it may still finish (${LONGER}).`, "TIMEOUT", "maybe");
       done++;
     }
   } catch (error) {
-    failure = `${at}${sentence(String(error?.message || error))} ${at ? whatRan(done, plan.length) : "No step ran."}`.trim();
+    failure = {
+      at, why: sentence(String(error?.message || error)), rest: at ? whatRan(done, plan.length) : "No step ran.",
+      code: error?.code, ran: error?.ran, error,
+    };
   }
 
   running?.catch(() => {});
+  const inTab = (opened !== null || !url) && plan[done - 1]?.name !== "safari_close_tab";
+  const shown = asksPage && inTab && !running ? await host.page(tab) : null;
+  if (shown?.moved) notes.push(shown.moved);
   const closed = await place.leave(running);
-  if (opened !== null) {
-    const name = opened && ` receipt: ${host.fresh(opened)}`;
-    if (keepOpen) notes.push(`The tab is open.${name}`);
-    else if (!closed) notes.push(`The tab could not be closed yet; safari_close_tab closes it.${name}`);
-    else if (failure) notes.push("The tab was closed.");
-  }
-  return replyOf({ failure, said, notes, done });
+  return {
+    failure, said, notes, done, tab: tab && host.fresh(tab), page: shown,
+    opened: opened === null ? null : { receipt: opened && host.fresh(opened), stays: Boolean(keepOpen), closed },
+  };
 }
