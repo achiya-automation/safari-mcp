@@ -119,7 +119,7 @@ export async function wholeServer({ mac, port, profile = "Agents", env = {} }) {
   child.stderr.on("data", (chunk) => { log += chunk; });
   const clients = [];
   const until = async (what, ready) => {
-    for (const deadline = Date.now() + 15_000; !await ready(); await sleep(20)) {
+    for (const deadline = Date.now() + 60_000; !await ready(); await sleep(20)) {
       if (Date.now() > deadline || child.exitCode !== null) throw new Error(`${what} did not come:\n${log}`);
     }
   };
@@ -142,7 +142,7 @@ export async function wholeServer({ mac, port, profile = "Agents", env = {} }) {
   return {
     port, httpPort, token, ask, until, stop, log: () => log,
     status: async () => (await ask("GET /control/v1/status")).body,
-    /** An agent: tool(name, args) resolves to { text, isError, ms }. */
+    /** An agent: tool(name, args) resolves to { text, isError, ms }, and tool.ping() to the ms that a request takes which asks for nothing. */
     agent: async (name = "claude-code") => {
       const client = new Client({ name, version: "0.0.0" });
       await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${httpPort}/mcp`)));
@@ -152,7 +152,12 @@ export async function wholeServer({ mac, port, profile = "Agents", env = {} }) {
         const reply = /** @type {any} */ (await client.callTool({ name: tool, arguments: args }, undefined, options));
         return { text: reply.content.map((part) => part.text).join("\n"), isError: Boolean(reply.isError), ms: performance.now() - started };
       };
-      return Object.assign(tool, { client });
+      const ping = async () => {
+        const started = performance.now();
+        await client.ping();
+        return performance.now() - started;
+      };
+      return Object.assign(tool, { client, ping });
     },
   };
 }

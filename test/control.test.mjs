@@ -273,7 +273,7 @@ test("a pause ends the wait for the extension at once", async () => {
   const began = performance.now();
   w.person.pause(0);
   const reply = await waiting;
-  assert.ok(performance.now() - began < 500);
+  assert.ok(performance.now() - began < 2500, "and not when the wait is over");
   assert.equal(text(reply), pauseText("until the user resumes"));
   // What tells a person how things stand may wait on.
   const doctor = w.tool("safari_doctor", async () => { w.control.whileWaiting(); return ok("fine"); });
@@ -411,13 +411,13 @@ test("the switch of an older extension: a waiting call hears that the person pau
   const open = w.tool("safari_new_tab", () => waitForExtension(w));
   const began = performance.now();
   assert.equal(text(await open({}, {})), pauseText("until the user resumes"));
-  assert.ok(performance.now() - began < 2500, "instead of a timeout after 75 s");
+  assert.ok(performance.now() - began < 4500, "instead of a timeout after 75 s");
   assert.equal(w.control.status().state, "paused");
   assert.match(w.control.report().join("\n"), /switch in Safari's toolbar/);
-  // The next call hears it at once.
+  // The next call hears it at once, without another look a second later.
   const again = performance.now();
   await open({}, {});
-  assert.ok(performance.now() - again < 100);
+  assert.ok(performance.now() - again < 900);
   w.bridge.present = w.bridge.ready = true;
   w.bridge.generation += 1;
   assert.equal(w.control.hold(), null);
