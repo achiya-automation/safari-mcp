@@ -82,6 +82,7 @@ function copyOfTheServer() {
       // The pause is a file here, which pause() below writes, and every wake-up of the extension is a line in the log.
       source = around(source, "_pauseHold", "", 'try { return JSON.parse(readFileSync(join(homedir(), "pause.json"), "utf8")); } catch { return _pauseHoldItself(); }');
       source = around(source, "_wakeWorker", "why", "console.error(`[lab] woken: ${why}`); return _wakeWorkerItself(why);");
+      source = around(source, "_agentName", "session", "return process.env.LAB_AGENT || _agentNameItself(session);");
     }
     writeFileSync(join(app, file), source);
   }

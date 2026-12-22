@@ -9,9 +9,11 @@
  * Run:  node --test test/line.test.mjs
  */
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { join } from "node:path";
 import { describe, test } from "node:test";
-import { sleep, startServer } from "./line-lab.mjs";
+import { makeMac, sleep, startServer } from "./line-lab.mjs";
 
 // Nearly all of the time here is waiting, and every test has a server of its own.
 const TOGETHER = { concurrency: true };
@@ -30,11 +32,11 @@ const about = (seconds, took, slack = 8) => assert.ok(took >= seconds - 0.5 && t
 /** What the extension answers to new_tab. */
 const opened = (command, n = 1) => ({ tabIndex: n, url: command.payload.url, receipt: `r_${String(n).padStart(32, "0")}` });
 /** An agent with a tab of its own, the way every agent begins. */
-async function withTab(server, worker) {
+async function withTab(server, worker, n = 1) {
   const agent = await server.agent();
   const opening = agent("safari_new_tab", { url: "https://example.com/" });
   const command = await worker.take();
-  await worker.answer(command, opened(command));
+  await worker.answer(command, opened(command, n));
   assert.equal((await opening).isError, false);
   return agent;
 }
@@ -400,5 +402,125 @@ describe("the line to Safari", TOGETHER, () => {
       await server.secs(12);
       assert.equal((await other.connect()).code, 200);
     });
+  });
+
+  describe("an extension that works in several tabs at once", TOGETHER, () => {
+    test("gets the commands of different tabs side by side, and those of one tab in order", async (t) => {
+      const { server, worker, hello } = await ready(t, { can: "lanes,show" });
+      assert.equal(hello.body.lanes, 3);
+      const click = server.send("A", "click", { receipt: "r1" });
+      const first = await worker.take();
+      const snapshot = server.send("A", "snapshot", { receipt: "r1" });
+      await sleep(50);
+      const other = server.send("B", "click", { receipt: "r2" });
+      const second = await worker.take(); // the first one is still at work
+      assert.deepEqual([first.lane, second.lane], ["r1", "r2"]);
+      await worker.answer(second);
+      assert.equal((await other).result, "done");
+      const poll = worker.poll();
+      await worker.answer(first);
+      const { body: third } = await poll;
+      assert.deepEqual([third.type, third.lane], ["snapshot", "r1"]);
+      await worker.answer(third, "text");
+      assert.deepEqual([(await click).result, (await snapshot).result], ["done", "text"]);
+    });
+
+    test("two agents with a tab each do not wait for one another", async (t) => {
+      const { server, worker } = await ready(t, { can: "lanes" });
+      const [one, two] = [await withTab(server, worker, 1), await withTab(server, worker, 2)];
+      const click = one("safari_click", { ref: "1_1" });
+      const slow = await worker.take();
+      const read = two("safari_read_page");
+      const quick = await worker.take();
+      assert.deepEqual([slow.lane, quick.lane], [1, 2].map((n) => opened(quick, n).receipt));
+      await worker.answer(quick, "text");
+      assert.equal((await read).text, "text");
+      await worker.answer(slow, { ok: true });
+      assert.equal((await click).text, '{"ok":true}');
+    });
+
+    test("a heartbeat names what still runs: a command that got lost does not live on with the others", async (t) => {
+      const { server, worker } = await ready(t, { can: "lanes" });
+      const [kept, lost] = ["r1", "r2"].map((receipt) => server.send(receipt, "click", { receipt }));
+      const taken = [await worker.take(), await worker.take()];
+      const running = taken.find((command) => command.payload.receipt === "r1");
+      const beat = setInterval(() => worker.beat([running.id]).catch(() => {}), 5000 / 10);
+      t.after(() => clearInterval(beat));
+      const { code, took } = await lost;
+      assert.equal(code, "MAYBE_RAN");
+      about(30, took);
+      await server.secs(12); // 42 s for a command that has 30 without a heartbeat
+      await worker.answer(running);
+      assert.equal((await kept).result, "done");
+    });
+
+    test("a command that never ends keeps its own tab and no other, and that tab can be closed", async (t) => {
+      const { server, worker } = await ready(t, { can: "lanes", speed: 20 });
+      const stuck = server.send("A", "click", { receipt: "r1" });
+      const held = await worker.take();
+      const beat = setInterval(() => worker.beat([held.id]).catch(() => {}), 5000 / 20);
+      t.after(() => clearInterval(beat));
+      const { code, took } = await stuck;
+      assert.equal(code, "MAYBE_RAN");
+      about(180, took, 40);
+      const other = server.send("B", "click", { receipt: "r2" });
+      const next = await worker.take(); // it kept its place
+      assert.equal(next.payload.receipt, "r2");
+      await worker.answer(next);
+      assert.equal((await other).result, "done");
+      assert.match((await server.send("A", "snapshot", { receipt: "r1" })).error,
+        /^Nothing ran\. Your own click has been running in that tab for \d+ s\. Repeat this call; if the tab is still busy, close it with safari_close_tab/);
+      const close = server.send("A", "close_tab", { receipt: "r1" });
+      const closing = await worker.take();
+      assert.equal(closing.type, "close_tab");
+      assert.match(closing.lane, /^r1~/, "under the lane of the stuck one the extension would put it behind that one");
+      await worker.answer(closing, "Tab closed");
+      assert.equal((await close).result, "Tab closed");
+    });
+
+    test("on a hot Mac it gets them one at a time", async (t) => {
+      const mac = makeMac(t);
+      const heat = join(mac.home, "heat.json");
+      const chip = (degrees) => writeFileSync(heat, JSON.stringify({ _t: degrees, _ts: Date.now() / 1000 + 3600 }));
+      chip(76);
+      const { server, worker } = await ready(t, { can: "lanes", mac, env: { SAFARI_MCP_THERMAL_FILE: heat, SAFARI_MCP_THERMAL_MAX: "80" } });
+      const calls = ["r1", "r2"].map((receipt) => server.send(receipt, "click", { receipt }));
+      const first = await worker.take();
+      let second = null;
+      const poll = worker.poll().then(({ body }) => { second = body; });
+      await server.secs(5);
+      assert.equal(second, null);
+      chip(50);
+      await server.secs(4);
+      assert.equal(second?.type, "click", "it goes as soon as the Mac is cooler");
+      await poll;
+      for (const command of [first, second]) await worker.answer(command);
+      for (const reply of await Promise.all(calls)) assert.equal(reply.result, "done");
+    });
+
+    for (const [what, options] of [["an extension from before", {}], ["one that offers it, with SAFARI_MCP_LANES=1,", { can: "lanes", env: { SAFARI_MCP_LANES: "1" } }]]) {
+      test(`${what} gets what it always got`, async (t) => {
+        const { server, worker, hello } = await ready(t, options);
+        assert.equal(hello.body.lanes, 1);
+        const click = server.send("A", "click", { receipt: "r1" });
+        const command = await worker.take();
+        assert.deepEqual(Object.keys(command), ["id", "type", "payload"]);
+        await worker.answer(command);
+        assert.equal((await click).result, "done");
+      });
+    }
+
+    for (const [can, pointer, agent] of [["lanes,pointer", "on", "Codex"], ["pointer", "on", "Codex"], ["lanes", "on", undefined], ["lanes,pointer", "off", undefined]]) {
+      test(`the name of the agent comes with the command: can=${can}, pointer ${pointer}: ${agent ? "yes" : "no"}`, async (t) => {
+        const { server, worker } = await ready(t, { can, env: { LAB_AGENT: "Codex", SAFARI_MCP_POINTER: pointer } });
+        const click = server.send("A", "click", { receipt: "r1" });
+        const command = await worker.take();
+        assert.equal(command.agent, agent);
+        assert.deepEqual(command.payload, { receipt: "r1", sessionId: "A" });
+        assert.equal(command.lane, can.includes("lanes") ? "r1" : undefined);
+        await worker.answer(command);
+        await click;
+      });
+    }
   });
 });

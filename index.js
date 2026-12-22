@@ -1127,6 +1127,7 @@ const _line = createLine();
 function _wakeWorker(_reason) {} // provided by polish/wake
 function _pauseHold() { return null; } // provided by polish/control
 function _stampControlRev(_res) {} // provided by polish/control
+function _agentName(_sessionId) { return ""; } // provided by polish/control
 
 // Closing its own tab, asking whose tab it is and drawing the pointer go on while the agents are paused.
 const _RUNS_WHILE_PAUSED = new Set(["close_tab", "get_tab_receipt", "get_tab_locus", "show_tab", "reload_extension", "pointer"]);
@@ -1137,9 +1138,22 @@ function _pollAgo(now = Date.now()) {
   return _extensionLastPollTime ? now - _extensionLastPollTime : null;
 }
 
-/** Side by side, commands heat the Mac faster: close to the limit of the thermal gate they go one by one. */
+// How many commands run side by side, in an extension that can do that. SAFARI_MCP_LANES=1 is one after the other.
+const _LANES = Math.min(Math.max(Math.trunc(Number(process.env.SAFARI_MCP_LANES || MAX_LANES)) || 1, 1), MAX_LANES);
+
+/** Side by side they heat the Mac faster: close to the limit of the thermal gate they go one by one. */
 function _commandsAtOnce() {
-  return _THERMAL_FILE && _chipTemp() >= _THERMAL_MAX - 5 ? 1 : MAX_LANES;
+  return _THERMAL_FILE && _chipTemp() >= _THERMAL_MAX - 5 ? 1 : _LANES;
+}
+
+/** The commands a worker names in its heartbeat, or null when it names none: it is on whatever it has. */
+function _namedInBeat(body) {
+  try {
+    const { running } = JSON.parse(body);
+    return Array.isArray(running) ? running.map(String) : null;
+  } catch {
+    return null;
+  }
 }
 
 function _dequeueHttpCommand(workerId) {
@@ -1155,8 +1169,11 @@ function _dequeueHttpCommand(workerId) {
   const command = _line.take(_commandQueue, workerId, {
     now, atOnce: _commandsAtOnce(), nameOf: ({ id }) => _pendingRequests.get(id).as,
   });
-  if (command) _startRun(_pendingRequests.get(command.id), workerId, now);
-  return command;
+  if (!command) return null;
+  _startRun(_pendingRequests.get(command.id), workerId, now);
+  // The pointer on the page carries the name of the agent it belongs to.
+  const agent = _line.isNamed(workerId) ? _agentName(command.payload.sessionId) : "";
+  return agent ? { ...command, agent } : command;
 }
 
 /** A worker has the command now. Until here it waited, from here on it runs, on a clock of its own. */
@@ -1713,8 +1730,12 @@ try {
         _scheduleKeepaliveTab();
       }
       if (!process.env.SAFARI_PROFILE) _extensionLastPollTime = Date.now();
+      // An extension from before the lanes offers nothing, and keeps getting one command at a time.
+      const can = new Set(String(connectUrl.searchParams.get("can") || "").slice(0, 200).split(","));
+      const lanes = can.has("lanes") ? _LANES : 1;
+      _line.offer(workerId, lanes, { leader: _activeHttpWorkerId, named: can.has("pointer") && process.env.SAFARI_MCP_POINTER !== "off" });
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ status: "connected", profile: process.env.SAFARI_PROFILE || null }));
+      res.end(JSON.stringify({ status: "connected", profile: process.env.SAFARI_PROFILE || null, lanes }));
       return;
     }
 
@@ -1723,26 +1744,33 @@ try {
     if (req.method === "POST" && req.url === "/heartbeat") {
       const heartbeatingWorkerId = _requireActiveHttpWorker(req, res);
       if (!heartbeatingWorkerId) return;
-      _extensionLastHeartbeat = Date.now();
-      // Re-arm in-flight deadlines: the worker told us it is still on the command.
-      // hardDeadline inside armTimer keeps this from extending indefinitely.
-      let liveInFlight = false;
-      for (const pending of _pendingRequests.values()) {
-        if (pending.dispatchedWorkerId !== heartbeatingWorkerId) continue;
-        if (!pending.armTimer || Date.now() >= pending.hardDeadline) continue;
-        liveInFlight = true;
-        clearTimeout(pending.timer);
-        pending.timer = pending.armTimer();
-      }
-      // A beat proves liveness only while the worker is on a command we still wait for.
-      // 7.9.26: a worker wedged inside one command (its handleCommand never settled) kept
-      // beating every 5s for hours after that command's hard deadline had expired; each
-      // beat refreshed the stale clock, so "HTTP poll timeout" never fired, no successor
-      // could take the lease, and every tool call died with "Extension timeout". Once
-      // nothing dispatched to this worker is in flight, its beats no longer count as polls.
-      if (liveInFlight) _extensionLastPollTime = Date.now();
-      res.writeHead(204);
-      res.end();
+      let body = "";
+      req.on("data", (chunk) => { if (body.length < 4096) body += chunk; });
+      req.on("end", () => {
+        const named = _namedInBeat(body);
+        _line.beat(heartbeatingWorkerId, named, Date.now());
+        _extensionLastHeartbeat = Date.now();
+        // Re-arm in-flight deadlines: the worker told us it is still on the command.
+        // hardDeadline inside armTimer keeps this from extending indefinitely.
+        let liveInFlight = false;
+        for (const [id, pending] of _pendingRequests) {
+          if (pending.dispatchedWorkerId !== heartbeatingWorkerId) continue;
+          if (named && !named.includes(id)) continue; // side by side, one can be lost while another still runs
+          if (!pending.armTimer || Date.now() >= pending.hardDeadline) continue;
+          liveInFlight = true;
+          clearTimeout(pending.timer);
+          pending.timer = pending.armTimer();
+        }
+        // A beat proves liveness only while the worker is on a command we still wait for.
+        // 7.9.26: a worker wedged inside one command (its handleCommand never settled) kept
+        // beating every 5s for hours after that command's hard deadline had expired; each
+        // beat refreshed the stale clock, so "HTTP poll timeout" never fired, no successor
+        // could take the lease, and every tool call died with "Extension timeout". Once
+        // nothing dispatched to this worker is in flight, its beats no longer count as polls.
+        if (liveInFlight) _extensionLastPollTime = Date.now();
+        res.writeHead(204);
+        res.end();
+      });
       return;
     }
 
