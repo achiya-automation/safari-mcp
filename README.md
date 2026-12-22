@@ -417,7 +417,7 @@ What the flag deliberately does *not* do:
 | `SAFARI_MCP_ALLOW_USER_TABS` | off | Let `safari_switch_tab` adopt a tab **you** already had open, instead of refusing it (see below). |
 | `MCP_MAX_TABS` | `6` | Tabs one session may keep open. Opening one more closes that session's oldest tab, and `safari_new_tab` or a run_script `newTab` step names it in `evictedTab` (its `receipt` when the Safari extension opened it, and the `safeUrl` it was opened on). |
 | `SAFARI_MCP_RAISE_ON_NAVIGATE` | off | Let navigation bring Safari to the front, and stop the focus guard from putting your previous app back. |
-| `SAFARI_MCP_TOOLS` | all | `core` registers only the everyday tools (tabs, navigation, snapshot, reading, clicks, forms, evaluate, console, network, doctor), or give a comma list of tool names. For clients that load every tool definition up front. |
+| `SAFARI_MCP_TOOLS` | all | `core` registers only the everyday tools (tabs, navigation, snapshot, reading, clicks, forms, evaluate, console, network, doctor), or give a comma list of tool names. For clients that load every tool definition up front. The steps of `safari_run_script` reach the other tools all the same. |
 | `SAFARI_MCP_SCREENSHOT_MAX_WIDTH` | unset | Downscale every `safari_screenshot` to this pixel width (Retina captures are 2× the viewport). Per-call `maxWidth` overrides it. |
 | `SAFARI_MCP_KEEPALIVE_TAB` | off | Keep one daemon-served page open in the profile window so Safari never parks the extension worker between commands. |
 | `SAFARI_MCP_OPEN_WINDOW_CMD` | unset | Command run with the profile name when the profile window is absent (e.g. after a reboot). Must open the window without focusing Safari. |
@@ -613,7 +613,15 @@ All three work on a locked Mac: the page draws itself with html2canvas-pro inste
 ### Automation (1)
 | Tool | Description |
 |------|-------------|
-| `safari_run_script` | Run multiple actions in a single call (batch) |
+| `safari_run_script` | Several steps in one call: open a page in a tab of its own, read, act, take pictures, and close it |
+
+One look at a page is one call. It opens a background tab, waits for the page, runs the steps, and closes the tab, also when a step fails:
+
+```json
+{ "url": "https://example.com", "steps": [{ "do": "read" }, { "do": "shot" }, { "do": "eval", "js": "return document.links.length" }] }
+```
+
+A step is any tool by its name (`read`, `see`, `shot`, `eval`, `go` and `wait` are short for the common ones) with that tool's parameters. `receipt` in place of `url` runs the steps in a tab you already have, and `{ "do": "help" }` lists every action.
 
 ### Native Input — CGEvent (4)
 | Tool | Description |
@@ -1033,7 +1041,7 @@ When an AI agent drives Safari MCP, it gets things a headless browser can't:
 - **Real authenticated sessions** — Gmail, GitHub, Ahrefs, Slack, banking dashboards are all already logged in
 - **Framework-aware form filling** — `safari_fill_and_submit` calls React/Vue/Angular setters natively, no guessing whether `input` events fired
 - **Background operation** — the agent works in parallel while you keep using your Mac
-- **One MCP call per workflow** — `safari_run_script` batches navigation + clicks + extraction into a single roundtrip
+- **One MCP call per workflow** — `safari_run_script` opens a page, waits, clicks and reads in a single round trip, and closes its tab
 
 The pattern holds across models: **drive the browser the human already trusts** — you inherit logins, cookies, extensions, and the user's exact environment in one step.
 

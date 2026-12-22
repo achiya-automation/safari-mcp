@@ -57,7 +57,8 @@ for (const [mode, options] of [["with a profile", { profile: "Automation" }], ["
 
     test("every tool takes a receipt, except those that work on no tab", async () => {
       const without = (await s.tools()).filter((tool) => !tool.inputSchema.properties?.receipt).map((tool) => tool.name);
-      assert.deepEqual(without.sort(), [...ACTS_ON_NO_TAB].sort());
+      // safari_run_script hands its own to its steps.
+      assert.deepEqual(without.sort(), [...ACTS_ON_NO_TAB].filter((name) => name !== "safari_run_script").sort());
     });
 
     test("waiting for a new tab with a receipt looks from the tab it names", async () => {

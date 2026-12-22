@@ -275,7 +275,8 @@ function toolHandler(name) {
 function toolSchema(name) {
   const from = index.indexOf("\n  {\n", toolAt(name));
   const to = index.indexOf("\n  },\n  async (", from);
-  return new Function("z", `return z.object(${index.slice(from, to)}\n  });`)(z);
+  const text = z.string().optional();
+  return new Function("z", "_RECEIPT_PARAM", "_TASK_PARAM", `return z.object(${index.slice(from, to)}\n  });`)(z, text, text);
 }
 const runScriptSchema = toolSchema("safari_run_script");
 

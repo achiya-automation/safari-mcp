@@ -74,7 +74,7 @@ function extensionEvaluate(browser, budgetMs) {
 /**
  * What an address shows. Every part is optional:
  *   title, text       what the page says (text may be a function of the tab)
- *   elements          { "#selector": { tag, text, value, href, click(tab, safari) } }: a click on one with `href` opens it
+ *   elements          { "#selector": { tag, text, value, href, popup, click(tab, safari) } }: a click on one with `href` opens it
  *   redirect          the page sends the tab on to this address
  *   loadMs            the page takes this long to arrive
  *   refuses           "scripts": a policy with no eval and no inline script (github.com); "eval": inline scripts still run
@@ -134,7 +134,8 @@ export class FakeSafari {
     tab.worlds = null;
     const arrive = () => {
       tab.loading = null;
-      if (site.redirect) { tab.url = site.redirect; tab.worlds = null; }
+      tab.worlds = null;
+      if (site.redirect) tab.url = site.redirect;
     };
     tab.loading = null;
     if (site.loadMs) tab.loading = sleep(site.loadMs).then(() => { if (tab.url === url) arrive(); });
@@ -154,7 +155,7 @@ export class FakeSafari {
     if (tab.worlds) return tab.worlds;
     const safari = this;
     const { refuses, vars = {} } = this.site(tab.url);
-    const url = tab.url;
+    const url = tab.loading && !tab.history.length ? "about:blank" : tab.url; // what a new tab shows until its page arrives
     const element = (selector) => {
       const found = safari.element(tab, selector);
       return found ? {
@@ -176,7 +177,7 @@ export class FakeSafari {
     });
     Object.defineProperties(document, {
       title: { get: () => safari.title(tab) },
-      readyState: { get: () => (tab.loading ? "loading" : "complete") },
+      readyState: { get: () => (tab.loading && url !== "about:blank" ? "loading" : "complete") },
       body: { value: { get innerText() { return safari.text(tab); } } },
     });
     const kept = this.storage.get(originOf(url)) || this.storage.set(originOf(url), new Map()).get(originOf(url));
@@ -313,6 +314,11 @@ export class FakeSafari {
     this.load(tab, element.href);
     await tab.loading;
     return `Navigated to: ${element.href}`;
+  }
+  async _click_open_popup(tab, { selector, sessionId }) {
+    const { popup } = this.element(tab, selector) || {};
+    if (!popup) throw refusal("No HTTP(S) popup URL was captured; the one-shot click was not retried");
+    return { clicked: true, popupOpened: true, ...await this._new_tab(null, { url: popup, sessionId }) };
   }
   _fill(tab, { selector, value }) {
     const element = this.element(tab, selector);
@@ -492,7 +498,7 @@ export async function startSafari({ profile = "", http = false, extension = true
     }
     return {
       safari, client, close, root,
-      call: async (name, args = {}, by = first) => outcome(await by.callTool({ name, arguments: args })),
+      call: async (name, args = {}, by = first, options = undefined) => outcome(await by.callTool({ name, arguments: args }, undefined, options)),
       tools: async (by = first) => (await by.listTools()).tools,
       lock: (locked) => (locked ? writeFileSync(join(root, "locked"), "") : rmSync(join(root, "locked"), { force: true })),
       /** The stand-ins that were called, the ways to the real Mac the server tried; its question whether AppleScript may

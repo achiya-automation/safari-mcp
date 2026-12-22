@@ -31,7 +31,9 @@ import { jpegSize } from "./image-size.js";
 import { diffSnapshots, findInSnapshot, interactiveOnly, capSnapshot, SNAPSHOT_DEFAULT_MAX_CHARS, lastSnapshots as _lastSnapshots } from "./snapshot-diff.js";
 import { saveOutput, pageAsText } from "./output-file.js";
 import { SERVER_INSTRUCTIONS, annotationsFor } from "./agent-guide.js";
-import { ACTS_ON_NO_TAB, tools, withReceipt } from "./registry.js";
+import { ACTS_ON_NO_TAB, withReceipt } from "./registry.js";
+import { runBatch } from "./batch.js";
+import { createBatchHost } from "./host.js";
 import { runnableScript, stayInPage, markedScript, newMark, thrownBy, wasItAValue, scriptThrew, scriptTookTooLong } from "./script-repair.js";
 import { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } from "./text-window.js";
 import { redactUrl, redactPath, redactUrlFields, redactRequestList, redactLinks } from "./url-redact.js";
@@ -2891,21 +2893,24 @@ async function _followTab(op, receipt, refusal, { moves = 1, ran = false, sentIt
     if (!closed) throw refusal;
     throw Object.assign(_tabError(`nothing ran. That tab was closed ${closed}. Open the address again with safari_new_tab.`), { closed });
   }
-  const goesOn = sentIt || (!ran && (_FOLLOWS_ITS_TAB.has(op) || _namesOf(_unseenTabs, _receiptToken(receipt)).length > 0));
+  // A wait of safari_run_script looks with a page script as well, and follows its tab as safari_wait_for does.
+  const { call, look } = sessionCtx.getStore() || {};
+  const follows = _FOLLOWS_ITS_TAB.has(op) || call?.op === "wait_for";
+  const goesOn = sentIt || (!ran && (follows || _namesOf(_unseenTabs, _receiptToken(receipt)).length > 0));
   const from = _receiptOrigins.get(receipt);
   const { fresh, now } = await _renewReceipt(receipt, from, marking);
   const to = now || _receiptOrigins.get(fresh) || "another site";
   const moved = `moved ${from ? `from ${from} ` : ""}to ${to}`;
+  const thenDo = (advice) => (look ? "" : ` Your receipt works again; ${advice}.`); // the tab of a look closes with it
   if (moves > 3) {
     throw _tabError(`nothing ran. The tab keeps moving from one site to the next (now ${to}). Wait for the page with safari_wait_for, then repeat the call.`);
   }
   if (ran && !goesOn) {
-    throw _tabError(`safari_${op} ran only in part. The tab ${moved} while it was at work. Your receipt works again; look at the page before you repeat the call.`, "maybe");
+    throw _tabError(`safari_${op} ran only in part. The tab ${moved} while it was at work.${thenDo("look at the page before you repeat the call")}`, "maybe");
   }
   if (!goesOn) {
-    throw _tabError(`nothing ran. The tab ${moved} since your last call (a redirect or a login page). Your receipt works again; repeat the call if that is the page you mean.`);
+    throw _tabError(`nothing ran. The tab ${moved} since your last call (a redirect or a login page).${thenDo("repeat the call if that is the page you mean")}`);
   }
-  const call = sessionCtx.getStore()?.call;
   if (call && !sentIt && !_SAYS_WHERE_THE_TAB_IS.has(op)) call.moved = { from: call.moved ? call.moved.from : from, to };
   return fresh;
 }
@@ -2976,6 +2981,7 @@ async function _runTool(name, handler, args, extra) {
   // `moved` is set by _followTab when the call went on at another site, `refused` by the marker of a tab that moved.
   const call = { op: name.replace(/^safari_/, ""), moved: null, refused: null };
   const itMoved = () => `The tab had moved ${call.moved.from ? `from ${call.moved.from} ` : ""}to ${call.moved.to}`;
+  const itsReceipt = sessionCtx.getStore()?.look ? "" : "; its receipt still works";
   try {
     // It named a tab that nobody can tell, and every tool would have taken the session's current tab in its place.
     if (args?.receipt && !_receiptToken(args.receipt)) {
@@ -2984,12 +2990,12 @@ async function _runTool(name, handler, args, extra) {
     const reply = await sessionCtx.run({ ...sessionCtx.getStore(), call }, () => handler(args, extra));
     _noteWhatWasSeen(name, args, reply);
     if (!call.moved || !Array.isArray(reply?.content)) return reply;
-    return { ...reply, content: [...reply.content, { type: "text", text: `${itMoved()}, so this call ran there; its receipt still works.` }] };
+    return { ...reply, content: [...reply.content, { type: "text", text: `${itMoved()}, so this call ran there${itsReceipt}.` }] };
   } catch (err) {
     // A tool that finds its tab through AppleScript says that the tab is lost; the extension said why.
     const lost = call.refused && /Tab tracking lost/.test(String(err?.message || err));
     const error = lost ? call.refused : await _explainScriptError(err);
-    if (call.moved && error?.message && error.code !== "TAB") error.message += ` ${itMoved()}; its receipt still works.`;
+    if (call.moved && error?.message && error.code !== "TAB") error.message += ` ${itMoved()}${itsReceipt}.`;
     throw error;
   }
 }
@@ -3541,6 +3547,28 @@ const _TO_FILE_PARAM = z.boolean().optional().describe("Save the whole reply to 
 const _AUTO_WAIT_PARAM = z.coerce.number().optional().describe(`Ms to wait for a selector or text that is not on the page yet (default: ${AUTO_WAIT_DEFAULT_MS}; 0 = fail at once)`);
 const _RECEIPT_PARAM = z.string().optional().describe("The tab's receipt, from safari_new_tab: the call acts on that tab only");
 
+const _TASK_PARAM = z.string().optional().describe("What this is for, in a few plain words (at most 80 characters, no addresses or secrets): the person at the Mac sees it");
+
+// ========== SEVERAL STEPS IN ONE CALL ==========
+// safari_run_script (batch.js) with what it needs of this file: the way to the extension, the tabs and their receipts.
+function noteTask() {} // provided by polish/control
+
+// A look is over: its tab closes, and nothing is kept of its session. True when all of its tabs are closed.
+async function _endLook(id) {
+  await _closeSessionTabs(id, "with the safari_run_script call that opened it");
+  const key = `${SESSION_ID}:${id}`;
+  if (_sessionTabs(key).length) return false;
+  safari._dropSession(id);
+  for (const told of [..._besideTold]) if (told.startsWith(`${key} `)) _besideTold.delete(told);
+  return true;
+}
+
+const _batchHost = createBatchHost({
+  context: sessionCtx, send: extensionOrFallback, waitFor: safari.waitFor, evaluate: _evaluateScript, reaches: _extensionReaches,
+  useTab: _explicitReceipt, current: _getActiveReceipt, fresh: _receiptToken, seen: (receipt) => _noteWhatWasSeen("safari_wait_for", { receipt }),
+  safeUrl: _safeUrlForOutput, missed: _isBatchSemanticFailure, noteTask, endSession: _endLook,
+});
+
 function buildServer() {
 const server = new McpServer(
   {
@@ -3550,20 +3578,24 @@ const server = new McpServer(
   },
   { instructions: SERVER_INSTRUCTIONS },
 );
+// Every tool by its name, as a client's call reaches it: what a step of safari_run_script can be. Those that
+// SAFARI_MCP_TOOLS leaves out are among them.
+const tools = new Map();
+const finish = (name, definition) => {
+  const [description, shape, handler] = withReceipt(name, definition, { param: _RECEIPT_PARAM, useTab: (receipt) => _explicitReceipt({ receipt }) });
+  const tool = { description, shape, handler: (args, extra) => _runTool(name, handler, args, extra) };
+  tools.set(name, tool);
+  return tool;
+};
 {
   // Every tool gets its annotations here, by name (agent-guide.js), and a SAFARI_MCP_TOOLS
   // profile leaves out the tools it does not list. A page tool gets its receipt, its guard and its
   // way through the extension (_asPageTool); any other tool that works on a tab gets its receipt (registry.js).
   const register = server.tool.bind(server);
   server.tool = (name, ...rest) => {
-    const [description, shape, handler] = withReceipt(name, _asPageTool(name, rest), {
-      param: _RECEIPT_PARAM, useTab: (receipt) => _explicitReceipt({ receipt }),
-    });
-    const run = (args, extra) => _runTool(name, handler, args, extra);
-    const listed = !_registeredTools || _registeredTools.has(name);
-    tools.set(name, { description, shape, handler: run, listed });
-    if (!listed) return undefined;
-    const tool = register(name, description, shape, run);
+    const { description, shape, handler } = finish(name, _asPageTool(name, rest));
+    if (_registeredTools && !_registeredTools.has(name)) return undefined;
+    const tool = register(name, description, shape, handler);
     const annotations = annotationsFor(name);
     if (annotations) tool.update({ annotations });
     return tool;
@@ -4300,8 +4332,9 @@ server.tool(
 server.tool(
   "safari_new_tab",
   "Open a new background tab (never steals focus), optionally with a URL. Returns {tabIndex, safeUrl, receipt}. KEEP THE RECEIPT and pass it as `receipt` to every later call on this tab — it survives MCP reconnects, daemon restarts, parallel sessions and subagents, and makes safari_list_tabs / safari_switch_tab unnecessary.",
-  { url: z.string().optional().describe("URL to open (empty for blank tab)") },
-  async ({ url }) => {
+  { url: z.string().optional().describe("URL to open (empty for blank tab)"), task: _TASK_PARAM },
+  async ({ url, task }) => {
+    if (task) noteTask(task);
     // Safari may suspend the profile worker between calls. Give it one full wake
     // cycle; once connected, the extension creates a background profile window
     // itself when the previous last window was closed.
@@ -4969,14 +5002,26 @@ server.tool(
 
 server.tool(
   "safari_run_script",
-  "Batch Safari actions in one MCP session. Named profiles use the verified extension and support: newTab, switchTab, getReceipt, listTabs, closeTab, navigate, navigateAndRead, readPage, snapshot, getElementInfo, querySelectorAll, waitFor, waitForTime, click, clickAndOpenPopup, fill, fillForm, clearField, typeText, selectOption, pressKey, scroll, scrollTo, scrollToElement, hover, evaluate, reload, goBack, goForward. switchTab accepts an index or an opaque receipt; a valid receipt recovers the exact owned tab across Safari windows without focusing one. clickAndOpenPopup takes exactly one selector or snapshot ref, targets one exact frame, performs one click, captures a blocked HTTP(S) window.open, and opens it as a background tab without focusing Safari; it refuses CAPTCHA/challenge targets and never returns URL query/hash data. Non-profile mode retains the legacy action set plus getReceipt; there, closeTab and switchTab take a tab index, not a receipt, and getReceipt needs the tab's receipt in args. After a cross-origin redirect, rotate the tab's receipt with {\"action\":\"getReceipt\",\"args\":{\"receipt\":\"<old receipt>\"}}.",
+  "Several Safari steps in one call. With `url` it opens its own background tab, waits for the page, runs the steps and closes the tab, also after a failure (keepOpen:true leaves it open and returns its receipt). With `receipt` it works in your tab. A step is {do:\"<action>\", …its parameters}: any safari_* tool by name, or read, see (snapshot), shot, eval, go, wait {text | selector | js | url | ms}. Stops at the first step that fails and says what ran. Returns what the steps read, pictures included; return:\"all\" adds the replies of the others. {do:\"help\", tool:\"<name>\"} lists an action's parameters.",
   {
-    steps: z.array(z.object({
-      action: z.string().describe("Action name (e.g. 'navigate', 'click', 'fill')"),
-      args: z.record(z.string(), z.unknown()).optional().describe("Arguments for the action"),
-    })).describe("Array of steps to execute sequentially"),
+    url: z.string().optional().describe("Open this address in a tab of its own"),
+    receipt: _RECEIPT_PARAM,
+    steps: z.array(z.object({ do: z.string().optional().describe("The action") }).passthrough()).optional()
+      .describe("What to do, in order. Left out with a url: read the page"),
+    keepOpen: z.boolean().optional().describe("Leave the tab of `url` open"),
+    return: z.enum(["reads", "all"]).optional().describe("What comes back (default: reads)"),
+    timeout: z.coerce.number().optional().describe("Ms for the whole call (default: 45000, at most 110000)"),
+    task: _TASK_PARAM,
   },
-  async ({ steps }) => {
+  async ({ steps, task, ...rest }, extra) => {
+    // The form this tool had before v2: steps of {action, args} and nothing else, actions with names of their own, and a
+    // JSON list of what each step gave.
+    const former = steps?.length > 0 && steps.every((step) => step.action && Object.keys(step).every((key) => key === "action" || key === "args") &&
+      !/^(?:read|see|shot|eval|go|wait|help|safari_.*)$/.test(step.action));
+    if (!former || Object.values(rest).some((value) => value !== undefined)) {
+      return runBatch({ ...rest, steps, task }, _batchHost(tools, extra));
+    }
+    if (task) noteTask(task);
     // Preserve the full historical action surface for non-profile installations.
     // Named-profile sessions cannot use it because safari.runScript drives Safari via
     // AppleScript and loses the verified profile/tab-id boundary; they use the
@@ -5102,6 +5147,26 @@ server.tool(
     return textResult(JSON.stringify(results));
   }
 );
+
+// A step of safari_run_script only: seldom needed, and a tool's definition costs every client that loads it.
+finish("safari_click_and_open_popup", [
+  "Click once where the page would open a window of its own, which Safari blocks for a script, and open that address as a " +
+    "background tab instead: the steps after it work there. For a sign-in window, for example. Needs a Safari profile (SAFARI_PROFILE). " +
+    "Give a selector or a ref. It refuses CAPTCHA/challenge targets, and never returns URL query/hash data.",
+  {
+    selector: z.string().optional().describe("CSS selector"),
+    ref: z.string().optional().describe("Ref from safari_snapshot"),
+  },
+  async ({ selector, ref }) => {
+    const popup = await _runExtensionBatchAction("clickAndOpenPopup", { selector, ref });
+    if (popup?.receipt) {
+      _trackTab(popup.tabIndex, popup.safeUrl, `${SESSION_ID}:${currentSessionId()}`, "", popup.receipt);
+      _setActiveReceipt(popup.receipt);
+      safari.setActiveTabFromExtension(popup.tabIndex, null);
+    }
+    return jsonResult(popup);
+  },
+]);
 
 // ========== CONSOLE ==========
 
