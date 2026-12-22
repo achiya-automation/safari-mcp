@@ -3,11 +3,12 @@
  * Files in the root that somebody outside this repository reads.
  *
  * The server uses none of them, so a mistake in one breaks no other test. It shows as a listing that
- * cannot be built. The Dockerfile is the example: it copied three modules by name and went on doing so
- * while the server grew to more than twenty.
+ * cannot be built, or as a client that finds no server. The Dockerfile is the example: it copied three
+ * modules by name and went on doing so while the server grew to more than twenty.
  *
  *   Dockerfile   Glama builds a server from the Dockerfile in its repository, or from one it infers, to
  *                list its tools.
+ *   mcp.json     Cursor's plugin directory reads the server from it when this repository is submitted.
  *
  * Run:  node --test test/root-files.test.mjs
  */
@@ -60,4 +61,15 @@ test("the Dockerfile installs on Linux and copies every file the server loads", 
   // npm stops with EBADPLATFORM when package.json's "os" leaves out the system it runs on.
   const install = lines.find((line) => /^RUN npm (ci|install)\b/.test(line)) ?? "";
   if (!pkg.os.includes("linux")) assert.match(install, / --force\b/, "npm refuses to install on Linux without --force");
+});
+
+test("mcp.json gives a client one server, and it is this package", () => {
+  // The directory takes every key below "mcpServers" for a server, and every key of the file itself when
+  // there is no "mcpServers". A file with a name and a description next to the command made six of them.
+  const config = JSON.parse(read("mcp.json"));
+  assert.deepEqual(Object.keys(config), ["mcpServers"]);
+  assert.deepEqual(Object.keys(config.mcpServers), ["safari"]);
+  const { command, args } = config.mcpServers.safari;
+  assert.equal(command, "npx");
+  assert.ok(args.includes(pkg.name), `npx starts ${args.join(" ")}, not ${pkg.name}`);
 });
