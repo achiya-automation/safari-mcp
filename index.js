@@ -36,7 +36,7 @@ import { redactUrl, redactPath, redactUrlFields, redactRequestList, redactLinks 
 import { createSafariSessionHintReader } from "./safari-session-hint.js";
 import { createStaleWorkerPolicy, leaseBuildVerdict, LEASE_BUILD_PREFERENCE_MS, HOME_CONTEXT_ALIVE_MS } from "./worker-upgrade.js";
 import {
-  LINE_TICK_MS, MAX_LANES, MAX_WAIT_MS, WAKE_WAIT_MS,
+  LINE_TICK_MS, MAX_LANES, MAX_WAIT_MS, POLL_HOLD_MS, WAKE_WAIT_MS,
   createLine, emptyAnswer, failureLine, lineError, noAnswer, patience, pausedAnswer, withAnswer,
 } from "./lane.js";
 import {
@@ -1126,6 +1126,7 @@ const _line = createLine();
 
 function _wakeWorker(_reason) {} // provided by polish/wake
 function _pauseHold() { return null; } // provided by polish/control
+function _stampControlRev(_res) {} // provided by polish/control
 
 // Closing its own tab, asking whose tab it is and drawing the pointer go on while the agents are paused.
 const _RUNS_WHILE_PAUSED = new Set(["close_tab", "get_tab_receipt", "get_tab_locus", "show_tab", "reload_extension", "pointer"]);
@@ -1546,8 +1547,9 @@ try {
       }
     }
 
-    // GET /poll — extension asks for next command (long-poll, up to 5s)
+    // GET /poll — extension asks for next command (long-poll, up to POLL_HOLD_MS)
     if (req.method === "GET" && req.url === "/poll") {
+      _stampControlRev(res);
       const pollingWorkerId = _requireActiveHttpWorker(req, res);
       if (!pollingWorkerId) return;
       // A profile-scoped server never releases queued commands until an extension has
@@ -1571,7 +1573,7 @@ try {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify(queuedCommand));
       } else {
-        // Long-poll: wait up to 5 seconds for a command; _wakeHttpPolls() runs check().
+        // Long-poll: wait for a command; _wakeHttpPolls() runs check().
         const check = () => {
           // Dropped with no successor (the stale timer after the Mac slept, a wedged-worker
           // drop): the worker must reconnect, same as the gate above. A 423 here tells it a
@@ -1600,7 +1602,7 @@ try {
           done();
           res.writeHead(204);
           res.end();
-        }, 5000);
+        }, POLL_HOLD_MS);
         const done = () => {
           clearTimeout(timer);
           _httpPollWaiters.delete(check);
@@ -2092,6 +2094,8 @@ async function _askPrimary(command, timeoutMs, reads) {
 // Detect stale HTTP connection (no poll in 30s = disconnected)
 // Only applies to primary instance (extension host) — not proxy mode
 const _staleHttpTimer = setInterval(() => {
+  // A poll that is still open is a sign of life, however long ago it came.
+  if (_httpPollWaiters.size) _extensionLastPollTime = Date.now();
   // After a daemon restart the profile worker can sit in its reconnect backoff for minutes
   // (measured 9 min on 4.9.26) while pages of the profile are already long-polling us for
   // wake-ups. Releasing those polls makes each page ping the worker, and a pinged worker

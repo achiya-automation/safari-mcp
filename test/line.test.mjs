@@ -365,4 +365,40 @@ describe("the line to Safari", TOGETHER, () => {
       assert.match(text, /^Nothing ran\. Safari runs one command at a time, and this call did not get its turn within 30 s\. Repeat this call/);
     });
   });
+
+  describe("an extension with nothing to do", TOGETHER, () => {
+    test("its question for work is held for 25 s, and answered at once when a command comes", async (t) => {
+      const { server, worker } = await ready(t);
+      const timed = async (poll) => {
+        const started = performance.now();
+        const { code, body } = await poll;
+        return { code, body, took: (performance.now() - started) * 10 / 1000 };
+      };
+      const empty = await timed(worker.poll());
+      assert.equal(empty.code, 204);
+      about(25, empty.took);
+      const poll = timed(worker.poll());
+      await server.secs(12);
+      const read = server.send("A", "read_page");
+      const { code, body, took } = await poll;
+      assert.deepEqual([code, body.type], [200, "read_page"]);
+      about(12, took);
+      await worker.answer(body, "text");
+      assert.equal((await read).result, "text");
+    });
+
+    test("as long as it asks it keeps its place, and 20 s after it was last there another one gets it", async (t) => {
+      const { server, worker } = await ready(t);
+      const poll = worker.poll();
+      poll.catch(() => {});
+      await server.secs(23);
+      const other = server.worker();
+      assert.equal((await other.connect()).code, 423);
+      poll.gone(); // Safari stopped it, and with it the open request
+      await server.secs(9);
+      assert.equal((await other.connect()).code, 423);
+      await server.secs(12);
+      assert.equal((await other.connect()).code, 200);
+    });
+  });
 });
