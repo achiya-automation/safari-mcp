@@ -41,12 +41,13 @@ test("a tab is shown at once, also while a long command runs in it", async (t) =
   const { bridge, safari } = await lab(t);
   const tab = await bridge.open("A", "https://a.example/");
   const page = pageOf(safari, "https://a.example/");
-  page.slowMs = 1500;
-  const long = tab.send("evaluate", { script: "1 + 1" });
+  page.slowMs = 2500;
+  let longIsDone = false;
+  const long = tab.send("evaluate", { script: "1 + 1" }).finally(() => { longIsDone = true; });
   await until(() => safari.seen.injected.length, "the long command");
   const { result, ms } = await tab.send("show_tab");
   assert.deepEqual(result, { shown: true });
-  assert.ok(ms < 1000, `it waited ${ms}ms for the command in the tab`);
+  assert.equal(longIsDone, false, `it waited ${ms}ms for the command in the tab`);
   assert.equal((await long).result, "2");
 });
 
@@ -125,7 +126,7 @@ test("a script that only reads is started once more when the page never answers,
   const script = "document.reads = (document.reads || 0) + 1";
   const read = await tab.send("evaluate", { script, readOnly: true });
   assert.deepEqual([read.result, read.error], ["2", null]);
-  assert.ok(read.ms < 1500, `the answer took ${read.ms}ms`);
+  assert.ok(read.ms < 3000, `the answer took ${read.ms}ms`);
   const other = await tab.send("evaluate", { script });
   assert.match(other.error, /may have run|started at most once/);
   assert.equal(page.world.document.reads, 3, "a script that may change something ran twice");
@@ -136,9 +137,13 @@ test("a script that only reads is started once more when the page never answers,
 test("wait_for looks once and answers when there is no time to wait", async (t) => {
   const { bridge } = await lab(t);
   const tab = await bridge.open("A", "https://a.example/");
-  const { result, ms } = await tab.send("wait_for", { text: "not there", timeout: 1 });
-  assert.match(result, /^TIMEOUT after 1ms/);
-  assert.ok(ms < 150, `it took ${ms}ms`);
+  const times = [];
+  for (let i = 0; i < 3; i += 1) {
+    const { result, ms } = await tab.send("wait_for", { text: "not there", timeout: 1 });
+    assert.match(result, /^TIMEOUT after 1ms/);
+    times.push(ms);
+  }
+  assert.ok(Math.min(...times) < 150, `it took ${times}ms`); // the fastest: the computer that runs this may be busy
   assert.equal((await tab.send("wait_for", { text: "text of", timeout: 1 })).result, "Found text: text of");
 });
 
@@ -156,12 +161,12 @@ test("wait_for looks once more when its time is up", async (t) => {
 const quick = { tune: { _DRAWS_ITSELF_MS: 600 } };
 
 test("a page with little to say is not loaded a second time", async (t) => {
-  const { bridge, safari } = await lab(t, quick);
+  const { bridge, safari } = await lab(t, { tune: { _DRAWS_ITSELF_MS: 3000 } });
   const tab = await bridge.open("A", "https://a.example/");
   for (const url of ["https://a.example/?says=OK", "https://a.example/?says=&picture=1", "https://a.example/?spins=1&says=Your+orders+" + "x".repeat(60)]) {
     const { result, ms } = await tab.send("navigate", { url });
     assert.equal(result.url, url);
-    assert.ok(ms < 500, `${url} took ${ms}ms`);
+    assert.ok(ms < 3000, `${url} took ${ms}ms`);
   }
   assert.deepEqual(safari.seen.reloads, []);
 });

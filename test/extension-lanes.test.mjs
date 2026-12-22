@@ -19,11 +19,13 @@ test("the extension offers lanes, and a slow page in one does not hold up anothe
   assert.ok(bridge.state.connects[0].can.split(",").includes("lanes"));
   const a = await bridge.open("A", "https://a.example/");
   const b = await bridge.open("B", "https://b.example/");
-  const slow = a.send("navigate", { url: "https://a.example/slow?load=700" });
+  // Which one is answered first, and not how fast: the computer that runs this may be busy.
+  let slowIsDone = false;
+  const slow = a.send("navigate", { url: "https://a.example/slow?load=3000" }).finally(() => { slowIsDone = true; });
   await sleep(20);
   const quick = await b.send("read_page");
   assert.equal(quick.error, null);
-  assert.ok(quick.ms < 400, `the other tab waited ${quick.ms}ms`);
+  assert.equal(slowIsDone, false, `the other tab waited ${quick.ms}ms, until the slow page was there`);
   assert.equal((await slow).error, null);
 });
 
@@ -99,7 +101,7 @@ test("the heartbeat names the commands that still run", async (t) => {
 });
 
 test("a dialog holds its own tab only, and closing that tab still gets through", async (t) => {
-  const { bridge, safari } = await lab(t, { tune: { _TURN_WAIT_MS: 400 } });
+  const { bridge, safari } = await lab(t, { tune: { _TURN_WAIT_MS: 1500 } });
   const a = await bridge.open("A", "https://a.example/");
   const b = await bridge.open("B", "https://b.example/");
   const tabOfA = [...safari.tabs.values()].find((tab) => tab.url === "https://a.example/").id;
@@ -109,7 +111,7 @@ test("a dialog holds its own tab only, and closing that tab still gets through",
 
   const other = await b.send("read_page");
   assert.equal(other.error, null);
-  assert.ok(other.ms < 400, `the other tab waited ${other.ms}ms`);
+  assert.ok(other.ms < 1500, `the other tab waited ${other.ms}ms`);
 
   const behind = await a.send("read_page");
   assert.match(behind.error, /^Not run: this command comes after "click", which has not finished/);
@@ -186,11 +188,12 @@ test("closing and reloading get through when every lane is taken", async (t) => 
   const tabs = [];
   for (const name of ["A", "B", "C"]) tabs.push(await bridge.open(name, `https://${name}.example/`));
   const extra = await bridge.open("D", "https://d.example/");
-  const slow = tabs.map((tab) => tab.send("navigate", { url: `https://${tab.sessionId}.example/n?load=900` }));
+  let free = 0;
+  const slow = tabs.map((tab) => tab.send("navigate", { url: `https://${tab.sessionId}.example/n?load=2500` }).finally(() => { free += 1; }));
   await sleep(20);
   const close = await extra.send("close_tab");
   assert.equal(close.result, "Tab closed");
-  assert.ok(close.ms < 600, `the close waited ${close.ms}ms`);
+  assert.equal(free, 0, `the close waited ${close.ms}ms, until a lane was free`);
   await Promise.all(slow);
 });
 

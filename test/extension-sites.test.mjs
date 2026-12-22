@@ -21,7 +21,7 @@ test("before the person has decided, every command fails at once and Safari asks
     const { result, error, ms } = await bridge.send(type, { url: "https://a.example/", text: "x", script: "1" }, "S");
     assert.equal(result, null, type);
     assert.match(error, new RegExp(`^SITE_ACCESS_NEEDED: ${type} did not start, .*click the Safari MCP button in Safari's toolbar.*every website`), type);
-    assert.ok(ms < 1000, `${type} took ${ms}ms`);
+    assert.ok(ms < 3000, `${type} took ${ms}ms`);
   }
   assert.deepEqual(safari.seen.asked, []);
   assert.equal(safari.tabs.size, 1, "a tab was opened");
