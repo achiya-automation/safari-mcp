@@ -17,6 +17,7 @@
   const REST_MS = 20000; // no order for so long: the pointer turns hollow
   const LEAVE_MS = 75000; // and then it goes
   const STOPPED_MS = 6000; // the person took over, so it does not stay in the way
+  const UNDER = 72; // what the pointer and its name need under a field
   const ARROW = "M0 0v16.4l3.8-3.6 2.6 6.1 3-1.3-2.6-5.9h5.6z";
   // The agent's name in a sentence comes between these two, and is drawn as its tag: the same one as in the popover.
   const NAME = /\uE000([^\uE001]*)\uE001/;
@@ -62,6 +63,7 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
   let before = null; // where it was when it left
   let state = "working"; // or "waiting", "stopped"
   let kept = null; // the order that came while nobody was looking: { order, since }
+  let mouse = null; // the person's own, while the pointer is drawn
   let timer = 0;
 
   const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -69,6 +71,7 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
   const clamp = (value, low, high) => Math.max(low, Math.min(value, Math.max(low, high)));
   const room = () => ({ width: document.documentElement.clientWidth || innerWidth, height: innerHeight });
   const within = (box, x, y) => Boolean(box) && x > box.left && x < box.right && y > box.top && y < box.bottom;
+  const over = (box, other) => Boolean(box) && other.left < box.right && other.right > box.left && other.top < box.bottom && other.bottom > box.top;
   const answer = () => ({ drawn: true, seen: document.hasFocus(), x: at.x, y: at.y });
 
   // ---------- the elements ----------
@@ -112,6 +115,7 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
       line.hidden = true;
       ui = { host, all, rings, x, y, me, wave, arrow: arrow(me, "arrow"), tag: make("b", "tag", me), line, boxes: {} };
       addEventListener("mousemove", stepAside, { capture: true, passive: true });
+      addEventListener("keydown", stepAsideForWords, { capture: true, passive: true });
       addEventListener("resize", settle, { passive: true });
       addEventListener("pagehide", remove);
     }
@@ -128,12 +132,13 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
   function remove() {
     clearTimeout(timer);
     removeEventListener("mousemove", stepAside, { capture: true });
+    removeEventListener("keydown", stepAsideForWords, { capture: true });
     removeEventListener("resize", settle);
     removeEventListener("pagehide", remove);
     ui?.host.remove();
     ui = null;
     before = at;
-    at = null;
+    at = mouse = null;
   }
 
   async function leave() {
@@ -157,17 +162,19 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     const byRef = (ref) => deep(`[data-mcp-ref="${String(ref).replace(/["\\]/g, "\\$&")}"]`);
     try {
       if (target.fields) return target.fields.map((selector) => deep(selector)).filter(shown);
-      if (target.focused) {
-        let element = document.activeElement;
-        while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
-        return element && element !== document.body && element !== document.documentElement && shown(element) ? [element] : [];
-      }
+      if (target.focused) return [focused()].filter(shown);
       const element = typeof clickTarget === "function" ? clickTarget(target)
         : target.ref ? byRef(target.ref) : target.selector ? deep(target.selector) : null;
       return shown(element) ? [element] : [];
     } catch {
       return [];
     }
+  }
+
+  function focused() {
+    let element = document.activeElement;
+    while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
+    return element === document.body || element === document.documentElement ? null : element;
   }
 
   function shown(element) {
@@ -180,9 +187,11 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     const { width, height } = room();
     let box = element.getBoundingClientRect();
     const writing = how === "write";
+    // The person will write here: with the field low in the window the name would hang over what they write.
+    const cramped = writing && state === "waiting" && box.height < 64 && height - box.bottom < UNDER;
     // As the click will do it, and at once: the pointer must not chase a page that glides.
     if (!writing && typeof bringIntoReach === "function") box = bringIntoReach(element);
-    else if (box.top < 0 || box.left < 0 || box.bottom > height || box.right > width) {
+    else if (cramped || box.top < 0 || box.left < 0 || box.bottom > height || box.right > width) {
       element.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
       box = element.getBoundingClientRect();
     }
@@ -213,10 +222,12 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
   }
 
   function put(to) {
+    const moved = !at || Math.hypot(to.x - at.x, to.y - at.y) > 2;
     ui.x.style.transform = `translateX(${to.x}px)`;
     ui.y.style.transform = `translateY(${to.y}px)`;
     at = to;
     hang(to);
+    if (moved) dim();
   }
 
   // ---------- movement: always the answer to something the agent does, never by itself ----------
@@ -271,12 +282,22 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     addEventListener("scroll", () => ui?.rings.replaceChildren(), { capture: true, passive: true, once: true });
   }
 
+  const dim = () => ui.me.classList.toggle("faint", Boolean(mouse) && within(ui.boxes.me, mouse.x, mouse.y));
+
   // The pointer and the sentence never hide what the person's own mouse goes to. Events an agent makes are not trusted ones.
   function stepAside(event) {
     if (!event.isTrusted || !ui) return;
     const { clientX: x, clientY: y } = event;
-    ui.me.classList.toggle("faint", within(ui.boxes.me, x, y));
+    mouse = { x, y };
+    dim();
     ui.line.classList.toggle("faint", within(ui.boxes.line, x, y) && !within(ui.boxes.word, x, y));
+  }
+
+  // The Mac hides its own pointer while a person types. This one hides too when it lies on the field they type in.
+  function stepAsideForWords(event) {
+    if (!event.isTrusted || !ui || state !== "waiting") return;
+    const field = focused();
+    if (field && over(ui.boxes.me, field.getBoundingClientRect())) ui.me.classList.add("faint");
   }
 
   function settle() {
@@ -365,6 +386,7 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     ui.line.replaceChildren(sentence(says.going));
     measure();
     state = "working";
+    dim();
     stay();
     await pause(1500);
     if (ui && state === "working") hush();
@@ -401,6 +423,7 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     for (const fading of ui.all.getAnimations()) fading.cancel();
     if (ui.tag.textContent !== order.name) ui.tag.textContent = order.name || "";
     if (order.state) state = order.state;
+    if (order.state && state !== "waiting") dim();
     stay();
     if (order.says && state === "waiting") say(order.says);
     else if (order.state && !ui.line.hidden) hush();

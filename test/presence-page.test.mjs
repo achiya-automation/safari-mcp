@@ -323,6 +323,49 @@ test("it steps aside for the person's own mouse, not for one that a script moves
   assert.equal(faint(), false);
 });
 
+test("under the person's mouse it is faint only while it stays there", async () => {
+  const page = open();
+  await page.tell({ do: "point", how: "press", target: { selector: "#buy" } });
+  page.trusted(page.window, "mousemove", { clientX: 142, clientY: 224 });
+  await page.tell({ do: "point", how: "press", target: { selector: "#buy" } });
+  assert.equal(page.find(".me").classList.contains("faint"), true, "still under the mouse");
+  await page.tell({ do: "point", how: "press", target: { selector: "#mail" } });
+  assert.equal(page.find(".me").classList.contains("faint"), false, "it went on, and the mouse did not");
+});
+
+test("while the person types in the field it stands on, it hides, as the Mac's own pointer does", async () => {
+  const page = open();
+  const faint = () => page.find(".me").classList.contains("faint");
+  const field = page.document.querySelector("#mail");
+  await page.tell({ do: "point", how: "write", target: { selector: "#mail" } });
+  field.focus();
+  page.trusted(page.window, "keydown");
+  assert.equal(faint(), false, "native keys of the agent are trusted too, and nobody waits for the person");
+
+  await page.tell({ do: "point", how: "write", target: { selector: "#mail" }, state: "waiting", says: SAYS });
+  field.dispatchEvent(new page.window.KeyboardEvent("keydown", { key: "4", bubbles: true }));
+  assert.equal(faint(), false, "a key that a script presses");
+  page.document.querySelector("#note").focus();
+  page.trusted(page.window, "keydown");
+  assert.equal(faint(), false, "they type somewhere else");
+  field.focus();
+  page.trusted(page.window, "keydown");
+  assert.equal(faint(), true);
+  await page.tell({ do: "point", how: "write", target: { selector: "#mail" }, state: "waiting", says: SAYS });
+  assert.equal(faint(), true, "the agent asks again and the person is still typing");
+  await page.tell({ do: "here", state: "working" });
+  assert.equal(faint(), false, "the agent goes on");
+});
+
+test("a field low in the window comes to the middle when the person has to fill it", async () => {
+  const page = open({ html: `<!doctype html><title>Code</title><input id="code" data-box="300,650,400,30">` });
+  await page.tell({ do: "point", how: "write", target: { selector: "#code" } });
+  assert.deepEqual(page.scrolled, [], "the agent writes there: nothing has to move");
+  await page.tell({ do: "point", how: "write", target: { selector: "#code" }, state: "waiting", says: SAYS });
+  assert.deepEqual(page.scrolled.map((one) => [one.id, one.options.block, one.options.behavior]), [["code", "center", "instant"]]);
+  assert.ok(page.tip().y < 400, "and the pointer went with it");
+});
+
 test("whoever asked their Mac for less motion gets a pointer that is simply there", async () => {
   const page = open({ still: true });
   await page.tell({ do: "point", how: "press", target: { selector: "#buy" } });
