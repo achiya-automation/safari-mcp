@@ -6645,10 +6645,14 @@ async function _tellPointer(tabId, order) {
 
 // Where a command acts. What it writes stays out of it.
 function _pointerTarget(type, { ref, selector, text, x, y, fields, point }) {
-  if (point) return { ref: point.ref, selector: point.selector, x: point.x, y: point.y };
-  if (type === "fill_form") {
-    return { fields: (Array.isArray(fields) ? fields : []).map((field) => field?.selector).filter((one) => typeof one === "string") };
+  const known = (list) => list.filter((one) => typeof one === "string");
+  if (point) {
+    return {
+      ref: point.ref, selector: point.selector, text: point.text, x: point.x, y: point.y, focused: point.focused,
+      fields: Array.isArray(point.fields) ? known(point.fields) : undefined,
+    };
   }
+  if (type === "fill_form") return { fields: known((Array.isArray(fields) ? fields : []).map((field) => field?.selector)) };
   if (_POINTER_HOW[type] === "write") return ref || selector ? { ref, selector } : { focused: true };
   return { ref, selector, x, y, text: type === "click" ? text : undefined };
 }

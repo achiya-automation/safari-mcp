@@ -185,7 +185,7 @@ const ROUTING = `async function _waitForExtensionToWake() { _extensionConnected 
 ${cut("// ========== A TAB THAT MOVED ON", "\n// Try the profile-verified extension first.")}
 ${cut("function _pageRefusedScripts(", "\n// The cookie / localStorage / sessionStorage tools")}
 ${cut("const _PAGE_TOOLS = new Map(", "\n// SAFARI_MCP_TOOLS (idea from PR #204")}
-return { _asPageTool, _pageTool, _PAGE_TOOLS };`;
+return { _asPageTool, _pageTool, _PAGE_TOOLS, _WINDOW_TOOLS };`;
 const CSP = "Error: CSP blocked all strategies - the script did not run. Falling back to AppleScript.";
 
 function routing({ replies, allowed = false, connected = true, profile = true, owned = true, receipt = "active", wakes = () => false } = {}) {
@@ -230,13 +230,13 @@ function routing({ replies, allowed = false, connected = true, profile = true, o
     extensionOrFallback: {},
     console: { error() {} },
   };
-  const { _pageTool, _PAGE_TOOLS, _asPageTool } = new Function(...Object.keys(env), ROUTING)(...Object.values(env));
+  const { _pageTool, _PAGE_TOOLS, _WINDOW_TOOLS, _asPageTool } = new Function(...Object.keys(env), ROUTING)(...Object.values(env));
   const call = (op, scripts = ["document.title"], args = {}) => _pageTool(op, args, async (run) => {
     if (!run) return { content: [{ type: "text", text: "no route" }] };
     let last;
     for (const script of scripts) last = await run(script, async () => `AppleScript ran ${script}`);
     return { content: [{ type: "text", text: last }] };
-  }, _PAGE_TOOLS.get(op));
+  }, _PAGE_TOOLS.get(op) || _WINDOW_TOOLS.get(op));
   return { call, sent, aliases, _asPageTool };
 }
 
@@ -248,6 +248,32 @@ test("a page script goes to the extension, in the tab the call names", async () 
   assert.equal(h.sent[0].receipt, "mine");
   assert.equal(h.sent[0].sessionId, "S:c");
   assert.equal(h.sent[0].script, "/*window*/(function(){})()", "the prefix keeps a refused script out of a Worker, which has no page");
+});
+
+test("the agent's pointer hears once what a tool acts on, and never what it writes", async () => {
+  const pointed = async (op, args) => {
+    const h = routing({ replies: ["one", "two"] });
+    await h.call(op, ["first", "second"], args);
+    assert.equal("point" in h.sent[1], false, `${op}: it is there already`);
+    assert.doesNotMatch(JSON.stringify(h.sent[0].point ?? {}), /SECRET/, op);
+    return h.sent[0].point && JSON.parse(JSON.stringify(h.sent[0].point));
+  };
+  const fields = [{ selector: "#a", value: "SECRET" }, { selector: "#b", value: "SECRET" }];
+  for (const [op, args, expected] of [
+    ["drag", { sourceSelector: "#card", targetSelector: "#done" }, { how: "press", selector: "#card" }],
+    ["drag", { sourceX: 10, sourceY: 20, targetX: 30, targetY: 40 }, { how: "press", x: 10, y: 20 }],
+    ["click_and_wait", { text: "Buy", waitFor: "#thanks" }, { how: "press", text: "Buy" }],
+    ["fill_and_submit", { fields, submitSelector: "#go" }, { how: "write", fields: ["#a", "#b"] }],
+    ["upload_file", { ref: "4_7", filePath: "/tmp/SECRET.png" }, { how: "write", ref: "4_7" }],
+    ["react_select_set", { selector: "#size", value: "SECRET" }, { how: "write", selector: "#size" }],
+    ["paste_image", { filePath: "/tmp/SECRET.png" }, { how: "write", focused: true }],
+    ["native_click", { ref: "4_7" }, { how: "press", ref: "4_7" }],
+    ["native_click", { x: 5, y: 6, doubleClick: true }, { how: "twice", x: 5, y: 6 }],
+    ["native_hover", { text: "Menu" }, { how: "over", text: "Menu" }],
+    ["native_type", { value: "SECRET", selector: "#note" }, { how: "write", selector: "#note" }],
+    ["native_type", { value: "SECRET" }, { how: "write", focused: true }],
+    ["extract_meta", {}, undefined],
+  ]) assert.deepEqual(await pointed(op, args), expected, op);
 });
 
 test("where the page refuses scripts, a tool of the DOM runs beside the page and stays there", async () => {

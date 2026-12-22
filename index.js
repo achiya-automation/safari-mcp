@@ -3955,19 +3955,20 @@ safari.setExtensionTabMarker(async (marker) => {
 //   raw:   the reply is the page's own data, which may begin with "Error: " as a failed script does.
 //   moves: the tool itself sends the tab to another page: it goes on there, and its reply carries the
 //          tab's new receipt, as safari_navigate's does (_followTab).
+//   point: what the agent's pointer does on the page, at the thing the tool acts on (_pointOf).
 const _PAGE_TOOLS = new Map(Object.entries({
   handle_dialog: { main: true },
   start_console: { main: true }, get_console: { main: true }, clear_console: { main: true }, console_filter: { main: true },
   mock_route: { main: true }, clear_mocks: { main: true },
   start_network_capture: { main: true }, network_details: { main: true }, clear_network: { main: true }, throttle_network: { main: true },
   override_geolocation: { main: true },
-  verify_state: { main: true }, react_select_set: { main: true }, react_select_list_options: { main: true },
+  verify_state: { main: true }, react_select_set: { main: true, point: "write" }, react_select_list_options: { main: true },
   network: {}, performance_metrics: {}, css_coverage: {}, webkit_compat: {}, inspect_viewport: {}, safe_area_insets: {}, check_pwa: {},
   accessibility_snapshot: {}, analyze_page: {}, detect_forms: {}, get_computed_style: {},
   extract_tables: {}, extract_meta: {}, extract_images: {},
   list_indexed_dbs: {}, get_indexed_db: {},
-  drag: {}, select_option: {}, upload_file: {}, paste_image: {},
-  click_and_wait: { moves: true }, fill_and_submit: { moves: true },
+  drag: { point: "press" }, select_option: {}, upload_file: { point: "write" }, paste_image: { point: "write" },
+  click_and_wait: { moves: true, point: "press" }, fill_and_submit: { moves: true, point: "write" },
   get_cookies: { raw: true }, local_storage: { raw: true }, session_storage: { raw: true }, export_storage: { raw: true },
   set_cookie: {}, delete_cookies: {}, import_storage: {},
   set_local_storage: {}, delete_local_storage: {}, set_session_storage: {}, delete_session_storage: {},
@@ -3979,10 +3980,19 @@ const _PAGE_TOOLS = new Map(Object.entries({
 // window, bring the tab on show, prove it, and give the user's tab back (native-window.js). What the
 // tool is for happens outside the page, so a page script of it that got no answer has changed nothing.
 const _WINDOW_TOOLS = new Map(Object.entries({
-  native_click: {}, native_hover: {}, native_keyboard: {}, native_type: {},
+  native_click: { point: "press" }, native_hover: { point: "over" }, native_keyboard: {}, native_type: { point: "write" },
   resize: {}, emulate: { main: true }, reset_emulation: { main: true },
   screenshot: {}, screenshot_element: {}, save_pdf: {},
 }));
+
+// What a tool acts on, for the agent's pointer (extension/presence.js), which goes there with the tool's
+// first script. What the tool writes there is no part of it.
+function _pointOf(how, { sourceSelector, sourceX, sourceY, ref, selector = sourceSelector, text, x = sourceX, y = sourceY, fields, doubleClick }) {
+  if (!how) return null;
+  if (fields) return { how, fields: fields.map((field) => field.selector) };
+  if (how === "write") return ref || selector ? { how, ref, selector } : { how, focused: true };
+  return { how: doubleClick ? "twice" : how, ref, selector, text, x, y };
+}
 
 // buildServer registers every tool through here: a page tool gets the receipt parameter, the
 // ownership guard and the route, and its handler only names the safari.js function.
@@ -4003,7 +4013,7 @@ async function _pageTool(op, args, run, flags) {
   if (!_preferAppleScript && !_extensionConnected) await _waitForExtensionToWake(op);
   if (!_extensionReaches(receipt)) return run();
   const call = { as: op, reads: _onlyReads(op) || _WINDOW_TOOLS.has(op), waited: 0 };
-  const route = { op, receipt, ...flags, beside: false, ran: 0, moved: false, call };
+  const route = { op, receipt, ...flags, point: _pointOf(flags.point, args), beside: false, ran: 0, moved: false, call };
   const reply = await safari.withPageRoute({
     run: (script, viaAppleScript) => _runPageScript(script, viaAppleScript, route),
     locate: (ms) => _locateTab(route, ms),
@@ -4059,12 +4069,17 @@ async function _runPageScript(script, viaAppleScript, route) {
   if (_extensionConnected && (!_preferAppleScript || _profileExtensionVerified)) {
     const receipt = _receiptToken(route.receipt);
     // The comment names `window`, so that a refused script is never tried in a Worker, which has no page.
-    const send = () => sendToExtension("evaluate", {
-      script: `/*window*/${script}`,
-      ...(receipt ? { receipt } : {}),
-      ...(route.beside ? { frame: 0 } : {}),
-      sessionId: `${SESSION_ID}:${currentSessionId()}`,
-    }, _commandTimeouts.evaluate, call);
+    const send = () => {
+      const { point } = route;
+      route.point = null; // the agent's pointer goes there once
+      return sendToExtension("evaluate", {
+        script: `/*window*/${script}`,
+        ...(point ? { point } : {}),
+        ...(receipt ? { receipt } : {}),
+        ...(route.beside ? { frame: 0 } : {}),
+        sessionId: `${SESSION_ID}:${currentSessionId()}`,
+      }, _commandTimeouts.evaluate, call);
+    };
     try {
       let reply = await send();
       if (_pageRefusedScripts(reply) && !route.main && !route.beside) {

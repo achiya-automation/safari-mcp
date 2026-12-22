@@ -64,6 +64,19 @@ test("what is written never travels with the pointer", async (t) => {
   assert.doesNotMatch(JSON.stringify(orders(tab.id)), /SECRET/);
 });
 
+test("before a page tool, whose work is a script, it goes where the server says that the tool acts", async (t) => {
+  const { work, orders } = await lab(t);
+  const tab = await work("https://shop.example/");
+  for (const point of [{ how: "press", text: "Buy" }, { how: "write", focused: true }, { how: "write", fields: ["#a", 5, "#b"] }]) {
+    await tab.send("evaluate", { script: "1", point });
+  }
+  await tab.send("evaluate", { script: "1" }); // an agent's own script says nothing of the kind
+  const points = orders(tab.id).filter((one) => one.do === "point");
+  assert.deepEqual(plain(points.map((one) => [one.how, one.target])), [
+    ["press", { text: "Buy" }], ["write", { focused: true }], ["write", { fields: ["#a", "#b"] }],
+  ]);
+});
+
 test("a page behind others is told once in a while, and nobody waits for it", async (t) => {
   const made = await lab(t);
   const tab = await made.work("https://shop.example/", { front: false });
