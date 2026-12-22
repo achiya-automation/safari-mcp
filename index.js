@@ -51,6 +51,7 @@ import { CHALLENGE_PATH, createChallengeStore, issueChallenge, nonceIsCurrent, v
 import { profileWindowTest } from "./injected-escape.js";
 import { WAKE_PAGE_PATH, WAKE_PAGE_HTML, wakePageUrl } from "./wake-page.js";
 import { BELL_PATH, createBells, createWaker, wakeMode } from "./wake.js";
+import { provesHolderGone, settleCommands } from "./worker-replaced.js";
 import { redactFieldValues, redactReadPage } from "./sensitive-fields.js";
 
 // Before the first fetch: a secondary's /proxy-check to a primary that just went away
@@ -1062,6 +1063,7 @@ function _dequeueHttpCommand(workerId) {
     // Never deliver an orphaned or already-claimed mutation out of band.
     if (!pending || pending.dispatchedWorkerId) continue;
     pending.dispatchedWorkerId = workerId;
+    pending.command = cmd;
     return cmd;
   }
   return null;
@@ -1512,7 +1514,8 @@ try {
         const reloadHandoffToken = _reloadHandoffToken(req);
         _noteCurrentBuildWorker(build);
         _noteHomeContext(build, originId);
-        if (!_mayReplaceActiveHttpWorker(workerId, reloadHandoffToken, Date.now(), build, originId)) {
+        if (!_holderWasReplacedBy(workerId, originId) &&
+            !_mayReplaceActiveHttpWorker(workerId, reloadHandoffToken, Date.now(), build, originId)) {
           if (build) _logContextRefused(workerId, originId);
           _connectingHttpWorkers.delete(workerId);
           res.writeHead(423, { "Content-Type": "application/json" });
@@ -1528,6 +1531,7 @@ try {
         _connectingHttpWorkers.delete(workerId);
         if (workerChanged) {
           _adoptReloadHandoff(workerId);
+          _takeOver(workerId);
           _extensionConnectionGeneration += 1;
           _wakeHttpPolls(); // the superseded worker's open poll answers 423 now
         }
@@ -1584,7 +1588,8 @@ try {
       }
       _noteCurrentBuildWorker(connectingWorker.build);
       _noteHomeContext(connectingWorker.build, connectingWorker.origin);
-      if (!_mayReplaceActiveHttpWorker(workerId, connectingWorker.reloadHandoffToken, Date.now(), connectingWorker.build || "", connectingWorker.origin || "")) {
+      if (!_holderWasReplacedBy(workerId, connectingWorker.origin) &&
+          !_mayReplaceActiveHttpWorker(workerId, connectingWorker.reloadHandoffToken, Date.now(), connectingWorker.build || "", connectingWorker.origin || "")) {
         if (connectingWorker.build) _logContextRefused(workerId, connectingWorker.origin);
         _connectingHttpWorkers.delete(workerId);
         res.writeHead(423, { "Content-Type": "application/json" });
@@ -1600,6 +1605,7 @@ try {
       _connectingHttpWorkers.delete(workerId);
       if (workerChanged) {
         _adoptReloadHandoff(workerId);
+        _takeOver(workerId);
         _wakeHttpPolls();
       }
       _profileExtensionVerified = true;
@@ -1771,7 +1777,7 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow")}
           res.end(JSON.stringify({ result }));
         } catch (err) {
           res.writeHead(200, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: err.message, dispatched: err.dispatched }));
+          res.end(JSON.stringify({ error: err.message, dispatched: err.dispatched, code: err.code, ran: err.ran }));
         }
       });
       return;
@@ -1874,7 +1880,7 @@ async function _proxyToExtension(type, payload, timeoutMs = 30000) {
   });
   if (!res.ok) throw new Error(`Proxy error: ${res.status}`);
   const data = await res.json();
-  if (data.error) throw Object.assign(new Error(data.error), { dispatched: data.dispatched });
+  if (data.error) throw Object.assign(new Error(data.error), { dispatched: data.dispatched, code: data.code, ran: data.ran });
   return data.result;
 }
 
@@ -1994,6 +2000,7 @@ function _extensionAsleep() {
 // origin in every Safari, so nobody who led before can be waited for. Commands nobody has taken stay
 // in the queue: the wake that is under way brings the extension that will run them.
 function _forgetSafari() {
+  _settleLostCommands("", true);
   _homeOrigin = "";
   _homeOriginSeenAt = 0;
   _currentBuildWorkerSeenAt = 0;
@@ -2010,6 +2017,56 @@ function _noteSafariProcess(sessionHint) {
   if (pid === _safariPid) return;
   if (_safariPid) _forgetSafari();
   _safariPid = pid;
+}
+
+// ========== A WORKER THAT IS GONE (worker-replaced.js) ==========
+let _activeHttpWorkerMetAt = 0;
+
+// This worker proves that the one that leads is gone, so it leads from now on, whatever that one had
+// taken and however recently it was heard of.
+function _holderWasReplacedBy(workerId, origin) {
+  return provesHolderGone(
+    { id: workerId, origin, metAt: _workerLedger.get(workerId)?.firstSeen ?? 0 },
+    {
+      id: _activeHttpWorkerId, origin: _activeHttpWorkerOrigin, metAt: _activeHttpWorkerMetAt,
+      aliveAt: _httpPollWaiters.size ? Infinity : Math.max(_extensionLastPollTime, _extensionLastHeartbeat),
+    },
+  );
+}
+
+// Another worker leads than before.
+function _takeOver(workerId) {
+  _activeHttpWorkerMetAt = _workerLedger.get(workerId)?.firstSeen ?? Date.now();
+  _settleLostCommands(workerId);
+}
+
+// Settles every command that was given to a worker other than `holder`.
+function _settleLostCommands(holder, safariClosed = false) {
+  const taken = [];
+  for (const [id, { command, dispatchedWorkerId, sentAgain }] of _pendingRequests) {
+    if (!dispatchedWorkerId || dispatchedWorkerId === holder) continue;
+    taken.push({ id, type: command.type, reads: _SENT_AGAIN.has(command.type), sentAgain });
+  }
+  const settled = settleCommands({
+    taken,
+    safariClosed,
+    again(ids) {
+      _commandQueue.unshift(...ids.map((id) => {
+        const pending = _pendingRequests.get(id);
+        clearTimeout(pending.timer);
+        Object.assign(pending, { sentAgain: true, dispatchedWorkerId: "", timer: pending.armTimer() });
+        return pending.command;
+      }));
+    },
+    fail(id, error) {
+      const pending = _pendingRequests.get(id);
+      clearTimeout(pending.timer);
+      _pendingRequests.delete(id);
+      if (pending.reloadHandoff) _cancelReloadHttpWorkerHandoff(pending.reloadHandoff);
+      pending.reject(error);
+    },
+  });
+  if (settled) console.error(`[Safari MCP] ${safariClosed ? "Safari was closed" : "the extension restarted"} in the middle of a command; ${settled}`);
 }
 
 // ========== SHARED EXTENSION LOGIC ==========
@@ -2298,6 +2355,11 @@ const _noOwnershipCheck = new Set([
   "inspect_viewport", "safe_area_insets", "check_pwa", "webkit_compat",
   "verify_state", "react_select_list_options",
 ]);
+
+// What is sent once more when the extension restarted in the middle of it (worker-replaced.js): it
+// changes nothing, not even which tab is current, or the receipt that names one.
+const _SENT_AGAIN = new Set([..._noOwnershipCheck, "get_url", "get_title", "get_tab_locus", "wait_for"]);
+for (const type of ["new_tab", "switch_tab", "reload_extension"]) _SENT_AGAIN.delete(type);
 
 // run_script action names (camelCase) that don't require an owned tab — strictly
 // read-only steps, plus newTab/switchTab/listTabs which mirror _noOwnershipCheck
@@ -3110,6 +3172,9 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
         if (String(err?.message || err).includes("Tab safety:")) {
           throw /not valid for this origin/.test(err.message) ? _withRotationAdvice(err) : err;
         }
+        // It says itself what happened and whether anything ran (worker-replaced.js). Only what did
+        // not run may be tried in another way, and with a profile there is none.
+        if (err?.ran && (err.ran !== "no" || _preferAppleScript)) throw err;
         // The extension sent the action and could not learn its outcome: a busy page still has it
         // in line and runs it when it frees up. AppleScript waits in that same line, so it would
         // act a second time.
@@ -3323,6 +3388,13 @@ async function _runPageScript(script, viaAppleScript, route) {
         if (!/not valid for this origin/.test(message)) throw err;
         if (route.moves && route.ran && await _followMovedTab(route)) return _runPageScript(script, viaAppleScript, route);
         throw _withRotationAdvice(err);
+      }
+      // The extension restarted in the middle of it. Reading is asked once more; anything else may
+      // have run, and its error says so.
+      if (err?.ran) {
+        if (route.again || !/^The extension restarted/.test(message) || !_noOwnershipCheck.has(op)) throw err;
+        route.again = true;
+        return _runPageScript(script, viaAppleScript, route);
       }
       // Run again only what surely did not run, or only reads. A page that does not answer keeps the
       // script in line and runs it when it frees up; AppleScript would wait in that same line.

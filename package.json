@@ -76,6 +76,7 @@
     "worker-ledger.js",
     "wake.js",
     "wake-page.js",
+    "worker-replaced.js",
     "bridge-challenge.js",
     "safari-session-hint.js",
     "worker-upgrade.js",
