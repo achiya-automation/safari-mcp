@@ -4205,13 +4205,13 @@ export async function replaceEditorContent({ text }) {
 // possible the page draws itself (domScreenshot). A window shows only its selected tab, so a capture
 // of a tab behind another one selects it first, which takes away the tab the user looks at. Only a
 // call that asks for exactly what the screen shows (`exact`) does that: any other tab stays behind
-// and draws itself. So does every tab of a locked Mac, where a capture gives the lock screen, one
-// whose window macOS does not let be captured, and a whole page where there is no `capture` of it.
+// and draws itself. So does a whole page where there is no `capture` of it, every tab of a locked
+// Mac, where a capture gives the lock screen, and one whose window macOS does not let be captured.
 // `how.drawn` says which of these it was.
 async function _pictured(capture, what, { exact = false, how = {} } = {}) {
   delete how.drawn;
   let failed = null;
-  const locked = await isScreenLocked();
+  const locked = Boolean(capture) && await isScreenLocked();
   if (capture && !locked) {
     if (!_pageRoute.getStore()) await refreshTargetWindow();
     try {
@@ -4220,7 +4220,7 @@ async function _pictured(capture, what, { exact = false, how = {} } = {}) {
       failed = err;
     }
   }
-  how.drawn = locked ? "locked" : !capture ? "whole" : failed.behind ? "behind" : "refused";
+  how.drawn = !capture ? "whole" : locked ? "locked" : failed.behind ? "behind" : "refused";
   try {
     if (how.failed) throw how.failed; // index.js asked the page already (_drawInPageViaExtension)
     return await domScreenshot({ ...what, how });

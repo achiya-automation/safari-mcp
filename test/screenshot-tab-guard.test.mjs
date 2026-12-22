@@ -140,7 +140,7 @@ for (const [way, options] of Object.entries(WAYS)) {
 
   test(`a locked Mac is not captured and not asked where the tab is (${way})`, async () => {
     for (const name of Object.keys(TOOLS)) {
-      const app = session({ ...options, locked: true, onShow: true });
+      const app = session({ ...options, locked: true, onShow: true, darwin: 24 });
       const picture = await take(app, name);
       assert.equal(picture.drawn, SHOP, name);
       assert.match(picture.said, /because the screen is locked\./);
@@ -193,11 +193,13 @@ test("an element of a frame or of a web component is found where the extension's
 
 test("a whole page draws itself: a window shows only a part of it", async () => {
   for (const args of [{ fullPage: true }, { fullPage: true, exact: true }]) {
-    const app = session({ onShow: true });
-    const picture = await take(app, "safari_screenshot", args);
-    assert.deepEqual([picture.drawn, picture.height], [SHOP, 2400]);
-    assert.match(picture.said, /because a window shows only a part of a page\. Videos, .* can be missing\.$/);
-    assertUntouched(app, "safari_screenshot");
+    for (const locked of [false, true]) { // an unlocked Mac would give no other picture
+      const app = session({ onShow: true, locked });
+      const picture = await take(app, "safari_screenshot", args);
+      assert.deepEqual([picture.drawn, picture.height], [SHOP, 2400]);
+      assert.match(picture.said, /because a window shows only a part of a page\. Videos, .* can be missing\.$/);
+      assertUntouched(app, "safari_screenshot");
+    }
   }
 });
 
@@ -237,8 +239,8 @@ test("up to macOS 15 the PDF of a tab on show is a capture, and the window gets 
 // The question would only bring up macOS's permission window, for windows that cannot be captured.
 test("from macOS 26 on a whole page is drawn at once, and Safari is not asked about its windows", async () => {
   for (const options of Object.values(WAYS)) {
-    for (const onShow of [true, false]) {
-      const app = session({ ...options, onShow });
+    for (const [onShow, locked] of [[true, false], [false, false], [true, true]]) {
+      const app = session({ ...options, onShow, locked });
       const picture = await take(app, "safari_save_pdf");
       assert.equal(picture.drawn, SHOP);
       assert.equal(picture.said.split(". ")[0], `PDF saved to: ${PDF} (image-based)`);

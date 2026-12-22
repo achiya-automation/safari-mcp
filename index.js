@@ -4002,7 +4002,7 @@ function _drawInPageViaExtension({ fullPage = false, selector = null, how = {} }
       pin.frame = 0; // from the extension's own world beside the page, and it stays there
       return send();
     };
-    how.drawn ||= await safari.isScreenLocked() ? "locked" : "refused";
+    how.drawn ||= fullPage ? "whole" : await safari.isScreenLocked() ? "locked" : "refused";
     try {
       return await safari.domScreenshot({ fullPage, selector, how, run, runLarge: run });
     } catch (err) {
