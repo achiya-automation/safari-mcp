@@ -4,14 +4,13 @@ A rich text editor keeps a text of its own beside the one on the page. A text th
 
 | Editor, and what its element matches | How to put text in |
 |---|---|
-| Quill `.ql-editor`, ProseMirror and Tiptap `.ProseMirror`, Lexical `[data-lexical-editor]` | `safari_fill` for plain text |
-| Draft.js `.public-DraftEditor-content`, Slate `[data-slate-editor]`, CKEditor 5 `.ck-editor__editable` | the paste below: these show a filled text and do not hold it |
+| Quill `.ql-editor`, ProseMirror and Tiptap `.ProseMirror`, Lexical `[data-lexical-editor]`, Draft.js `.public-DraftEditor-content`, Slate `[data-slate-editor]`, CKEditor 5 `.ck-editor__editable` | `safari_fill` for plain text in place of what is there, `safari_type_text` to add to it |
 | Any of them, with bold, links, lists or headings | the paste below |
 | TinyMCE `.tox-tinymce` | `safari_evaluate` with `tinymce.activeEditor.setContent(html)` |
 | Code: Monaco, CodeMirror, Ace | `safari_replace_editor {text}` |
 | One that takes none of these | `safari_native_type {selector, value}`: a real paste, for an unlocked screen |
 
-In a chat box where Enter sends, put the whole text in at once and never type a line break.
+A line break in the text presses no Enter, so in a chat nothing is sent until you send it.
 
 ## The paste
 
@@ -32,7 +31,7 @@ await new Promise((done) => setTimeout(done, 300));
 return { taken, shows: box.innerText.slice(0, 200) };
 ```
 
-`taken: false` means that nothing there listens for a paste, so it is a plain element, and `safari_fill` is right. How much of the formatting stays is up to the editor. This held in all seven editors of the table's first two rows, on their own demo pages, in December 2026.
+`taken: false` means that nothing there listens for a paste, so it is a plain element, and `safari_fill` is right. How much of the formatting stays is up to the editor. This held in all seven editors of the table's first row, on their own demo pages, in December 2026.
 
 ## After it is filled in
 

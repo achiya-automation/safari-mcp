@@ -2705,7 +2705,7 @@ async function handleCommand(type, payload) {
     }
 
     case "fill": {
-      let list = false;
+      let list = false, editor = false;
       try {
         const response = await sendContentCommand(tabId, "mcp-content-fill", {
           selector: payload.selector, ref: payload.ref, value: payload.value,
@@ -2713,14 +2713,21 @@ async function handleCommand(type, payload) {
         if (response && response.ok && typeof response.result === "string") {
           return response.result;
         }
+        if (/^Element is DISABLED/.test(response?.result || "")) return response.result;
         list = response?.list === true;
+        editor = response?.editor === true;
       } catch (contentError) {
         console.warn("content fill bridge unavailable:", contentError?.message || String(contentError));
         if (/\(the page is not answering\)/.test(contentError?.message || "")) throw contentError;
         // Pages without the content bridge retain the framework-aware fallback below.
       }
       if (list) return await chooseInTab(tabId, payload.selector, payload.value);
-      const fillFn = (selector, value) => {
+      if (editor) {
+        const written = await fillEditorInTab(tabId, payload.selector, payload.value);
+        if (written) return written;
+      }
+      // typed: the element is in Medium's editor, which keeps only what is typed into it.
+      const fillFn = (selector, value, typed) => {
         const localDeepQuery = (query, root = document) => {
           const direct = root.querySelector(query);
           if (direct) return direct;
@@ -2736,135 +2743,17 @@ async function handleCommand(type, payload) {
         if (el.tagName === "SELECT") return "__MCP_LIST__";
         el.focus();
         if (el.isContentEditable) {
-          let ceResult = null;
-          // === ProseMirror: use native view.dispatch API ===
-          const pmEl = el.closest(".ProseMirror") || document.querySelector(".ProseMirror");
-          if (!ceResult && pmEl) {
-            try {
-              let view = pmEl.pmViewDesc && pmEl.pmViewDesc.view;
-              if (!view) { const keys = Object.keys(pmEl); for (let i=0;i<keys.length;i++) { const o=pmEl[keys[i]]; if(o&&o.state&&o.dispatch){view=o;break;} } }
-              // Walk React Fiber tree to find EditorView (LinkedIn, Tiptap-React, etc.)
-              if (!view) {
-                const fk = Object.keys(pmEl).find(function(k){return k.startsWith("__reactFiber$")||k.startsWith("__reactInternalInstance$");});
-                if (fk) { let fiber = pmEl[fk]; for (let d=0;d<20&&fiber;d++) { const props = fiber.memoizedProps||(fiber.stateNode&&fiber.stateNode.props); if(props) { const v = props.editorView||props.view; if(v&&v.state&&v.dispatch){view=v;break;} } fiber=fiber.return; } }
-              }
-              if (view && view.state && view.dispatch) {
-                const { state } = view;
-                const doc = state.doc;
-                const hasContent = doc.textContent && doc.textContent.trim().length > 0;
-                if (hasContent) {
-                  const endPos = doc.content.size > 1 ? doc.content.size - 1 : doc.content.size;
-                  view.dispatch(state.tr.insertText(" " + value, endPos));
-                  view.focus();
-                  ceResult = "Filled contenteditable (ProseMirror append)";
-                } else {
-                  const tr = state.tr.replaceWith(0, doc.content.size,
-                    state.schema.text ? state.schema.text(value) : state.schema.node("paragraph", null, state.schema.text(value)));
-                  view.dispatch(tr);
-                  view.focus();
-                  ceResult = "Filled contenteditable (ProseMirror replace)";
-                }
-              }
-            } catch (e) { /* fall through */ }
+          if (!typed) return "__MCP_EDITOR__";
+          // Medium's editor loses its structure to a selection of everything, so what it holds is left alone.
+          if (el.textContent && el.textContent.trim()) {
+            return "ERROR: Closure/Medium editor detected \u2014 safari_fill cannot replace existing content without breaking the editor. Use safari_click to focus this element, then safari_type_text to type into it. To clear first, manually select all and delete via safari_press_key.";
           }
-          // ProseMirror detected but no view found — use char-by-char with beforeinput
-          if (!ceResult && pmEl) {
-            try {
-              el.focus();
-              (window.__mcpClosureType || function(){})(value, el);
-              ceResult = "Filled contenteditable (ProseMirror char-by-char, " + value.length + " chars)";
-            } catch (e) { /* fall through */ }
-          }
-
-          // === Draft.js: use React fiber to access EditorState ===
-          if (!ceResult) {
-            const draftEl = el.closest("[data-editor]") || document.querySelector("[data-editor]");
-            if (draftEl) {
-              try {
-                const fiberKey = Object.keys(draftEl).find(function(k) {
-                  return k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$");
-                });
-                if (fiberKey) {
-                  let fiber = draftEl[fiberKey];
-                  for (let i = 0; i < 30 && fiber; i++) {
-                    const props = fiber.memoizedProps || (fiber.stateNode && fiber.stateNode.props);
-                    if (props && props.editorState && props.onChange) {
-                      const Draft = window.Draft || window.DraftJS;
-                      if (Draft && Draft.Modifier && Draft.EditorState && Draft.SelectionState) {
-                        const es = props.editorState;
-                        const content = es.getCurrentContent();
-                        const allSel = es.getSelection().merge({
-                          anchorKey: content.getFirstBlock().getKey(), anchorOffset: 0,
-                          focusKey: content.getLastBlock().getKey(), focusOffset: content.getLastBlock().getLength(),
-                        });
-                        const newContent = Draft.Modifier.replaceText(content, allSel, value);
-                        props.onChange(Draft.EditorState.push(es, newContent, "insert-characters"));
-                        ceResult = "Filled contenteditable (Draft.js API)";
-                      }
-                      break;
-                    }
-                    fiber = fiber.return;
-                  }
-                }
-              } catch (e) { /* fall through */ }
-            }
-          }
-
-          // === Strategy 2.5: Google Closure / Medium detection ===
-          // Medium uses Closure Library — detected by closure_uid_* properties on DOM elements.
-          // selectAll destroys Closure's internal structure. Safe approach: insertText only (no selectAll).
-          if (!ceResult) {
-            const isClosure = el.closest && (
-              Object.keys(el).some(k => k.startsWith("closure_uid_")) ||
-              Object.keys(el.parentElement || {}).some(k => k.startsWith("closure_uid_")) ||
-              document.querySelector('[data-testid="editorParagraph"]') || // Medium body
-              (location.hostname.includes("medium.com"))
-            );
-            if (isClosure) {
-              // Closure/Medium: fill (replace) is NOT SAFE — selectAll destroys editor structure.
-              // Return clear guidance so Claude uses type_text instead.
-              // If editor already has content, warn. If empty, type char-by-char.
-              const hasContent = el.textContent && el.textContent.trim().length > 0;
-              if (hasContent) {
-                ceResult = "ERROR: Closure/Medium editor detected \u2014 safari_fill cannot replace existing content without breaking the editor. Use safari_click to focus this element, then safari_type_text to type into it. To clear first, manually select all and delete via safari_press_key.";
-              } else {
-                // Empty editor — char-by-char with Enter handling (matches type_text strategy)
-                (window.__mcpClosureType || function(){})(value, el);
-                ceResult = "Filled contenteditable (Closure char-by-char, " + value.length + " chars)";
-              }
-            }
-          }
-
-          // === Strategy 3: Clipboard paste (universal — works for Tiptap/unknown) ===
-          if (!ceResult) {
-            try {
-              document.execCommand("selectAll", false, null);
-              const dt = new DataTransfer();
-              dt.setData("text/plain", value);
-              const htmlValue = value.split("\n").filter(function(l) { return l.trim(); })
-                .map(function(l) { return "<p>" + l + "</p>"; }).join("");
-              dt.setData("text/html", htmlValue);
-              const pe = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt });
-              const handled = !el.dispatchEvent(pe);
-              if (handled) ceResult = "Filled contenteditable (clipboard paste)";
-            } catch (e) { /* fall through */ }
-          }
-
-          // === Strategy 4: selectAll + delete + insertText (safest fallback) ===
-          if (!ceResult) {
-            document.execCommand("selectAll", false, null);
-            document.execCommand("delete", false, null);
-            el.dispatchEvent(new InputEvent("beforeinput", { inputType: "insertText", data: value, bubbles: true, cancelable: true }));
-            document.execCommand("insertText", false, value);
-            ceResult = "Filled contenteditable";
-          }
-
-          // Dispatch blur/focusout to trigger form validation (React/Formik/etc.)
+          (window.__mcpClosureType || function(){})(value, el);
           el.dispatchEvent(new Event("input", { bubbles: true }));
           el.dispatchEvent(new Event("blur", { bubbles: true }));
           el.dispatchEvent(new Event("focusout", { bubbles: true }));
           el.focus(); // Re-focus for continued interaction
-          return ceResult;
+          return "Filled contenteditable (Closure char-by-char, " + value.length + " chars)";
         }
         // For React-controlled inputs: use native setter + full event sequence
         // React (Formik, React Hook Form, etc.) needs: focus → input → change → blur
@@ -2890,8 +2779,12 @@ async function handleCommand(type, payload) {
         return "Filled: " + selector;
       };
       // Try main frame first, fall back to all frames (cross-origin iframes)
-      const result = await execInTab(fillFn, [payload.selector, payload.value], tabId);
+      const result = await execInTab(fillFn, [payload.selector, payload.value, editor], tabId);
       if (result === "__MCP_LIST__") return await chooseInTab(tabId, payload.selector, payload.value);
+      if (result === "__MCP_EDITOR__") {
+        return await fillEditorInTab(tabId, payload.selector, payload.value) ||
+          await execInTab(fillFn, [payload.selector, payload.value, true], tabId);
+      }
       if (result && result.startsWith("Element not found")) {
         const iframeResult = await execInFirstMatchingFrameMutating(
           (selector) => {
@@ -2913,6 +2806,7 @@ async function handleCommand(type, payload) {
           tabId
         );
         if (iframeResult === "__MCP_LIST__") return await chooseInTab(tabId, payload.selector, payload.value);
+        if (iframeResult === "__MCP_EDITOR__") return await fillEditorInTab(tabId, payload.selector, payload.value);
         if (iframeResult && !iframeResult.startsWith("Element not found")) return iframeResult;
       }
       return result;
@@ -3017,9 +2911,30 @@ async function handleCommand(type, payload) {
           return "Typed " + text.length + " chars (Closure char-by-char)";
         }
 
+        // A line break in the middle of insertText takes Draft.js apart, and Enter sends in a chat.
+        if (ae.isContentEditable && text.includes("\n")) return "__MCP_EDITOR__";
+
         // === Strategy 3: execCommand (works for simple contenteditable + some frameworks) ===
         var beforeLen = ae.isContentEditable ? ae.textContent.length : -1;
-        var editable = ae.isContentEditable || (/^(INPUT|TEXTAREA)$/.test(ae.tagName) && !ae.readOnly && !ae.disabled);
+        var field = /^(INPUT|TEXTAREA)$/.test(ae.tagName) && !ae.readOnly && !ae.disabled;
+        // A search box can fetch its suggestions on a key and not on the input event, so a short text
+        // goes in key by key. A key that the page keeps for itself writes nothing, as on a keyboard.
+        if (field && text.length <= 200 && !text.includes("\n")) {
+          var was = ae.value, before = ae;
+          for (var ch of text) {
+            ae = document.activeElement || ae; // a field for each digit passes the focus on
+            var plain = /^[a-z0-9 ]$/i.test(ch), kc = plain ? ch.toUpperCase().charCodeAt(0) : 0;
+            var key = {
+              key: ch, keyCode: kc, which: kc, bubbles: true, cancelable: true, composed: true,
+              code: !plain ? "" : ch === " " ? "Space" : (/[0-9]/.test(ch) ? "Digit" : "Key") + ch.toUpperCase(),
+            };
+            if (ae.dispatchEvent(new KeyboardEvent("keydown", key))) document.execCommand("insertText", false, ch);
+            ae.dispatchEvent(new KeyboardEvent("keyup", key));
+          }
+          if (ae !== before || ae.value !== was || !text) return "Typed " + text.length + " chars";
+          return "The field took nothing of the text. Look at the page before you go on";
+        }
+        var editable = ae.isContentEditable || field;
         var inserted = document.execCommand("insertText", false, text);
         // Nothing focused that takes text: say so (and let the frame fallback look) instead of
         // claiming the characters went somewhere.
@@ -3031,6 +2946,9 @@ async function handleCommand(type, payload) {
         }
         return "Typed " + text.length + " chars";
       }, [payload.text, payload.selector], tabId);
+
+      const addLines = () => fillEditorInTab(tabId, payload.selector, payload.text, "add");
+      if (result === "__MCP_EDITOR__") return await addLines();
 
       // Fallback: if typing failed in main frame, try all frames (cross-origin iframes)
       if (result === "__MCP_FOCUS_IN_FRAME__" || result === "Typed 0 chars" || !result || result.startsWith("Element not found")) {
@@ -3066,6 +2984,7 @@ async function handleCommand(type, payload) {
           const el = selector ? deepQuery(selector) : document.activeElement;
           if (!el || el === document.body) return null;
           if (selector) el.focus();
+          if (el.isContentEditable && text.includes("\n")) return "__MCP_EDITOR__";
           // Try execCommand insert
           const ok = document.execCommand("insertText", false, text);
           if (ok) return "Typed " + text.length + " chars (iframe execCommand)";
@@ -3083,6 +3002,7 @@ async function handleCommand(type, payload) {
           }
           return null;
         }, [payload.text, payload.selector], tabId);
+        if (iframeResult === "__MCP_EDITOR__") return await addLines();
         if (iframeResult) return iframeResult;
         if (result === "__MCP_FOCUS_IN_FRAME__") {
           return "Typed 0 chars: the focused field is inside a frame the extension could not reach";
@@ -3787,10 +3707,11 @@ async function handleCommand(type, payload) {
 
     // --- Clear Field ---
     case "clear_field": {
-      return await execInTab((selector) => {
+      const clear = (selector, typed) => {
         const el = (window.__mcpDeepQuery || document.querySelector.bind(document))(selector);
         if (!el) return "Element not found: " + selector;
         if (el.isContentEditable) {
+          if (!typed) return "__MCP_EDITOR__";
           // Contenteditable: use selectAll+delete to let editor handle clearing properly
           el.focus();
           document.execCommand("selectAll", false, null);
@@ -3807,7 +3728,10 @@ async function handleCommand(type, payload) {
         el.dispatchEvent(new Event("change", { bubbles: true }));
         el.dispatchEvent(new Event("blur", { bubbles: true }));
         return "Cleared";
-      }, [payload.selector], tabId);
+      };
+      const result = await execInTab(clear, [payload.selector], tabId);
+      if (result !== "__MCP_EDITOR__") return result;
+      return await fillEditorInTab(tabId, payload.selector, "") || await execInTab(clear, [payload.selector, true], tabId);
     }
 
     // --- Select Option ---
@@ -3816,8 +3740,9 @@ async function handleCommand(type, payload) {
     // --- Fill Form (multiple fields at once) ---
     case "fill_form": {
       // The fields in their order, since one may bring the next. The page function stops at a
-      // list, which is chosen from in one way for every tool.
-      const fillFields = (fields) => {
+      // list and at an editor, which have one way for every tool. typed: the first field is in
+      // Medium's editor.
+      const fillFields = (fields, typed) => {
         const dq = window.__mcpDeepQuery || document.querySelector.bind(document);
         const results = [];
         for (const f of fields) {
@@ -3839,6 +3764,7 @@ async function handleCommand(type, payload) {
 
           // Contenteditable
           if (el.isContentEditable) {
+            if (!typed || results.length) return { results, editor: true };
             document.execCommand("selectAll", false, null);
             document.execCommand("delete", false, null);
             document.execCommand("insertText", false, f.value);
@@ -3860,13 +3786,17 @@ async function handleCommand(type, payload) {
         return { results };
       };
       const done = [];
+      let typed = false;
       while (done.length < payload.fields.length) {
-        const part = await execInTab(fillFields, [payload.fields.slice(done.length)], tabId);
+        const part = await execInTab(fillFields, [payload.fields.slice(done.length), typed], tabId);
         if (!part) return done.length ? done.join("\n") : part;
         done.push(...part.results);
-        if (part.list) {
+        typed = false;
+        if (part.list || part.editor) {
           const { selector, value } = payload.fields[done.length];
-          done.push(await chooseInTab(tabId, selector, value));
+          const written = part.list ? await chooseInTab(tabId, selector, value) : await fillEditorInTab(tabId, selector, value);
+          if (written) done.push(written);
+          else typed = true;
         }
       }
       return done.join("\n");
@@ -3916,7 +3846,7 @@ async function handleCommand(type, payload) {
 
     // --- Replace Editor Content (Monaco, CodeMirror, Ace) ---
     case "replace_editor": {
-      return await execInTab((newText) => {
+      const result = await execInTab((newText) => {
         const lineCount = newText.split("\n").length;
 
         // Monaco editor — try multiple access paths
@@ -3973,15 +3903,12 @@ async function handleCommand(type, payload) {
 
         // Fallback: contentEditable
         const el = document.activeElement;
-        if (el && el.isContentEditable) {
-          el.textContent = "";
-          document.execCommand("selectAll");
-          document.execCommand("insertText", false, newText);
-          return "ContentEditable: replaced";
-        }
+        if (el && el.isContentEditable) return "__MCP_EDITOR__";
 
         return "No code editor found on page";
       }, [payload.text], tabId);
+      if (result !== "__MCP_EDITOR__") return result;
+      return await fillEditorInTab(tabId, null, payload.text) || "No code editor found on page";
     }
 
     // --- Get Element Info ---
@@ -5244,14 +5171,13 @@ async function sendContentCommand(tabId, type, payload, timeoutMs = 1500) {
         const el = find();
         if (!el) return { ok: false, result: "Element not found" };
         if (commandType === "mcp-content-fill" && el.tagName === "SELECT") return { ok: false, list: true };
+        if (commandType === "mcp-content-fill" && el.isContentEditable) return { ok: false, editor: true };
         setTimeout(() => {
           try {
             if (commandType === "mcp-content-fill") {
               const value = String(commandPayload.value ?? "");
               el.focus();
-              if (el.isContentEditable) {
-                el.textContent = value;
-              } else if ("value" in el) {
+              if ("value" in el) {
                 const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
                 const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
                 setter ? setter.call(el, value) : (el.value = value);
@@ -5488,7 +5414,7 @@ async function _executeAllFrames(func, args = [], tabId = null) {
 // answers "MAIN", because its match sits in a closed shadow root ISOLATED cannot reach.
 // If the one dispatch has an unknown outcome, fail terminally so a caller can verify
 // state before retrying.
-async function execInFirstMatchingFrameMutating(matchFunc, matchArgs, func, args, tabId = null) {
+async function execInFirstMatchingFrameMutating(matchFunc, matchArgs, func, args, tabId = null, ms = MAIN_WORLD_INJECT_MS) {
   const id = tabId || (await getActiveTab()).id;
   const matches = await _executeAllFrames(matchFunc, matchArgs, id);
   const match = matches.find((entry) => !entry?.error && (entry?.result === true || entry?.result === "MAIN"));
@@ -5503,7 +5429,7 @@ async function execInFirstMatchingFrameMutating(matchFunc, matchArgs, func, args
       world: match.result === "MAIN" ? "MAIN" : "ISOLATED",
       func,
       args: _scriptArgs(args),
-    }));
+    }), ms);
     const first = results[0];
     if (first?.error) throw new Error(first.error);
     return first?.result;
@@ -5582,6 +5508,97 @@ async function chooseInTab(tabId, selector, wanted) {
   const result = await execInTab(_chooseInList, [selector, wanted], tabId);
   if (typeof result !== "string" || !result.startsWith("Element not found")) return result;
   return await execInFirstMatchingFrameMutating(_chooseInList, [selector, wanted, true], _chooseInList, [selector, wanted], tabId) || result;
+}
+
+// Writes a text into an editable element, in the page or in a frame of it, in place of what it holds.
+// A rich text editor keeps a text of its own beside the one on the page: a text that is only put into
+// the page can be read there, and the site goes on seeing an empty box. All of them take a paste, and
+// a cut when nothing is to stay (Quill, ProseMirror, Tiptap, Lexical, Draft.js, Slate, CKEditor 5).
+// Where nobody takes it, what the browser does after such a key press is done here.
+// null: Medium's, which loses its structure to a selection of everything and keeps what is typed.
+// Safari serializes it into the page, so it stays self-contained. No selector: the focused element.
+// how: "probe" only looks whether it is here, "add" puts the text at the caret beside what is there.
+async function _fillEditor(selector, value, how) {
+  const shadowOf = window.__mcpGetShadowRoot || ((host) => host.shadowRoot);
+  const inside = (root) => {
+    const direct = root.querySelector(selector);
+    if (direct) return direct;
+    for (const host of root.querySelectorAll("*")) {
+      const nested = shadowOf(host) && inside(shadowOf(host));
+      if (nested) return nested;
+    }
+    return null;
+  };
+  const el = selector ? inside(document) : document.activeElement;
+  if (how === "probe") {
+    if (!el?.isContentEditable) return false;
+    for (let root = el.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) {
+      if (root.mode === "closed") return "MAIN";
+    }
+    return true;
+  }
+  if (!el?.isContentEditable) return "Element not found: " + selector;
+  if (/(^|\.)medium\.com$/.test(location.hostname) || document.querySelector('[data-testid="editorParagraph"]')) return null;
+
+  const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+  const turn = () => new Promise((done) => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = done;
+    channel.port2.postMessage(0);
+  });
+  let editor = el;
+  while (editor.parentElement?.isContentEditable) editor = editor.parentElement;
+  const onPage = () => { const at = el.isConnected ? el : editor; return String((at.innerText ?? at.textContent) || ""); };
+  // Every editor has spaces and lines in its own way, so only the letters are compared.
+  const letters = (text) => text.replace(/[\s\u200b]+/g, "");
+  const before = letters(onPage()).slice(0, 60), wanted = letters(value).slice(0, 60);
+  // An empty editor can show a hint, so for an empty text it counts that the old one is gone.
+  const there = () => (wanted ? letters(onPage()).includes(wanted) : !before || !letters(onPage()).includes(before));
+
+  // A page behind another tab gives the focus and does not tell the editor of it.
+  let told = false;
+  const hear = () => { told = true; };
+  editor.addEventListener("focus", hear);
+  editor.focus();
+  editor.removeEventListener("focus", hear);
+  if (!told) {
+    editor.dispatchEvent(new FocusEvent("focus"));
+    editor.dispatchEvent(new FocusEvent("focusin", { bubbles: true, composed: true }));
+  }
+  if (how !== "add") {
+    if (el.getRootNode() instanceof ShadowRoot) document.execCommand("selectAll");
+    else getSelection().selectAllChildren(el);
+  }
+  await pause(100); // an editor hears of the selection a moment later
+
+  const data = new DataTransfer();
+  if (value) data.setData("text/plain", value);
+  const taken = !el.dispatchEvent(new ClipboardEvent(value ? "paste" : "cut", {
+    bubbles: true, cancelable: true, composed: true, clipboardData: data,
+  }));
+  if (!taken) document.execCommand(value ? "insertText" : "delete", false, value);
+  // What an editor makes of it can be on the page a moment later. Behind another tab a timer takes a
+  // second, so the first looks do without one.
+  const until = Date.now() + 1500;
+  for (let i = 0; !there() && Date.now() < until; i++) await (i < 5 ? turn() : pause(100));
+  if (there()) {
+    if (how === "add") return "Typed " + value.length + " chars";
+    return value ? "Filled the editor: " + value.length + " chars" : "Emptied the editor";
+  }
+  if (!taken && how !== "add" && el.isConnected) {
+    el.textContent = value;
+    el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText", data: value }));
+    return "Filled contenteditable: " + value.length + " chars";
+  }
+  return "The text was given to the editor, which now shows \"" + onPage().replace(/\s+/g, " ").trim().slice(0, 120) +
+    "\". Look at the page before you go on";
+}
+
+async function fillEditorInTab(tabId, selector, value, how) {
+  const args = [selector, String(value ?? ""), how];
+  const result = await execInTabIsolated(_fillEditor, args, tabId);
+  if (typeof result !== "string" || !result.startsWith("Element not found")) return result;
+  return await execInFirstMatchingFrameMutating(_fillEditor, [selector, "", "probe"], _fillEditor, args, tabId, _PAGE_ANSWER_MS) || result;
 }
 
 // Click fallback for targets the top-frame content bridge cannot see: child documents and
