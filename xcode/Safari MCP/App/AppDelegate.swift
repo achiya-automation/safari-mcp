@@ -93,7 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if following == nil { following = Task { await model.follow() } }
     }
 
-    private func makeWindow() -> NSWindow {
+    func makeWindow() -> NSWindow {
         let content = NSHostingController(rootView: GuideWindow(model: model))
         // The window is as tall as what it says, and grows and shrinks at its lower edge.
         content.sizingOptions = [.preferredContentSize]
@@ -107,7 +107,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.isReleasedWhenClosed = false
         window.isRestorable = false
         window.delegate = self
-        window.layoutIfNeeded()
+        // By itself it takes its size only with the next layout. Until then it is one point wide, and would stand
+        // with its edge in the middle of the screen.
+        window.setContentSize(content.view.fittingSize)
         window.center()
         return window
     }

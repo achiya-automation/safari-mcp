@@ -71,6 +71,15 @@ describe("the app starts because there is something to tell", { skip: noSwift ||
     assert.deepEqual(app.words(), ["started", "left"]);
   });
 
+  test("the window stands in the middle of the screen from its first moment on", async (t) => {
+    const app = await start([], "window");
+    assert.equal((await app.left).code, 0);
+    const { width, fromTheMiddle } = app.events.find((event) => event.window).window;
+    if (width === undefined) return t.skip("this Mac has no screen at the moment");
+    assert.ok(width >= 460, `it was ${width} points wide`);
+    assert.ok(Math.abs(fromTheMiddle) <= 1, `it stood ${fromTheMiddle} points beside the middle`);
+  });
+
   test("what the open window does all the time ends in no crash", async () => {
     // Safari answers on threads of its own, and Swift stops an app that takes such an answer for its own thread.
     const app = await start([], "look");

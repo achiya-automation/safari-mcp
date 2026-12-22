@@ -1,11 +1,12 @@
 import AppKit
 
-/// Usage: quiet-start <port> <secret> [press | look]
+/// Usage: quiet-start <port> <secret> [press | look | window]
 ///
 /// The real app from its first line on, with a small server and with a notification center made of paper. It
 /// starts the way Safari MCP starts it, through its address, and nobody asked for a window. With "press" it
 /// starts because somebody pressed the button of a notification. With "look" it also does what the window does
-/// all the time while it is open, without the window.
+/// all the time while it is open, without the window. With "window" it makes the window, tells where it would
+/// stand, and never shows it.
 /// It prints one line of JSON for everything that happens, and ends at the first thing a person could notice.
 extension ControlClient {
     static let ofTheApp = ControlClient(ports: [Int(CommandLine.arguments[1])!], as: "app") { .success(.init(bridge: CommandLine.arguments[2])) }
@@ -34,7 +35,10 @@ final class NotificationBoard: NSObject, NoticeBoard {
         }
         Timer.scheduledTimer(withTimeInterval: 0.01, repeats: true) { _ in MainActor.assumeIsolated { Self.look() } }
         NotificationCenter.default.addObserver(forName: NSApplication.didFinishLaunchingNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { Self.say(["started": true]) }
+            MainActor.assumeIsolated {
+                Self.say(["started": true])
+                if CommandLine.arguments.contains("window") { Self.makeWindow() }
+            }
         }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { Self.say(["left": true]) }
@@ -49,6 +53,13 @@ final class NotificationBoard: NSObject, NoticeBoard {
         guard let noticed else { return }
         say(["noticed": noticed])
         exit(1)
+    }
+
+    private static func makeWindow() {
+        let window = (NSApp.delegate as! AppDelegate).makeWindow()
+        // A laptop that stays awake while it is shut has no screen.
+        guard let screen = (window.screen ?? .main)?.visibleFrame else { return say(["window": [String: CGFloat]()]) }
+        say(["window": ["width": window.frame.width, "fromTheMiddle": window.frame.midX - screen.midX]])
     }
 
     /// What `open -g safari-mcp-app:notices` makes macOS send, before the app has finished starting.
