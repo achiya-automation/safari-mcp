@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import { backgroundSource, startLab, until } from "./extension-lab.mjs";
 
 const OLD_KEY = randomBytes(32).toString("hex");
+const background = backgroundSource(["background.js"]);
 
 /** The Mac app as native.js hands it over, answering `key`. */
 const app = (key) => `globalThis.asked = 0; globalThis.Native = { bridgeToken: async () => { asked += 1; return ${JSON.stringify(key)}; } };\n`;
@@ -20,7 +21,7 @@ async function lab(t, options) {
 
 test("without a key of its own the extension takes the one the Mac app reads, and writes it nowhere", async (t) => {
   const token = randomBytes(32).toString("hex");
-  const { extension, safari, connected } = await lab(t, { bridge: { token }, token: "", source: app(token) + backgroundSource() });
+  const { extension, safari, connected } = await lab(t, { bridge: { token }, token: "", source: app(token) + background });
   await connected();
   assert.equal(extension.peek("asked"), 1);
   assert.equal(extension.peek("_bridgeAuthProblem"), "");
@@ -29,7 +30,7 @@ test("without a key of its own the extension takes the one the Mac app reads, an
 
 test("a key the server refuses gives way to the app's, and the old pairing goes", async (t) => {
   const token = randomBytes(32).toString("hex");
-  const { extension, safari, connected } = await lab(t, { bridge: { token }, token: OLD_KEY, source: app(token) + backgroundSource() });
+  const { extension, safari, connected } = await lab(t, { bridge: { token }, token: OLD_KEY, source: app(token) + background });
   await connected();
   assert.equal(extension.peek("asked"), 1);
   assert.equal(safari.kept.local.mcpPairedBridgeTokenV1, undefined);
@@ -37,20 +38,20 @@ test("a key the server refuses gives way to the app's, and the old pairing goes"
 });
 
 test("a key that fits is used without starting the app", async (t) => {
-  const { extension, connected } = await lab(t, { source: app(OLD_KEY) + backgroundSource() });
+  const { extension, connected } = await lab(t, { source: app(OLD_KEY) + background });
   await connected();
   assert.equal(extension.peek("asked"), 0);
 });
 
 test("an app that has no answer leaves today's question for a code", async (t) => {
-  const { extension } = await lab(t, { token: "", source: app("") + backgroundSource() });
+  const { extension } = await lab(t, { token: "", source: app("") + background });
   await until(() => extension.peek("Engine.connection().problem") === "unpaired", "the question for a code");
   assert.equal(await extension.peek("Engine.bridgeKey()"), "");
 });
 
 test("an app whose key the server refuses too is asked once, and changes nothing", async (t) => {
   const other = randomBytes(32).toString("hex");
-  const { extension, safari } = await lab(t, { token: OLD_KEY, bridge: {}, source: app(other) + backgroundSource() });
+  const { extension, safari } = await lab(t, { token: OLD_KEY, bridge: {}, source: app(other) + background });
   await until(() => extension.peek("Engine.connection().problem") === "rejected", "the refusal");
   await extension.peek("connect({ fresh: true })");
   await until(() => extension.requests.filter((request) => request.path === "/challenge").length >= 2, "another try");
@@ -60,7 +61,7 @@ test("an app whose key the server refuses too is asked once, and changes nothing
 });
 
 test("the button hears every change and nothing else draws it", async (t) => {
-  const { extension, safari, bridge, connected } = await lab(t, { source: button + backgroundSource() });
+  const { extension, safari, bridge, connected } = await lab(t, { source: button + background });
   await connected();
   assert.deepEqual([...extension.peek("news")], ["", "ON"]);
   bridge.state.replyHeaders["X-Safari-MCP-Control-Rev"] = "7";
@@ -72,7 +73,7 @@ test("the button hears every change and nothing else draws it", async (t) => {
 });
 
 test("without the button's script a plain badge still says it", async (t) => {
-  const { safari, connected } = await lab(t);
+  const { safari, connected } = await lab(t, { source: background });
   await connected();
   assert.equal(safari.seen.badges.at(-1), "ON");
 });

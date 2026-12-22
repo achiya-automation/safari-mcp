@@ -374,6 +374,7 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
       getAll: async () => { await wait(); return [...kept.alarms.values()]; },
       onAlarm: events.onAlarm,
     },
+    i18n: { getMessage: (key, values = []) => [key, ...[].concat(values)].join(" ") },
     action: {
       setBadgeText: async ({ text }) => { seen.badges.push(text); },
       setBadgeBackgroundColor: async () => {}, setIcon: async () => {}, setTitle: async () => {},
@@ -635,8 +636,8 @@ const ROOT = new URL("../extension/", import.meta.url);
 const address = (path) => "safari-web-extension://0123ABCD-test/" + String(path).replace(/^\//, "");
 export const manifest = () => JSON.parse(readFileSync(new URL("manifest.json", ROOT), "utf8"));
 
-/** The background scripts as one text, for tests that change a line of it first. */
-export const backgroundSource = () => manifest().background.scripts
+/** The background scripts as one text, for tests that change a line of it first or leave some of them out. */
+export const backgroundSource = (names = manifest().background.scripts) => names
   .filter((name) => existsSync(new URL(name, ROOT)))
   .map((name) => readFileSync(new URL(name, ROOT), "utf8")).join("\n;\n");
 
