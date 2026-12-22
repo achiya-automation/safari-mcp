@@ -331,8 +331,15 @@ test("a picture for the agent is taken without the pointer", async () => {
   assert.equal(page.find(".all").hidden, false, "taken away and put back, a sentence would be read out again");
   await page.tell({ do: "back" });
   assert.equal(away(), false);
+  // Where macOS takes the picture, a script of the server asks for the same with an event, and hears whether it is drawn.
+  const say = (what) => page.document.dispatchEvent(new page.window.Event(`safari-mcp-pointer-${what}`, { cancelable: true }));
+  assert.equal(say("away"), false);
+  assert.equal(away(), true);
+  assert.equal(say("back"), true);
+  assert.equal(away(), false);
   await page.tell({ do: "gone" });
   assert.equal(page.drawn(), null);
+  assert.equal(say("away"), true, "nothing to wait for");
 });
 
 test("a page that comes into view only for a picture does not draw it there, and shows it to whoever comes to look", async () => {

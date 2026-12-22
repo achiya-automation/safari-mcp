@@ -316,6 +316,23 @@ test("a capture the extension is refused is taken by macOS, or else drawn", asyn
   }
 });
 
+test("the agent's pointer is in no picture that macOS takes, and comes back after it", async () => {
+  for (const onShow of [true, false]) {
+    for (const drawn of [true, false]) {
+      const app = Object.assign(session({ onShow, darwin: 24 }), { captureRefused: true });
+      const { document } = app.window(11).tabs[1].page;
+      for (const what of ["away", "back"]) {
+        document.addEventListener(`safari-mcp-pointer-${what}`, (event) => { app.log.push(`pointer ${what}`); if (drawn) event.preventDefault(); });
+      }
+      assert.equal((await take(app, "safari_screenshot", { exact: true })).captured, SHOP);
+      assert.equal(app.waits.includes(50), drawn, "the page is painted without it first");
+      await new Promise((resolve) => setImmediate(resolve));
+      const steps = app.log.filter((line) => /^(pointer|select|capture|give back)/.test(line)).map((line) => line.replace(/ (by|window|the|\d).*/, ""));
+      assert.deepEqual(steps, onShow ? ["pointer away", "capture", "pointer back"] : ["pointer away", "select", "capture", "give back", "pointer back"]);
+    }
+  }
+});
+
 test("an element is brought into view before its window is captured: a window shows no more", async () => {
   const app = session({ ...WAYS["AppleScript alone"], onShow: true, darwin: 24 });
   assert.equal((await take(app, "safari_screenshot_element")).captured, SHOP);

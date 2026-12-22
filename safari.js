@@ -2720,7 +2720,10 @@ export async function readPage({ selector, maxLength = 50000 } = {}) {
 }
 
 export async function getPageSource({ maxLength = 200000 } = {}) {
-  return redactMarkupFieldValues(await runJS(`document.documentElement.outerHTML.substring(0,${Number(maxLength)})`));
+  // Without the agent's own pointer (extension/presence.js), which is not part of the page.
+  return redactMarkupFieldValues(await runJS(
+    `document.documentElement.outerHTML.replace(/<safari-mcp-pointer[^>]*><\\/safari-mcp-pointer>/g,"").substring(0,${Number(maxLength)})`
+  ));
 }
 
 // ========== CLICK ==========
@@ -4314,11 +4317,14 @@ async function _pictured(capture, what, { exact = false, how = {} } = {}) {
   const locked = Boolean(capture) && await isScreenLocked();
   if (capture && !locked) {
     if (!_pageRoute.getStore()) await refreshTargetWindow();
+    let away = null;
     try {
-      return await _withTargetTabFronted(capture, { switches: exact });
+      return await _withTargetTabFronted(capture, { switches: exact, prepare: () => (away = _tellPointer("away")) });
     } catch (err) {
       if (err.message.includes("Tab safety:")) throw err; // not this tab, or not now: the page is not asked either
       failed = err;
+    } finally {
+      if (away) void _tellPointer("back");
     }
   }
   how.drawn = EXTENSION_ONLY ? "only" : !capture ? "whole" : locked ? "locked" : failed.behind ? "behind" : "refused";
@@ -4330,6 +4336,18 @@ async function _pictured(capture, what, { exact = false, how = {} } = {}) {
     if (/^Tab tracking lost/.test(err.message)) throw failed; // the drawing did not even reach the page
     throw new Error(`${err.message}. Its window was not captured either: ${failed.message}`, { cause: err });
   }
+}
+
+// The extension draws the agent's pointer on the page for the person who watches, and it belongs in no picture for the
+// agent (extension/presence.js). An event reaches it in the extension's own world. On any other page nobody listens.
+async function _tellPointer(what) {
+  if (!_pageRoute.getStore()) return;
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const drawn = await Promise.race([
+    runJS(`!document.dispatchEvent(new Event("safari-mcp-pointer-${what}", { cancelable: true }))`).catch(() => ""),
+    pause(1500), // no picture waits longer for a page that does not answer
+  ]);
+  if (String(drawn) === "true") await pause(50); // until the page is painted without it
 }
 
 // What a reply says of a picture the page drew itself: why it did, and what such a picture can lack.

@@ -485,6 +485,13 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     ui?.all.classList.remove("away");
     whenLookedAt();
   }
+  // A picture of the window is macOS's own and does not go through the background. The server's script in the page has no
+  // other way into this world, and learns from the event whether there is anything to wait for.
+  document.addEventListener("safari-mcp-pointer-away", (event) => {
+    if (ui) event.preventDefault();
+    void stepOut();
+  });
+  document.addEventListener("safari-mcp-pointer-back", stepBack);
 
   /**
    * One order from the background. Resolves when the agent may act.

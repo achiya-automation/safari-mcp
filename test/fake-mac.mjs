@@ -76,7 +76,7 @@ export function mac({ profile = "", setting = false, locked = false, darwin = 27
     ],
     ...options,
   });
-  Object.assign(app, { setting, locked, events: [], clipboard: COPIED, copies: [], files: new Map(), shownBefore: app.shows() });
+  Object.assign(app, { setting, locked, events: [], clipboard: COPIED, copies: [], files: new Map(), waits: [], shownBefore: app.shows() });
   const inFront = (id) => app.selected(id);
 
   app.press = (id, action, value) => app.step(action, () => {
@@ -163,6 +163,8 @@ export function mac({ profile = "", setting = false, locked = false, darwin = 27
     readFile: async (path) => (/html2canvas/.test(path) ? HTML2CANVAS : app.files.get(path)),
     writeFile: async (path, data) => { app.files.set(path, Buffer.from(data)); },
     unlink: async (path) => { app.files.delete(path); },
+    // As in whole-safari.mjs, and every wait is written down.
+    setTimeout: (done, ms) => { app.waits.push(ms); return ms <= 1000 ? setImmediate(done) : 0; },
   });
   app.safari = safari;
   safari.setPauseCheck(async () => { if (app.paused) throw new Error(PAUSED); }); // as control.js answers

@@ -3,7 +3,9 @@
 // each with the clicks and the pictures there were when it came.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { JSDOM } from "jsdom";
 import { startLab, until } from "./extension-lab.mjs";
+import { wholeSafari } from "./whole-safari.mjs";
 
 /** A lab whose pages keep the orders the pointer gets. */
 async function lab(t, { agent = "Claude", ...options } = {}) {
@@ -202,4 +204,12 @@ test("the source of a page is the page's, without the pointer", async (t) => {
   safari.pages.get(tab.id).world.document.documentElement.outerHTML =
     `<html><body>Hi</body><safari-mcp-pointer popover="manual"></safari-mcp-pointer></html>`;
   assert.equal((await tab.send("get_source")).result, "<html><body>Hi</body></html>");
+});
+
+test("nor is it in the source that AppleScript reads", async () => {
+  const { window: page } = new JSDOM("<body>Hi</body>", { runScripts: "outside-only" });
+  page.document.documentElement.append(page.document.createElement("safari-mcp-pointer"));
+  page.document.documentElement.lastChild.setAttribute("popover", "manual");
+  const { getPageSource } = wholeSafari({ page, replaced: "async function runJS(js) { return page.eval(js); }", give: "getPageSource" });
+  assert.equal(await getPageSource(), "<html><head></head><body>Hi</body></html>");
 });
