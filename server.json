@@ -1,22 +1,22 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.achiya-automation/safari-mcp",
+  "title": "Safari MCP",
   "description": "Native Safari browser automation for AI agents — 98 tools, zero Chrome overhead.",
   "repository": {
     "url": "https://github.com/achiya-automation/safari-mcp",
     "source": "github"
   },
-  "version": "2.19.0",
+  "version": "2.25.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "safari-mcp",
-      "version": "2.19.0",
+      "version": "2.25.0",
+      "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
-      },
-      "runtime": "node",
-      "environmentVariables": []
+      }
     }
   ]
 }

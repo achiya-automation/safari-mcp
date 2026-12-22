@@ -111,11 +111,11 @@ test("every prose mention of the tool count agrees with the code", () => {
 });
 
 test("the directory manifests, examples page and install banner agree with the code", () => {
-  // Still more channels: glama.json is the Glama directory listing, mcp.json repeated the
-  // description, the examples page states the count, and the postinstall banner printed it on
-  // install. They said 97 and 96 while everything checked above said 98. A file may drop the
-  // number, as mcp.json and the banner have; it may not state a different one, and "96 native
-  // browser tools" is stating one, so the words between are allowed for.
+  // Still more channels: glama.json and mcp.json repeated the description, the examples page
+  // states the count, and the postinstall banner printed it on install. They said 97 and 96
+  // while everything checked above said 98. A file may drop the number, as the first two and the
+  // banner have; it may not state a different one, and "96 native browser tools" is stating one,
+  // so the words between are allowed for.
   // `examples/data-extraction.md` joins the list because its sample `safari_extract_meta`
   // output describes this project's own page, so the number in it reads as a claim. Two
   // files are deliberately left out: `CHANGELOG.md` and `docs/http-transport-design.md`

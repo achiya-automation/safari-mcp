@@ -8,7 +8,9 @@
  *
  *   Dockerfile   Glama builds a server from the Dockerfile in its repository, or from one it infers, to
  *                list its tools.
+ *   glama.json   Glama reads from it who may maintain the listing, and looks for it in the root.
  *   mcp.json     Cursor's plugin directory reads the server from it when this repository is submitted.
+ *   server.json  The release workflow publishes it to the MCP Registry, and writes the version into it.
  *
  * Run:  node --test test/root-files.test.mjs
  */
@@ -72,4 +74,25 @@ test("mcp.json gives a client one server, and it is this package", () => {
   const { command, args } = config.mcpServers.safari;
   assert.equal(command, "npx");
   assert.ok(args.includes(pkg.name), `npx starts ${args.join(" ")}, not ${pkg.name}`);
+});
+
+test("glama.json names the owner of this repository", () => {
+  const { maintainers } = JSON.parse(read("glama.json"));
+  const owner = pkg.repository.url.match(/github\.com\/([^/]+)\//)[1];
+  assert.ok(maintainers.includes(owner), `${owner} is not among the maintainers`);
+});
+
+test("server.json is an entry the MCP Registry takes as it is", () => {
+  const server = JSON.parse(read("server.json"));
+  // The registry looks for this name in the published package, as "mcpName", and refuses any other.
+  assert.equal(server.name, pkg.mcpName);
+  assert.ok([...server.description].length <= 100, "the registry allows 100 characters");
+
+  const npm = server.packages.find((entry) => entry.registryType === "npm");
+  assert.equal(npm.identifier, pkg.name);
+  assert.equal(npm.version, server.version, "one version was changed without the other");
+  // It drops a field it does not know without a word, as it dropped "runtime".
+  const known = ["registryType", "registryBaseUrl", "identifier", "version", "fileSha256", "runtimeHint",
+    "runtimeArguments", "packageArguments", "environmentVariables", "transport"];
+  assert.deepEqual(Object.keys(npm).filter((field) => !known.includes(field)), []);
 });
