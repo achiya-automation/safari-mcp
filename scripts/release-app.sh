@@ -1,6 +1,6 @@
 #!/bin/bash
-# Builds the downloadable Safari MCP.app: archived with no bridge token inside (users pair
-# it with `npx safari-mcp pair`), exported with a Developer ID, notarized, stapled, zipped,
+# Builds the downloadable Safari MCP.app: archived with no bridge token inside (every Mac has
+# its own, and the app reads it there), exported with a Developer ID, notarized, stapled, zipped,
 # and attached to a GitHub release as Safari-MCP.app.zip. The README links to
 # releases/latest/download/Safari-MCP.app.zip; release.yml carries the zip forward to
 # releases cut without a new build.

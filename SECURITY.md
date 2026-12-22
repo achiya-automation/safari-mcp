@@ -73,6 +73,12 @@ safari-mcp implements a tab ownership model to protect the user's browsing sessi
 
 The Safari Web Extension requests permission to access page content for automation purposes. It communicates exclusively with the local MCP server via HTTP on localhost and does not make any external network requests.
 
+### The Mac App
+
+The app and its helper inside Safari are sandboxed. Of your own files they can open one, and only to read it: the bridge token (`~/.safari-mcp-bridge-token`). The helper gives the token to its own extension and to nobody else, and has no access to the network. The app asks the local server what the agents are doing, and passes on what you press, over the same loopback ports; each request is signed with a key derived from the token that opens nothing else. It is told the name of a website, never an address, a page title or a receipt, and its notifications show that name and the sentence the agent wrote to you.
+
+It uses the internet for one thing: when you press "connect Claude", it downloads `safari-mcp.mcpb` from the latest release of this repository, and Claude asks you before it installs it.
+
 ### Known Limits
 
 - **Run the HTTP daemon with a token.** Without `SAFARI_MCP_HTTP_TOKEN_FILE` the daemon only warns, so existing setups keep working, and any process running as you can then drive your signed-in Safari through it. Create the file with `(umask 077; openssl rand -hex 32 > ~/.config/safari-mcp-token)`, so it is never readable by others even for a moment, and give each MCP client the `Authorization: Bearer` header (README, "Requiring a token").
