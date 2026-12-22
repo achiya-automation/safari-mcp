@@ -319,7 +319,7 @@ export function createControl(deps) {
   async function readSwitch(maxAgeMs) {
     if (!(deps.profile || wasHere()) || toolbarSwitch.unreadable) return false;
     if (now() - toolbarSwitch.readAt < maxAgeMs) return toolbarSwitch.off;
-    toolbarSwitch.reading ||= Promise.resolve().then(deps.storedStatuses).then((list) => {
+    toolbarSwitch.reading ||= Promise.resolve().then(() => deps.storedStatuses()).then((list) => {
       // One profile can have left several stores behind, and without a profile any of them may be the one in
       // use: the one that was alive last speaks.
       const latest = list
@@ -554,11 +554,21 @@ export function createControl(deps) {
     return null;
   }
 
+  function stopWhenPaused() {
+    const hold = currentCall.getStore()?.exempt ? null : pauseHold();
+    if (hold) throw pausedError(hold, { uncounted: true });
+  }
+
   // Inside a wait for the extension. Throws once the person paused the agents, which ends the wait.
   function whileWaiting() {
     expectExtension();
-    const hold = currentCall.getStore()?.exempt ? null : pauseHold();
-    if (hold) throw pausedError(hold, { uncounted: true });
+    stopWhenPaused();
+  }
+
+  // Before a step of a script that works without the extension.
+  function beforeStep() {
+    stopWhenPaused();
+    countStarted();
   }
 
   // Before something the extension could not do is done through AppleScript instead.
@@ -832,7 +842,7 @@ export function createControl(deps) {
   if (wasPaused) pauseChanged();
 
   return {
-    gate, refuseCommand, whileWaiting, beforeAppleScript, askPerson, aboutCall, proxied, status,
+    gate, refuseCommand, whileWaiting, beforeStep, beforeAppleScript, askPerson, aboutCall, proxied, status,
     routes: (req, res) => personRoutes(req, res) || peerRoute(req, res),
     sessionEnded: (key) => { jobs.sessionEnded(key); changed(true); },
     // Null, or { by, until } while the person has paused the agents.

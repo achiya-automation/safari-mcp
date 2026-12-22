@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import vm from "node:vm";
+import { noPause } from "./no-pause.mjs";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const code = index.slice(index.indexOf("function _chipTemp()"), index.indexOf("function sendToExtension("));
@@ -12,7 +13,7 @@ const dir = mkdtempSync(join(tmpdir(), "thermal-gate-"));
 function gate(file, { max = 80, waitMs = 1500 } = {}) {
   const ctx = {
     readFileSync, Date, setTimeout, console: { error() {} },
-    _THERMAL_FILE: file, _THERMAL_MAX: max, _THERMAL_WAIT_MS: waitMs, _THERMAL_FREE: new Set(["close_tab", "list_tabs"]),
+    _THERMAL_FILE: file, _THERMAL_MAX: max, _THERMAL_WAIT_MS: waitMs, _THERMAL_FREE: new Set(["close_tab", "list_tabs"]), _control: noPause,
   };
   vm.createContext(ctx);
   vm.runInContext(`${code}\nthis.gate = _thermalGate;`, ctx);

@@ -43,6 +43,7 @@ import vm from "node:vm";
 import {
   answerCloseByMarker, answerCreationScript, answerMarkerScan, answerTabScript, isCloseByMarker, isMarkerScan, isTabScript,
 } from "./fake-safari-scripts.mjs";
+import "./no-pause.mjs";
 
 // ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-fresh-"));

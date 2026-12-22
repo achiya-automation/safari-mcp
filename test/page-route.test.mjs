@@ -21,6 +21,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import vm from "node:vm";
+import "./no-pause.mjs";
 
 // A stand-in osascript that records that it was called, and answers as Safari does while the
 // switch is off. In place before safari.js loads.

@@ -228,7 +228,7 @@ export function createJobs({
    * A call begins. `counts` is false for a call that does no work in Safari: one the pause refused, or a
    * tool such as safari_doctor. It still shows that its session is alive.
    */
-  function begin({ session: key, agent, name, receipt = "", url, task, idleMs, counts = true }) {
+  function begin({ session: key, agent, name, receipt = "", url, task, idleMs = undefined, counts = true }) {
     const session = sessionOf(key);
     const t = now();
     const op = String(name).replace(/^safari_/, "");

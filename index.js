@@ -54,6 +54,7 @@ import {
   anchorUrl, shouldOpenAnchor, openAnchorScript, closeAnchorScript,
 } from "./profile-anchor.js";
 import { redactFieldValues, redactReadPage } from "./sensitive-fields.js";
+import { createControl, idleMinutes } from "./control.js";
 
 // Before the first fetch: a secondary's /proxy-check to a primary that just went away
 // must reject, not end the process (#140).
@@ -681,6 +682,20 @@ async function _closeProfileAnchor(reason = "profile verified") {
   }
 }
 
+// What the extension stored in every Safari profile: its identity, its last heartbeat and the switch in its popup.
+async function _storedExtensionStatuses() {
+  const { promisify: pfy } = await import("node:util");
+  const { readdir } = await import("node:fs/promises");
+  const execFileAsync = pfy(execFile);
+  return readProfileIdentities({
+    home: homedir(),
+    readdir,
+    runSqlite: async (db) => (await execFileAsync("sqlite3", ["-readonly", db,
+      "SELECT key, value FROM extension_storage WHERE key IN ('mcpVerifiedProfile','_heartbeat','mcpStatus')"],
+      { timeout: 2000 })).stdout,
+  });
+}
+
 // What safari_doctor appends about the bridge: this host's role, the lease holder, the
 // workers seen, and what each profile's extension storage holds (read-only sqlite).
 async function _extensionBridgeReport() {
@@ -698,19 +713,10 @@ async function _extensionBridgeReport() {
   }
   const seen = summarizeWorkerLedger(_workerLedger, { activeWorkerId: _activeHttpWorkerId });
   lines.push(...(seen.length ? seen : ["no worker has reached /connect since this host started"]).map((l) => `   • ${l}`));
-  const { promisify: pfy } = await import("node:util");
-  const { readdir } = await import("node:fs/promises");
-  const execFileAsync = pfy(execFile);
   let identities = [];
   let storageError = null;
   try {
-    identities = await readProfileIdentities({
-      home: homedir(),
-      readdir,
-      runSqlite: async (db) => (await execFileAsync("sqlite3", ["-readonly", db,
-        "SELECT key, value FROM extension_storage WHERE key IN ('mcpVerifiedProfile','_heartbeat','mcpStatus')"],
-        { timeout: 2000 })).stdout,
-    });
+    identities = await _storedExtensionStatuses();
   } catch (e) { storageError = e; }
   lines.push(...describeProfileIdentities(identities, { profile, error: storageError }).map((l) => `   ◦ ${l}`));
   return lines;
@@ -723,6 +729,7 @@ async function _waitForVerifiedProfileExtension(timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (_extensionConnected && _profileExtensionVerified) return true;
+    _control.whileWaiting();
     await new Promise(resolve => setTimeout(resolve, 250));
   }
   return false;
@@ -1128,6 +1135,68 @@ function _setupExtensionListener(ws) {
   });
 }
 
+// ========== THE PERSON'S SIDE (control.js) ==========
+// What the agents are doing, a pause that stops them, and the one question only a person can answer. Everything
+// is handed over as a function that looks when it is called: most of what it reads is further down.
+const _extensionReady = () => _extensionConnected && (!_preferAppleScript || _profileExtensionVerified);
+// The extension asks for work all the time, and says every 5 s that it is still at it, so it is gone long before the
+// 30 s after which it counts as disconnected.
+const _EXTENSION_SILENT_MS = 8000;
+function _extensionIsHere() {
+  if (!_isExtensionHost) return _primaryHasExtension;
+  if (_extensionWs) return true;
+  return _extensionConnected && (_httpPollWaiters.size > 0 ||
+    Date.now() - Math.max(_extensionLastPollTime, _extensionLastHeartbeat) < _EXTENSION_SILENT_MS);
+}
+// Takes commands out of the line that no worker has been given yet: they never run, and who waits for them hears why.
+function _dropQueuedCommands(matches, error) {
+  for (const command of _commandQueue.filter((queued) => matches(queued.type))) {
+    _commandQueue.splice(_commandQueue.indexOf(command), 1);
+    const pending = _pendingRequests.get(command.id);
+    if (!pending) continue;
+    clearTimeout(pending.timer);
+    _pendingRequests.delete(command.id);
+    pending.reject(error());
+  }
+}
+
+function _wakeWorker(_reason) {} // provided by polish/wake
+const _control = createControl({
+  log: (line) => console.error(`[Safari MCP] ${line}`),
+  file: join(OWNERSHIP_DIR, "control.json"),
+  port: HTTP_PORT, profile: process.env.SAFARI_PROFILE || "",
+  token: BRIDGE_TOKEN, peerToken: PROXY_TOKEN, peerTokenMatches: _tokenMatches,
+  idleMin: idleMinutes(process.env.SAFARI_MCP_TAB_IDLE_MIN),
+  openedTabs: () => _openedTabs,
+  newestReceipt: (receipt) => _receiptToken(receipt),
+  originOf: (receipt) => _receiptOrigins.get(_receiptToken(receipt)) || "",
+  activeReceipt: () => _getActiveReceipt(),
+  sessionKey: () => _receiptSessionKey(),
+  safariSession: () => _safariSessionHint(),
+  storedStatuses: _storedExtensionStatuses,
+  bridge: {
+    isHost: () => _isExtensionHost,
+    ready: _extensionReady,
+    present: _extensionIsHere,
+    generation: () => _extensionConnectionGeneration,
+    refusedToken: () => [..._rejectedWorkerIdsLogged].some((key) => key.startsWith("token:")),
+  },
+  dropQueued: _dropQueuedCommands,
+  closeTab: (tab) => _oneCloseAtATime(() => _closeTrackedTab(tab)),
+  forgetTab: _untrackTab,
+  send: (type, payload, timeoutMs) => sendToExtension(type, payload, timeoutMs),
+  wake: (why) => _wakeWorker(why),
+  reconnect: () => _wakeWorker("the person asked"),
+});
+// Null, or { by, until } while the person has paused the agents. A wait for the extension ends early then.
+function _pauseHold() {
+  return _control.hold();
+}
+// Lines for safari_doctor.
+function _pauseReport() {
+  return _control.report();
+}
+
 // ========== HTTP POLLING SERVER (for Safari extensions — WebSocket blocked) ==========
 const _contentWakePolls = new Set();
 function _releaseContentWakePolls() {
@@ -1273,6 +1342,9 @@ try {
       return;
     }
 
+    // The person's side: the popup, the app and the command line, each request signed (control.js).
+    if (_control.routes(req, res)) return;
+
     // GET /challenge?c=<nonce> — opens the challenge-response handshake (bridge-challenge.js).
     // Answers with a host nonce and the host's own proof of the token; reveals nothing else.
     if (req.method === "GET" && req.url.split("?")[0] === CHALLENGE_PATH) {
@@ -1386,6 +1458,7 @@ try {
 
     // GET /poll — extension asks for next command (long-poll, up to 5s)
     if (req.method === "GET" && req.url === "/poll") {
+      _control.stampRevision(res);
       const pollingWorkerId = _requireActiveHttpWorker(req, res);
       if (!pollingWorkerId) return;
       // A profile-scoped server never releases queued commands until an extension has
@@ -1733,7 +1806,7 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow")}
       req.on("end", async () => {
         if (bodyTooLarge) return;
         try {
-          const { type, payload, profile = "" } = JSON.parse(body);
+          const { type, payload, profile = "", agent, task, idleMin } = JSON.parse(body);
           const hostProfile = process.env.SAFARI_PROFILE || "";
           if (profile !== hostProfile) {
             res.writeHead(409, { "Content-Type": "application/json" });
@@ -1759,7 +1832,10 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow")}
             : payload;
           let result;
           try {
-            result = await sendToExtension(type, commandPayload, timeout);
+            result = await _control.proxied(
+              { type, payload, agent, task, idleMin },
+              async () => await sendToExtension(type, commandPayload, timeout)
+            );
           } catch (error) {
             if (reloadHandoff) _cancelReloadHttpWorkerHandoff(reloadHandoff);
             throw error;
@@ -1867,7 +1943,7 @@ async function _proxyToExtension(type, payload, timeoutMs = 30000) {
   const res = await fetch(`http://127.0.0.1:${HTTP_PORT}/proxy-command`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-local-token": PROXY_TOKEN },
-    body: JSON.stringify({ type, payload, profile: process.env.SAFARI_PROFILE || "" }),
+    body: JSON.stringify({ type, payload, profile: process.env.SAFARI_PROFILE || "", ..._control.aboutCall() }),
     // new_tab may first wait for a suspended profile worker to reconnect on the
     // host, so its proxy envelope must outlive the command timeout itself.
     // The host also re-arms a command's deadline on every extension heartbeat, up to
@@ -2022,6 +2098,7 @@ async function _thermalGate(type) {
   console.error(`[Safari MCP] chip at ${Math.round(_chipTemp())}°C — holding "${type}" up to ${_THERMAL_WAIT_MS / 1000}s so the Mac can cool`);
   const until = Date.now() + _THERMAL_WAIT_MS;
   while (Date.now() < until && _chipTemp() >= _THERMAL_MAX - 2) {
+    _control.whileWaiting();
     await new Promise((r) => setTimeout(r, 1000));
   }
 }
@@ -2038,6 +2115,8 @@ function sendToExtension(type, payload = {}, timeoutMs = 30000) {
 }
 
 function _sendToExtension(type, payload = {}, timeoutMs = 30000) {
+  const refused = _control.refuseCommand(type);
+  if (refused) return Promise.reject(refused);
   // If we're a secondary instance, proxy through primary
   if (!_isExtensionHost && _primaryHasExtension) {
     return _proxyToExtension(type, payload, timeoutMs);
@@ -2901,7 +2980,10 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
   if (!_preferAppleScript && extensionType === "new_tab" && !_extensionConnected &&
       Date.now() - (extensionOrFallback.servedAt || 0) < 120000) {
     const deadline = Date.now() + 10500;
-    while (!_extensionConnected && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 250));
+    while (!_extensionConnected && Date.now() < deadline) {
+      _control.whileWaiting();
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
   }
 
   // ========== FOCUS PRESERVATION ==========
@@ -3057,6 +3139,7 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
         throw new Error(`Safari profile extension unavailable for "${extensionType}"; refusing AppleScript fallback`);
       }
       const t0 = Date.now();
+      await _control.beforeAppleScript();
       result = await fallbackFn();
       console.error(`[Safari MCP] ${extensionType} via AppleScript (${Date.now() - t0}ms)`);
       // Both paths are now exhausted. An empty value here means the script never ran,
@@ -3240,6 +3323,7 @@ async function _runPageScript(script, viaAppleScript, route) {
   }
   if (await safari.appleScriptJSAllowed() === false) throw _noWayIn(op, reason);
   console.error(`[Safari MCP] ${op}: ${reason === "csp" ? "the page refuses scripts" : reason} — falling back to AppleScript`);
+  await _control.beforeAppleScript();
   return viaAppleScript();
 }
 
@@ -3348,6 +3432,7 @@ async function _autoWait(args, attempt, clock = { now: Date.now, sleep: _sleep }
 const _TO_FILE_PARAM = z.boolean().optional().describe("Save the whole reply to a private file on this Mac and return only its path, to search with your own tools (deleted after an hour)");
 const _AUTO_WAIT_PARAM = z.coerce.number().optional().describe(`Ms to wait for a selector or text that is not on the page yet (default: ${AUTO_WAIT_DEFAULT_MS}; 0 = fail at once)`);
 const _RECEIPT_PARAM = z.string().optional().describe("The tab's receipt, from safari_new_tab: the call acts on that tab only");
+const _TASK_PARAM = z.string().optional().describe("What you are doing, for the person at the Mac: a few plain words, at most 80 characters, no addresses, no secrets");
 
 function buildServer() {
 const server = new McpServer(
@@ -3365,7 +3450,8 @@ const server = new McpServer(
   const register = server.tool.bind(server);
   server.tool = (name, ...rest) => {
     if (_registeredTools && !_registeredTools.has(name)) return undefined;
-    const [description, schema, handler] = _asPageTool(name, rest);
+    const [description, schema, pageHandler] = _asPageTool(name, rest);
+    const handler = _control.gate(name, server, pageHandler);
     const tool = register(name, description, schema, async (...call) => {
       try {
         return await handler(...call);
@@ -3685,6 +3771,7 @@ server.tool(
     return _nativeOrPageEvents(args, async () => {
       let locus = null;
       try { locus = await _tabLocusFromExtension(); } catch (_e) { /* AppleScript-only mode */ }
+      await _control.beforeAppleScript();
       return safari.nativeClick({ ...args, locus });
     }, () => args.doubleClick
       ? extensionOrFallback("double_click", {
@@ -4109,7 +4196,7 @@ server.tool(
 server.tool(
   "safari_new_tab",
   "Open a new background tab (never steals focus), optionally with a URL. Returns {tabIndex, safeUrl, receipt}. KEEP THE RECEIPT and pass it as `receipt` to every later call on this tab — it survives MCP reconnects, daemon restarts, parallel sessions and subagents, and makes safari_list_tabs / safari_switch_tab unnecessary.",
-  { url: z.string().optional().describe("URL to open (empty for blank tab)") },
+  { url: z.string().optional().describe("URL to open (empty for blank tab)"), task: _TASK_PARAM },
   async ({ url }) => {
     // Safari may suspend the profile worker between calls. Give it one full wake
     // cycle; once connected, the extension creates a background profile window
@@ -4808,6 +4895,7 @@ server.tool(
     if (!process.env.SAFARI_PROFILE) {
       const mySession = `${SESSION_ID}:${currentSessionId()}`;
       const onStep = (action, stepArgs) => {
+        _control.beforeStep();
         // getReceipt is guarded in extensionOrFallback, which sees the receipt the step names and leaves
         // a rotation that names one to the extension. The check below is given no payload, so it would not
         // see that receipt and would judge the URL safari.js holds: after a redirect during an AppleScript
@@ -5406,7 +5494,7 @@ server.tool(
     const result = await safari.doctor();
     // Best-effort: the permission checklist above must never be lost to a bridge error.
     const bridge = await _extensionBridgeReport().catch((e) => ["", `🔌 Extension bridge: report failed (${String(e.message || e).slice(0, 80)})`]);
-    return textResult([result, ...bridge].join("\n"));
+    return textResult([result, ...bridge, ..._pauseReport()].join("\n"));
   }
 );
 
@@ -5552,7 +5640,12 @@ if (!process.env.SAFARI_PROFILE) _startMemoryMonitor();
 
 // Transport is chosen at runtime: default stdio (unchanged), or a shared HTTP instance when
 // SAFARI_MCP_HTTP=1 (many Claude sessions → one process). buildServer is the per-session factory.
-const transportHandle = await startTransport(buildServer, process.env, { onSessionClosed: _closeSessionTabs });
+const transportHandle = await startTransport(buildServer, process.env, {
+  onSessionClosed: async (sessionId) => {
+    await _closeSessionTabs(sessionId);
+    _control.sessionEnded(`${SESSION_ID}:${sessionId}`);
+  },
+});
 
 if (transportHandle.kind === "stdio") {
   // A client can disappear without delivering a signal. Treat its pipe closing as the stdio
