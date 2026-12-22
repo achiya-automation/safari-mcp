@@ -28,6 +28,11 @@ export const noSwift = compiler ? false : "needs the Swift compiler of Xcode or 
 /** The major version of the macOS SDK, 0 without one. Controls and intents need 26. */
 export const sdkMajor = compiler?.major ?? 0;
 
+/** Whether an app can start here at all. A build machine without a logged-in person has no screen to show it on. */
+export function hasScreen() {
+  try { return run("/bin/launchctl", ["managername"]) === "Aqua"; } catch { return false; }
+}
+
 const arch = process.arch === "x64" ? "x86_64" : "arm64";
 let folder;
 
@@ -49,7 +54,9 @@ export function compileTool(driver, sources) {
     "-parse-as-library", "-swift-version", "6", "-Onone",
     "-sdk", compiler.sdk, "-target", `${arch}-apple-macos13.0`,
     ...sources.map((file) => join(APP, file)), join(DRIVERS, `${driver}.swift`), "-o", tool,
-  ], { encoding: "utf8" });
+    // The linker notes the version of the SDK only when it finds it here, and macOS treats a tool without that
+    // note like an app from years ago.
+  ], { encoding: "utf8", env: { ...process.env, SDKROOT: compiler.sdk } });
   if (status !== 0) throw new Error(`swiftc could not compile ${driver}:\n${stderr}`);
   return tool;
 }

@@ -1,5 +1,4 @@
 import AppKit
-import SafariServices
 import SwiftUI
 import WidgetKit
 
@@ -10,11 +9,13 @@ final class GuideModel: ObservableObject {
     @Published private(set) var screen = Guide.Screen.moment
 
     private var facts = Guide.Facts()
-    private let control = ControlClient { ControlClient.Keys.find() }
-    private var isSending = false
+    private let feed: ControlFeed
+    private let board: NotificationBoard
+    /// The calls that are on their way.
+    private var sending: Set<String> = []
     private var failedAt: Date?
-    /// How many times in a row Safari did not know the extension, and Safari MCP did not answer.
-    private var missedSafari = 0, missedControl = 0
+    /// How many times in a row Safari did not know the extension.
+    private var missedSafari = 0
 
     private static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     private static let extensionID = (Bundle.main.bundleIdentifier ?? "com.achiya-automation.safari-mcp") + ".Extension"
@@ -25,21 +26,23 @@ final class GuideModel: ObservableObject {
         static let isFinished = "isFinished", wasOn = "wasOn", sites = "sitesAllowedIn", hidesTip = "hidesSwitchTip"
     }
 
-    init() {
+    init(feed: ControlFeed, board: NotificationBoard) {
+        self.feed = feed
+        self.board = board
         let memory = UserDefaults.standard
         facts.isFinished = memory.bool(forKey: Memory.isFinished)
         facts.wasOn = memory.bool(forKey: Memory.wasOn)
         facts.isOnTheWay = Bundle.main.bundlePath.contains("/AppTranslocation/")
-        facts.safariIsTooOld = Self.safariIsTooOld()
+        facts.safariIsTooOld = SafariApp.isTooOld
         lookAround()
+        feed.listen { [weak self] in self?.hear($0) }
     }
 
-    /// Runs for as long as the window exists.
+    /// Runs for as long as the window is open.
     func follow() async {
         async let safari: Void = repeating { await self.lookAtSafari() }
-        async let service: Void = repeating { await self.lookAtControl() }
         async let rest: Void = repeating { await self.lookAtTheRest() }
-        _ = await (safari, service, rest)
+        _ = await (safari, rest)
     }
 
     private func repeating(_ look: @MainActor () async -> Duration) async {
@@ -59,15 +62,10 @@ final class GuideModel: ObservableObject {
     }
 
     /// Nobody looks at the window, and nothing in it is waited for.
-    private var isIdle: Bool { !NSApp.occlusionState.contains(.visible) && !isWaiting }
+    private var isIdle: Bool { !feed.isWatched && !isWaiting }
 
     private func lookAtSafari() async -> Duration {
-        let isOn = await withCheckedContinuation { (answer: CheckedContinuation<Bool?, Never>) in
-            SFSafariExtensionManager.getStateOfSafariExtension(withIdentifier: Self.extensionID) { state, _ in
-                answer.resume(returning: state?.isEnabled)
-            }
-        }
-        if let isOn {
+        if let isOn = await SafariApp.isExtensionOn(Self.extensionID) {
             missedSafari = 0
             if isOn != facts.wasOn, isOn { UserDefaults.standard.set(true, forKey: Memory.wasOn) }
             update { $0.extensionSwitch = isOn ? .on : .off; if isOn { $0.wasOn = true } }
@@ -79,36 +77,19 @@ final class GuideModel: ObservableObject {
         return isIdle ? .seconds(5) : facts.extensionSwitch == .on && facts.allowsSites != nil ? .seconds(3) : .seconds(1)
     }
 
-    private func lookAtControl() async -> Duration {
-        do {
-            let status: ControlStatus
-            if missedControl == 0, case .running(let last) = facts.service {
-                status = try await control.send(.watch(rev: last.rev))
-            } else {
-                status = try await control.send(.status)
-            }
-            missedControl = 0
-            take(status)
-            return .milliseconds(400)
-        } catch ControlClient.Failure.older {
-            missedControl = 0
-            update { $0.service = .older }
-            return .seconds(5)
-        } catch ControlClient.Failure.noKey(let problem) where problem != .missing {
-            // Something keeps this app from the secret. The button in Safari's toolbar still does everything.
-            let isAlive = await control.looksAlive()
-            update { $0.service = isAlive ? .older : .none }
-            return .seconds(4)
-        } catch {
-            // One missed answer can be a restart: Safari MCP is replaced by itself with every new version.
-            missedControl += 1
-            if missedControl > 1 || facts.service == .unknown { update { $0.service = .none } }
-            return isWaiting ? .milliseconds(1500) : .seconds(isIdle ? 8 : 3)
+    private func hear(_ news: ControlFeed.News) {
+        switch news {
+        case .status(let status): take(status)
+        case .older: update { $0.service = .older }
+        // One missed answer can be a restart: Safari MCP is replaced by itself with every new version.
+        case .silence(let times): if times > 1 || facts.service == .unknown { update { $0.service = .none } }
         }
     }
 
     private func lookAtTheRest() async -> Duration {
         lookAround()
+        let permission = await board.permission()
+        update { $0.permission = permission }
         if #available(macOS 26.0, *), case .now(let now) = screen, now.mark == .resting {
             let isAdded = (try? await ControlCenter.shared.currentControls())?.contains { $0.kind == AgentsControlKind.name }
             let hidesTip = UserDefaults.standard.bool(forKey: Memory.hidesTip)
@@ -130,13 +111,6 @@ final class GuideModel: ObservableObject {
         }
     }
 
-    /// Safari takes an extension from outside the App Store since 18.4.
-    private static func safariIsTooOld() -> Bool {
-        guard let safari = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Safari"),
-              let version = Bundle(url: safari)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String else { return false }
-        return Guide.isTooOld(safari: version)
-    }
-
     // MARK: Showing
 
     private func take(_ status: ControlStatus) {
@@ -156,6 +130,7 @@ final class GuideModel: ObservableObject {
         guard next != screen else { return }
         let was = screen
         screen = next
+        feed.isAwaited = isWaiting
         if let news = next.news(after: was) { tell(news, isStepDone: next.stepsDone > was.stepsDone) }
     }
 
@@ -192,27 +167,47 @@ final class GuideModel: ObservableObject {
         case .finish: finish()
         case .stop, .stopAll: send(.pause(minutes: 0))
         case .goOn: send(.resume)
-        case .show(let id): send(.show(id: id)) { $0.visited.insert(id) }
+        case .show(let id):
+            SafariApp.isNext()
+            send(.show(id: id)) { $0.visited.insert(id); SafariApp.comeForward() }
         case .answered(let id): send(.answered(id: id))
         case .fix: send(.reconnect) { $0.fixedAt = Date() }
         case .close: send(.closeTabs(all: false))
         case .openClaude: openApp(ClaudeApp.id)
-        case .openSafari: openApp("com.apple.Safari")
+        case .openSafari: openApp(SafariApp.id)
         case .hideTip:
             UserDefaults.standard.set(true, forKey: Memory.hidesTip)
             update { $0.canAddSwitch = false }
+        case .callMe(let isOn): if isOn { turnCallsOn() } else { send(.notify(.off)) }
+        case .openNotificationSettings:
+            open("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=" + (Bundle.main.bundleIdentifier ?? ""))
+        }
+    }
+
+    /// The person pressed the notification that says that the agent cannot reach Safari.
+    func connectAgain() {
+        if case .running(let status) = facts.service, status.trouble == .safariClosed { perform(.openSafari) } else { perform(.fix) }
+    }
+
+    /// The first time, macOS asks the person at this point, where they know why.
+    private func turnCallsOn() {
+        update { $0.isTurningCallsOn = true }
+        Task {
+            _ = await board.mayPost()
+            let permission = await board.permission()
+            update { $0.permission = permission; $0.isTurningCallsOn = false }
+            // Also after a "no": when they change it in System Settings later, that is all they have to do.
+            if case .running(let status) = facts.service, status.notify == .off { send(.notify(.needs)) }
         }
     }
 
     private func openSafariSettings() {
         WindowPlace.stepAside()
         update { $0.askedSafariAt = Date() }
-        SFSafariApplication.showPreferencesForExtension(withIdentifier: Self.extensionID) { [weak self] error in
-            guard error != nil else { return }
-            Task { @MainActor in
-                WindowPlace.comeBack()
-                self?.update { $0.askedSafariAt = nil; $0.extensionSwitch = .notFound }
-            }
+        Task {
+            guard await !SafariApp.showSettings(of: Self.extensionID) else { return }
+            WindowPlace.comeBack()
+            update { $0.askedSafariAt = nil; $0.extensionSwitch = .notFound }
         }
     }
 
@@ -239,14 +234,14 @@ final class GuideModel: ObservableObject {
         update { $0.isFinished = true }
     }
 
-    /// One thing at a time: a second press while the first is on its way does nothing.
+    /// A second press on the same button while the first is on its way does nothing. Another button always
+    /// works: a page that takes long to appear must not be in the way of "stop".
     private func send(_ call: ControlClient.Call, then change: @escaping (inout Guide.Facts) -> Void = { _ in }) {
-        guard !isSending else { return }
-        isSending = true
+        guard sending.insert(call.path).inserted else { return }
         Task {
-            defer { isSending = false }
+            defer { sending.remove(call.path) }
             do {
-                take(try await control.send(call))
+                feed.tell(.status(try await feed.control.send(call)))
                 failedAt = nil
                 update { change(&$0); $0.hasFailed = false }
                 if #available(macOS 26.0, *) { ControlCenter.shared.reloadControls(ofKind: AgentsControlKind.name) }

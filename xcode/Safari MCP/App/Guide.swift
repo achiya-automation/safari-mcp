@@ -26,6 +26,9 @@ enum Guide {
             case asked(at: Date, times: Int)
         }
 
+        /// What the person told macOS about notifications of this app.
+        enum Permission: Sendable { case notAsked, given, refused }
+
         var now = Date()
         var safariIsTooOld = false
         /// Opened from where it was downloaded. Safari needs the app to stay in one place.
@@ -55,6 +58,18 @@ enum Guide {
         var hasFailed = false
         /// This Mac has a place for the switch, it is not there yet, and the person did not put the tip away.
         var canAddSwitch = false
+
+        /// Nil until macOS has said it.
+        var permission: Permission?
+        /// The person turned the calls on, and macOS asks them whether that is all right.
+        var isTurningCallsOn = false
+    }
+
+    /// The line "Call me when Claude needs me".
+    enum Calls: Equatable, Sendable {
+        case off, on
+        /// The person told macOS that this app may not show notifications. Only System Settings can change it.
+        case refused
     }
 
     enum Screen: Equatable, Sendable {
@@ -101,6 +116,15 @@ enum Guide {
         case tryIt, finish
         case stop, stopAll, goOn, show(id: String), answered(id: String), fix, close(pages: Int), openClaude, openSafari
         case hideTip
+        case callMe(Bool), openNotificationSettings
+    }
+
+    /// Nil when there is no such line: nothing runs, or this Safari MCP does not know about notices yet.
+    static func calls(_ facts: Facts) -> Calls? {
+        guard case .running(let status) = facts.service, let notify = status.notify, let permission = facts.permission else { return nil }
+        if facts.isTurningCallsOn { return .on }
+        if permission == .refused { return .refused }
+        return permission == .given && notify != .off ? .on : .off
     }
 
     // MARK: Which screen
@@ -390,7 +414,7 @@ extension Guide {
     // MARK: Names
 
     /// People see "Claude" or "the agent". Another agent keeps its own name.
-    private static func name(_ agent: String?) -> LocalizedStringResource {
+    static func name(_ agent: String?) -> LocalizedStringResource {
         guard let agent else { return LocalizedStringResource("The agent", comment: "Stands for the name of an AI agent when it is not known, at the beginning of a sentence.") }
         return agent.lowercased() == "claude" ? LocalizedStringResource("Claude", comment: "The name of the AI agent.") : LocalizedStringResource("\(String(agent.prefix(24)))", comment: "Do not translate.")
     }
@@ -401,7 +425,7 @@ extension Guide {
         return names.count == 1 ? names.first ?? nil : nil
     }
 
-    private static func site(_ host: String?) -> String? {
+    static func site(_ host: String?) -> String? {
         guard let host else { return nil }
         return (host.lowercased().hasPrefix("www.") ? String(host.dropFirst(4)) : host).nilWhenEmpty
     }
@@ -434,8 +458,10 @@ extension Guide.Act {
         case .getClaude: return LocalizedStringResource("Get Claude", comment: "Button: opens the page where the Claude app can be downloaded.")
         case .otherApps: return LocalizedStringResource("Using another app?", comment: "Quiet button: opens a help page about AI apps other than Claude.")
         case .tryIt: return LocalizedStringResource("Try It Now", comment: "Button: opens Claude with a first question written in it.")
-        case .finish: return LocalizedStringResource("Done", comment: "Button: ends the setup.")
+        case .finish: return LocalizedStringResource("Done", comment: "Button: the person did what the agent was waiting for, or is through with the setup.")
         case .hideTip: return LocalizedStringResource("Hide This Tip", comment: "Quiet button below a tip.")
+        case .callMe: return LocalizedStringResource("Call me when Claude needs me", comment: "A switch: macOS shows a notification when the agent waits for the person.")
+        case .openNotificationSettings: return LocalizedStringResource("Turn on in System Settings", comment: "Quiet button: opens the page where macOS lets this app show notifications.")
         }
     }
 }

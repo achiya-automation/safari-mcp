@@ -11,6 +11,13 @@ enum ClaudeApp {
         NSRunningApplication.runningApplications(withBundleIdentifier: id).first.map { $0.launchDate ?? .distantPast }
     }
 
+    /// Brings it to the front when it is the agent of this name, and open. The same agent can also run in a
+    /// terminal, which nobody can find from here.
+    @MainActor static func comeForward(as agent: String?) -> Bool {
+        guard agent?.lowercased() == "claude", let claude = NSRunningApplication.runningApplications(withBundleIdentifier: id).first else { return false }
+        if #available(macOS 14.0, *) { return claude.activate(from: .current) } else { return claude.activate() }
+    }
+
     /// A new conversation with a first question written in it. Claude waits for the person to send it.
     static func ask(_ question: String) -> URL? {
         var address = URLComponents()
