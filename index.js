@@ -2611,6 +2611,8 @@ function sendToExtension(type, payload = {}, timeoutMs = 30000, call = {}) {
 function _sendToExtension(type, payload = {}, timeoutMs = 30000, call = {}) {
   const refused = _control.refuseCommand(type);
   if (refused) return Promise.reject(refused);
+  const keptOut = _wall.hosts();
+  if (keptOut.length) payload = { ...payload, keptOut };
   // If we're a secondary instance, proxy through primary
   if (!_isExtensionHost && _primaryHasExtension) {
     return _proxyToExtension(type, payload, timeoutMs, call);

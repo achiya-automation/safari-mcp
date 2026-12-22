@@ -117,9 +117,17 @@ export function createWall({ file, context, addressOf }) {
     return typeof given === "string" ? JSON.stringify(clear) : clear;
   }
 
+  /**
+   * The list for the extension: it alone sees that a page shows such a site inside itself, and lets no command into that
+   * part (_executeAllFrames in background.js). A list that is not clear has stopped every call before this one, except those
+   * that only leave a page.
+   */
+  const hosts = () => { try { return blockedHosts(file); } catch { return []; } };
+
   const wall = { site, tool };
   return {
     ...wall,
+    hosts,
     /** The handler of a tool, behind the wall. */
     guard: (name, handler) => (args, extra) => context.run({ ...context.getStore(), wall }, async () => {
       const asked = tool(name, args);

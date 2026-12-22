@@ -95,13 +95,14 @@ test("type_text does not type into a top-frame field when an iframe ref is missi
 });
 
 test("all-frame injection has a deadline and MAIN-to-ISOLATED fallback", () => {
-  const start = background.indexOf("async function _executeAllFrames(");
+  const start = background.indexOf("async function _executeInFrames(");
   const end = background.indexOf("async function waitForTabLoad(", start);
   assert.ok(start >= 0 && end > start, "shared all-frame executor should exist");
   const source = background.slice(start, end);
   assert.match(source, /_withInjectionDeadline/);
   assert.match(source, /execute\("MAIN"\)/);
   assert.match(source, /execute\("ISOLATED"\)/);
+  assert.match(source, /async function _executeAllFrames\([\s\S]*_executeInFrames\(everyFrame, func, args\)/);
 
   for (const helper of ["execInAllFrames", "execAcrossFrames", "execTextAcrossFrames"]) {
     assert.match(source, new RegExp(`async function ${helper}\\(`));

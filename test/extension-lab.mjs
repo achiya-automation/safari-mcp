@@ -49,8 +49,9 @@ function event() {
 // it is stands in its address: "?says=Hi" its whole text, "?draws=300" the ms until it shows any,
 // "?ready=300" the ms until its own document is complete (its pictures come after that, see "?load="),
 // "?spins" a loading sign, "?picture" one picture, "?refuses=page" (or "all") a policy that lets no
-// script string into the page's own world (or into the extension's beside it either).
-function makePage(url) {
+// script string into the page's own world (or into the extension's beside it either), "?holds=<address>"
+// another page inside this one, as often as wanted. `above`: the origins of the pages it stands in.
+function makePage(url, above = []) {
   const listeners = new Map();
   const kind = new URLSearchParams(url.split("?")[1] || "");
   const box = { getBoundingClientRect: () => ({ width: 10, height: 10, left: 0, top: 0 }) };
@@ -77,8 +78,10 @@ function makePage(url) {
     now: () => Date.now() - born,
     getEntriesByType: () => [{ domContentLoadedEventEnd: clock.now() < readyAfter ? 0 : readyAfter }],
   };
+  // A page without an address of its own has the origin of the page that made it.
+  const origin = /^about:/.test(url) && above.length ? above[0] : new URL(url).origin;
   const made = (own, strings) => {
-    const world = { document, location: { href: url }, performance: clock, Event, URL, setTimeout, clearTimeout, console, ...own };
+    const world = { document, location: { href: url, ancestorOrigins: above }, origin, performance: clock, Event, URL, setTimeout, clearTimeout, console, ...own };
     world.window = world.top = world.self = world;
     return vm.createContext(world, { codeGeneration: { strings, wasm: false } });
   };
@@ -86,7 +89,8 @@ function makePage(url) {
   const world = made({ messages, postMessage: (message) => messages.push(message) }, !kind.has("refuses"));
   // The extension's own world: the same document, and none of the page's variables.
   const beside = made({}, kind.get("refuses") !== "all");
-  return { url, world, beside, clicks: 0, blocked: null };
+  const inside = kind.getAll("holds").map((address) => makePage(address, [origin, ...above]));
+  return { url, world, beside, clicks: 0, blocked: null, ran: [], frames: inside.flatMap((page) => [page, ...page.frames]) };
 }
 
 /**
@@ -329,10 +333,16 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
           }
           if (page.slowMs) await sleep(page.slowMs);
           if (page.busy) await page.busy;
-          const run = vm.runInContext(`(${String(func)})`, world === "MAIN" ? page.world : page.beside);
-          const result = await run(...structuredClone(args));
+          const answers = [];
+          for (const [frameId, shown] of [page, ...page.frames].entries()) {
+            if (!target.allFrames && !(target.frameIds || [0]).includes(frameId)) continue;
+            shown.ran.push(`${func.name || "a function"} in ${world}`);
+            const run = vm.runInContext(`(${String(func)})`, world === "MAIN" ? shown.world : shown.beside);
+            const result = await run(...structuredClone(args));
+            answers.push({ frameId, result: result === undefined ? null : structuredClone(result) });
+          }
           if (world === "MAIN" && page.losesAnswers) return new Promise(() => {});
-          return [{ frameId: 0, result: result === undefined ? null : structuredClone(result) }];
+          return answers;
         });
       },
       registerContentScripts: async (scripts) => {

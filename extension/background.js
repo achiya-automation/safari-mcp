@@ -1934,6 +1934,7 @@ async function executeAndReply(msg, bridgeUrl = HTTP_URL, run = handleCommand) {
   _watchTabs();
   // Who acts, for the pointer on the page. It is not part of what the tool asked for.
   if (typeof msg.agent === "string" && msg.payload) msg.payload._agent = msg.agent.slice(0, 24);
+  _keptOut = Array.isArray(msg.payload?.keptOut) ? msg.payload.keptOut : [];
 
   let response;
   try {
@@ -5457,14 +5458,31 @@ async function execInTabIsolated(func, args = [], tabId = null) {
   }
 }
 
+// The sites that the person keeps agents out of (blocked-hosts.js on the server), as the last command
+// brought them. The server stops a call at a tab that shows one. That another page shows such a site
+// inside itself is known only here.
+let _keptOut = [];
+
+// Runs in a frame, beside its page. A frame without an address of its own (srcdoc, about:blank, blob:)
+// belongs to the page that made it, and what a listed site shows inside itself belongs to that site.
+const _whoseFrame = () => [location.href, self.origin, ...(location.ancestorOrigins || [])];
+
+function _keptOutOf(addresses) {
+  const hosts = (addresses || []).map((address) => {
+    try { return new URL(String(address).replace(/^blob:/i, "")).hostname.replace(/\.$/, ""); } catch { return ""; }
+  });
+  const site = _keptOut.find((one) => hosts.some((host) => host === one || host.endsWith("." + one)));
+  return site ? `BLOCKED: nothing ran there. The person at this Mac keeps agents out of ${site}. Do not look for another way in. ` +
+    "Go on without that part of the page, or say what you needed there." : "";
+}
+
 // Execute one function in every document while keeping the same bounded MAIN →
 // ISOLATED recovery used by execInTab.  The previous unbounded MAIN-only path could
 // consume the entire 30s command timeout on one heavy iframe and make a healthy
 // extension look disconnected.
-async function _executeAllFrames(func, args = [], tabId = null) {
-  const id = tabId || (await getActiveTab()).id;
+async function _executeInFrames(target, func, args) {
   const execute = (world) => _withInjectionDeadline(browser.scripting.executeScript({
-    target: { tabId: id, allFrames: true },
+    target,
     world,
     func,
     args: _scriptArgs(args),
@@ -5473,13 +5491,33 @@ async function _executeAllFrames(func, args = [], tabId = null) {
   try {
     return await execute("MAIN");
   } catch (mainError) {
-    console.warn("Safari MCP: all-frame MAIN injection failed, retrying ISOLATED on tabId=" + id + ": " + (mainError?.message || String(mainError)));
+    console.warn("Safari MCP: all-frame MAIN injection failed, retrying ISOLATED on tabId=" + target.tabId + ": " + (mainError?.message || String(mainError)));
     try {
       return await execute("ISOLATED");
     } catch (isolatedError) {
       throw new Error("all-frame injection failed: " + (isolatedError?.message || String(isolatedError)));
     }
   }
+}
+
+// The way into the frames of a tab. Where the person keeps agents out of sites, each frame is asked
+// first whose it is, and one of such a site gets no function: its answer is an error that says why.
+async function _executeAllFrames(func, args = [], tabId = null) {
+  const id = tabId || (await getActiveTab()).id;
+  const everyFrame = { tabId: id, allFrames: true };
+  if (!_keptOut.length) return await _executeInFrames(everyFrame, func, args);
+  const frames = await _withInjectionDeadline(browser.scripting.executeScript({ target: everyFrame, world: "ISOLATED", func: _whoseFrame }));
+  const answers = await Promise.all(frames.map(async ({ frameId, result, error }) => {
+    const refused = error ? String(error) : _keptOutOf(result);
+    if (refused) return [{ frameId, error: refused }];
+    try {
+      return await _executeInFrames({ tabId: id, frameIds: [frameId] }, func, args);
+    } catch (failed) {
+      if (frameId === 0) throw failed;
+      return [{ frameId, error: failed?.message || String(failed) }];
+    }
+  }));
+  return answers.flat();
 }
 
 // Mutating fallbacks must never broadcast an action to every frame or retry it after
@@ -5888,14 +5926,18 @@ async function listFrames(tabId = null) {
 // an error rather than a guess: silently picking one of several matching frames
 // is how an automation ends up acting on the wrong document.
 async function resolveFrameId(tabId, frame) {
-  if (typeof frame === "number" && Number.isInteger(frame)) return frame;
+  if (typeof frame === "number" && Number.isInteger(frame)) {
+    const refused = frame && _keptOut.length && (await listFrames(tabId)).find((one) => one.frameId === frame)?.error;
+    if (refused) throw new Error(refused);
+    return frame;
+  }
   const needle = String(frame == null ? "" : frame).toLowerCase();
   if (!needle) throw new Error("frame must be a frameId number or a URL substring");
   const frames = await listFrames(tabId);
   const hits = frames.filter((f) => !f.error && typeof f.url === "string" && f.url.toLowerCase().includes(needle));
   if (hits.length === 0) {
     throw new Error("No frame matched " + JSON.stringify(String(frame)) + ". Frames present: " +
-      (frames.map((f) => f.url || ("#" + f.index)).join(" | ") || "(none)"));
+      (frames.map((f) => f.url || f.error || ("#" + f.index)).join(" | ") || "(none)"));
   }
   if (hits.length > 1) {
     throw new Error("Frame selector " + JSON.stringify(String(frame)) + " matched " + hits.length +
