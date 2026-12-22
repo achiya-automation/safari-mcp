@@ -1523,6 +1523,17 @@
         }
       }
     },
+    "To be sure, %@" : {
+      "comment" : "No agent uses Safari right now, but one could start at any moment. The variable is “stop everything”, to press.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ליתר ביטחון אפשר %@"
+          }
+        }
+      }
+    },
     "To stop it or let it go on, use the Safari MCP button in Safari’s toolbar." : {
       "comment" : "Shown when an older version of the background program runs, which this window cannot stop.",
       "localizations" : {

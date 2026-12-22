@@ -242,7 +242,10 @@ final class GuideModel: ObservableObject {
         Task {
             defer { sending.remove(call.path) }
             do {
-                feed.tell(.status(try await feed.control.send(call)))
+                var status = try await feed.control.send(call)
+                // The words said that the agent goes on. It does, also when everything was stopped a moment before.
+                if case .answered = call, status.paused != nil { status = try await feed.control.send(.resume) }
+                feed.tell(.status(status))
                 failedAt = nil
                 update { change(&$0); $0.hasFailed = false }
             } catch {
