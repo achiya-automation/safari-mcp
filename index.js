@@ -424,6 +424,13 @@ function _receiptNeedsExtension(tool) {
 // Close all MCP-opened tabs on process exit
 async function _cleanupTabs() {
   if (_openedTabs.size === 0) return;
+  // The extension-only mode closes them as an HTTP session's end does: the extension, by receipt.
+  if (safari.EXTENSION_ONLY) {
+    console.error(`[Safari MCP] Cleanup: closing ${_openedTabs.size} MCP-opened tabs through the extension`);
+    for (const info of [..._openedTabs.values()]) await _oneCloseAtATime(() => _closeTrackedTab(info));
+    _openedTabs.clear();
+    return;
+  }
   // A named Safari profile is extension-only: never mutate it through the
   // AppleScript compatibility backend during process shutdown. Explicit tab
   // closes are ownership-checked by the extension while the session is alive.

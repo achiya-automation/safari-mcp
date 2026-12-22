@@ -126,6 +126,8 @@ test("with the extension and nothing else the tools work, and nothing starts tha
   });
 
   await server.stop();
+  assert.deepEqual(extension.commands.at(-1), { type: "close_tab", payload: { ...extension.commands.at(-1).payload, receipt: RECEIPT } },
+    "the tab it opened stayed open");
   assert.deepEqual(mac.started().filter((line) => ASKS.test(line)), []);
 });
 
