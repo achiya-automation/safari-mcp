@@ -4226,10 +4226,17 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
 });
 
 async function sendContentCommand(tabId, type, payload, timeoutMs = 1500) {
+  // A busy page takes the message after the wait below has ended, when the fallback is
+  // already in line to do the same click or fill (#270). Whichever gets there first claims
+  // this id in the page, the way evaluate's paths claim a runId (see _evalRunner), and the
+  // other leaves it alone.
+  payload = { ...payload, commandId: crypto.randomUUID() };
+  let reply = null; // stays readable after the wait: a late bridge still answers
   const send = async () => {
     let timer;
+    reply = browser.tabs.sendMessage(tabId, { type, payload });
     return Promise.race([
-      browser.tabs.sendMessage(tabId, { type, payload }),
+      reply,
       new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Error(type + " bridge timed out")), timeoutMs);
       }),
@@ -4272,6 +4279,11 @@ async function sendContentCommand(tabId, type, payload, timeoutMs = 1500) {
           }
           return null;
         };
+        // Claimed even when the lookup misses: the caller then looks in the frames, and a
+        // bridge that takes the message only now must not act on what it finds.
+        const claim = "__mcp_claim_" + commandPayload.commandId;
+        if (!document.dispatchEvent(new Event(claim, { cancelable: true }))) return { taken: true };
+        document.addEventListener(claim, (e) => e.preventDefault());
         const el = find();
         if (!el) return { ok: false, result: "Element not found" };
         setTimeout(() => {
@@ -4322,11 +4334,23 @@ async function sendContentCommand(tabId, type, payload, timeoutMs = 1500) {
             fire("click", 0);
           } catch (_) {}
         }, 0);
-        return { ok: true, result: "Scheduled " + commandType };
+        return { scheduled: true };
       },
       args: [type, payload],
     });
-    return scheduled[0]?.result;
+    const outcome = scheduled[0]?.result;
+    if (outcome?.taken) {
+      // The bridge has dealt with it, so its own answer is the true one and right behind.
+      const late = await Promise.race([Promise.resolve(reply).catch(() => null), sleep(timeoutMs)]);
+      if (late) return late;
+    } else if (!outcome?.scheduled) {
+      return outcome;
+    }
+    return {
+      ok: true,
+      result: "Scheduled " + type + " (unconfirmed): it runs at most once, and the page did not " +
+        "report the outcome. Check the page before repeating it.",
+    };
   }
 }
 

@@ -569,6 +569,19 @@ function handleEval(payload) {
   });
 }
 
+// A click or fill acts once (#270). When this bridge is slow to answer, sendContentCommand
+// in background.js has the page do the same action through its own fallback. Whoever has
+// the target first claims the command's id, with the claim handleEval makes above: DOM
+// events reach every world, so it holds whichever world the fallback runs in. A miss
+// claims nothing, which leaves the fallback and the frames free to look.
+function claimCommand(id) {
+  if (!id) return true;
+  const claim = "__mcp_claim_" + id;
+  if (!document.dispatchEvent(new Event(claim, { cancelable: true }))) return false;
+  document.addEventListener(claim, (e) => e.preventDefault());
+  return true;
+}
+
 function handleFill(payload) {
   try {
     let el = null;
@@ -578,10 +591,10 @@ function handleFill(payload) {
       try { el = document.querySelector(payload.selector); } catch (_) {}
     }
     if (!el) return { ok: false, result: "Element not found" };
+    if (!claimCommand(payload.commandId)) return { ok: false, result: "Already done by the fallback" };
     if (el.disabled || el.getAttribute("aria-disabled") === "true") {
       return { ok: false, result: "Element is DISABLED \u2014 cannot fill" };
     }
-
     const value = String(payload.value ?? "");
     el.focus();
     if (el.isContentEditable) {
@@ -653,11 +666,11 @@ function handleClick(payload) {
     }
 
     if (!el) return { ok: false, result: "Element not found" };
+    if (!claimCommand(payload.commandId)) return { ok: false, result: "Already done by the fallback" };
     if (!isVisible(el)) return { ok: false, result: "Element not visible" };
     if (el.disabled || el.getAttribute("aria-disabled") === "true") {
       return { ok: false, result: "Element is DISABLED \u2014 cannot click" };
     }
-
     el.scrollIntoView({ block: "center", inline: "center" });
     const rect = el.getBoundingClientRect();
     const cx = rect.left + rect.width / 2;
