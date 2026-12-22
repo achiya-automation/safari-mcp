@@ -229,6 +229,19 @@ test("the person can switch the pointer off, and it goes at once", async (t) => 
   await until(async () => { await tab.send("click", { selector: "#buy" }); return orders(tab.id).length > length; }, "the pointer again");
 });
 
+test("so does one that was drawn before Safari unloaded this script", async (t) => {
+  const made = await lab(t);
+  const tab = await made.work("https://shop.example/");
+  await tab.send("click", { selector: "#buy" });
+  await until(() => made.bridge.held() === 1, "the bell");
+  made.safari.unload();
+  assert.equal((await tab.send("get_title")).error, null); // it loads the script, and draws nothing
+  const { length } = made.orders(tab.id);
+  made.extension.peek("_setPointerSwitch(false)");
+  await until(() => made.orders(tab.id).length > length, "word to the page");
+  assert.deepEqual(made.orders(tab.id).slice(length).map((one) => one.do), ["gone"]);
+});
+
 test("the source of a page is the page's, without the pointer", async (t) => {
   const { work, safari } = await lab(t);
   const tab = await work("https://shop.example/");

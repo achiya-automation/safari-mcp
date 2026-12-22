@@ -180,7 +180,7 @@
   async function turnPointer(checked) {
     const shows = typeof checked === "boolean" ? checked : !(await pointerShows());
     await browser.storage.local.set({ mcpPointer: shows });
-    if (typeof _setPointerSwitch === "function") _setPointerSwitch(shows); // in background.js
+    if (typeof _setPointerSwitch === "function") await _setPointerSwitch(shows); // in background.js
   }
 
   // ---------- the menu and the shortcuts ----------

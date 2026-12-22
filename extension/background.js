@@ -6621,13 +6621,13 @@ const _POINTER_WAIT_MS = 900; // longer than its longest way
 const _POINTER_NOTE_MS = 5000;
 const _POINTER_LIFE_MS = 75000; // as in presence.js
 
-// tabId -> { agent, state, says, at: {x, y}, workedAt, toldAt, drawn, silent }
+// tabId -> { agent, state, says, at: {x, y}, workedAt, toldAt, silent }
 const _pointers = new Map();
 let _pointerOff = false;
 
 function _pointerOf(tabId) {
   let entry = _pointers.get(tabId);
-  if (!entry) _pointers.set(tabId, (entry = { agent: "", state: "working", says: null, at: null, workedAt: 0, toldAt: 0, drawn: false, silent: false }));
+  if (!entry) _pointers.set(tabId, (entry = { agent: "", state: "working", says: null, at: null, workedAt: 0, toldAt: 0, silent: false }));
   return entry;
 }
 
@@ -6683,8 +6683,7 @@ async function _pointTo(type, payload, tab) {
 }
 
 function _pointerWas(entry, answer) {
-  entry.drawn = Boolean(answer?.drawn);
-  if (entry.drawn) entry.at = { x: answer.x, y: answer.y };
+  if (answer?.drawn) entry.at = { x: answer.x, y: answer.y };
   return true;
 }
 
@@ -6740,7 +6739,7 @@ async function _withoutPointer(tabId, capture) {
 function _onPointerPage(tabId, change, tab) {
   const entry = change.status && _pointers.get(tabId);
   if (!entry) return;
-  entry.drawn = entry.silent = false;
+  entry.silent = false;
   entry.toldAt = 0;
   if (change.status !== "complete" || _pointerOff) return;
   const open = entry.state === "waiting";
@@ -6751,11 +6750,13 @@ function _onPointerPage(tabId, change, tab) {
 }
 
 // The person's switch, in the menu of the toolbar button. face.js says when it changes: a listener for the storage
-// would load this script for every event of the kind.
-function _setPointerSwitch(value) {
-  _pointerOff = value === false;
-  if (!_pointerOff) return;
-  for (const [tabId, entry] of _pointers) if (entry.drawn) _tellPointer(tabId, { do: "gone" }).catch(() => {});
+// would load this script for every event of the kind. The pointer in a tab may be older than this script, so every tab of
+// the agents is told.
+async function _setPointerSwitch(shows) {
+  _pointerOff = !shows;
+  if (shows) return;
   _pointers.clear();
+  await _hydrateOwnedTabs();
+  for (const tabId of _tokenByTabId.keys()) _tellDrawnPointer(tabId, { do: "gone" }).catch(() => {});
 }
-_ask(() => browser.storage.local.get("mcpPointer")).then((kept) => _setPointerSwitch(kept?.mcpPointer), () => {});
+_ask(() => browser.storage.local.get("mcpPointer")).then((kept) => { _pointerOff = kept?.mcpPointer === false; }, () => {});
