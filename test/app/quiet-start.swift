@@ -5,8 +5,8 @@ import AppKit
 /// The real app from its first line on, with a small server and with a notification center made of paper. It
 /// starts the way Safari MCP starts it, through its address, and nobody asked for a window. With "press" it
 /// starts because somebody pressed the button of a notification. With "look" it also does what the window does
-/// all the time while it is open, without the window. With "window" it makes the window, tells where it would
-/// stand, and never shows it.
+/// all the time while it is open, without the window. With "window" it makes the window and never shows it, tells
+/// where it would stand, and lets it grow at the lower edge of the screen.
 /// It prints one line of JSON for everything that happens, and ends at the first thing a person could notice.
 extension ControlClient {
     static let ofTheApp = ControlClient(ports: [Int(CommandLine.arguments[1])!], as: "app") { .success(.init(bridge: CommandLine.arguments[2])) }
@@ -56,10 +56,21 @@ final class NotificationBoard: NSObject, NoticeBoard {
     }
 
     private static func makeWindow() {
-        let window = (NSApp.delegate as! AppDelegate).makeWindow()
+        let app = NSApp.delegate as! AppDelegate, window = app.makeWindow()
         // A laptop that stays awake while it is shut has no screen.
-        guard let screen = (window.screen ?? .main)?.visibleFrame else { return say(["window": [String: CGFloat]()]) }
+        guard let screen = (window.screen ?? .main)?.visibleFrame else { say(["window": [String: CGFloat]()]); exit(0) }
         say(["window": ["width": window.frame.width, "fromTheMiddle": window.frame.midX - screen.midX]])
+        window.setFrameOrigin(NSPoint(x: window.frame.minX, y: screen.minY))
+        let height = window.frame.height, start = Date()
+        Task { await app.model.follow() }
+        Task {
+            while window.frame.height == height, Date().timeIntervalSince(start) < 30 {
+                try? await Task.sleep(for: .milliseconds(20))
+                window.layoutIfNeeded()
+            }
+            say(["grown": ["by": window.frame.height - height, "below": screen.minY - window.frame.minY, "above": window.frame.maxY - screen.maxY]])
+            exit(0)
+        }
     }
 
     /// What `open -g safari-mcp-app:notices` makes macOS send, before the app has finished starting.

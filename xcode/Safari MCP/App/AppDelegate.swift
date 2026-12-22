@@ -14,7 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let feed = ControlFeed(control: .ofTheApp)
     private let board = NotificationBoard()
     private lazy var notices = Notices(feed: feed, board: board, memory: Self.posted)
-    private lazy var model = GuideModel(feed: feed, board: board)
+    private(set) lazy var model = GuideModel(feed: feed, board: board)
     private lazy var departure = Departure(after: .seconds(4), unless: { [unowned self] in isOpen || notices.isNeeded }) { NSApp.terminate(nil) }
 
     private var window: NSWindow?
@@ -94,7 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func makeWindow() -> NSWindow {
-        let content = NSHostingController(rootView: GuideWindow(model: model))
+        let content = NSHostingController(rootView: GuideWindow(model: model, room: { [weak self] in Self.room(for: self?.window) }))
         // The window is as tall as what it says, and grows and shrinks at its lower edge.
         content.sizingOptions = [.preferredContentSize]
         let window = NSWindow(contentViewController: content)
@@ -102,7 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The sentence is what the window says. Its name is for the Window menu and for those who hear it.
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.styleMask = Self.style
         window.collectionBehavior = [.moveToActiveSpace]
         window.isReleasedWhenClosed = false
         window.isRestorable = false
@@ -112,6 +112,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.setContentSize(content.view.fittingSize)
         window.center()
         return window
+    }
+
+    private static let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
+
+    /// The height that the screen has for what the window says.
+    private static func room(for window: NSWindow?) -> CGFloat {
+        guard let screen = window?.screen ?? .main else { return .infinity }
+        return NSWindow.contentRect(forFrameRect: screen.visibleFrame, styleMask: style).height
     }
 
     // MARK: Pressing a notification
@@ -136,6 +144,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 extension AppDelegate: NSWindowDelegate {
+    /// A page with more to say makes the window grow at its lower edge. Where the screen ends, it moves up.
+    func windowDidResize(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, let screen = window.screen ?? .main else { return }
+        let end = screen.visibleFrame.minY
+        if window.frame.minY < end { window.setFrameOrigin(NSPoint(x: window.frame.minX, y: end)) }
+    }
+
     func windowDidChangeOcclusionState(_ notification: Notification) {
         feed.isWatched = isOpen && window?.occlusionState.contains(.visible) == true
     }
@@ -155,6 +170,7 @@ struct GuideWindow: View {
     static let textScale = "textScale"
 
     @ObservedObject var model: GuideModel
+    let room: () -> CGFloat
     @AppStorage(textScale) private var scale = 1.0
 
     var body: some View {
@@ -163,6 +179,7 @@ struct GuideWindow: View {
             GuideView(page: model.page, icon: icon, perform: model.perform)
             ScrollView { GuideView(page: model.page, icon: icon, perform: model.perform) }
         }
+        .frame(maxHeight: room())
         .environment(\.textScale, scale)
     }
 

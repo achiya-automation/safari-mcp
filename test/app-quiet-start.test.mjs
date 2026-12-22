@@ -80,6 +80,18 @@ describe("the app starts because there is something to tell", { skip: noSwift ||
     assert.ok(Math.abs(fromTheMiddle) <= 1, `it stood ${fromTheMiddle} points beside the middle`);
   });
 
+  test("and stays on the screen when it grows, with the largest text too", async (t) => {
+    // The open question keeps the app here for as long as the window needs.
+    const app = await start([CODE], "window", "-textScale", "6");
+    assert.equal((await app.left).code, 0);
+    const grown = app.events.find((event) => event.grown)?.grown;
+    if (!grown) return t.skip("this Mac has no screen at the moment");
+    const { by, below, above } = grown;
+    assert.ok(by > 0, "it did not grow");
+    assert.ok(below <= 0, `it ended ${below} points below the screen`);
+    assert.ok(above <= 0, `it began ${above} points above the screen`);
+  });
+
   test("what the open window does all the time ends in no crash", async () => {
     // Safari answers on threads of its own, and Swift stops an app that takes such an answer for its own thread.
     const app = await start([], "look");
