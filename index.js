@@ -3336,7 +3336,7 @@ async function _runExtensionBatchAction(action, args = {}) {
 
     case "scrollToElement":
       return await extensionOrFallback(
-        "scroll_to_element", { selector: args.selector, text: args.text, block: args.block, timeout: args.timeout },
+        "scroll_to_element", { selector: args.selector, text: args.text, block: args.block, timeout: args.timeout || 10000 },
         () => safari.scrollToElement(args)
       );
 
@@ -6368,7 +6368,8 @@ server.tool(
   async (args) => {
     const result = await extensionOrFallback(
       "scroll_to_element",
-      { selector: args.selector, text: args.text, block: args.block, ..._explicitReceipt(args) },
+      // The time is named also when the call names none: an older extension says it in its answer without knowing it.
+      { selector: args.selector, text: args.text, block: args.block, timeout: args.timeout || 10000, ..._explicitReceipt(args) },
       () => safari.scrollToElement(args)
     );
     return textResult(result);
