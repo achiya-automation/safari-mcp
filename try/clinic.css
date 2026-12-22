@@ -1,0 +1,27 @@
+/* The practice clinic. One page, no network, nothing stored. The film at the top of the README shows this same page. */
+.clinic{--mint:#0B7A6B;--mint-soft:#DDF3EE;--ink:#1D1D1F;--ink2:#5F5F66;--line:rgba(0,0,0,.1);--card:#fff;
+  color:var(--ink);font:500 20px/1.4 -apple-system,BlinkMacSystemFont,system-ui,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased;width:748px;max-width:100%;margin:0 auto}
+.clinic *{box-sizing:border-box}
+.clinic header{display:flex;justify-content:space-between;align-items:baseline;font-size:26px;color:var(--ink2)}
+.clinic header b{color:var(--mint);font-weight:700}
+.clinic h1{margin:34px 0 0;font-size:28px;line-height:1.2;font-weight:600;color:var(--ink2)}
+.clinic .when{margin:2px 0 0;font-size:68px;line-height:1.1;font-weight:750;letter-spacing:-.025em}
+.clinic .week{position:relative;display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin:26px 0 0;padding:0;border:0}
+.clinic .day{appearance:none;position:relative;height:232px;margin:0;padding:16px 0 0;border:0;border-radius:24px;background:var(--card);box-shadow:inset 0 0 0 1.5px var(--line);color:inherit;font:inherit;text-align:center;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:flex-start}
+.clinic .day b{font-size:32px;line-height:1.15;font-weight:700}
+.clinic .day span{font-size:27px;color:var(--ink2)}
+.clinic .day[aria-pressed=true]{background:var(--mint-soft);box-shadow:inset 0 0 0 4px var(--mint)}
+.clinic .day:focus-visible,.clinic .ok:focus-visible{outline:4px solid #0A6CD8;outline-offset:3px}
+.clinic .tooth{position:absolute;left:0;top:106px;width:100px;height:113px;margin-left:20px;pointer-events:none;transform-origin:50% 100%}
+.clinic .row{min-height:84px;margin-top:22px;display:flex;align-items:center;gap:20px}
+.clinic .ok{appearance:none;border:0;height:76px;padding:0 40px;border-radius:38px;background:var(--mint);color:#fff;font:700 30px/1 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;cursor:pointer}
+.clinic .done{margin:0;display:flex;align-items:center;gap:16px;font-size:34px;font-weight:700;color:var(--mint)}
+.clinic .done svg{width:48px;height:48px}
+.clinic [hidden]{display:none!important}
+.tooth .o{fill:#fff;stroke:#0B7A6B;stroke-width:2.2;stroke-linejoin:round}.tooth .e{fill:#1D1D1F}.tooth .m{fill:none;stroke:#1D1D1F;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+@media (max-width:700px){
+  .clinic h1{margin-top:22px;font-size:22px}.clinic .when{font-size:44px}.clinic header{font-size:19px}
+  .clinic .week{gap:6px;margin-top:18px}.clinic .day{height:150px;border-radius:16px;padding-top:12px}.clinic .day b{font-size:19px}.clinic .day span{font-size:17px}
+  .clinic .tooth{width:50px;height:57px;top:78px;margin-left:0}
+  .clinic .ok{height:56px;font-size:21px;padding:0 28px}.clinic .done{font-size:23px}.clinic .done svg{width:34px;height:34px}
+}

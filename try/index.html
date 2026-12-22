@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Smile Clinic, a practice page</title>
+<meta name="description" content="A practice page for Safari MCP. Ask your agent to move the dentist to Friday and watch it happen. The clinic is made up.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="clinic.css">
+<style>
+:root{color-scheme:light dark;--top:#DDF3EE;--page:#fff;--text:#1D1D1F;--quiet:#5F5F66;--link:#0A6CD8;--box:#fff;--edge:rgba(0,0,0,.12)}
+body{margin:0;min-height:100vh;background:linear-gradient(var(--top),var(--page) 420px) var(--page);padding:44px 20px 40px;box-sizing:border-box}
+.foot{width:748px;max-width:100%;margin:30px auto 0;font:400 17px/1.5 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;color:var(--quiet)}
+.foot b{color:var(--text)}.foot p{margin:0 0 12px}
+.ask{display:flex;align-items:center;gap:12px;margin:0 0 14px;padding:12px 12px 12px 18px;border-radius:16px;background:var(--box);box-shadow:inset 0 0 0 1px var(--edge)}
+.ask span{flex:1;min-width:0;color:var(--text);overflow-wrap:anywhere}
+.ask button{flex:none;appearance:none;border:0;min-height:44px;min-width:84px;padding:0 18px;border-radius:22px;background:var(--text);color:var(--page);font:inherit;font-weight:600;font-size:16px;line-height:1;cursor:pointer}
+.foot nav{display:flex;flex-wrap:wrap;gap:0 24px}
+.foot nav a,.foot nav button{appearance:none;border:0;background:none;padding:10px 0;font:inherit;color:var(--link);text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.foot :focus-visible{outline:3px solid var(--link);outline-offset:3px;border-radius:6px}
+@media (max-width:700px){body{padding-top:28px}.clinic .day b{font-size:17px;letter-spacing:-.01em}.clinic .day span{font-size:16px}.foot{margin-top:14px}}
+@media (prefers-color-scheme:dark){
+  :root{--top:#17423B;--page:#18181A;--text:#F5F5F7;--quiet:#B0B0B6;--link:#6CB2FF;--box:#262629;--edge:rgba(255,255,255,.17)}
+  .clinic{--mint:#4FD0B9;--mint-soft:#17423B;--ink:#F5F5F7;--ink2:#B0B0B6;--line:rgba(255,255,255,.17);--card:#262629}
+  .clinic .ok{color:#12312C}
+}
+</style>
+</head>
+<body>
+<main class="clinic" id="clinic">
+  <header><b>Smile Clinic</b><span>Hi, Dana</span></header>
+  <h1>Your appointment</h1>
+  <p class="when" id="when" aria-live="polite">Today, 12:00</p>
+  <div class="week" id="week" role="group" aria-label="Pick a time">
+    <button class="day" data-day="Today" data-hour="12:00" aria-pressed="true"><b>Today</b><span>12:00</span></button>
+    <button class="day" data-day="Friday" data-hour="9:30" aria-pressed="false"><b>Fri</b><span>9:30</span></button>
+    <button class="day" data-day="Monday" data-hour="11:00" aria-pressed="false"><b>Mon</b><span>11:00</span></button>
+    <button class="day" data-day="Tuesday" data-hour="4:30" aria-pressed="false"><b>Tue</b><span>4:30</span></button>
+    <button class="day" data-day="Wednesday" data-hour="8:45" aria-pressed="false"><b>Wed</b><span>8:45</span></button>
+    <svg class="tooth" id="tooth" viewBox="0 0 48 54" aria-hidden="true"><path class="o" d="M24 8c-4-3-8-4.5-12-3.5C6 6 3 11 3.5 18c.4 6 2.7 9 3.7 15 .8 5 1.3 16 5.8 16 5 0 4-14 11-14s6 14 11 14c4.5 0 5-11 5.8-16 1-6 3.3-9 3.7-15C45 11 42 6 36 4.5 32 3.5 28 5 24 8z"/><circle class="e" cx="17.5" cy="20" r="1.9"/><circle class="e" cx="30.5" cy="20" r="1.9"/><path class="m" d="M19.5 25.5c1.3 1.7 2.8 2.5 4.5 2.5s3.200-.8 4.500-2.500"/></svg>
+  </div>
+  <div class="row">
+    <button class="ok" id="ok" hidden>Confirm</button>
+    <p class="done" id="done" role="status" hidden><svg viewBox="0 0 30 30" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 16l6 6L24 8.500"/></svg><span></span></p>
+  </div>
+</main>
+<footer class="foot">
+  <p><b>A practice page for Safari MCP.</b> The clinic is made up, and here it is always Thursday. Ask your agent:</p>
+  <div class="ask"><span id="ask">Open achiya-automation.github.io/safari-mcp/try and move my dentist to Friday.</span><button type="button" id="copy">Copy</button></div>
+  <nav><button type="button" id="again">Start over</button><a href="https://github.com/achiya-automation/safari-mcp">What is Safari MCP?</a></nav>
+</footer>
+<script src="clinic.js"></script>
+</body>
+</html>
