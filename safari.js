@@ -2683,17 +2683,23 @@ async function ensureHelpers() {
   const now = Date.now();
   if (!routed && _st().activeTabURL && _helpersInjectedForUrl === _st().activeTabURL && (now - _helpersInjectedAt) < HELPERS_CACHE_MS) return;
 
+  // A refusal over the tab itself goes to the caller in its own words, and this page is asked nothing
+  // more. Any other failure means that the helpers are not there yet, or cannot be put there.
+  const orElse = (then) => (err) => {
+    if (String(err.message).includes("Tab safety:")) throw err;
+    return then(err);
+  };
   // Check that helpers are present and current: functions alone would keep an older copy
   // (for example the one that clicked twice, #208) alive in a tab opened before an upgrade.
-  const check = await runJS(`(window.__mcpVersion===${MCP_HELPERS_VERSION}&&typeof mcpClickWithReact==='function'&&typeof mcpFindText==='function'&&typeof mcpReactSelectSet==='function')?'ok':'missing'`).catch(() => 'missing');
+  const check = await runJS(`(window.__mcpVersion===${MCP_HELPERS_VERSION}&&typeof mcpClickWithReact==='function'&&typeof mcpFindText==='function'&&typeof mcpReactSelectSet==='function')?'ok':'missing'`).catch(orElse(() => 'missing'));
   if (check === 'ok') {
     if (!routed) { _helpersInjectedForUrl = _st().activeTabURL; _helpersInjectedAt = now; }
     return;
   }
   // Reset version to force re-injection
-  await runJS("window.__mcpVersion=0").catch(() => {});
+  await runJS("window.__mcpVersion=0").catch(orElse(() => {}));
   // Use precomputed escaped string + osascriptFast directly (~5ms vs ~80ms subprocess)
-  const result = await _injectHelpersfast().catch(err => 'INJECT_ERR:' + err.message);
+  const result = await _injectHelpersfast().catch(orElse((err) => 'INJECT_ERR:' + err.message));
   if (typeof result === 'string' && result.startsWith('INJECT_ERR:')) {
     throw new Error('ensureHelpers failed: ' + result);
   }

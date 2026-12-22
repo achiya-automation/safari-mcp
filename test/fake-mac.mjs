@@ -168,7 +168,7 @@ export function mac({ profile = "", setting = false, locked = false, darwin = 27
   app.call = (tool, id = OURS) => safari.withPageRoute({
     run: async (script) => app.step(/__mcpAx = \{/.test(script) ? "stamp" : "page script", () => {
       if (app.gone) return new Promise(() => {}); // the page is on its way to another address
-      if (app.refuses) throw new Error("this page's Content-Security-Policy refuses every script but its own, so nothing was done.");
+      if (app.refuses) throw new Error(app.refuses === true ? "this page's Content-Security-Policy refuses every script but its own, so nothing was done." : app.refuses);
       const mine = app.windows.flatMap((w) => w.tabs).find((t) => t.id === id);
       return String(mine.page.eval(script) ?? "");
     }),

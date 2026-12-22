@@ -250,6 +250,22 @@ test("a receipt whose tab is closed keeps its own words", async () => {
   untouched(app, "native_keyboard");
 });
 
+test("a page script that is refused over the tab keeps its words too, and nothing more is asked of the page", async () => {
+  for (const [name, tool] of EACH.filter(([, { call }]) => call !== TOOLS.native_keyboard.call)) {
+    for (const answered of [0, 1, 2]) {
+      const app = mac();
+      const refuseAfter = (scripts) => {
+        if (scripts) app.after(/^page script$/, () => refuseAfter(scripts - 1));
+        else app.refuses = "Tab safety: the receipt is not valid for this origin.";
+      };
+      refuseAfter(answered);
+      assert.equal(await refusal(app.call(tool.call)), app.refuses, name);
+      assert.deepEqual(app.log, Array(answered + 1).fill("page script"), name);
+      untouched(app, name);
+    }
+  }
+});
+
 // ---------- two sessions at once ----------
 
 test("two sessions that send a key at the same moment each reach their own tab", async () => {
