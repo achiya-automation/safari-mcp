@@ -55,7 +55,7 @@ test("with a runner installed the storage tools hand it their script and an Appl
     assert.equal(typeof seen[0].fallback, "function");
 
     await safari.deleteCookies({ name: "it's" });
-    assert.match(seen[1].script, /document\.cookie='it\\'s=;expires=/);
+    assert.match(seen[1].script, /var one = "it's";/);
 
     await safari.getCookies();
     assert.equal(seen[2].script, "document.cookie");

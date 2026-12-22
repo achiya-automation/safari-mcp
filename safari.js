@@ -6692,18 +6692,41 @@ export async function setCookie({ name, value, domain, path: cookiePath, expires
 }
 
 export async function deleteCookies({ name, all }) {
-  if (all) {
-    return pageJS(
-      `(function(){var cookies=document.cookie.split(';');var count=0;cookies.forEach(function(c){var name=c.split('=')[0].trim();document.cookie=name+'=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/';count++;});return 'Deleted '+count+' cookies';})()`
-    );
-  }
-  if (name) {
-    const safeName = escJsSingleQuote(name);
-    return pageJS(
-      `(document.cookie='${safeName}=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/','Deleted cookie: ${safeName}')`
-    );
-  }
-  throw new Error("deleteCookies requires name or all:true");
+  if (!name && !all) throw new Error("deleteCookies requires name or all:true");
+  // A write ends a cookie only when it names the cookie's own domain and path, and scripts are told neither. So each name
+  // is expired for every parent domain of the host and every parent path of the address, until the page no longer sees it.
+  // Safari takes a write to a __Secure- or __Host- name only with `secure`, and one to a partitioned cookie only with
+  // `partitioned`. A write that names a cookie that is not there changes nothing.
+  return pageJS(
+    `(function(){
+      var seen = function() { return document.cookie.split(';').map(function(c) { return c.split('=')[0].trim(); }).filter(Boolean); };
+      var one = ${all ? "null" : JSON.stringify(String(name))};
+      var found = seen().filter(function(n, i, names) { return names.indexOf(n) === i && (one === null || n === one); });
+      var hidden = '. HttpOnly cookies are hidden from scripts, and stay.';
+      if (!found.length) return "Nothing was deleted: the page's scripts see no cookie" + (one === null ? '' : ' named ' + one) + hidden;
+      var labels = location.hostname.split('.');
+      var domains = [''].concat(labels.slice(0, Math.max(1, labels.length - 1)).map(function(_, i) { return '; domain=' + labels.slice(i).join('.'); }));
+      var paths = ['/'];
+      location.pathname.split('/').filter(Boolean).reduce(function(dir, part) { paths.push(dir + part, dir + part + '/'); return dir + part + '/'; }, '/');
+      var left = found;
+      paths.forEach(function(path) {
+        domains.forEach(function(domain) {
+          if (!left.length) return;
+          left.forEach(function(n) {
+            ['', '; secure', '; secure; partitioned'].forEach(function(flags) {
+              document.cookie = n + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=' + path + domain + flags;
+            });
+          });
+          var now = seen();
+          left = left.filter(function(n) { return now.indexOf(n) >= 0; });
+        });
+      });
+      var gone = found.filter(function(n) { return left.indexOf(n) < 0; });
+      var told = function(names) { return names.slice(0, 40).join(', ') + (names.length > 40 ? ' and ' + (names.length - 40) + ' more' : ''); };
+      if (left.length) return (gone.length ? 'Deleted ' + gone.length + ' of ' + found.length + ' cookies: ' + told(gone) : 'Nothing was deleted') + '. Still there: ' + told(left) + hidden;
+      return one === null ? 'Deleted ' + gone.length + (gone.length === 1 ? ' cookie: ' : ' cookies: ') + told(gone) : 'Deleted cookie: ' + one;
+    })()`
+  );
 }
 
 // ========== SESSION STORAGE ==========
