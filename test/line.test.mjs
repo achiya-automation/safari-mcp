@@ -1,7 +1,7 @@
 /**
  * The line to Safari from end to end: this checkout's server, called over HTTP by several sessions,
  * with a worker that does only what the test tells it to. The decisions themselves are tested in
- * test/lane.test.mjs. The server's clock runs ten times as fast, so all times here are its seconds.
+ * test/lane.test.mjs. All times here are the server's own: see makeClock() in test/line-lab.mjs.
  *
  * Both servers listen on free ports (SAFARI_MCP_BRIDGE_PORT, SAFARI_MCP_BRIDGE_WS_PORT), and
  * nothing here reaches the Safari of whoever runs the tests: see test/line-lab.mjs.
@@ -13,7 +13,7 @@ import { writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { makeMac, sleep, startServer } from "./line-lab.mjs";
+import { makeMac, startServer } from "./line-lab.mjs";
 
 // Nearly all of the time here is waiting, and every test has a server of its own.
 const TOGETHER = { concurrency: true };
@@ -27,7 +27,7 @@ async function ready(t, options = {}) {
   return { server, worker, hello };
 }
 const CLICK_UNANSWERED = /^The page took the click and did not answer within 3\d s\. It may have happened: look at the page before repeating it\.$/;
-const about = (seconds, took, slack = 8) => assert.ok(took >= seconds - 0.5 && took <= seconds + slack, `${took.toFixed(1)} s, expected about ${seconds}`);
+const about = (seconds, took) => assert.ok(took >= seconds - 0.5 && took <= seconds + 3, `${took.toFixed(1)} s, expected about ${seconds}`);
 
 /** What the extension answers to new_tab. */
 const opened = (command, n = 1) => ({ tabIndex: n, url: command.payload.url, receipt: `r_${String(n).padStart(32, "0")}` });
@@ -52,9 +52,9 @@ describe("the line to Safari", TOGETHER, () => {
     test("a session that sends many commands does not hold up the others", async (t) => {
       const { server, worker } = await ready(t);
       const flood = ["a1", "a2", "a3", "a4", "a5"].map((ref) => server.send("A", "click", { ref }));
-      await sleep(100); // all five are in the line before anyone else comes
+      await server.secs(1); // all five are in the line before anyone else comes
       const others = [server.send("B", "snapshot", { ref: "b1" }), server.send("C", "snapshot", { ref: "c1" })];
-      await sleep(100);
+      await server.secs(1);
       const served = [];
       for (let i = 0; i < 7; i++) {
         const command = await worker.take();
@@ -88,8 +88,7 @@ describe("the line to Safari", TOGETHER, () => {
       const slow = server.send("A", "evaluate", { script: "secret()" });
       const running = await worker.take();
       // The page works, and the extension says every 5 s that it does.
-      const beat = setInterval(() => worker.beat().catch(() => {}), 5000 / 10);
-      t.after(() => clearInterval(beat));
+      server.every(5, () => worker.beat().catch(() => {}));
       await server.secs(21);
       const [click, other] = await Promise.all([server.send("B", "click"), server.send("C", "read_page")]);
       for (const reply of [click, other]) {
@@ -119,15 +118,14 @@ describe("the line to Safari", TOGETHER, () => {
     });
 
     test("a worker that says for minutes that it is at work, and never ends, loses its place", async (t) => {
-      const { server, worker } = await ready(t, { speed: 20 });
+      const { server, worker } = await ready(t, { step: 500 });
       const reply = server.send("A", "click");
       await worker.take();
-      const beat = setInterval(() => worker.beat().catch(() => {}), 5000 / 20);
-      t.after(() => clearInterval(beat));
+      const quiet = server.every(5, () => worker.beat().catch(() => {}));
       const { code, ran, took } = await reply;
-      about(180, took, 40);
+      about(180, took);
       assert.deepEqual([code, ran], ["MAYBE_RAN", "maybe"]);
-      clearInterval(beat);
+      quiet();
       // The next worker is let in at once, and the old one has to connect again.
       const next = server.worker();
       assert.equal((await next.connect()).code, 200);
@@ -372,9 +370,9 @@ describe("the line to Safari", TOGETHER, () => {
     test("its question for work is held for 25 s, and answered at once when a command comes", async (t) => {
       const { server, worker } = await ready(t);
       const timed = async (poll) => {
-        const started = performance.now();
+        const started = server.now();
         const { code, body } = await poll;
-        return { code, body, took: (performance.now() - started) * 10 / 1000 };
+        return { code, body, took: server.now() - started };
       };
       const empty = await timed(worker.poll());
       assert.equal(empty.code, 204);
@@ -411,7 +409,7 @@ describe("the line to Safari", TOGETHER, () => {
       const click = server.send("A", "click", { receipt: "r1" });
       const first = await worker.take();
       const snapshot = server.send("A", "snapshot", { receipt: "r1" });
-      await sleep(50);
+      await server.secs(1);
       const other = server.send("B", "click", { receipt: "r2" });
       const second = await worker.take(); // the first one is still at work
       assert.deepEqual([first.lane, second.lane], ["r1", "r2"]);
@@ -444,8 +442,7 @@ describe("the line to Safari", TOGETHER, () => {
       const [kept, lost] = ["r1", "r2"].map((receipt) => server.send(receipt, "click", { receipt }));
       const taken = [await worker.take(), await worker.take()];
       const running = taken.find((command) => command.payload.receipt === "r1");
-      const beat = setInterval(() => worker.beat([running.id]).catch(() => {}), 5000 / 10);
-      t.after(() => clearInterval(beat));
+      server.every(5, () => worker.beat([running.id]).catch(() => {}));
       const { code, took } = await lost;
       assert.equal(code, "MAYBE_RAN");
       about(30, took);
@@ -455,14 +452,13 @@ describe("the line to Safari", TOGETHER, () => {
     });
 
     test("a command that never ends keeps its own tab and no other, and that tab can be closed", async (t) => {
-      const { server, worker } = await ready(t, { can: "lanes", speed: 20 });
+      const { server, worker } = await ready(t, { can: "lanes", step: 500 });
       const stuck = server.send("A", "click", { receipt: "r1" });
       const held = await worker.take();
-      const beat = setInterval(() => worker.beat([held.id]).catch(() => {}), 5000 / 20);
-      t.after(() => clearInterval(beat));
+      server.every(5, () => worker.beat([held.id]).catch(() => {}));
       const { code, took } = await stuck;
       assert.equal(code, "MAYBE_RAN");
-      about(180, took, 40);
+      about(180, took);
       const other = server.send("B", "click", { receipt: "r2" });
       const next = await worker.take(); // it kept its place
       assert.equal(next.payload.receipt, "r2");
@@ -536,7 +532,7 @@ describe("the line to Safari", TOGETHER, () => {
       const running = await worker.take();
       assert.match(await line(doctor), /^ {3}line: nobody waiting, running evaluate for \d+ s$/);
       calls.push(server.send("B", "click"), server.send("C", "click"));
-      await sleep(50);
+      await server.secs(1);
       assert.match(await line(doctor), /^ {3}line: 2 waiting, held by evaluate for \d+ s$/);
       await worker.answer(running);
       for (let i = 0; i < 2; i++) await worker.answer(await worker.take());
