@@ -13,6 +13,7 @@ const control = async () => (await import("./control-client.js")).controlCommand
 const PARTS = {
   pair: async () => (await import("./pairing.js")).printPairingCode(),
   setup: async () => (await import("./setup.js")).setupCommand(),
+  block: async () => (await import("./blocked-hosts.js")).blockCommand(argv.slice(1)),
   skill: async () => (await import("./skill-install.js")).skillCommand(argv.slice(1), { root }),
   status: control, pause: control, resume: control, "show-tabs": control, "close-tabs": control,
 };
@@ -21,8 +22,10 @@ async function command() {
   // `safari-mcp read | head -1` closes the pipe before everything is printed, and that is no mistake.
   process.stdout.on("error", (error) => { if (error.code !== "EPIPE") throw error; });
   if (["version", "--version", "-v"].includes(word)) return console.log(JSON.parse(readFileSync(new URL("package.json", import.meta.url), "utf8")).version);
-  if (Object.hasOwn(PARTS, word)) return PARTS[word]();
-  return (await import("./client.js")).main(["--help", "-h"].includes(word) ? ["help"] : argv, { root });
+  const other = Object.hasOwn(PARTS, word);
+  const asksHow = argv.some((one) => ["--help", "-h"].includes(one)); // a part would begin its work instead
+  if (other && !asksHow) return PARTS[word]();
+  return (await import("./client.js")).main(other ? ["help", word] : word.startsWith("-") ? ["help"] : argv, { root });
 }
 
 if (word && (!word.startsWith("-") || ["--version", "-v", "--help", "-h"].includes(word))) {

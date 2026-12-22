@@ -115,6 +115,7 @@ const bodyOf = (req, most) => new Promise((resolve, reject) => {
  *   authorized   whether a request carries the private token
  *   maxBody      the longest request, in characters
  *   context      the AsyncLocalStorage that says which session a call belongs to
+ *   wall         what keeps a call out of the sites that the person has listed; it goes along in that context
  *   hostFor      the server's side of the steps (host.js), for a call that can be taken back by a signal
  *   tabsOf       the open tabs of a session, oldest first: [key, { receipt, url }]
  *   forget       drops a tab from that list which the person has closed
@@ -123,7 +124,7 @@ const bodyOf = (req, most) => new Promise((resolve, reject) => {
  *   safeUrl      an address without what may be a secret in it
  *   endSession   closes a session's tabs, for a reason, and says whether they are all closed
  */
-export function createCommandLine({ authorized, maxBody, context, hostFor, tabsOf, forget, fresh, howItClosed, safeUrl, endSession }) {
+export function createCommandLine({ authorized, maxBody, context, wall, hostFor, tabsOf, forget, fresh, howItClosed, safeUrl, endSession }) {
   const callers = new Map(); // session → { running, due, ending }
   let sweep = null;
 
@@ -163,7 +164,7 @@ export function createCommandLine({ authorized, maxBody, context, hostFor, tabsO
     }
     try {
       await caller.ending;
-      return await context.run({ sessionId: session, agent }, work);
+      return await context.run({ sessionId: session, agent, wall }, work);
     } finally {
       caller.running--;
       caller.due = Date.now() + SILENT_MS;

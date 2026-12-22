@@ -226,7 +226,7 @@ export const COMMANDS = {
 /** What cli.js sends elsewhere: the commands of the person at this Mac, and of setting it up. */
 export const OTHERS = {
   status: "what the agents are doing in Safari", pause: "stop them for a while", resume: "let them go on",
-  "show-tabs": "show their tabs", "close-tabs": "close their tabs",
+  "show-tabs": "show their tabs", "close-tabs": "close their tabs", block: "keep them out of a site: block mail.example.com",
   setup: "get Safari ready", pair: "the code that connects the extension", skill: "teach Claude the short way: skill install",
 };
 

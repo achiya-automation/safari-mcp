@@ -93,8 +93,9 @@ export function createBatchHost({ context, send, waitFor, evaluate, reaches, use
   const here = { closes: false, run: (work) => work(), leave: async () => true };
 
   // A question to the page goes past the tools: a wait of 10 s is one step, and not 25 calls. And a page that the caller
-  // has not heard about stays so (_followTab in index.js).
-  const asking = async (question) => {
+  // has not heard about stays so (_followTab in index.js). A site that the person keeps agents out of is asked nothing.
+  const asking = async (receipt, question) => {
+    await context.getStore()?.wall?.tool("wait_for", { receipt });
     const call = { op: "wait_for", moved: null, refused: null };
     const answer = await context.run({ ...context.getStore(), call }, question);
     return { answer, moved: call.moved && `The tab had moved ${call.moved.from ? `from ${call.moved.from} ` : ""}to ${call.moved.to}.` };
@@ -133,11 +134,12 @@ export function createBatchHost({ context, send, waitFor, evaluate, reaches, use
     /** How far the page of a new tab is ("complete text", "interactive", …), and where its address led on to, if it did. */
     async state(receipt, asked) {
       try {
-        const { answer } = await asking(() => ask(STATE, receipt));
+        const { answer } = await asking(receipt, () => ask(STATE, receipt));
         const [ready, text, address = ""] = answer.split(" ");
         if (!/^https?:/.test(address)) return { ready: "loading" };
         return { ready: text ? `${ready} text` : ready, ledTo: sameAddress(asked, address) ? "" : safeUrl(address) };
       } catch (error) {
+        if (error?.code === "BLOCKED") throw error;
         return { ready: notYet(error) ? "loading" : "unknown" };
       }
     },
@@ -145,7 +147,7 @@ export function createBatchHost({ context, send, waitFor, evaluate, reaches, use
     /** Whether what a step waits for is there now. `gave`: what its script gave. `why`: what may stand in the way. */
     async glance(receipt, kind, wanted) {
       try {
-        const { answer, moved } = await asking(() => (GLANCES[kind] ? GLANCES[kind](receipt, wanted) : GLANCES.shown(receipt, { [kind]: wanted })));
+        const { answer, moved } = await asking(receipt, () => (GLANCES[kind] ? GLANCES[kind](receipt, wanted) : GLANCES.shown(receipt, { [kind]: wanted })));
         if (answer.hit) seen(receipt);
         return { ...answer, moved };
       } catch (error) {
@@ -157,7 +159,7 @@ export function createBatchHost({ context, send, waitFor, evaluate, reaches, use
 
     /** The address and the title of a tab's page, or null when it does not say in a moment. */
     async page(receipt) {
-      const told = await within(PAGE_MS, asking(() => ask(PAGE, receipt)).catch(() => null));
+      const told = await within(PAGE_MS, asking(receipt, () => ask(PAGE, receipt)).catch(() => null));
       try {
         const [address, title] = JSON.parse(told.answer);
         return { address: safeUrl(address), title, moved: told.moved };
@@ -168,7 +170,7 @@ export function createBatchHost({ context, send, waitFor, evaluate, reaches, use
 
     /** Where the tab is now, or "" when nobody can say. */
     async address(receipt) {
-      const { answer } = await asking(() => ask("location.href", receipt)).catch(() => ({ answer: "" }));
+      const { answer } = await asking(receipt, () => ask("location.href", receipt)).catch(() => ({ answer: "" }));
       return /^https?:/.test(answer) ? safeUrl(answer) : "";
     },
   });

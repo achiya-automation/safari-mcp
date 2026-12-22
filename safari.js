@@ -6471,7 +6471,8 @@ export async function runScript({ steps, onStep, actions: overrides = {} }) {
     // Safety callback (tab-ownership, wired by index.js) runs OUTSIDE the per-step
     // try/catch: a refusal must abort the whole batch, not be recorded as a step
     // error and silently continue to the next step.
-    if (onStep) onStep(action, args);
+    const asked = onStep?.(action, args);
+    if (asked) await asked; // a page had to say first where it is
     try {
       // Map action names to safari.js functions
       const actions = {

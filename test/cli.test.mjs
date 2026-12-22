@@ -26,6 +26,7 @@ const PARTS = {
   "setup.js": `export async function setupCommand(...args) { ${says("setup")} return 1; }`,
   "control-client.js": `export async function controlCommand(...args) { ${says("control")} return 1; }`,
   "skill-install.js": `export async function skillCommand(...args) { ${says("skill")} }`,
+  "blocked-hosts.js": `export function blockCommand(...args) { ${says("block")} }`,
 };
 for (const [file, code] of Object.entries(PARTS)) writeFileSync(join(root, file), code);
 
@@ -44,6 +45,8 @@ test("a word leads to its part, and nothing else is loaded", async () => {
     [["pair"], { part: "pairing", given: [] }, 0],
     [["setup"], { part: "setup", given: [] }, 1],
     [["skill", "install", "--project"], { part: "skill", given: [["install", "--project"], where] }, 0],
+    [["block", "mail.example.com"], { part: "block", given: [["mail.example.com"]] }, 0],
+    [["pair", "--help"], { part: "client", given: [["help", "pair"], where] }, 0], // and not a new code
     ...["status", "pause", "resume", "show-tabs", "close-tabs"].map((word) => [[word, "30"], { part: "control", given: [[word, "30"]] }, 1]),
   ];
   await Promise.all(words.map(async ([args, part, code]) => {

@@ -32,6 +32,7 @@ import { diffSnapshots, findInSnapshot, interactiveOnly, capSnapshot, SNAPSHOT_D
 import { saveOutput, pageAsText } from "./output-file.js";
 import { SERVER_INSTRUCTIONS, annotationsFor } from "./agent-guide.js";
 import { ACTS_ON_NO_TAB, withReceipt } from "./registry.js";
+import { createWall } from "./blocked-hosts.js";
 import { runBatch } from "./batch.js";
 import { createBatchHost } from "./host.js";
 import { announce, createCommandLine } from "./endpoint.js";
@@ -2900,12 +2901,13 @@ async function _followTab(op, receipt, refusal, { moves = 1, ran = false, sentIt
     throw Object.assign(_tabError(`nothing ran. That tab was closed ${closed}. Open the address again with safari_new_tab.`), { closed });
   }
   // A wait of safari_run_script looks with a page script as well, and follows its tab as safari_wait_for does.
-  const { call, look } = sessionCtx.getStore() || {};
+  const { call, look, wall } = sessionCtx.getStore() || {};
   const follows = _FOLLOWS_ITS_TAB.has(op) || call?.op === "wait_for";
   const goesOn = sentIt || (!ran && (follows || _namesOf(_unseenTabs, _receiptToken(receipt)).length > 0));
   const from = _receiptOrigins.get(receipt);
   const { fresh, now } = await _renewReceipt(receipt, from, marking);
   const to = now || _receiptOrigins.get(fresh) || "another site";
+  if (!_SAYS_WHERE_THE_TAB_IS.has(op)) wall?.site(to, ran || sentIt); // those leave the page they find
   const moved = `moved ${from ? `from ${from} ` : ""}to ${to}`;
   const thenDo = (advice) => (look ? "" : ` Your receipt works again; ${advice}.`); // the tab of a look closes with it
   if (moves > 3) {
@@ -3337,7 +3339,7 @@ safari.setExtensionTabMarker(async (marker) => {
     try {
       return await mark(await _followTab(call.op, receipt, err, { marking: true }));
     } catch (refusal) {
-      if (refusal?.code === "TAB") call.refused = refusal;
+      if (refusal?.code === "TAB" || refusal?.code === "BLOCKED") call.refused = refusal;
       return false;
     }
   }
@@ -3556,6 +3558,21 @@ const _RECEIPT_PARAM = z.string().optional().describe("Receipt of the tab to act
 
 const _TASK_PARAM = z.string().optional().describe("What this is for, in a few plain words (at most 80 characters, no addresses or secrets): the person at the Mac sees it");
 
+// ========== SITES THAT AGENTS ARE KEPT OUT OF ==========
+// The person at this Mac lists them in ~/.safari-mcp/blocked-hosts, and every tool stands behind that wall (blocked-hosts.js).
+const _wall = createWall({ file: join(OWNERSHIP_DIR, "blocked-hosts"), context: sessionCtx, addressOf: _addressOf });
+
+// The extension holds a receipt to the site it was given for. One that this process has not seen, because the server was
+// started again since, is renewed, which tells the site. A call without a receipt works in a tab that only AppleScript
+// knows, or reads the one in front, which is the person's: that page is asked where it is.
+function _addressOf(named) {
+  const receipt = _receiptToken(named) || _getActiveReceipt();
+  const known = () => _receiptOrigins.get(_receiptToken(receipt)) || "";
+  if (receipt) return known() || _renewReceipt(receipt).then(known, () => ""); // the tool itself says what is wrong with it
+  return extensionOrFallback("read_page", { maxLength: 1 }, async () => ({ url: await safari.runJSQuick("location.href") }))
+    .then((page) => (typeof page === "string" ? JSON.parse(page) : page).url);
+}
+
 // ========== SEVERAL STEPS IN ONE CALL ==========
 // safari_run_script (batch.js) with what it needs of this file: the way to the extension, the tabs and their receipts.
 function noteTask() {} // provided by polish/control
@@ -3586,7 +3603,7 @@ function _shellTools() {
   return _toolsOfShells;
 }
 const _commandLine = createCommandLine({
-  authorized: (req) => _tokenMatches(req.headers["x-local-token"]), maxBody: MAX_BODY_SIZE, context: sessionCtx,
+  authorized: (req) => _tokenMatches(req.headers["x-local-token"]), maxBody: MAX_BODY_SIZE, context: sessionCtx, wall: _wall,
   hostFor: (signal) => _batchHost(_shellTools(), { signal }), tabsOf: (session) => _sessionTabs(`${SESSION_ID}:${session}`),
   forget: (receipt) => { for (const [key, info] of _openedTabs) if (receipt && _receiptToken(info.receipt) === receipt) _untrackTab(key); },
   fresh: _receiptToken, howItClosed: _howItClosed, safeUrl: _safeUrlForOutput, endSession: _endLook,
@@ -3605,7 +3622,8 @@ const server = new McpServer(
 );
 const finish = (name, definition) => {
   const [description, shape, handler] = withReceipt(name, definition, { param: _RECEIPT_PARAM, useTab: (receipt) => _explicitReceipt({ receipt }) });
-  const tool = { description, shape, handler: (args, extra) => _runTool(name, handler, args, extra) };
+  const guarded = _wall.guard(name, handler);
+  const tool = { description, shape, handler: (args, extra) => _runTool(name, guarded, args, extra) };
   tools.set(name, tool);
   return tool;
 };
@@ -4604,7 +4622,7 @@ server.tool(
     timeout: z.coerce.number().optional().describe("Timeout in ms (default: 10000)"),
     urlContains: z.string().optional().describe("Only match new tabs whose URL contains this string"),
   },
-  async ({ timeout, urlContains }) => {
+  async ({ timeout, urlContains }, extra) => {
     const timeoutMs = timeout || 10000;
     // Every listing says where it came from. AppleScript lists one window by id (`win`): the one
     // this session's own tab is in, proven by its marker when AppleScript first lists, and a claim
@@ -4634,6 +4652,7 @@ server.tool(
     // while its worker is busy) left time for another tab to slide under that index. AppleScript
     // never claims a tab only the extension's listing saw.
     const adopt = async (t, via) => {
+      extra?.wall?.site(urlOf(t), true); // such a site is not for agents, whoever opened it
       const viaAppleScript = via === "applescript";
       let switched;
       if (viaAppleScript) {
@@ -5144,7 +5163,10 @@ server.tool(
         return value;
       };
       const actions = { switchTab, newTab, closeTab, getReceipt, evaluate };
-      return textResult(_redactScriptSteps(await safari.runScript({ steps, onStep, actions })));
+      // No receipt names the tab that these steps work in, so its page is asked where it is.
+      const atTheWall = (action, stepArgs) => extra?.wall?.tool(action, stepArgs, () => safari.runJSQuick("location.href"));
+      const beforeStep = (action, stepArgs) => { onStep(action, stepArgs); return atTheWall(action, stepArgs); };
+      return textResult(_redactScriptSteps(await safari.runScript({ steps, onStep: beforeStep, actions })));
     }
 
     // Keep every step in one MCP request/session and route it through
@@ -5160,6 +5182,8 @@ server.tool(
     ]);
     for (const step of steps) {
       try {
+        const asked = extra?.wall?.tool(step.action, step.args);
+        if (asked) await asked;
         const result = await _runExtensionBatchAction(step.action, step.args || {});
         const semanticFailure = _isBatchSemanticFailure(result);
         if (semanticFailure && stopOnSemanticMiss.has(step.action)) {
