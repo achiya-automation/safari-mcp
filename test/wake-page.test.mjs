@@ -22,6 +22,12 @@ test("the page opens in the profile's own window, behind the current tab", () =>
   assert.doesNotMatch(script, /front window|window 1|activate|current tab of target|set current tab/);
 });
 
+test("a window that does not say its name is not the same as no window", () => {
+  const script = openWakePageScript({ profile: "Work", url });
+  assert.match(script, /if mcpWinName is "Safari" or \(mcpWinName is "" and mcpTabName is not ""\) then set unnamed to true/);
+  assert.ok(script.indexOf('return "unreadable"') < script.indexOf('return "nowindow"'));
+});
+
 test("a page left behind by an earlier run is loaded again, so there is never a second one", () => {
   const script = openWakePageScript({ profile: "Work", url });
   assert.ok(script.indexOf('set URL of t to "http://127.0.0.1:9228/wake"') < script.indexOf("make new tab"));

@@ -31,8 +31,8 @@ export function escAppleScriptString(s) {
 // window of the profile `profile`. Safari names a profile's window "<profile> — <title of its
 // current tab>" and any other window just "<title>". Matching only the "<profile> —" prefix
 // let a page in the personal profile whose own title starts that way pass for the profile's
-// window: the anchor tab could open there, and a worker in that window could prove the wrong
-// profile. A name that starts with the profile but does not match is read once more, in case
+// window: the page that wakes the extension could open there, and a worker in that window could
+// prove the wrong profile. A name that starts with the profile but does not match is read once more, in case
 // the page changed its title between the two reads.
 // While the screen is locked every window's name reads as "Safari", or as nothing. `provenId` is
 // the id of the window that last passed this test (safari.js provenWindowId): a window keeps its

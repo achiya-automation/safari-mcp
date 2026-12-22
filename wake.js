@@ -69,6 +69,12 @@ const FIRST_COMMAND_MS = 10_000;
 // until it comes by itself. AppleScript does the work, and no call waits for it.
 const SWITCHED_OFF_AFTER = 3;
 
+// Why the local page found no place, as openTab answers it.
+const NO_PAGE = {
+  nowindow: "the profile has no open window",
+  unreadable: "no window says which profile it belongs to while the screen is locked",
+};
+
 /** @param {string | undefined} value the switch, SAFARI_MCP_WAKE */
 export function wakeMode(value = process.env.SAFARI_MCP_WAKE) {
   const mode = String(value || "").trim().toLowerCase();
@@ -222,7 +228,7 @@ function ago(ms) {
  *   nobody has taken. running: one the extension has taken and not answered. lifeAt: its last sign of
  *   life. connected: a worker leads. met: the extension has been here before.
  *   safariGone: Safari is closed, so what was under way there is settled before it is opened again.
- *   openTab: "opened", or why not ("nowindow": the profile has no window). closeTab: how many it closed.
+ *   openTab: "opened", or why not (a key of NO_PAGE). closeTab: how many it closed.
  *   lost: the extension did not come back, so it no longer counts as connected.
  */
 export function createWaker({
@@ -432,7 +438,7 @@ export function createWaker({
       wake.lost = true;
       unanswered += 1;
       const tried = wake.did.map((entry) => entry.what).join(", then ") || "nothing could be tried";
-      const reason = wake.trouble === "nowindow" ? "the profile has no open window" : why;
+      const reason = NO_PAGE[wake.trouble] || why;
       lastFailure = { at: clock.now(), tried, why: reason };
       log(`the extension did not wake (${tried}): ${reason}. Its own alarm may still bring it back`);
       lost(why);

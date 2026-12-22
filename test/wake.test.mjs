@@ -341,6 +341,15 @@ test("the profile's window is closed: it is asked for, and the reason is said", 
   assert.match(w.logs.join("\n"), /the profile has no open window/);
 });
 
+test("on a locked screen nobody can say whether the profile has a window, so none is opened", async () => {
+  const w = world({ tab: () => "unreadable" });
+  w.command();
+  await w.clock.pass(26_000);
+  assert.equal(w.seen.includes("250 open tab"), true);
+  assert.equal(w.seen.some((line) => line.includes("open window")), false);
+  assert.match(w.logs.join("\n"), /while the screen is locked/);
+});
+
 test("a page that may have opened after all is looked for and closed", async () => {
   const w = world({ tab: () => { throw new Error("osascript timed out"); } });
   w.command();

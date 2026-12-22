@@ -457,7 +457,7 @@ async function _keepingFocus(action, settleMs = 0) {
   }
 }
 let _wakePageWindowId = 0;
-/** Opens the local page in the profile's window: "opened", or "nowindow" when it has none. */
+/** Opens the local page in the profile's window: "opened", or why not (openWakePageScript). */
 export async function openWakePage(url) {
   if (!(await isSafariRunning())) return "nowindow"; // the script would start Safari, in front
   const script = openWakePageScript({ profile: SAFARI_PROFILE || "", url, provenWindowId: provenWindowId() });

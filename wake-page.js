@@ -27,29 +27,33 @@ export function wakePageUrl(port) {
   return `http://127.0.0.1:${Number(port)}${WAKE_PAGE_PATH}`;
 }
 
-// AppleScript that sets `target` to the window the page belongs in. A window is named by its id from
-// here on: "front window" is another one as soon as the user clicks it.
+// AppleScript that sets `target` to the window the page belongs in, and `unnamed` when a window did
+// not say its name, as on a locked screen: then nobody knows whether the profile has one. A window is
+// named by its id from here on: "front window" is another one as soon as the user clicks it.
 function findWindow(profile, provenWindowId) {
-  if (!profile) return "  if (count of windows) is greater than 0 then set target to window id (id of front window)";
-  return `  repeat with w in every window
+  const start = "  set target to missing value\n  set unnamed to false\n";
+  if (!profile) return `${start}  if (count of windows) is greater than 0 then set target to window id (id of front window)`;
+  return `${start}  repeat with w in every window
 ${profileWindowTest(profile, "w", "isProfileWindow", provenWindowId)}
     if isProfileWindow then
       set target to window id (id of w)
       exit repeat
     end if
+    if mcpWinName is "Safari" or (mcpWinName is "" and mcpTabName is not "") then set unnamed to true
   end repeat`;
 }
 
 /**
- * Opens the page. Answers "opened <window id>", or "nowindow" when the profile has no window. A page
- * that an earlier run of this server left behind is loaded again instead of opening a second one.
+ * Opens the page. Answers "opened <window id>", "nowindow" when the profile has no window, or
+ * "unreadable" when no window says its name. A page that an earlier run of this server left behind is
+ * loaded again instead of opening a second one.
  * @param {{ profile?: string, url: string, provenWindowId?: number }} options
  */
 export function openWakePageScript({ profile = "", url, provenWindowId = 0 }) {
   const u = escAppleScriptString(url);
   return `tell application "Safari"
-  set target to missing value
 ${findWindow(profile, provenWindowId)}
+  if target is missing value and unnamed then return "unreadable"
   if target is missing value then return "nowindow"
   repeat with t in every tab of target
     set tabUrl to ""
@@ -75,7 +79,6 @@ end tell`;
 export function closeWakePageScript({ profile = "", url, windowId = 0, provenWindowId = 0 }) {
   const u = escAppleScriptString(url);
   return `tell application "Safari"
-  set target to missing value
 ${windowId ? `  set target to window id ${Number(windowId)}` : findWindow(profile, provenWindowId)}
   if target is missing value then return "0"
   try
