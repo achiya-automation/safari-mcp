@@ -825,7 +825,7 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!Number.isInteger(tabId) || sender.frameId > 0 || !/^[a-z][0-9a-z]{1,12}$/.test(ask)) return false;
     return _hydrateOwnedTabs().catch(() => {})
       .then(() => _tokenByTabId.has(tabId) && typeof Face !== "undefined" && Face.answered(ask))
-      .then((done) => ({ ok: Boolean(done) }), () => ({ ok: false }));
+      .then((done) => (done === "over" ? { ok: false, over: true } : { ok: Boolean(done) }), () => ({ ok: false }));
   }
   if (msg.action === "setEnabled") {
     _enabled = msg.enabled;

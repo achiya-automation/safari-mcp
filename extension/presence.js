@@ -387,6 +387,11 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
       .then(() => browser.runtime.sendMessage({ action: "mcpAskDoneV1", ask: says.ask }))
       .catch(() => null);
     if (!ui) return;
+    if (sent?.over) { // answered elsewhere, or the agent has given up
+      state = "working";
+      hush();
+      return stay();
+    }
     if (!sent?.ok) {
       word.disabled = false;
       if (!ui.line.contains(word.sorry)) word.before(word.sorry = sentence(says.failed), " ");

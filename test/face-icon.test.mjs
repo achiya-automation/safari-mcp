@@ -398,6 +398,14 @@ test("the word on the page is true when everything was stopped meanwhile, too: t
   assert.equal(shown(page)[0], "working");
 });
 
+test("a question that nobody asks any more is over for the page as well, and lets nobody go on", async () => {
+  const server = fakeServer({ status: at("stopped by the person") });
+  server.order = () => false;
+  const page = await backgroundPage({ server });
+  assert.equal(await page.window.Face.answered("a3"), "over");
+  assert.deepEqual([server.control().filter((one) => one.startsWith("POST")), shown(page)[0]], [["POST ask/a3/done"], "paused"]);
+});
+
 test("without a server that takes it, the page is told so and nothing changes", async () => {
   for (const mode of ["off", "old"]) {
     const server = fakeServer({ status: at("waiting for the person") });

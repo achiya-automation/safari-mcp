@@ -229,11 +229,13 @@
       soon();
     },
     /**
-     * "Let Claude go on", pressed in the sentence on the page itself. True when the server took it. A page keeps its
-     * sentence when everything was stopped while this script slept, and the word on it is true then, too.
+     * "Let Claude go on", pressed in the sentence on the page itself. True when the server took it, "over" when nobody
+     * asks that any more. A page keeps its sentence when everything was stopped while this script slept, and the word on
+     * it is true then, too.
      */
     async answered(ask) {
       let answer = await server().act(`ask/${ask}/done`);
+      if (answer.refused) return "over";
       if (answer.status?.paused) answer = await server().act("resume");
       if (!answer.status) return false;
       await learn(answer);

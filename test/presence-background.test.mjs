@@ -176,6 +176,8 @@ test("the word in the sentence answers the question only from a page an agent wo
   made.extension.peek("var answered = []; var Face = { changed() {}, revision() {}, answered: (id) => { answered.push(id); return true; } };");
   const press = (sender, ask = "a1b2c") => made.extension.message({ action: "mcpAskDoneV1", ask }, sender);
   assert.deepEqual(plain(await press({ tab: { id: tab.id }, frameId: 0 })), { ok: true });
+  made.extension.peek("Face.answered = () => 'over'");
+  assert.deepEqual(plain(await press({ tab: { id: tab.id }, frameId: 0 })), { ok: false, over: true });
   assert.deepEqual(plain(await press({ tab: { id: made.mine.id }, frameId: 0 })), { ok: false }, "the person's own page");
   for (const [sender, ask] of [[{ tab: { id: tab.id }, frameId: 3 }], [{}], [{ tab: { id: tab.id }, frameId: 0 }, "../x"]]) {
     assert.ok(!(await press(sender, ask))?.ok);

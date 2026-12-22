@@ -125,8 +125,8 @@ export function fakeServer({ token = TOKEN, port = 9224, status = RESTING, mode 
       if (!control) return bridge(url.pathname, init.signal);
       const [, name, value] = /^([a-z-]+)(?:\/(.*))?$/.exec(url.pathname.slice(CONTROL.length)) || [];
       if (name === "watch" && Number(value) === server.status.rev) await hold(init.signal);
-      if (method === "POST") server.order(url.pathname.slice(CONTROL.length), server);
-      return Response.json(server.status);
+      const done = method === "POST" ? server.order(url.pathname.slice(CONTROL.length), server) : true;
+      return Response.json(server.status, { status: done === false ? 409 : 200 });
     },
   };
   function hold(signal) {

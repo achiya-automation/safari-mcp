@@ -254,6 +254,14 @@ test("a press that did not arrive says so once, and can be tried again", async (
   assert.equal(word.disabled, false);
 });
 
+test("a press for a question that is over takes the sentence away, and says of nothing that it didn\u2019t work", async () => {
+  const page = open({ background: () => ({ ok: false, over: true }), times: { REST_MS: 500, LEAVE_MS: 700 } });
+  await page.tell({ do: "here", state: "waiting", says: SAYS });
+  page.trusted(page.find("button"), "click");
+  await until(() => page.find(".line").hidden, "the end of the sentence");
+  await until(() => !page.drawn(), "the pointer leaving, as nobody works here");
+});
+
 test("a question stays open while the agent reads on, in view or not, and ends when the agent goes on", async () => {
   const page = open();
   await page.tell({ do: "here", state: "waiting", says: SAYS });
