@@ -6,11 +6,11 @@ import { createChallengeStore, issueChallenge, verifyRequest } from "../../bridg
 
 export const controlKey = (bridge) => createHmac("sha256", bridge).update("safari-mcp-control-v1").digest("hex");
 
-const ACTION = /^\/control\/v1\/(pause\/(?:0|30|60|120)|resume|focus\/(?:on|off)|close-tabs\/(?:idle|all)|show-tabs|show\/[a-z][0-9a-z]{1,12}|ask\/[a-z][0-9a-z]{1,12}\/done|reconnect)$/;
+const ACTION = /^\/control\/v1\/(pause\/(?:0|30|60|120)|resume|focus\/(?:on|off)|close-tabs\/(?:idle|all)|show-tabs|show\/[a-z][0-9a-z]{1,12}|ask\/[a-z][0-9a-z]{1,12}\/done|reconnect|notify\/(?:needs|all|off))$/;
 
 export const EMPTY = {
   v: 1, rev: 1, state: "resting", agent: null, paused: null, trouble: null, asks: [], jobs: [],
-  left: { tabs: 0, hosts: [] }, held: 0, done: [], tabs: { open: 0, idle: 0 }, sessions: 0,
+  left: { tabs: 0, hosts: [] }, held: 0, done: [], tabs: { open: 0, idle: 0 }, sessions: 0, notify: "needs", notices: [],
 };
 
 /** `as`: "current", or "older" for a Safari MCP from before the control channel. */
@@ -19,7 +19,8 @@ export async function startControlServer(bridge, { as = "current", port = 0, sta
   const store = createChallengeStore();
   const old = createChallengeStore();
   const server = createServer();
-  const state = { status: { ...status }, calls: [], seen: [], watching: new Set(), delay: 0 };
+  // `cannot`: calls that are understood and fail, such as showing a page that was just closed.
+  const state = { status: { ...status }, calls: [], seen: [], watching: new Set(), delay: 0, cannot: new Set() };
 
   server.on("request", (req, res) => {
     state.seen.push({ method: req.method, url: req.url, headers: req.headers });
@@ -51,7 +52,8 @@ export async function startControlServer(bridge, { as = "current", port = 0, sta
     const action = req.method === "POST" && ACTION.exec(path);
     if (!action) return send(404);
     state.calls.push(action[1]);
-    return setTimeout(() => send(200, state.status), state.delay);
+    if (action[1].startsWith("notify/")) state.change({ notify: action[1].slice(7) });
+    return setTimeout(() => send(state.cannot.has(action[1]) ? 409 : 200, state.status), state.delay);
   });
 
   await new Promise((ready) => server.listen(port, "127.0.0.1", ready));

@@ -27,6 +27,7 @@ actor ControlClient {
         /// The person did what the agent was waiting for.
         case answered(id: String)
         case reconnect
+        case notify(ControlStatus.Notify)
 
         var method: String {
             switch self {
@@ -48,13 +49,19 @@ actor ControlClient {
             case .show(let id): return base + "show/" + id
             case .answered(let id): return base + "ask/" + id + "/done"
             case .reconnect: return base + "reconnect"
+            case .notify(let which): return base + "notify/" + which.rawValue
             }
         }
 
-        /// A person waits for the answer, so everything ends within two seconds. A watch is held open.
+        /// A person waits for the answer, so nearly everything ends within two seconds. A watch is held open,
+        /// and Safari may have to wake up before it can show or close a page.
         var limit: Duration {
-            if case .watch = self { return .seconds(29) }
-            return .seconds(2)
+            switch self {
+            case .watch: return .seconds(29)
+            case .show, .showTabs: return .seconds(22)
+            case .closeTabs: return .seconds(38)
+            default: return .seconds(2)
+            }
         }
     }
 
@@ -95,13 +102,17 @@ actor ControlClient {
     }
 
     private let ports: [Int]
+    /// Who asks. Safari MCP starts the app when there is something to tell the person, and does not when it
+    /// sees the app listening already.
+    private let name: String?
     private let keys: @Sendable () -> Result<Keys, TokenFile.Problem>
     private let http = LocalHTTP()
     private var line: Line?
 
-    init(ports: [Int] = ControlClient.ports,
+    init(ports: [Int] = ControlClient.ports, as name: String? = nil,
          keys: @escaping @Sendable () -> Result<Keys, TokenFile.Problem>) {
         self.ports = ports
+        self.name = name
         self.keys = keys
     }
 
@@ -129,11 +140,9 @@ actor ControlClient {
     private func send(_ call: Call, on line: Line, keys: Keys, until end: ContinuousClock.Instant) async throws -> ControlStatus {
         let proof = Proof.request(key: keys.control, nonce: line.nonce, worker: line.worker, port: line.port,
                                   method: call.method, path: call.path)
-        let (code, body) = try await http.ask(call.method, port: line.port, path: call.path, headers: [
-            "X-Safari-MCP-Nonce": line.nonce,
-            "X-Safari-MCP-Worker": line.worker,
-            "X-Safari-MCP-Proof": proof,
-        ], until: end)
+        var headers = ["X-Safari-MCP-Nonce": line.nonce, "X-Safari-MCP-Worker": line.worker, "X-Safari-MCP-Proof": proof]
+        headers["X-Safari-MCP-Control-As"] = name
+        let (code, body) = try await http.ask(call.method, port: line.port, path: call.path, headers: headers, until: end)
         guard code == 200 else { throw Failure.refused(code) }
         guard let status = try? JSONDecoder().decode(ControlStatus.self, from: body) else { throw Failure.refused(code) }
         return status

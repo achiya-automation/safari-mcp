@@ -50,6 +50,27 @@ struct ControlStatus: Equatable, Sendable {
         var at: Date
     }
 
+    /// Something worth telling the person while they look elsewhere. Safari MCP decides what is.
+    struct Notice: Equatable, Identifiable, Sendable {
+        enum Kind: String, Sendable, CaseIterable { case ask, trouble, done }
+
+        var id: String
+        var kind: Kind
+        var agent: String?
+        var what: String?
+        var host: String?
+        var since: Date?
+        /// How many more jobs ended at the same moment.
+        var more = 0
+
+        /// Safari MCP counts its questions from one again after a restart. Together with the time they were
+        /// asked, two different questions never look like the same one.
+        var key: String { "\(id) \(Int((since?.timeIntervalSince1970 ?? 0) * 1000))" }
+    }
+
+    /// Which notices the person wants.
+    enum Notify: String, Sendable, CaseIterable { case needs, all, off }
+
     var rev = 0
     var state = State.resting
     /// The name to show, for example "Claude". Nil when agents of different names are connected.
@@ -66,12 +87,15 @@ struct ControlStatus: Equatable, Sendable {
     var openTabs = 0
     var idleTabs = 0
     var sessions = 0
+    /// Nil when this Safari MCP is from before there were notices.
+    var notify: Notify?
+    var notices: [Notice] = []
 }
 
 extension ControlStatus: Decodable {
     private enum Key: String, CodingKey {
-        case rev, state, agent, paused, trouble, asks, jobs, left, held, done, tabs, sessions
-        case id, what, host, task, doing, at, by, until, code, hosts, open, idle
+        case rev, state, agent, paused, trouble, asks, jobs, left, held, done, tabs, sessions, notify, notices
+        case id, what, host, task, doing, at, by, until, code, hosts, open, idle, kind, since, more
     }
 
     init(from decoder: Decoder) throws {
@@ -108,6 +132,13 @@ extension ControlStatus: Decodable {
         done = all.objects(.done).compactMap { entry in
             guard let at = entry.date(.at) else { return nil }
             return Finished(task: entry.text(.task), host: entry.text(.host), at: at)
+        }
+        notify = all.text(.notify).map { Notify(rawValue: $0) ?? .needs }
+        notices = all.objects(.notices).compactMap { notice in
+            // A kind added after this version was built has no words here.
+            guard let id = notice.text(.id), let kind = notice.text(.kind).flatMap(Notice.Kind.init) else { return nil }
+            return Notice(id: id, kind: kind, agent: notice.text(.agent), what: notice.text(.what), host: notice.text(.host),
+                          since: notice.date(.since), more: notice.number(.more))
         }
     }
 }

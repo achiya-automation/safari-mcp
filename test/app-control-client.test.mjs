@@ -17,9 +17,9 @@ after(async () => { for (const stop of cleanup.reverse()) await stop(); });
 
 let tool;
 /** Runs the app's client against these ports. Every line sent to it is one call. */
-function client(ports, secret = BRIDGE) {
+function client(ports, secret = BRIDGE, ...name) {
   tool ??= compileTool("control-client", ["Shared/TokenFile.swift", "Shared/ControlStatus.swift", "Shared/ControlClient.swift"]);
-  const child = spawn(tool, [ports.join(","), secret], { stdio: ["pipe", "pipe", "inherit"] });
+  const child = spawn(tool, [ports.join(","), secret, ...name], { stdio: ["pipe", "pipe", "inherit"] });
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   later(() => child.kill());
   return async (call) => { child.stdin.write(`${call}\n`); return JSON.parse((await lines.next()).value); };
@@ -57,6 +57,23 @@ describe("the app talks to the running Safari MCP", { skip: noSwift }, () => {
     }
     assert.deepEqual(server.calls, ["pause/0", "pause/30", "pause/60", "pause/120", "resume", "focus/on", "focus/off", "close-tabs/idle", "close-tabs/all", "show-tabs", "show/j7", "ask/a3/done", "reconnect"]);
     assert.equal(server.seen.filter((request) => request.url.includes("challenge")).length, 1, "one challenge serves a whole conversation");
+
+    for (const which of ["off", "all", "needs"]) assert.equal((await call(`notify ${which}`)).notify, which);
+    assert.deepEqual(server.calls.slice(-3), ["notify/off", "notify/all", "notify/needs"]);
+  });
+
+  test("only the app says who it is", async () => {
+    // Safari MCP does not start the app while the app is listening. The switch in Control Center listens too,
+    // and nobody would see a notice if it said the same.
+    const who = async (...name) => {
+      const server = await control();
+      const call = client([server.port], BRIDGE, ...name);
+      await call("watch 0");
+      await call("status");
+      return server.seen.filter(({ url }) => !url.includes("challenge")).map(({ headers }) => headers["x-safari-mcp-control-as"]);
+    };
+    assert.deepEqual(await who("app"), ["app", "app"]);
+    assert.deepEqual(await who(), [undefined, undefined]);
   });
 
   test("the secret never travels, and neither does the key made from it", async () => {
@@ -149,6 +166,14 @@ describe("the app talks to the running Safari MCP", { skip: noSwift }, () => {
     assert.ok(late.ms < 2200, `a busy Safari MCP: ${late.ms} ms`);
   });
 
+  test("gives Safari the time to wake up before it shows a page", async () => {
+    const server = await control();
+    server.delay = 2600;
+    const call = client([server.port]);
+    assert.equal((await call("show a3")).error, undefined);
+    assert.deepEqual(server.calls, ["show/a3"], "and asks for it once");
+  });
+
   test("a silent program on one port does not hide Safari MCP on another", async () => {
     const silent = await stranger(() => {});
     const server = await control();
@@ -215,6 +240,8 @@ describe("the app talks to the running Safari MCP", { skip: noSwift }, () => {
   test("passes on a refusal", async () => {
     const server = await control();
     assert.equal((await client([server.port])("pause 45")).error, "refused(404)");
+    server.cannot.add("show/a3");
+    assert.equal((await client([server.port])("show a3")).error, "refused(409)");
   });
 });
 
@@ -236,25 +263,35 @@ describe("the app reads the status", { skip: noSwift }, () => {
       asks: [{ id: "a3", what: "Sign in to LinkedIn", host: "linkedin.com", since: at }],
       jobs: [{ id: "j7", agent: "Claude", host: "github.com", task: "Checking open pull requests", doing: "reading", since: at, at }],
       left: { tabs: 3, hosts: ["example.com"] }, held: 2, done: [{ task: "Booked a table", host: "example.com", at }],
-      tabs: { open: 9, idle: 4 }, sessions: 3,
+      tabs: { open: 9, idle: 4 }, sessions: 3, notify: "all",
+      notices: [{ id: "a3", kind: "ask", agent: "Claude", what: "The code from your phone", host: "clinic.example", since: at }, { id: "d1", kind: "done", agent: "Claude", what: "Booked a table", host: null, since: at, more: 2 }],
     };
     assert.deepEqual(await read(full), {
       rev: 42, state: "waiting", agent: "Claude", paused: { by: "focus", until: null }, trouble: "safari_closed",
       asks: [{ id: "a3", what: "Sign in to LinkedIn", host: "linkedin.com" }],
       jobs: [{ id: "j7", agent: "Claude", host: "github.com", task: "Checking open pull requests", doing: "reading", at }],
       left: { tabs: 3, hosts: ["example.com"] }, held: 2, done: [{ task: "Booked a table", host: "example.com", at }],
-      tabs: { open: 9, idle: 4 }, sessions: 3,
+      tabs: { open: 9, idle: 4 }, sessions: 3, notify: "all",
+      notices: [{ id: "a3", kind: "ask", agent: "Claude", what: "The code from your phone", host: "clinic.example", since: at, more: 0 }, { id: "d1", kind: "done", agent: "Claude", what: "Booked a table", host: null, since: at, more: 2 }],
     });
+  });
+
+  test("from before there were notices", async () => {
+    const { notify: _notify, notices: _notices, ...before } = EMPTY;
+    const answer = await read(before);
+    assert.deepEqual([answer.notify, answer.notices], [null, []], "the window can tell, and leaves the switch out");
   });
 
   test("with words and fields it does not know yet", async () => {
     const answer = await read({
       v: 1, rev: 5, state: "dancing", trouble: { code: "new_reason" }, jobs: [{ id: "j1", doing: "singing", extra: { a: 1 } }, "broken", { host: "no-id.example" }, { id: "j2" }],
       left: null, later: { more: true }, done: [{ task: "no time" }], held: -3, tabs: "none", sessions: "many",
+      notify: "loudly", notices: [{ id: "n1", kind: "applause" }, { kind: "ask" }, "broken", { id: "a1", kind: "ask" }],
     });
     assert.equal(answer.state, "resting");
     assert.equal(answer.trouble, "other");
     assert.deepEqual(answer.jobs.map((job) => [job.id, job.doing]), [["j1", null], ["j2", null]]);
+    assert.deepEqual([answer.notify, answer.notices.map((notice) => notice.id)], ["needs", ["a1"]]);
     assert.deepEqual([answer.left, answer.held, answer.done, answer.tabs, answer.sessions], [{ tabs: 0, hosts: [] }, 0, [], { open: 0, idle: 0 }, 0]);
   });
 

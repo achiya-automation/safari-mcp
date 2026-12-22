@@ -1,13 +1,13 @@
 import Foundation
 
-/// Usage: control-client <ports, separated by commas> <secret | none>
+/// Usage: control-client <ports, separated by commas> <secret | none> [who asks]
 /// Reads one call per line, for example "pause 30", and prints one line of JSON for each: what the app
 /// understood, or why there was no answer, and how long it took.
 @main struct Tool {
     static func main() async {
         let ports = CommandLine.arguments[1].split(separator: ",").compactMap { Int($0) }
         let secret = CommandLine.arguments[2]
-        let client = ControlClient(ports: ports) {
+        let client = ControlClient(ports: ports, as: CommandLine.arguments.dropFirst(3).first) {
             if secret == "none" { return .failure(.missing) }
             // "control:<key>" stands for a process that may not read the file and was given only the control key.
             if secret.hasPrefix("control:") { return .success(.init(control: String(secret.dropFirst(8)))) }
@@ -46,6 +46,7 @@ import Foundation
         case "show": return .show(id: words[1])
         case "answered": return .answered(id: words[1])
         case "reconnect": return .reconnect
+        case "notify": return .notify(.init(rawValue: words[1])!)
         default: return nil
         }
     }
@@ -66,6 +67,11 @@ import Foundation
             "left": object(["tabs": status.leftTabs, "hosts": status.leftHosts]), "held": status.held,
             "done": status.done.map { object(["task": orNull($0.task), "host": orNull($0.host), "at": milliseconds($0.at)]) },
             "tabs": object(["open": status.openTabs, "idle": status.idleTabs]), "sessions": status.sessions,
+            "notify": orNull(status.notify?.rawValue),
+            "notices": status.notices.map {
+                object(["id": $0.id, "kind": $0.kind.rawValue, "agent": orNull($0.agent), "what": orNull($0.what),
+                        "host": orNull($0.host), "since": milliseconds($0.since), "more": $0.more])
+            },
         ]
     }
 }
