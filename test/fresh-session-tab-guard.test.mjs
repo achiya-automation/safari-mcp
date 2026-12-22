@@ -37,6 +37,7 @@ import assert from "node:assert/strict";
 import { test, beforeEach, after } from "node:test";
 import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { autoWaitFrom } from "./auto-wait-harness.mjs";
+import { lineStubs } from "./line-lab.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import vm from "node:vm";
@@ -250,6 +251,7 @@ function loadSafari(window) {
 const indexParts = [
   between(index, "function _originOf(", "\nfunction _isBatchSemanticFailure"),
   between(index, "function _isBatchSemanticFailure(", "\nasync function _runExtensionBatchAction("),
+  between(index, "async function _untilExtensionIsBack(", "\n// ========== EXTENSION BRIDGE"),
   between(index, "async function _closeTrackedTab(info) {", "\n// Periodic memory check"),
   between(index, "async function _closeOldestMCPTab(", "\nfunction _startMemoryMonitor("),
   between(index, "const _noOwnershipCheck = new Set([", "\n// Origin of a URL"),
@@ -287,7 +289,7 @@ const FAILING_EXTENSION = {
 function loadServer(safari, extension = NO_EXTENSION, profile = "") {
   const commands = [];
   const deps = {
-    safari, SESSION_ID: "daemon", currentSessionId: () => sid,
+    ...lineStubs, safari, SESSION_ID: "daemon", currentSessionId: () => sid,
     process: { env: profile ? { SAFARI_PROFILE: profile } : {} }, console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS, evalResult,
     sendToExtension: async (type, payload) => {
       commands.push({ type, payload });
@@ -309,9 +311,9 @@ function loadServer(safari, extension = NO_EXTENSION, profile = "") {
     // marks it connected and verified again on a later turn. A wait made while the worker is away takes
     // the next of \`backBy\`: whether the worker is back when that wait ends (by default, yes).
     let backBy = [];
-    async function _waitForVerifiedProfileExtension() {
+    async function _waitForVerifiedProfileExtension(ms) {
       if (_extensionConnected && _profileExtensionVerified) return true;
-      commands.push({ type: "(waited for the profile's worker)" });
+      commands.push({ type: "(waited for the profile's worker)", ms });
       await new Promise((resolve) => setImmediate(resolve));
       if (backBy.length ? backBy.shift() : true) _extensionConnected = _profileExtensionVerified = true;
       return _extensionConnected && _profileExtensionVerified;
@@ -931,6 +933,7 @@ const PROFILE_OPENS = [
   { name: "safari_new_tab", open: (server, url) => server.safari_new_tab({ url }) },
 ];
 const WORKER_WAIT = "(waited for the profile's worker)";
+const WORKER_AWAY = /Nothing ran\. The Safari extension has not asked for work for 60 s.* Repeat this call once/;
 const CAP_REFUSED = /Tab cap 6\/session reached, and this session's oldest tab could not be closed through the Safari profile extension, so no tab was opened/;
 
 for (const opener of PROFILE_OPENS) {
@@ -956,11 +959,11 @@ for (const opener of PROFILE_OPENS) {
   test(`in a named profile at the cap, ${opener.name} opens no tab while the extension worker stays away`, async () => {
     // With the worker still away when its wait ended, every close failed unsent, and the open went
     // ahead: extensionOrFallback waited again, and a worker back by then got the tab opened over the
-    // cap, with no evictedTab. Here the worker is back by that second wait.
+    // cap, with no evictedTab. Here the worker would be back by that second wait.
     const { extension, server } = await atTheCap();
     server.suspendWorker(false, true);
     const sent = server.commands.length;
-    assert.match(await outcome(() => opener.open(server, pageUrl(7))), CAP_REFUSED);
+    assert.match(await outcome(() => opener.open(server, pageUrl(7))), WORKER_AWAY);
     assert.deepEqual(server.commands.slice(sent).map((c) => c.type), [WORKER_WAIT]);
     assert.deepEqual(extension.urls(), [USER_URL, OTHER_URL, ...PAGES.slice(0, 6)]);
     assert.deepEqual(sessionTabUrls(), PAGES.slice(0, 6));
@@ -983,16 +986,17 @@ for (const opener of PROFILE_OPENS) {
     assert.deepEqual(extension.urls(), [USER_URL, OTHER_URL, ...PAGES.slice(0, 6)]);
   });
 
-  test(`in a named profile below the cap, ${opener.name} still waits a late extension worker back and opens`, async () => {
-    // With nothing to close, a worker that is back only by extensionOrFallback's own wait still gets
-    // the tab: only an open that would take the session over the cap is refused.
+  test(`in a named profile below the cap, ${opener.name} waits a late extension worker back once, and opens`, async () => {
+    // It waited twice, 30 s each, and an MCP client had given up after 60: now the first wait is long
+    // enough for a worker that Safari wakes once a minute, and it is the only one.
     const { extension, server } = await profileMachine();
     await opener.open(server, pageUrl(1));
-    server.suspendWorker(false, true);
+    server.suspendWorker(true);
     const sent = server.commands.length;
     const out = await outcome(() => opener.open(server, pageUrl(2)));
     assert.ok(out.includes(extension.receiptOf(pageUrl(2))), out);
-    assert.deepEqual(server.commands.slice(sent).map((c) => c.type), [WORKER_WAIT, WORKER_WAIT, "new_tab"]);
+    assert.deepEqual(server.commands.slice(sent).map((c) => c.type), [WORKER_WAIT, "new_tab"]);
+    assert.equal(server.commands[sent].ms, 47_000);
     assert.deepEqual(sessionTabUrls(), [pageUrl(1), pageUrl(2)]);
   });
 }

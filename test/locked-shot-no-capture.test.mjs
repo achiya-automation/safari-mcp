@@ -29,7 +29,8 @@ function harness({ profile = true, locked = true, capture = "CAPTURED", draw = a
     _preferAppleScript: profile,
     _extensionConnected: true,
     _profileExtensionVerified: true,
-    _waitForVerifiedProfileExtension: async () => {},
+    _untilExtensionIsBack: async () => {},
+    _onlyReads: () => true,
     safari: {
       saveFrontmostApp: async () => null,
       setFocusGuard() {},
@@ -139,7 +140,7 @@ test("commands without a drawing never ask whether the screen is locked", async 
   const env = {
     _refuseUnnamedTab() {}, _assertTabOwnership() {}, _addOwnedURL() {},
     _preferAppleScript: true, _extensionConnected: true, _profileExtensionVerified: true,
-    _waitForVerifiedProfileExtension: async () => {},
+    _untilExtensionIsBack: async () => {}, _onlyReads: () => true,
     safari: {
       saveFrontmostApp: async () => null, setFocusGuard() {}, restoreFocusIfStolen: async () => {},
       isScreenLocked: async () => { asked++; return true; },

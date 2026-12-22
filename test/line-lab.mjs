@@ -2,7 +2,7 @@
 //
 // startServer() runs this checkout's index.js on free ports, in a home folder of its own and with
 // stand-ins for every program that could reach the Safari of whoever runs the tests. Its clock can
-// run faster than the wall's, so that a call that waits 50 s is answered in 2.5. worker() is the
+// run faster than the wall's, so that a call that waits 50 s is answered in 5. worker() is the
 // extension's side of the bridge, one request at a time: it does only what the test tells it to.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -14,14 +14,27 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import * as lane from "../lane.js";
 
 const CHECKOUT = fileURLToPath(new URL("..", import.meta.url));
 const STAND_INS = ["osascript", "pgrep", "open", "ps", "ioreg", "screencapture", "pbcopy", "pbpaste", "sqlite3"];
 const PROTOCOL = readFileSync(join(CHECKOUT, "index.js"), "utf8").match(/EXTENSION_BRIDGE_PROTOCOL = "([^"]+)"/)[1];
 const BUILD = readFileSync(join(CHECKOUT, "worker-upgrade.js"), "utf8").match(/EXTENSION_BUILD = "([^"]+)"/)[1];
-const PAUSE_STUB = "function _pauseHold() { return null; } // provided by polish/control\n";
 
 export const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+/** For the tests that run a part of index.js by itself: what it takes from the line. Nobody has paused the agents there. */
+export const lineStubs = {
+  ...lane, LINE_TICK_MS: 250,
+  _endIfPaused() {}, _wakeWorker() {}, _checkPrimaryExtension() {}, _pollAgo: () => 60_000,
+};
+
+/** Puts `body` around a function of index.js that another part provides. The function itself is then `name`Itself(). */
+function around(source, name, params, body) {
+  const head = `\nfunction ${name}(`;
+  if (source.split(head).length !== 2) throw new Error(`index.js has no function ${name} for the tests to wrap`);
+  return source.replace(head, () => `\nfunction ${name}(${params}) { ${body} }\nfunction ${name}Itself(`);
+}
 
 /** One request: { code, headers, body }, the body parsed when it is JSON. `gone` closes the connection from this side. */
 function call(port, method, path, headers = {}, body = undefined) {
@@ -52,22 +65,23 @@ export async function freePort() {
   return port;
 }
 
-/** A Mac without a Safari: a home folder, a copy of the server, and stand-ins that only fail. */
-export function makeMac(t) {
+/** A copy of the server with stand-ins that only fail, made once for all the tests of a file. */
+let copied = null;
+function copyOfTheServer() {
+  if (copied) return copied;
   const root = mkdtempSync(join(tmpdir(), "safari-mcp-line-"));
-  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
-  const [bin, app, home] = ["bin", "app", "home"].map((name) => join(root, name));
-  for (const folder of [bin, app, home]) mkdirSync(folder);
+  process.once("exit", () => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+  const [bin, app] = ["bin", "app"].map((name) => join(root, name));
+  for (const folder of [bin, app]) mkdirSync(folder);
   for (const name of STAND_INS) writeFileSync(join(bin, name), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-  const pauseFile = join(root, "pause.json");
   for (const file of readdirSync(CHECKOUT)) {
     if (!/\.js$/.test(file) || file === "eslint.config.js") continue;
     let source = readFileSync(join(CHECKOUT, file), "utf8")
       .replace(/"\/usr\/s?bin\/(\w+)"/g, (path, name) => (STAND_INS.includes(name) ? JSON.stringify(join(bin, name)) : path));
     if (file === "index.js") {
-      // The pause itself belongs to another part. Here it is a file, which pause() below writes.
-      if (!source.includes(PAUSE_STUB)) throw new Error("the _pauseHold stub is gone from index.js: let pause() ask for the real pause");
-      source = source.replace(PAUSE_STUB, `function _pauseHold() { try { return JSON.parse(readFileSync(${JSON.stringify(pauseFile)}, "utf8")); } catch { return null; } }\n`);
+      // The pause is a file here, which pause() below writes, and every wake-up of the extension is a line in the log.
+      source = around(source, "_pauseHold", "", 'try { return JSON.parse(readFileSync(join(homedir(), "pause.json"), "utf8")); } catch { return _pauseHoldItself(); }');
+      source = around(source, "_wakeWorker", "why", "console.error(`[lab] woken: ${why}`); return _wakeWorkerItself(why);");
     }
     writeFileSync(join(app, file), source);
   }
@@ -88,9 +102,17 @@ export function makeMac(t) {
     const timeout = AbortSignal.timeout;
     AbortSignal.timeout = (ms) => timeout.call(AbortSignal, Math.ceil(ms / speed));
   `);
+  copied = { app, bin };
+  return copied;
+}
+
+/** A Mac without a Safari: a home folder of its own, and the copy of the server. */
+export function makeMac(t) {
+  const home = mkdtempSync(join(tmpdir(), "safari-mcp-line-home-"));
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 3 }));
   return {
-    app, bin, home,
-    pause: (hold = { by: "user", until: null }) => writeFileSync(pauseFile, JSON.stringify(hold)),
+    ...copyOfTheServer(), home,
+    pause: (hold = { by: "user", until: null }) => writeFileSync(join(home, "pause.json"), JSON.stringify(hold)),
     secret: (name) => readFileSync(join(home, name), "utf8").trim(),
   };
 }
@@ -99,7 +121,7 @@ export function makeMac(t) {
  * Starts index.js as a shared daemon. A second one with the same `mac` and `port` finds the bridge
  * taken and works through the first, as the server of a second client on a Mac does.
  */
-export async function startServer(t, { mac = makeMac(t), port = undefined, profile = "Agents", speed = 20, env = {} } = {}) {
+export async function startServer(t, { mac = makeMac(t), port = undefined, profile = "Agents", speed = 10, env = {} } = {}) {
   const bridge = port ?? await freePort();
   const httpPort = await freePort();
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("SAFARI_")));
@@ -184,12 +206,13 @@ export async function startServer(t, { mac = makeMac(t), port = undefined, profi
         poll: () => ask("GET", "/poll"),
         answer: (command, result = "done") => ask("POST", "/result", { type: "response", id: command.id, ...(result instanceof Error ? { error: result.message } : { result }) }),
         beat: (running) => ask("POST", "/heartbeat", running === undefined ? undefined : { running }),
-        /** Takes the next command; empty polls are asked again, as the real worker does. */
+        /** Takes the next command. As the real worker does, it asks again after an empty poll, and connects again when it lost its place. */
         async take() {
           for (const deadline = Date.now() + 60_000 / speed; Date.now() < deadline;) {
             const reply = await it.poll();
             if (reply.code === 200) return reply.body;
-            if (reply.code !== 204) throw new Error(`/poll answered ${reply.code}`);
+            if (reply.code === 409) await it.connect();
+            else if (reply.code !== 204) throw new Error(`/poll answered ${reply.code}`);
           }
           throw new Error("no command came for a minute");
         },

@@ -23,6 +23,8 @@ export const HOLDER_OLD_MS = 20_000;
 export const ANSWER_AFTER_MS = 10_000;
 /** No call waits longer than this for its command to start. MCP clients often give up after 60 s. */
 export const MAX_WAIT_MS = 50_000;
+/** That much of it a call may wait for a sleeping extension. What is left is for its turn in the line. */
+export const WAKE_WAIT_MS = 47_000;
 /** How often the waiting calls are looked at, only while there are any: for a pause, a new holder. */
 export const LINE_TICK_MS = 1_000;
 /**
