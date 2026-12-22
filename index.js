@@ -2965,10 +2965,9 @@ function _noteWhatWasSeen(name, args, reply) {
   if (op !== "new_tab" && ACTS_ON_NO_TAB.has(name)) return;
   const text = String(reply?.content?.[0]?.text ?? "");
   let named = args?.receipt;
-  // These are about the tab that their reply names, when there is one.
+  // These are about the tab that their reply names, when it names one.
   if (op === "new_tab" || op === "wait_for_new_tab" || op === "click_and_open_popup") {
-    named = text.match(/"receipt": ?"([\w-]+)"|\. Its receipt: ([\w-]+)$/)?.slice(1).find(Boolean);
-    if (!named) return;
+    try { named = op === "wait_for_new_tab" ? text.match(/\. Its receipt: ([\w-]+)$/)[1] : JSON.parse(text).receipt; } catch { return; }
   }
   const receipt = _receiptToken(named) || _getActiveReceipt();
   if (!receipt) return;
