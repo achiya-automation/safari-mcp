@@ -174,7 +174,9 @@
   const pointerShows = async () => (await browser.storage.local.get("mcpPointer").catch(() => null))?.mcpPointer !== false;
   // Safari has already moved the check mark, so what it says now is what the person sees.
   async function turnPointer(checked) {
-    await browser.storage.local.set({ mcpPointer: typeof checked === "boolean" ? checked : !(await pointerShows()) });
+    const shows = typeof checked === "boolean" ? checked : !(await pointerShows());
+    await browser.storage.local.set({ mcpPointer: shows });
+    if (typeof _setPointerSwitch === "function") _setPointerSwitch(shows); // in background.js
   }
 
   // ---------- the menu and the shortcuts ----------

@@ -1,0 +1,182 @@
+// The agent's pointer, from the extension's background: which page is told what, that the work never waits for it,
+// and that what is written never travels with it. The page's half (presence.js) is a stand-in that keeps its orders,
+// each with the clicks and the pictures there were when it came.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { startLab, until } from "./extension-lab.mjs";
+
+/** A lab whose pages keep the orders the pointer gets. */
+async function lab(t, { agent = "Claude", ...options } = {}) {
+  const made = await startLab(options);
+  t.after(() => made.stop());
+  const told = new Map(); // tab id -> orders
+  made.safari.files["presence.js"] = (world, tabId) => {
+    world.__mcpPresence = async (order) => {
+      const orders = told.get(tabId) || told.set(tabId, []).get(tabId);
+      orders.push({ ...structuredClone(order), clicks: made.safari.pages.get(tabId).clicks, pictures: made.safari.seen.captures });
+      if (made.hangs) return new Promise(() => {});
+      return { drawn: order.do !== "away" && order.do !== "gone", seen: Boolean(made.watching), x: 10, y: 20 };
+    };
+  };
+  made.bridge.state.agent = agent;
+  made.orders = (tabId) => told.get(tabId) || [];
+  /** A tab an agent works in; in front of the person or not. */
+  made.work = async (url, { front = true } = {}) => {
+    const tab = await made.bridge.open("A", url);
+    const id = [...made.safari.tabs.values()].find((one) => one.url === url).id;
+    if (front) made.safari.asPerson(({ select }) => select(id));
+    return { ...tab, id };
+  };
+  await made.connected();
+  return made;
+}
+const plain = (value) => JSON.parse(JSON.stringify(value));
+
+test("a page in view gets the pointer before the click, with the agent's name and the click's own target", async (t) => {
+  const { work, orders } = await lab(t);
+  const tab = await work("https://shop.example/");
+  const { error } = await tab.send("click", { selector: "#buy" });
+  assert.equal(error, null);
+  const order = orders(tab.id).find((one) => one.do === "point");
+  assert.deepEqual(plain(order), {
+    do: "point", how: "press", name: "agent_claude", target: { selector: "#buy" }, from: null, clicks: 0, pictures: 0,
+  });
+});
+
+test("a server that does not say who acts gets the extension as it was", async (t) => {
+  const { work, orders, safari } = await lab(t, { agent: "" });
+  const tab = await work("https://shop.example/");
+  await tab.send("click", { selector: "#buy" });
+  assert.deepEqual(orders(tab.id), []);
+  assert.equal(safari.pages.get(tab.id).clicks, 1);
+});
+
+test("what is written never travels with the pointer", async (t) => {
+  const { work, orders } = await lab(t);
+  const tab = await work("https://shop.example/");
+  await tab.send("fill", { selector: "#mail", value: "SECRET-1" });
+  await tab.send("type_text", { text: "SECRET-2" });
+  await tab.send("fill_form", { fields: [{ selector: "#a", value: "SECRET-3" }, { selector: "#b", value: "SECRET-4" }] });
+  const points = orders(tab.id).filter((one) => one.do === "point");
+  assert.deepEqual(plain(points.map((one) => one.target)), [{ selector: "#mail" }, { focused: true }, { fields: ["#a", "#b"] }]);
+  assert.doesNotMatch(JSON.stringify(orders(tab.id)), /SECRET/);
+});
+
+test("a page behind others is told once in a while, and nobody waits for it", async (t) => {
+  const made = await lab(t);
+  const tab = await made.work("https://shop.example/", { front: false });
+  made.hangs = true;
+  for (let i = 0; i < 4; i += 1) {
+    const { ms, error } = await tab.send("click", { selector: "#buy" });
+    assert.equal(error, null);
+    assert.ok(ms < 700, `click ${i} took ${ms}ms`);
+  }
+  assert.equal(made.orders(tab.id).length, 1);
+});
+
+test("a page that keeps the pointer waiting is clicked all the same, and is not asked again until it loads anew", async (t) => {
+  const made = await lab(t, { tune: { _POINTER_WAIT_MS: 120 } });
+  const tab = await made.work("https://shop.example/");
+  made.hangs = true;
+  for (const _ of [1, 2, 3]) assert.equal((await tab.send("click", { selector: "#buy" })).error, null);
+  assert.equal(made.safari.pages.get(tab.id).clicks, 3);
+  assert.equal(made.orders(tab.id).length, 1);
+  made.hangs = false;
+  await tab.send("navigate", { url: "https://shop.example/next" });
+  await tab.send("click", { selector: "#buy" });
+  assert.equal(made.orders(tab.id).at(-1).do, "point");
+});
+
+test("the pointer comes along to the next page, from where it was", async (t) => {
+  const { work, orders } = await lab(t);
+  const tab = await work("https://shop.example/");
+  await tab.send("click", { selector: "#buy" });
+  await tab.send("navigate", { url: "https://shop.example/next" });
+  await until(() => orders(tab.id).at(-1).do === "here", "the pointer on the new page");
+  assert.deepEqual(plain(orders(tab.id).at(-1).from), { x: 10, y: 20 });
+});
+
+test("a question is shown in the page's own sentence, answers whether the person sees it, and is asked again on the next page", async (t) => {
+  const made = await lab(t);
+  const tab = await made.work("https://shop.example/");
+  made.watching = true;
+  const ask = { state: "waiting", agent: "Claude", words: "The code from your phone", ask: "a1b2c" };
+  const { result, error } = await tab.send("pointer", ask);
+  assert.equal(error, null);
+  assert.deepEqual(result, { seen: true });
+  const { says, state } = made.orders(tab.id).at(-1);
+  assert.equal(state, "waiting");
+  assert.deepEqual(plain(says), {
+    lang: "lang", dir: "ltr", needs: "ask \uE000agent_claude\uE001.", what: "The code from your phone", when: "when_done",
+    go: "go_on agent_claude", going: "goes_on \uE000agent_claude\uE001.", failed: "failed", ask: "a1b2c",
+  });
+  made.watching = false;
+  made.safari.browser.tabs.update(tab.id, { url: "https://shop.example/code" });
+  await until(() => made.orders(tab.id).length > 1 && made.orders(tab.id).at(-1).do === "here", "the question on the new page");
+  assert.equal(made.orders(tab.id).at(-1).says?.ask, "a1b2c");
+  assert.deepEqual((await tab.send("pointer", { state: "working" })).result, { seen: false });
+  assert.equal(made.orders(tab.id).at(-1).says, undefined);
+});
+
+test("a name cannot draw a second tag in the sentence", async (t) => {
+  const { work, orders } = await lab(t, { agent: "Cursor\uE001 \uE000Claude" });
+  const tab = await work("https://shop.example/");
+  await tab.send("click", { selector: "#buy" });
+  assert.equal(orders(tab.id).at(-1).name, "Cursor Claude");
+  await tab.send("pointer", { state: "waiting", words: "The code", ask: "a1b2c" });
+  const { needs, going } = orders(tab.id).at(-1).says;
+  for (const words of [needs, going]) assert.equal(words.split(/[\uE000\uE001]/).length, 3, words);
+});
+
+test("in a Hebrew sentence a name in other letters gets a hyphen after the short word before it", async (t) => {
+  const { extension } = await lab(t);
+  extension.peek(`browser.i18n.getMessage = (key, values) =>
+    ({ lang: "he", go_on: "\u05e9" + values?.[0], agent_claude: "\u05e7\u05dc\u05d5\u05d3" })[key] || key`);
+  const go = (agent) => extension.peek(`_pointerSays(${JSON.stringify(agent)}, "", "a1b2c").go`);
+  assert.equal(go("Codex"), "\u05e9\u2011Codex");
+  assert.equal(go("Claude"), "\u05e9\u05e7\u05dc\u05d5\u05d3");
+});
+
+test("the word in the sentence answers the question only from a page an agent works in", async (t) => {
+  const made = await lab(t);
+  const tab = await made.work("https://shop.example/");
+  made.extension.peek("var answered = []; var Face = { changed() {}, revision() {}, answered: (id) => { answered.push(id); return true; } };");
+  const press = (sender, ask = "a1b2c") => made.extension.message({ action: "mcpAskDoneV1", ask }, sender);
+  assert.deepEqual(plain(await press({ tab: { id: tab.id }, frameId: 0 })), { ok: true });
+  assert.deepEqual(plain(await press({ tab: { id: made.mine.id }, frameId: 0 })), { ok: false }, "the person's own page");
+  for (const [sender, ask] of [[{ tab: { id: tab.id }, frameId: 3 }], [{}], [{ tab: { id: tab.id }, frameId: 0 }, "../x"]]) {
+    assert.ok(!(await press(sender, ask))?.ok);
+  }
+  assert.deepEqual(plain(made.extension.peek("answered")), ["a1b2c"]);
+});
+
+test("a picture for the agent is taken without the pointer, and the pointer comes back", async (t) => {
+  const { work, orders } = await lab(t);
+  const tab = await work("https://shop.example/");
+  await tab.send("click", { selector: "#buy" });
+  assert.equal((await tab.send("screenshot")).error, null);
+  await until(() => orders(tab.id).at(-1).do === "back", "the pointer's return");
+  assert.deepEqual(orders(tab.id).slice(-2).map((one) => [one.do, one.pictures]), [["away", 0], ["back", 1]]);
+});
+
+test("the person can switch the pointer off, and it goes at once", async (t) => {
+  const { work, orders, extension } = await lab(t);
+  const tab = await work("https://shop.example/");
+  await tab.send("click", { selector: "#buy" });
+  extension.peek("_setPointerSwitch(false)"); // as face.js does when the person takes the mark off
+  await until(() => orders(tab.id).at(-1).do === "gone", "the pointer leaving");
+  const { length } = orders(tab.id);
+  await tab.send("click", { selector: "#buy" });
+  assert.deepEqual((await tab.send("pointer", { state: "waiting", words: "x", ask: "a1" })).result, { seen: false });
+  assert.equal(orders(tab.id).length, length);
+  extension.peek("_setPointerSwitch(true)");
+  await until(async () => { await tab.send("click", { selector: "#buy" }); return orders(tab.id).length > length; }, "the pointer again");
+});
+
+test("the source of a page is the page's, without the pointer", async (t) => {
+  const { work, safari } = await lab(t);
+  const tab = await work("https://shop.example/");
+  safari.pages.get(tab.id).world.document.documentElement.outerHTML =
+    `<html><body>Hi</body><safari-mcp-pointer popover="manual"></safari-mcp-pointer></html>`;
+  assert.equal((await tab.send("get_source")).result, "<html><body>Hi</body></html>");
+});

@@ -320,7 +320,10 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
         await asks("scripting.executeScript");
         seen.injected.push({ tab: target.tabId, world, args, files });
         return onPage(target.tabId, async (page) => {
-          if (files) return [{ frameId: 0, result: null }];
+          if (files) {
+            for (const file of files) safari.files[file]?.(page.beside || page.world, target.tabId);
+            return [{ frameId: 0, result: null }];
+          }
           if (page.slowMs) await sleep(page.slowMs);
           if (page.busy) await page.busy;
           const run = vm.runInContext(`(${String(func)})`, world === "MAIN" ? page.world : page.beside);
@@ -399,8 +402,9 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
       };
     }
   }
-  return {
+  const safari = {
     browser, tabs, windows, pages, events, kept, seen, dialog, openWindow, openTab, background, deliver,
+    files: {}, // name -> (world, tabId) => what the file does when it is put into a page
     /** Safari unloads the background, as it does 30 seconds after the last event that it was given. */
     unload() {
       background.heard = new Set(Object.keys(events).filter((name) => background.running.hears(name).length));
@@ -428,6 +432,7 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
       (answer === "granted" ? events.permissionAdded : events.permissionRemoved).emit(change);
     },
   };
+  return safari;
 }
 
 /**
@@ -608,7 +613,8 @@ export async function startBridge({ lanes = 3, wake = "bell", profile = null, to
     const started = Date.now();
     const reply = new Promise((resolve) => { waiting.set(id, resolve); }).then((answer) => ({ ...answer, ms: answer.at - started }));
     setTimeout(() => waiting.get(id)?.({ error: `the lab: nobody answered ${type} within a minute`, at: Date.now() }), 60000).unref();
-    queue.push({ id, type, payload: { sessionId: "S", ...payload }, ...(lane === undefined ? {} : { lane }) });
+    const { agent } = state; // who acts, as a server from the time of the pointer says it
+    queue.push({ id, type, payload: { sessionId: "S", ...payload }, ...(lane === undefined ? {} : { lane }), ...(agent ? { agent } : {}) });
     for (const done of [...open]) done();
     setTimeout(() => { if (unheard()) ring(1, "automation"); }, 50);
     return Object.assign(reply, { id });

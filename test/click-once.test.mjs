@@ -306,6 +306,21 @@ test("extension bridge: a submit button sends its form once", () => {
   } finally { p.close(); }
 });
 
+test("extension bridge: the page stays where it is when the button can be reached there", () => {
+  const p = bridgePage();
+  try {
+    const scrolled = [];
+    p.window.Element.prototype.scrollIntoView = function () { scrolled.push(this.id); };
+    p.hit(p.$("counterLabel"));
+    p.click("#counter");
+    assert.deepEqual(scrolled, []);
+    p.hit(p.document.body); // something lies over the button
+    p.click("#counter");
+    assert.deepEqual(scrolled, ["counter"]);
+    assert.equal(p.counts.counter, 2);
+  } finally { p.close(); }
+});
+
 test("extension bridge: a cancelled submit is not sent, a disabled one is refused", () => {
   const p = bridgePage();
   try {

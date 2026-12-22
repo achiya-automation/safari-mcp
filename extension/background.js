@@ -777,6 +777,16 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "mcpRing" || msg.type === "mcpBell" || msg.type === "mcpBellRetire") {
     return _fromBell(sender) ? _answerBell(msg.type) : false; // a Promise, like the others
   }
+  // "Let Claude go on": the one word that can be pressed in the sentence presence.js shows while a question is open.
+  // Only a page of the bridge can carry it, and the id is all that is taken from it.
+  if (msg?.action === "mcpAskDoneV1") {
+    const tabId = sender?.tab?.id;
+    const ask = String(msg.ask || "");
+    if (!Number.isInteger(tabId) || sender.frameId > 0 || !/^[a-z][0-9a-z]{1,12}$/.test(ask)) return false;
+    return _hydrateOwnedTabs().catch(() => {})
+      .then(() => _tokenByTabId.has(tabId) && typeof Face !== "undefined" && Face.answered(ask))
+      .then((done) => ({ ok: Boolean(done) }), () => ({ ok: false }));
+  }
   if (msg.action === "setEnabled") {
     _enabled = msg.enabled;
     if (!_enabled) {
@@ -1275,7 +1285,7 @@ async function _clearOrphanPause() {
 // What this worker can do beyond what every host knows, told on /connect. A host from before this
 // ignores the parameter, and its reply then says nothing about any of it.
 function _capabilities() {
-  return [...(_bellPossible() ? ["bell"] : []), "lanes", "show"].join(",");
+  return [...(_bellPossible() ? ["bell"] : []), "lanes", "pointer", "show"].join(",");
 }
 
 // `fresh`: the user just paired or switched the bridge on, a reason to look now.
@@ -1753,6 +1763,9 @@ async function executeAndReply(msg, bridgeUrl = HTTP_URL, run = handleCommand) {
 
   const letGo = _holdAwake();
   _watchTabs();
+  // Who acts, for the pointer on the page. It is not part of what the tool asked for.
+  if (typeof msg.agent === "string" && msg.payload) msg.payload._agent = msg.agent.slice(0, 24);
+
   let response;
   try {
     // Loading new code touches no page.
@@ -1910,7 +1923,14 @@ async function handleCommand(type, payload) {
     throw new Error(`${type} did not start: this session has no tab yet, and the window shows no website. Use safari_new_tab first.`);
   }
 
+  await _pointTo(type, payload, targetTab);
+
   switch (type) {
+    // --- What the agent's pointer on the page shows ---
+    case "pointer": {
+      return await _setPointerState(payload, targetTab);
+    }
+
     // --- Navigation ---
     case "navigate": {
       // Suppress onbeforeunload dialogs before navigating
@@ -2069,7 +2089,9 @@ async function handleCommand(type, payload) {
 
     case "get_source": {
       return await execInTab((maxLen) => {
-        return document.documentElement.outerHTML.substring(0, maxLen);
+        // Without the agent's own pointer (presence.js), which is not part of the page.
+        const own = /<safari-mcp-pointer[^>]*><\/safari-mcp-pointer>/g;
+        return document.documentElement.outerHTML.replace(own, "").substring(0, maxLen);
       }, [payload.maxLength || 200000], tabId);
     }
 
@@ -2105,10 +2127,10 @@ async function handleCommand(type, payload) {
       return _withTabSelected(tabId, async (windowId) => {
         // Use JPEG with quality 50 to reduce size (~600KB PNG → ~60KB JPEG)
         try {
-          const dataUrl = await _captureTab(windowId, {
+          const dataUrl = await _withoutPointer(tabId, () => _captureTab(windowId, {
             format: "jpeg",
             quality: 50,
-          });
+          }));
           return dataUrl.split(",")[1];
         } catch (_) {
           // Permission lost or window not visible — signal MCP to use AppleScript fallback
@@ -2140,7 +2162,7 @@ async function handleCommand(type, payload) {
           return { left, top, width: r.width, height: r.height, viewportWidth: window.innerWidth };
         }, [payload.selector], tabId);
         if (!box) return null;
-        return _captureTab(windowId, { format: "png" }).catch(() => null);
+        return _withoutPointer(tabId, () => _captureTab(windowId, { format: "png" })).catch(() => null);
       });
       if (!box) return "Element not found: " + payload.selector;
       // Same signal as "screenshot": outside a profile the AppleScript crop can still try.
@@ -4597,7 +4619,7 @@ const _readOnlyCommands = new Set([
   "extract_images", "extract_links", "extract_meta", "extract_tables",
   "get_cookies", "local_storage", "session_storage",
   "get_indexed_db", "list_indexed_dbs", "detect_forms",
-  "save_pdf", "analyze_page",
+  "save_pdf", "analyze_page", "pointer",
 ]);
 
 function _getSessionCache(sessionId) {
@@ -4652,6 +4674,8 @@ function _watchTabs() {
   _watchingTabs = true;
   browser.tabs.onRemoved.addListener(_onTabRemoved);
   browser.tabs.onUpdated.addListener(_onTabUpdated);
+  browser.tabs.onRemoved.addListener((tabId) => _pointers.delete(tabId));
+  browser.tabs.onUpdated.addListener(_onPointerPage);
 }
 
 function _onTabRemoved(tabId) {
@@ -6384,3 +6408,152 @@ _startupReady.then(() => {
   _publishContentWakeToken().catch(() => {});
   if (_role !== "idle") connect();
 }).catch(() => connect());
+
+// ========== THE AGENT'S POINTER ON THE PAGE ==========
+// presence.js draws it, for a person who watches. The server sends the agent's name with every command, and before a
+// command that acts on the page the pointer goes to where it will act. Only a page in view takes the time for that. Any
+// other page is told now and then where the agent is, for whoever comes to look.
+
+const _POINTER_HOW = {
+  click: "press", click_open_popup: "press", right_click: "press", double_click: "twice", hover: "over",
+  fill: "write", clear_field: "write", type_text: "write", select_option: "write", replace_editor: "write", fill_form: "write",
+};
+// click_and_read runs a click of its own, and a picture is taken without the pointer. The rest have no page to point at.
+const _POINTER_NEVER = new Set([
+  "click_and_read", "screenshot", "screenshot_element", "new_tab", "close_tab", "switch_tab", "list_tabs", "pointer",
+  "get_tab_receipt", "get_tab_locus", "mark_tab", "get_url", "get_title",
+]);
+const _POINTER_WAIT_MS = 900; // longer than its longest way
+const _POINTER_NOTE_MS = 5000;
+const _POINTER_LIFE_MS = 75000; // as in presence.js
+
+// tabId -> { agent, state, says, at: {x, y}, workedAt, toldAt, drawn, silent }
+const _pointers = new Map();
+let _pointerOff = false;
+
+function _pointerOf(tabId) {
+  let entry = _pointers.get(tabId);
+  if (!entry) _pointers.set(tabId, (entry = { agent: "", state: "working", says: null, at: null, workedAt: 0, toldAt: 0, drawn: false, silent: false }));
+  return entry;
+}
+
+// Most pages never see an agent, so the file goes into a page with the first order and not with every page load.
+async function _tellPointer(tabId, order) {
+  const inPage = (what) => browser.scripting.executeScript({ target: { tabId }, world: "ISOLATED", ...what });
+  const tell = async () => (await inPage({ func: (o) => globalThis.__mcpPresence?.(o), args: [order] }))?.[0]?.result;
+  const answer = await tell();
+  if (answer) return answer;
+  await inPage({ files: ["presence.js"] });
+  return tell();
+}
+
+// Where a command acts. What it writes stays out of it.
+function _pointerTarget(type, { ref, selector, text, x, y, fields, point }) {
+  if (point) return { ref: point.ref, selector: point.selector, x: point.x, y: point.y };
+  if (type === "fill_form") {
+    return { fields: (Array.isArray(fields) ? fields : []).map((field) => field?.selector).filter((one) => typeof one === "string") };
+  }
+  if (_POINTER_HOW[type] === "write") return ref || selector ? { ref, selector } : { focused: true };
+  return { ref, selector, x, y, text: type === "click" ? text : undefined };
+}
+
+// The two marks that make a tag of a name in the sentence on the page are never part of a name.
+const _pointerName = (agent) => (agent === "Claude" && browser.i18n?.getMessage("agent_claude"))
+  || String(agent).replace(/[\uE000\uE001]/g, "");
+
+async function _pointTo(type, payload, tab) {
+  if (!payload._agent || _pointerOff || !Number.isInteger(tab?.id) || _POINTER_NEVER.has(type)) return;
+  const entry = _pointerOf(tab.id);
+  entry.agent = payload._agent;
+  entry.workedAt = Date.now();
+  if (entry.state === "stopped") entry.state = "working"; // no command comes while the person has stopped the agents
+  if (entry.silent) return;
+  // A page tool runs as a script and says in `point` what it acts on.
+  const how = _POINTER_HOW[type] || payload.point?.how;
+  const watched = Boolean(how) && tab.active;
+  if (!watched && entry.toldAt && entry.workedAt - entry.toldAt < _POINTER_NOTE_MS) return;
+  entry.toldAt = entry.workedAt;
+  const told = _tellPointer(tab.id, {
+    do: how ? "point" : "here", how, name: _pointerName(entry.agent), from: entry.at,
+    target: how ? _pointerTarget(type, payload) : undefined,
+  }).then((answer) => _pointerWas(entry, answer), () => { entry.silent = true; return true; });
+  // A page that lets it wait gets no more orders until it loads again: the pointer never holds up the work.
+  if (watched && !(await Promise.race([told, sleep(_POINTER_WAIT_MS)]))) entry.silent = true;
+}
+
+function _pointerWas(entry, answer) {
+  entry.drawn = Boolean(answer?.drawn);
+  if (entry.drawn) entry.at = { x: answer.x, y: answer.y };
+  return true;
+}
+
+// The server says that the agent waits for the person, that the person stopped it, or that it goes on. Answers whether
+// the person has this page in front of them: then the sentence on the page is enough, and no notice is needed at once.
+async function _setPointerState({ state, agent, words, ask, ref, selector }, tab) {
+  if (_pointerOff || !Number.isInteger(tab?.id)) return { seen: false };
+  const entry = _pointerOf(tab.id);
+  if (agent) entry.agent = String(agent).slice(0, 24);
+  entry.workedAt = entry.toldAt = Date.now();
+  entry.state = ["waiting", "stopped"].includes(state) ? state : "working";
+  entry.says = state === "waiting" ? _pointerSays(entry.agent, words, ask) : null;
+  if (entry.silent) return { seen: false };
+  const target = ref || selector ? { ref, selector } : undefined;
+  const told = _tellPointer(tab.id, state === "gone" ? { do: "gone" } : {
+    do: target ? "point" : "here", how: target ? "write" : undefined, target,
+    name: _pointerName(entry.agent), from: entry.at, state: entry.state, says: entry.says || undefined,
+  });
+  const answer = await Promise.race([told, sleep(_POINTER_WAIT_MS)]).catch(() => null);
+  _pointerWas(entry, answer);
+  if (state === "gone") _pointers.delete(tab.id);
+  return { seen: Boolean(answer?.seen) };
+}
+
+// The sentence on the page is the one the popover shows. The name stands between two marks, because it is drawn as a tag.
+function _pointerSays(agent, words, ask) {
+  const name = _pointerName(agent);
+  const message = (key, value) => browser.i18n.getMessage(key, value === undefined ? undefined : [value]);
+  const lang = message("lang") || "en";
+  return {
+    lang, dir: lang === "he" ? "rtl" : "ltr",
+    needs: `${message("ask", `\uE000${name}\uE001`)}.`,
+    what: String(words || "").slice(0, 80),
+    when: message("when_done"), go: message("go_on", FaceState.joined(name, lang)), going: `${message("goes_on", `\uE000${name}\uE001`)}.`,
+    failed: message("failed"),
+    ask: ask ? String(ask) : undefined,
+  };
+}
+
+// The pointer is for the person. In a picture for the agent it could lie on the very word the agent wants to read.
+async function _withoutPointer(tabId, capture) {
+  if (!_pointers.get(tabId)?.drawn) return capture();
+  await Promise.race([_tellPointer(tabId, { do: "away" }), sleep(300)]).catch(() => {});
+  try {
+    return await capture();
+  } finally {
+    _tellPointer(tabId, { do: "back" }).catch(() => {});
+  }
+}
+
+// A new page starts empty. The pointer comes back to where it was, and an open question is asked there again.
+function _onPointerPage(tabId, change, tab) {
+  const entry = change.status && _pointers.get(tabId);
+  if (!entry) return;
+  entry.drawn = entry.silent = false;
+  entry.toldAt = 0;
+  if (change.status !== "complete" || _pointerOff) return;
+  const open = entry.state === "waiting";
+  if (!open && !(tab?.active && Date.now() - entry.workedAt < _POINTER_LIFE_MS)) return;
+  entry.toldAt = Date.now();
+  _tellPointer(tabId, { do: "here", name: _pointerName(entry.agent), from: entry.at, state: entry.state, says: entry.says || undefined })
+    .then((answer) => _pointerWas(entry, answer), () => { entry.silent = true; });
+}
+
+// The person's switch, in the menu of the toolbar button. face.js says when it changes: a listener for the storage
+// would load this script for every event of the kind.
+function _setPointerSwitch(value) {
+  _pointerOff = value === false;
+  if (!_pointerOff) return;
+  for (const [tabId, entry] of _pointers) if (entry.drawn) _tellPointer(tabId, { do: "gone" }).catch(() => {});
+  _pointers.clear();
+}
+browser.storage.local.get("mcpPointer").then((kept) => _setPointerSwitch(kept?.mcpPointer), () => {});

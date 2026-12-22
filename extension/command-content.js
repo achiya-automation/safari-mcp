@@ -652,47 +652,52 @@ function handleFill(payload) {
   }
 }
 
+// What a click with these words or numbers lands on. The agent's pointer asks too (presence.js), to arrive where the click will.
+function clickTarget({ selector, text, x, y, ref }) {
+  if (ref) return deepQuery('[data-mcp-ref="' + cssString(ref) + '"]');
+  if (selector) return deepQuery(selector);
+  if (text) {
+    const named = deepFind(
+      "button,a,[role='button'],[role='link'],[role='tab'],[role='combobox'],input[type='submit'],input[type='button']",
+      (candidate) => isVisible(candidate) && (candidate.innerText || candidate.textContent || "").trim() === text
+    );
+    if (named) return named;
+    for (const root of rootsIncludingOpenShadow()) {
+      const treeRoot = root === document ? document.body : root;
+      if (!treeRoot) continue;
+      const walker = document.createTreeWalker(treeRoot, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const value = (walker.currentNode.textContent || "").trim();
+        if (value === text && isVisible(walker.currentNode.parentElement)) return walker.currentNode.parentElement;
+      }
+    }
+    return null;
+  }
+  return x !== undefined && y !== undefined ? deepElementFromPoint(Number(x), Number(y)) : null;
+}
+
+// Scrolls only when the middle of the element cannot be reached where it is. A page that jumps at every step is hard to
+// follow for the person who watches it. At once, not gliding: the click comes right after.
+function bringIntoReach(el) {
+  const rect = el.getBoundingClientRect();
+  if (rect.top >= 0 && rect.left >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth) {
+    const hit = deepElementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    if (hit && (hit === el || el.contains(hit))) return rect;
+  }
+  el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+  return el.getBoundingClientRect();
+}
+
 function handleClick(payload) {
   try {
-    const { selector, text, x, y, ref } = payload;
-    let el = null;
-
-    if (ref) {
-      el = deepQuery('[data-mcp-ref="' + cssString(ref) + '"]');
-    } else if (selector) {
-      el = deepQuery(selector);
-    } else if (text) {
-      el = deepFind(
-        "button,a,[role='button'],[role='link'],[role='tab'],[role='combobox'],input[type='submit'],input[type='button']",
-        (candidate) => isVisible(candidate) && (candidate.innerText || candidate.textContent || "").trim() === text
-      );
-      if (!el) {
-        for (const root of rootsIncludingOpenShadow()) {
-          const treeRoot = root === document ? document.body : root;
-          if (!treeRoot) continue;
-          const walker = document.createTreeWalker(treeRoot, NodeFilter.SHOW_TEXT);
-          while (walker.nextNode()) {
-            const value = (walker.currentNode.textContent || "").trim();
-            if (value === text && isVisible(walker.currentNode.parentElement)) {
-              el = walker.currentNode.parentElement;
-              break;
-            }
-          }
-          if (el) break;
-        }
-      }
-    } else if (x !== undefined && y !== undefined) {
-      el = deepElementFromPoint(Number(x), Number(y));
-    }
-
+    const el = clickTarget(payload);
     if (!el) return { ok: false, result: "Element not found" };
     if (!claimCommand(payload.commandId)) return { ok: false, result: "Already done by the fallback" };
-    if (!(ref || selector ? isDrawn(el) : isVisible(el))) return { ok: false, result: "Element not visible" };
+    if (!(payload.ref || payload.selector ? isDrawn(el) : isVisible(el))) return { ok: false, result: "Element not visible" };
     if (el.disabled || el.getAttribute("aria-disabled") === "true") {
       return { ok: false, result: "Element is DISABLED \u2014 cannot click" };
     }
-    el.scrollIntoView({ block: "center", inline: "center" });
-    const rect = el.getBoundingClientRect();
+    const rect = bringIntoReach(el);
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
     let from = deepElementFromPoint(cx, cy);
