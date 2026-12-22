@@ -329,6 +329,26 @@ The server also tells the agent these habits up front (MCP `instructions`, about
 
 ---
 
+## You stay in charge
+
+What the agents do in your Safari is shown in Safari's toolbar, in the Mac app, and in a terminal:
+
+```bash
+npx safari-mcp status        # Claude is working in github.com.
+npx safari-mcp pause 30      # or 60 or 120 minutes; without a number, until you resume
+npx safari-mcp resume
+npx safari-mcp close-tabs    # the pages agents left open; with --all, every page they have open
+npx safari-mcp show-tabs     # brings the page an agent works in to the front
+```
+
+- **A pause stops every agent on this Mac.** What has already started finishes, and nothing new starts. A call made during the pause answers at once that you paused the agents and that nothing was done, and tells the agent not to try again or look for another way into the browser. It also holds for an agent that starts later, and ends by itself when its time is over.
+- **Only you end it.** `resume` works in a terminal, and the shell an agent runs its commands in has none. That keeps an agent from ending the pause in passing. It is no wall against a program that runs as you.
+- **An agent asks you for what only you can do:** a sign-in, the code from your phone, a CAPTCHA, a payment. `safari_ask_person` shows you one sentence and a button for when it is done, and the agent goes on from there. It is told never to ask you for the password or the code itself.
+- **The Mac app tells you when it matters:** when an agent needs you, when it cannot reach Safari, and when a job you helped with is done.
+- **Pages nobody uses close by themselves,** two hours after the agent's last call in them. Never a tab of yours, never during a pause, and never one where an agent waits for you.
+
+---
+
 ## Running several agents at once
 
 Multiple agents or subagents driving one Safari at the same time will fight over the active tab — unless you run them against a **shared HTTP daemon** instead of one process per client:
