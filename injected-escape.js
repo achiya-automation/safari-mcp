@@ -34,8 +34,17 @@ export function escAppleScriptString(s) {
 // window: the anchor tab could open there, and a worker in that window could prove the wrong
 // profile. A name that starts with the profile but does not match is read once more, in case
 // the page changed its title between the two reads.
-export function profileWindowTest(profile, win, out) {
+// While the screen is locked every window's name reads as "Safari", or as nothing. `provenId` is
+// the id of the window that last passed this test (safari.js provenWindowId): a window keeps its
+// id for as long as Safari runs, so that window passes on its id when its name cannot be read.
+export function profileWindowTest(profile, win, out, provenId = 0) {
   const p = escAppleScriptString(profile);
+  const byId = Number(provenId) > 0 ? `
+if ${out} is false and (mcpWinName is "" or mcpWinName is "Safari") then
+  try
+    if id of ${win} is ${Number(provenId)} then set ${out} to true
+  end try
+end if` : "";
   return `set ${out} to false
 repeat 2 times
   set mcpWinName to ""
@@ -53,5 +62,5 @@ repeat 2 times
     exit repeat
   end if
   if mcpWinName does not start with "${p}" then exit repeat
-end repeat`;
+end repeat${byId}`;
 }

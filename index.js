@@ -49,10 +49,8 @@ import { ignoreTypeOfServiceEinval } from "./node-compat.js";
 import { consumePairingCode } from "./pairing.js";
 import { CHALLENGE_PATH, createChallengeStore, issueChallenge, nonceIsCurrent, verifyRequest } from "./bridge-challenge.js";
 import { profileWindowTest } from "./injected-escape.js";
-import {
-  ANCHOR_PATH, ANCHOR_HTML, ANCHOR_DELAY_MS, ANCHOR_MAX_OPEN_MS,
-  anchorUrl, shouldOpenAnchor, openAnchorScript, closeAnchorScript,
-} from "./profile-anchor.js";
+import { WAKE_PAGE_PATH, WAKE_PAGE_HTML, wakePageUrl } from "./wake-page.js";
+import { BELL_PATH, createBells, createWaker, wakeMode } from "./wake.js";
 import { redactFieldValues, redactReadPage } from "./sensitive-fields.js";
 
 // Before the first fetch: a secondary's /proxy-check to a primary that just went away
@@ -566,8 +564,8 @@ function _startMemoryMonitor() {
   _memoryCheckTimer.unref();
 }
 
-// Somebody uses the tools. What matters only then (the watch over the profile's window, the
-// memory check, the profile check tab) goes on for five minutes after the last call and stops
+// Somebody uses the tools. What matters only then (the watch over the profile's window and the
+// memory check) goes on for five minutes after the last call and stops
 // by itself, so an unused server starts no process and wakes for nothing. A server that has just
 // started counts as in use: somebody is setting it up.
 // Under a profile the memory check can only log: _closeOldestMCPTab() refuses to touch profile
@@ -633,7 +631,6 @@ const _rejectedWorkerIdsLogged = new Set();
 function _noteUnverifiedWorker(workerId) {
   if (!process.env.SAFARI_PROFILE || _profileExtensionVerified || !workerId) return;
   _unverifiedWorkerIds.add(workerId);
-  _scheduleProfileAnchor();
   if (_staleWorkerAdviceShown || _unverifiedWorkerIds.size < 3) return;
   _staleWorkerAdviceShown = true;
   // 20.9.26 (#109): the old text prescribed a sqlite write for a "poisoned" stored identity.
@@ -660,54 +657,6 @@ function _logProfileVerdict(workerId, verdict) {
   console.error(`[Safari MCP] Profile probe from worker ${workerId.slice(0, 8)} for "${process.env.SAFARI_PROFILE}": ${verdict}`);
 }
 
-// ========== PROFILE ANCHOR (profile-anchor.js) ==========
-// A worker proves its profile only through a page it can script in that profile's window.
-// When the window shows nothing but Favorites, this host opens its own local page there
-// (never anywhere else), and closes it once a worker proved the profile.
-let _anchorTimer = null;
-let _anchorLastAttemptAt = 0;
-let _anchorOpenedAt = 0;
-function _anchorOsascript(script) {
-  return new Promise((resolve, reject) => {
-    execFile("osascript", ["-e", script], { timeout: 5000 }, (err, stdout) =>
-      err ? reject(err) : resolve(String(stdout || "").trim()));
-  });
-}
-function _scheduleProfileAnchor(delayMs = ANCHOR_DELAY_MS) {
-  if (_anchorTimer || !process.env.SAFARI_PROFILE || _profileExtensionVerified) return;
-  _anchorTimer = setTimeout(() => { _anchorTimer = null; void _openProfileAnchor(); }, delayMs);
-  _anchorTimer.unref?.();
-}
-async function _openProfileAnchor() {
-  const now = Date.now();
-  if (!shouldOpenAnchor({
-    profile: process.env.SAFARI_PROFILE, verified: _profileExtensionVerified,
-    isExtensionHost: _isExtensionHost, now, lastAttemptAt: _anchorLastAttemptAt,
-  })) return;
-  _anchorLastAttemptAt = now;
-  try {
-    const verdict = await _anchorOsascript(openAnchorScript(process.env.SAFARI_PROFILE, anchorUrl(HTTP_PORT)));
-    if (verdict === "opened") {
-      _anchorOpenedAt = Date.now();
-      console.error(`[Safari MCP] Profile "${process.env.SAFARI_PROFILE}" had no page its extension could prove itself on — opened a local check tab in its window`);
-      const t = setTimeout(() => { if (_anchorOpenedAt) void _closeProfileAnchor("not verified in time"); }, ANCHOR_MAX_OPEN_MS);
-      t.unref?.();
-    }
-  } catch (err) {
-    console.error(`[Safari MCP] profile check tab skipped: ${String(err.message || err).slice(0, 80)}`);
-  }
-}
-async function _closeProfileAnchor(reason = "profile verified") {
-  if (!_anchorOpenedAt) return;
-  _anchorOpenedAt = 0;
-  try {
-    const closed = await _anchorOsascript(closeAnchorScript(process.env.SAFARI_PROFILE, anchorUrl(HTTP_PORT)));
-    if (closed !== "0") console.error(`[Safari MCP] closed the profile check tab (${reason})`);
-  } catch (err) {
-    console.error(`[Safari MCP] profile check tab close failed: ${String(err.message || err).slice(0, 80)}`);
-  }
-}
-
 // What safari_doctor appends about the bridge: this host's role, the lease holder, the
 // workers seen, and what each profile's extension storage holds (read-only sqlite).
 async function _extensionBridgeReport() {
@@ -719,10 +668,11 @@ async function _extensionBridgeReport() {
   }
   const pollAge = _extensionLastPollTime ? `${Math.max(0, Math.round((Date.now() - _extensionLastPollTime) / 1000))}s ago` : "never";
   if (_extensionConnected && (!profile || _profileExtensionVerified)) {
-    lines.push(`   ${profile ? `profile "${profile}" verified` : "connected"} — worker ${_activeHttpWorkerId.slice(0, 8)}, last poll ${pollAge}`);
+    lines.push(`   ${profile ? `profile "${profile}" verified` : "connected"} — worker ${_activeHttpWorkerId.slice(0, 8)}, last poll ${pollAge}${_extensionAsleep() ? " (asleep until the next command)" : ""}`);
   } else {
     lines.push(`   ❌ ${profile ? `no worker has proved profile "${profile}"` : "no worker connected"} — last poll ${pollAge}${_unverifiedWorkerIds.size ? `, ${_unverifiedWorkerIds.size} other worker(s) tried` : ""}`);
   }
+  lines.push(..._wakeReport().map((l) => `   • ${l}`));
   const seen = summarizeWorkerLedger(_workerLedger, { activeWorkerId: _activeHttpWorkerId });
   lines.push(...(seen.length ? seen : ["no worker has reached /connect since this host started"]).map((l) => `   • ${l}`));
   const { promisify: pfy } = await import("node:util");
@@ -750,6 +700,7 @@ async function _waitForVerifiedProfileExtension(timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (_extensionConnected && _profileExtensionVerified) return true;
+    _wakeWorker("a call waits for the extension");
     await new Promise(resolve => setTimeout(resolve, 250));
   }
   return false;
@@ -831,7 +782,12 @@ function _noteCurrentBuildWorker(build) {
   if (build) _currentBuildWorkerSeenAt = Date.now();
 }
 function _currentBuildWorkerSeenRecently(now = Date.now()) {
-  return _currentBuildWorkerSeenAt > 0 && now - _currentBuildWorkerSeenAt <= LEASE_BUILD_PREFERENCE_MS;
+  return _holderSleeps() || (_currentBuildWorkerSeenAt > 0 && now - _currentBuildWorkerSeenAt <= LEASE_BUILD_PREFERENCE_MS);
+}
+// The extension this server wakes when a command comes is silent in between: silence says nothing
+// about it, and only a wake that brings nobody does (wake.js).
+function _holderSleeps() {
+  return !!_activeHttpWorkerId && _waker.sleeps(_activeHttpWorkerId);
 }
 // Current contexts can be several as well, each with tab ids of its own: a receipt resolves only in
 // the context that minted it (see worker-upgrade.js). The first current context to lead is the home
@@ -839,7 +795,8 @@ function _currentBuildWorkerSeenRecently(now = Date.now()) {
 let _homeOrigin = "";
 let _homeOriginSeenAt = 0;
 function _homeContextAlive(now = Date.now()) {
-  return !!_homeOrigin && now - _homeOriginSeenAt <= HOME_CONTEXT_ALIVE_MS;
+  if (!_homeOrigin || _waker.overdue()) return false;
+  return _holderSleeps() || now - _homeOriginSeenAt <= HOME_CONTEXT_ALIVE_MS;
 }
 function _noteHomeContext(build, origin) {
   if (build && origin && origin === _homeOrigin) _homeOriginSeenAt = Date.now();
@@ -1310,18 +1267,24 @@ try {
       return;
     }
 
+    // GET /bell — held open by a page of the extension until a command waits (wake.js).
+    if (req.method === "GET" && req.url.split("?")[0] === BELL_PATH) {
+      _bells.handle(req, res);
+      return;
+    }
+
+    // GET /wake — the local page that wakes the extension where it holds no bell (wake-page.js).
+    // Static text, no data.
+    if (req.method === "GET" && req.url.split("?")[0] === WAKE_PAGE_PATH) {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(WAKE_PAGE_HTML);
+      return;
+    }
+
     // GET /keepalive — a plain page for the keepalive tab (SAFARI_MCP_KEEPALIVE_TAB=1).
     // Any http(s) page of the profile hosts the content script, whose wake long-poll and
     // runtime pings are what keep Safari's MV3 worker from parking; this page exists so
     // there is always one, even after every owned tab was closed or Safari was relaunched.
-    // GET /profile-anchor — the local page profile-anchor.js opens so a worker has
-    // something to stamp its profile nonce on. Static text, no data.
-    if (req.method === "GET" && req.url.split("?")[0].split("#")[0] === ANCHOR_PATH) {
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
-      res.end(ANCHOR_HTML);
-      return;
-    }
-
     if (req.method === "GET" && req.url.split("?")[0].split("#")[0] === "/keepalive") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
       res.end(KEEPALIVE_HTML);
@@ -1406,6 +1369,7 @@ try {
     if (extensionBridgeEndpoint) {
       const sessionHint = _safariSessionHint();
       if (sessionHint) {
+        _noteSafariProcess(sessionHint);
         res.setHeader("X-Safari-MCP-Browser-Epoch", sessionHint);
         res.setHeader("Access-Control-Expose-Headers", "X-Safari-MCP-Browser-Epoch");
       }
@@ -1425,6 +1389,7 @@ try {
       }
       _extensionLastPollTime = Date.now(); // Keep connection alive — critical for stale detection
       _noteHomeContext(_activeHttpWorkerBuild, _activeHttpWorkerOrigin);
+      _waker.polled(pollingWorkerId);
       _reloadStaleWorker(pollingWorkerId);
       if (!_extensionConnected) {
         _extensionConnected = true;
@@ -1488,6 +1453,7 @@ try {
         try {
           const msg = JSON.parse(body);
           accepted = _handleExtensionResponse(msg, respondingWorkerId);
+          if (accepted) _waker.answered();
         } catch {}
         res.writeHead(accepted ? 200 : 409);
         res.end(accepted ? "ok" : "Result was not accepted");
@@ -1572,8 +1538,10 @@ try {
         _scheduleKeepaliveTab();
       }
       if (!process.env.SAFARI_PROFILE) _extensionLastPollTime = Date.now();
+      const wake = _waker.tell(workerId, connectUrl.searchParams.get("can"));
+      _waker.connected(workerId, originId);
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ status: "connected", profile: process.env.SAFARI_PROFILE || null }));
+      res.end(JSON.stringify({ status: "connected", profile: process.env.SAFARI_PROFILE || null, wake }));
       return;
     }
 
@@ -1636,7 +1604,6 @@ try {
       }
       _profileExtensionVerified = true;
       ledgerNoteVerified(_workerLedger, workerId);
-      void _closeProfileAnchor();
       if (workerChanged) _extensionConnectionGeneration += 1;
       if (!_extensionConnected) {
         _extensionConnected = true;
@@ -1923,7 +1890,7 @@ const _staleHttpTimer = setInterval(() => {
   if (_isExtensionHost && process.env.SAFARI_PROFILE && !_profileExtensionVerified && _contentWakePolls.size) {
     _releaseContentWakePolls();
   }
-  if (_isExtensionHost && _extensionConnected && !_extensionWs && _extensionLastPollTime > 0) {
+  if (_isExtensionHost && _extensionConnected && !_extensionWs && _extensionLastPollTime > 0 && !_holderSleeps()) {
     if (Date.now() - _extensionLastPollTime > _HTTP_WORKER_DISCONNECT_MS) {
       if (process.env.SAFARI_PROFILE && Date.now() - _extensionLastPollTime <= _HTTP_WORKER_PARK_GRACE_MS) return;
       // A command already delivered to this worker is an at-most-once fence.
@@ -1954,6 +1921,97 @@ const _staleHttpTimer = setInterval(() => {
 }, 5000);
 _staleHttpTimer.unref();  // stale-detection must not keep the Node process alive on its own
 
+// ========== WAKING THE EXTENSION (wake.js) ==========
+// What wake.js may see and do here. It decides when.
+const _WAKE_MODE = wakeMode();
+const _bells = createBells({
+  token: BRIDGE_TOKEN, port: HTTP_PORT, mode: _WAKE_MODE, onArrival: (bell) => _waker.bellArrived(bell),
+});
+const _waker = createWaker({
+  mode: _WAKE_MODE,
+  hasProfile: !!process.env.SAFARI_PROFILE,
+  log: (line) => console.error(`[Safari MCP] ${line}`),
+  line: () => ({
+    listening: _httpPollWaiters.size > 0 || !!_extensionWs,
+    waiting: _commandQueue.length > 0,
+    running: [..._pendingRequests.values()].some((pending) => pending.dispatchedWorkerId),
+    lifeAt: Math.max(_extensionLastPollTime, _extensionLastHeartbeat),
+    connected: _extensionConnected,
+    met: _extensionConnectionGeneration > 0,
+  }),
+  bells: _bells,
+  safariRunning: () => _safariSessionHint() !== "",
+  openSafari: () => safari.openSafariInBackground(),
+  safariGone: () => _forgetSafari(),
+  openTab: () => safari.openWakePage(wakePageUrl(HTTP_PORT)),
+  closeTab: () => safari.closeWakePage(wakePageUrl(HTTP_PORT)),
+  openWindow: () => safari.openProfileWindow(),
+  // Pages of the profile with the extension's script in them wake it as soon as they are answered.
+  pingPages: () => {
+    const any = _contentWakePolls.size > 0;
+    _releaseContentWakePolls();
+    return any;
+  },
+  mayLead: (origin) => !_homeContextAlive() || origin === _homeOrigin,
+  // It did not come back. Calls hear that now, and the next one waits for it to connect again. A
+  // command it has taken keeps its place until that command's own time is up.
+  lost: (why) => {
+    if (!_activeHttpWorkerHasDispatchedRequest()) _releaseHttpWorker(why);
+  },
+});
+
+// Starts waking the extension if it sleeps, and opens Safari in the background first if it is
+// closed. Returns at once, never throws, and is safe to call often. The bridge's host does it: a
+// command that came through another process gets here with /proxy-command.
+function _wakeWorker(reason) {
+  if (!_isExtensionHost) return;
+  try {
+    if (_WAKE_MODE === "legacy") _releaseContentWakePolls();
+    else _waker.wake();
+  } catch (err) {
+    console.error(`[Safari MCP] waking the extension (${reason}) failed: ${err.message}`);
+  }
+}
+
+// What the toolbar icons of the other profiles show has changed (waiting, paused or trouble): each
+// of their pages is told once to ask again.
+function _ringIdlePages() {
+  _bells.ringIdle();
+}
+
+// Lines for safari_doctor: how the extension is woken, and how long the last wake took.
+function _wakeReport() {
+  return _waker.report();
+}
+
+// Connected, and unloaded by Safari until the next command. A poll is held for 5 seconds.
+function _extensionAsleep() {
+  return _extensionConnected && _holderSleeps() && !_httpPollWaiters.size &&
+    !_activeHttpWorkerHasDispatchedRequest() && Date.now() - _extensionLastPollTime > 10_000;
+}
+
+// Safari was closed, or another one runs now. Its workers went with it, and the extension gets a new
+// origin in every Safari, so nobody who led before can be waited for. Commands nobody has taken stay
+// in the queue: the wake that is under way brings the extension that will run them.
+function _forgetSafari() {
+  _homeOrigin = "";
+  _homeOriginSeenAt = 0;
+  _currentBuildWorkerSeenAt = 0;
+  _connectingHttpWorkers.clear();
+  _extensionConnected = false;
+  _activeHttpWorkerId = "";
+  _adoptReloadHandoff("");
+  if (process.env.SAFARI_PROFILE) _profileExtensionVerified = false;
+  _wakeHttpPolls();
+}
+let _safariPid = "";
+function _noteSafariProcess(sessionHint) {
+  const pid = sessionHint.split(":")[0]; // the start time is local time, which a journey changes
+  if (pid === _safariPid) return;
+  if (_safariPid) _forgetSafari();
+  _safariPid = pid;
+}
+
 // ========== SHARED EXTENSION LOGIC ==========
 
 // A worker that keeps beating but never finishes a command holds the profile lease
@@ -1967,6 +2025,16 @@ function _dropWedgedHttpWorker(reason) {
   _wakeHttpPolls();
   _drainOnDisconnect(`wedged worker: ${reason}`);
   console.error(`[Safari MCP] Extension worker dropped as wedged (${reason})`);
+}
+
+// Nobody leads any more, and whoever still polls must connect again. A reload that nobody has
+// received waits for the next worker.
+function _releaseHttpWorker(reason) {
+  _extensionConnected = false;
+  _activeHttpWorkerId = "";
+  _adoptReloadHandoff("");
+  _wakeHttpPolls();
+  _drainOnDisconnect(reason);
 }
 
 // Drain pending requests and command queue on disconnect — allows fast fallback to AppleScript
@@ -2130,7 +2198,7 @@ function _sendToExtension(type, payload = {}, timeoutMs = 30000) {
       // Otherwise, queue for HTTP polling
       _commandQueue.push(command);
       _wakeHttpPolls();
-      _releaseContentWakePolls();
+      _wakeWorker(type);
     }
   });
 }

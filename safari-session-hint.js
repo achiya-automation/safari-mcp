@@ -30,7 +30,8 @@ export function formatSafariSessionHint(pid, lstart) {
 }
 
 /**
- * The oldest process named exactly `Safari`; helper processes carry other names.
+ * The oldest process named exactly `Safari`; helper processes carry other names. "" when none runs,
+ * null when the Mac did not say (too busy to answer in time).
  * @param {(file: string, args: string[], options?: object) => string | Buffer} [run]
  */
 export function readSafariSessionHintSync(run = /** @type {any} */ (execFileSync)) {
@@ -40,8 +41,8 @@ export function readSafariSessionHintSync(run = /** @type {any} */ (execFileSync
     if (!/^\d+$/.test(pid)) return "";
     const lstart = run("/bin/ps", ["-o", "lstart=", "-p", pid], { encoding: "utf8", timeout: 2000 });
     return formatSafariSessionHint(pid, lstart);
-  } catch {
-    return ""; // pgrep exits 1 when Safari is not running
+  } catch (err) {
+    return /** @type {any} */ (err)?.status === 1 ? "" : null; // pgrep exits 1 when Safari is not running
   }
 }
 
@@ -77,7 +78,9 @@ export function createSafariSessionHintReader({
   return function currentSafariSessionHint() {
     const t = now();
     if (checkable ? t - at < refreshMs && running() : t - at < ttlMs) return value;
-    value = read();
+    const found = read();
+    if (found !== null) value = found;
+    else if (!running()) value = "";
     at = t;
     checkable = running();
     return value;

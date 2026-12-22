@@ -180,7 +180,7 @@ test("refSelector takes only a snapshot ref, so a ref cannot carry a selector or
 test("AppleScript strings from the profile name, a tracked tab's URL and an upload path are escaped whole", () => {
   const safariSrc = readFileSync(new URL("../safari.js", import.meta.url), "utf8");
   // The profile window is found through profileWindowTest, which escapes the name itself.
-  assert.equal((safariSrc.match(/profileWindowTest\(SAFARI_PROFILE, "w", "isProfileWindow"\)/g) || []).length, 2);
+  assert.equal((safariSrc.match(/profileWindowTest\(SAFARI_PROFILE, "w", "isProfileWindow"/g) || []).length, 2);
   assert.doesNotMatch(safariSrc, /name of w starts with/);
   const script = profileWindowTest('Work\\" & (do shell script "x") & "', "w", "ok");
   assert.ok(script.includes('"Work\\\\\\" & (do shell script \\"x\\") & \\" — "'), script);

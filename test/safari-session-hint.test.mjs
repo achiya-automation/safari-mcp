@@ -117,6 +117,19 @@ test("while Safari is closed the process table is read at most once a second", (
   assert.equal(mac.reads, 3);
 });
 
+test("a Mac too busy to answer does not make a running Safari look closed", () => {
+  const timedOut = () => { throw Object.assign(new Error("spawnSync /usr/bin/pgrep ETIMEDOUT"), { status: null }); };
+  assert.equal(readSafariSessionHintSync(timedOut), null);
+  const mac = reader();
+  mac.current();
+  mac.safari = null; // the look a minute later runs out of time
+  mac.t += 60_000;
+  assert.equal(mac.current(), FIRST, "the process is still there, so its name stands");
+  mac.alive = new Set();
+  mac.t += 60_000;
+  assert.equal(mac.current(), "", "and once the process is gone, it is gone");
+});
+
 test("a process that cannot be asked about is looked up as before, once a second", () => {
   const mac = reader({ alive: [] });
   assert.equal(mac.current(), FIRST);
