@@ -304,7 +304,10 @@ describe("an evaluate starts its script at most once", { concurrency: true }, ()
 test("safari_eval_file takes a receipt and hands it on, like safari_evaluate", () => {
   const tool = index.slice(index.indexOf('"safari_eval_file"'), index.indexOf("// ========== ELEMENT INFO =========="));
   assert.match(tool, /receipt: (?:z\.string\(\)\.optional\(\)|_RECEIPT_PARAM)/);
-  assert.match(tool, /\{ script, \.\.\._explicitReceipt\(args\) \}/);
+  assert.match(tool, /_evaluateScript\(\{ script: safari\.readScriptFile\(path\), \.\.\.args \}\)/);
+  const shared = index.slice(index.indexOf("async function _evaluateScript("), index.indexOf("const _besideTold"));
+  assert.match(shared, /const target = _explicitReceipt\(args\);/);
+  assert.match(shared, /"evaluate",\n\s*\{[^\n]*\.\.\.target \}/, "the receipt goes with the script");
 });
 
 test("AppleScript never re-runs an evaluate the extension may have started", () => {

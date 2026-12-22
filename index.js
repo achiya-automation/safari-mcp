@@ -31,6 +31,7 @@ import { jpegSize } from "./image-size.js";
 import { diffSnapshots, findInSnapshot, interactiveOnly, capSnapshot, SNAPSHOT_DEFAULT_MAX_CHARS, lastSnapshots as _lastSnapshots } from "./snapshot-diff.js";
 import { saveOutput, pageAsText } from "./output-file.js";
 import { SERVER_INSTRUCTIONS, annotationsFor } from "./agent-guide.js";
+import { runnableScript, stayInPage, markedScript, newMark, thrownBy, wasItAValue, scriptThrew, scriptTookTooLong } from "./script-repair.js";
 import { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } from "./text-window.js";
 import { redactUrl, redactPath, redactUrlFields, redactRequestList, redactLinks } from "./url-redact.js";
 import { createSafariSessionHintReader } from "./safari-session-hint.js";
@@ -2771,10 +2772,7 @@ async function _runExtensionBatchAction(action, args = {}) {
       );
 
     case "evaluate":
-      return normalize(await extensionOrFallback(
-        "evaluate", { script: args.script },
-        () => safari.evaluate(args)
-      ));
+      return normalize((await _evaluateScript({ script: args.script })).value);
 
     case "reload":
       return syncResultUrl(await _historyNavigation("reload", { hard: args.hard }, "", () => safari.reload(args.hard)));
@@ -2975,7 +2973,8 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
         // page itself). AppleScript, where the user allowed it, sees the page's variables too.
         if (hardCspBlock && options.beside && payload.frame === undefined &&
             (_preferAppleScript || await safari.appleScriptJSAllowed() === false)) {
-          const beside = await sendToExtension("evaluate", { ...payload, frame: 0 }, timeout);
+          const script = options.beside.script || payload.script;
+          const beside = await sendToExtension("evaluate", { ...payload, script, frame: 0 }, timeout);
           if (!_pageRefusedScripts(beside)) {
             result = beside;
             hardCspBlock = false;
@@ -3094,6 +3093,68 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
 function _pageRefusedScripts(reply) {
   return typeof reply === "string" &&
     /^Error: (?:CSP blocked all strategies|eval is blocked by CSP in both MAIN and ISOLATED worlds)/.test(reply);
+}
+
+// An agent's script, for safari_evaluate, safari_eval_file and run_script: made into one a page can run, and
+// its answer told apart (script-repair.js). A script that threw is an error here, and never a value that starts
+// with "Error:". `beside`: the page refused the script, and it ran in the extension's world next to it.
+async function _evaluateScript({ script, frame, ...args }) {
+  const source = runnableScript(String(script ?? ""));
+  const mark = newMark();
+  const beside = { script: markedScript(source, mark) };
+  const target = _explicitReceipt(args);
+  const receipt = target.receipt || _getActiveReceipt();
+  let inPage = frame === undefined;
+  let value;
+  try {
+    value = await extensionOrFallback(
+      "evaluate",
+      { ...(inPage ? { script: stayInPage(source) } : { script: beside.script, frame }), ...target },
+      () => {
+        if (frame !== undefined) {
+          throw new Error("safari_evaluate: nothing ran. Only the Safari extension reaches a frame, and it is not connected or this " +
+            "frame refuses scripts (safari_doctor says whether it is connected). Without `frame` the script runs in the main document.");
+        }
+        inPage = false;
+        return safari.evaluate({ script: source, mark });
+      },
+      { beside }
+    );
+  } catch (err) {
+    throw scriptTookTooLong(err);
+  }
+  let thrown = thrownBy(value, mark);
+  // The page's own world answers with the text "Error: ..." for a script that threw, as it does for a page text
+  // that starts so. The page still holds the run, so it is asked which of the two this was.
+  if (inPage && !beside.used && typeof value === "string" && value.startsWith("Error: ")) {
+    const question = { script: wasItAValue(value), ...(receipt ? { receipt } : {}) };
+    const answer = await extensionOrFallback("evaluate", question, () => null).catch(() => null);
+    if (answer !== "value") thrown = { message: value.slice(7) };
+  }
+  const note = beside.used ? _besideNote(receipt, Boolean(thrown) || value === null) : "";
+  if (!thrown) return { value, note };
+  const error = scriptThrew(thrown, source);
+  if (note) error.message += ` ${note}`;
+  throw error;
+}
+
+// Said once per site and session, and again when a script threw there or gave nothing: a variable of the page
+// that the script did not find is then the likeliest reason.
+const _besideTold = new Set();
+function _besideNote(receipt, needed) {
+  const site = _receiptOrigins.get(_receiptToken(receipt)) || _originOf(safari.getActiveTabURL());
+  const key = `${_receiptSessionKey()} ${site}`;
+  if (site && _besideTold.has(key) && !needed) return "";
+  _besideTold.add(key);
+  if (_besideTold.size > 500) _besideTold.delete(_besideTold.values().next().value);
+  return "This site refuses scripts, so the script ran beside the page: it sees the page's elements, cookies and storage, but not its variables.";
+}
+
+// The value first and alone, for a caller that parses it; what there is to say about it comes after.
+function _evaluateReply({ value, note }) {
+  const reply = evalResult(value);
+  if (note) reply.content.push({ type: "text", text: note });
+  return reply;
 }
 
 // The cookie / localStorage / sessionStorage tools run their page JavaScript through the
@@ -4534,41 +4595,23 @@ server.tool(
 
 server.tool(
   "safari_evaluate",
-  "Execute JavaScript in the current page (a returned Promise is awaited — fetch/timers work in background tabs; requestAnimationFrame never fires there). Automatically falls back to AppleScript when CSP blocks execution (e.g. Google Search Console, LinkedIn). For reading data, prefer safari_read_page or safari_snapshot. For interactions, prefer safari_click/fill with refs.",
+  "Run JavaScript in the page and get its value back. `return` and `await` work at the top level, and a script that threw is an error. One run has 25 s: for longer work store the result on window and wait for it. Some sites refuse scripts (the reply says so): use safari_read_page, safari_snapshot, safari_get_element, safari_click or safari_fill there.",
   {
-    script: z.string().describe("JavaScript code to execute"),
-    frame: z.union([z.string(), z.number()]).optional().describe("Run inside a sub-frame instead of the main document: a frameId from safari_list_frames, or a substring of the frame's URL (must match exactly one). Needed for cross-origin iframes — micro-frontend app shells, embedded checkouts — where the main document only holds a loader."),
-    receipt: z.string().optional().describe("Opaque extension-issued tab receipt — pass the one safari_new_tab returned to keep targeting that tab after an MCP reconnect"),
+    script: z.string().describe("JavaScript to run"),
+    frame: z.union([z.string(), z.number()]).optional().describe("Run inside an iframe: its frameId from safari_list_frames, or a part of its URL that no other frame has. An embedded app or checkout is out of the main document's reach."),
+    receipt: _RECEIPT_PARAM,
   },
-  async (args) => {
-    const result = await extensionOrFallback(
-      "evaluate",
-      { script: args.script, ...(args.frame === undefined ? {} : { frame: args.frame }), ..._explicitReceipt(args) },
-      () => {
-        if (args.frame !== undefined) {
-          throw new Error("safari_evaluate: frame targeting needs the extension — AppleScript reaches only the main document. Check the extension is connected (safari_doctor).");
-        }
-        return safari.evaluate(args);
-      }
-    );
-    return evalResult(result);
-  }
+  async (args) => _evaluateReply(await _evaluateScript(args))
 );
 
 server.tool(
   "safari_eval_file",
-  "Execute JavaScript read from a FILE path (avoids passing huge scripts inline / manual copy). Same engine as safari_evaluate: extension-first (no focus steal), AppleScript fallback. Use to upload binary via a generated .js containing base64.",
+  "Run the JavaScript in a file on this Mac, as safari_evaluate runs a script. For a script too long to pass inline, such as one that carries an upload as base64.",
   {
-    path: z.string().describe("Absolute path to a .js file whose contents are the script to execute"),
-    receipt: z.string().optional().describe("Opaque extension-issued tab receipt — pass the one safari_new_tab returned to keep targeting that tab after an MCP reconnect"),
+    path: z.string().describe("Absolute path of the .js file"),
+    receipt: _RECEIPT_PARAM,
   },
-  async (args) => {
-    const script = safari.readScriptFile(args.path);
-    const result = await extensionOrFallback(
-      "evaluate", { script, ..._explicitReceipt(args) }, () => safari.evaluate({ script })
-    );
-    return evalResult(result);
-  }
+  async ({ path, ...args }) => _evaluateReply(await _evaluateScript({ script: safari.readScriptFile(path), ...args }))
 );
 
 // ========== ELEMENT INFO ==========
@@ -4885,7 +4928,17 @@ server.tool(
         }
         return _runExtensionBatchAction("getReceipt", stepArgs);
       };
-      return textResult(_redactScriptSteps(await safari.runScript({ steps, onStep, actions: { switchTab, newTab, closeTab, getReceipt } })));
+      // The script as safari_evaluate runs it, in the tab this batch is in: that one only AppleScript knows.
+      const evaluate = async ({ script }) => {
+        const source = runnableScript(String(script ?? ""));
+        const mark = newMark();
+        const value = await safari.evaluate({ script: source, mark });
+        const thrown = thrownBy(value, mark);
+        if (thrown) throw scriptThrew(thrown, source);
+        return value;
+      };
+      const actions = { switchTab, newTab, closeTab, getReceipt, evaluate };
+      return textResult(_redactScriptSteps(await safari.runScript({ steps, onStep, actions })));
     }
 
     // Keep every step in one MCP request/session and route it through

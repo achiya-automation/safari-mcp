@@ -505,8 +505,8 @@ All three work on a locked Mac: the page draws itself with html2canvas-pro inste
 ### JavaScript (3)
 | Tool | Description |
 |------|-------------|
-| `safari_evaluate` | Execute arbitrary JavaScript, return result |
-| `safari_eval_file` | Execute JavaScript read from a file path (avoids huge inline scripts) |
+| `safari_evaluate` | Run JavaScript in the page and return its value; `return` and `await` work at the top level, and a script that threw is an error |
+| `safari_eval_file` | Run the JavaScript in a file on the Mac the same way (for a script too long to pass inline) |
 | `safari_list_frames` | List every document in the tab (main page + each iframe) with frameId, URL and text length — pass a frameId to `safari_evaluate`'s `frame` to run inside a cross-origin iframe |
 
 ### Element Inspection (4)

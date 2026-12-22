@@ -30,6 +30,7 @@ import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { answerMarkerScan, isMarkerScan } from "./fake-safari-scripts.mjs";
+import * as scriptRepair from "../script-repair.js";
 
 // ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-failclosed-"));
@@ -189,7 +190,7 @@ function loadServer(safari, sendToExtension) {
     BLANK_TAB_SENTINEL: own.BLANK_TAB_SENTINEL,
     // The default mode, with the extension connected.
     _preferAppleScript: false, _extensionConnected: true, _primaryHasExtension: false,
-    _profileExtensionVerified: true, _commandTimeouts: {},
+    _profileExtensionVerified: true, _commandTimeouts: {}, ...scriptRepair,
   };
   return new Function(
     ...Object.keys(deps),
