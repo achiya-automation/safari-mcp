@@ -21,6 +21,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
+import "./ask-once.mjs";
 
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
 
@@ -72,6 +73,9 @@ test("a reconnect scheduled before a successful connect never runs after it", as
      const _bridgeAuthToken = async () => "0".repeat(64);
      const _showPairingNeeded = (problem) => { _bridgeAuthProblem = problem; };
      const _running = new Set();
+     const _oneRuns = false;
+     const _WEDGED_COMMAND_MS = 330000;
+     let _bridgeAuthTokenPromise = null;
      const _lanesFrom = () => 1;
      const _bellPossible = () => false;
      const _settle = () => {};
@@ -142,6 +146,9 @@ function connectHarness(answers, { token = "0".repeat(64) } = {}) {
      let _bridgeAuthProblem = "";
      const _showPairingNeeded = (problem) => { _bridgeAuthProblem = problem; };
      const _running = new Set();
+     const _oneRuns = false;
+     const _WEDGED_COMMAND_MS = 330000;
+     let _bridgeAuthTokenPromise = null;
      const _lanesFrom = () => 1;
      const _bellPossible = () => false;
      const _settle = () => {};
@@ -222,7 +229,8 @@ test("a lease held on every bridge still retries soon instead of backing off", a
 
 test("the minute alarm leaves a connect that is already in flight alone", async () => {
   const alarmSource = sourceBetween("browser.alarms.onAlarm.addListener(", "// ========== STARTUP");
-  const run = async (connecting) => {
+  const lockSource = sourceBetween("function _isConnecting()", "// The last resort:");
+  const run = async (connecting, stoodStillMs = 0) => {
     let listener = null;
     let scheduled = 0;
     Function(
@@ -232,10 +240,15 @@ test("the minute alarm leaves a connect that is already in flight alone", async 
        let _bridgeWorkerSuperseded = false;
        let _bridgeWorkerRetiring = false;
        let _reconnectTimer = null;
+       let _reconnectDueAt = 0;
        let _heartbeatTimer = 1;
        let _role = "automation";
-       const _startupReady = Promise.resolve();
+       const _started = async () => {};
+       const _pollLost = () => false;
+       const _stuckAfter = 12000;
+       const _attemptMovedAt = Date.now() - ${stoodStillMs};
        let _connecting = ${connecting};
+       ${lockSource}
        ${alarmSource}`
     )(
       { alarms: { create: () => {}, onAlarm: { addListener: (fn) => { listener = fn; } } } },
@@ -247,6 +260,7 @@ test("the minute alarm leaves a connect that is already in flight alone", async 
   };
   assert.equal(await run(true), 0, "a retry queued behind an in-flight connect becomes a duplicate connect");
   assert.equal(await run(false), 1, "a worker that is really disconnected still gets a retry");
+  assert.equal(await run(true, 60000), 1, "an attempt that stands still is not in flight");
 });
 
 test("a command handed to a poll that a reconnect invalidated still runs", async () => {

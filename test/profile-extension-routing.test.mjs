@@ -12,6 +12,7 @@ import { readFileSync } from "node:fs";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { leaseBuildVerdict } from "../worker-upgrade.js";
 import { createLine } from "../lane.js";
+import "./ask-once.mjs";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
@@ -44,7 +45,7 @@ test("legacy wrong:<profile> window verdicts migrate to a stable profile identit
 
 test("transient verification failures are not persisted as profile identities", () => {
   const verify = background.slice(
-    background.indexOf("async function _verifyProfileMatch("),
+    background.indexOf("function _noteProfile("),
     background.indexOf("async function _discoverProfileWindow(")
   );
   assert.match(verify, /detectedProfile === expected/);
@@ -741,6 +742,9 @@ test("OFF→ON during connect starts one fresh generation after prior command ex
      const _bridgeAuthToken = async () => "0".repeat(64);
      const _showPairingNeeded = (problem) => { _bridgeAuthProblem = problem; };
      const _running = new Set();
+     const _oneRuns = false;
+     const _WEDGED_COMMAND_MS = 330000;
+     let _bridgeAuthTokenPromise = null;
      const _lanesFrom = () => 1;
      const _bellPossible = () => false;
      const _settle = () => {};
@@ -1296,7 +1300,7 @@ test("getReceipt prefers the session's exact owned tab across windows after redi
     background.indexOf("async function getTargetTab(", background.indexOf("async function _getReceiptTargetTab("))
   );
   assert.match(helper, /_isTabOwnedBySession\(sid, cache\.tabId\)/);
-  assert.match(helper, /browser\.tabs\.get\(cache\.tabId\)/);
+  assert.match(helper, /const cachedId = cache\.tabId;\s*const cached = await _ask\(\(\) => browser\.tabs\.get\(cachedId\)\)/);
   assert.match(helper, /_adoptWindowForSession\(sid, cached\.windowId\)/);
   assert.doesNotMatch(helper, /_addOwnedTab|_issueTabReceipt|tabs\.query|url\s*===/);
 

@@ -149,7 +149,8 @@
 
   // The server this profile last worked with, then the usual places.
   async function savedBases() {
-    const stored = await root.browser.storage.local.get("mcpBridgeUrl").catch(() => ({}));
+    const ask = root._ask || ((question) => question()); // the background asks Safari again when an answer is lost
+    const stored = await ask(() => root.browser.storage.local.get("mcpBridgeUrl")).catch(() => ({}));
     const saved = String(stored?.mcpBridgeUrl || "");
     const usual = PORTS.map((port) => `http://127.0.0.1:${port}`);
     return usual.includes(saved) ? [saved, ...usual.filter((base) => base !== saved)] : usual;

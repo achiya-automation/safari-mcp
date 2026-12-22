@@ -25,12 +25,35 @@ let _bridgeWorkerRetiring = false;
 // What this profile is to the servers, and how one of them wakes this script (see WHO WAKES THIS SCRIPT).
 let _role = "";
 let _wake = "";
+
+// ========== WHEN SAFARI DOES NOT ANSWER ==========
+// On a Mac that is locked, or has much to do, an answer of Safari can get lost: no result and no error, ever.
+// Whoever waited for it waited for good, and so did everyone behind them. So a question that may be asked twice
+// goes through _ask, which asks again after a while and takes the first answer. Writing the same thing down once
+// more is such a question too: Safari does what one script writes in the order it came. What acts, such as
+// opening a tab, is never repeated. It has a limit where somebody else waits for it, and a command has one in
+// any case (_WEDGED_COMMAND_MS).
+const _ANSWER_MS = 3000; // almost every answer takes a few milliseconds
+const _PAGE_MS = 15000; // for a page of the extension that Safari opens or closes
+function _ask(question) {
+  return new Promise((resolve, reject) => {
+    let timer = null;
+    let pause = _ANSWER_MS;
+    const once = () => {
+      timer = setTimeout(once, pause);
+      pause *= 2;
+      new Promise((answer) => answer(question())).then(resolve, reject).finally(() => clearTimeout(timer));
+    };
+    once();
+  });
+}
+
 const _BRIDGE_RELOAD_HANDOFF_KEY = "mcpBridgeReloadHandoffV1";
 
 async function _storedReloadHandoffToken() {
   let stored;
   try {
-    stored = await browser.storage.local.get(_BRIDGE_RELOAD_HANDOFF_KEY);
+    stored = await _ask(() => browser.storage.local.get(_BRIDGE_RELOAD_HANDOFF_KEY));
   } catch {
     return "";
   }
@@ -56,7 +79,7 @@ async function _bridgeAuthToken() {
   if (!_bridgeAuthTokenPromise) {
     _bridgeAuthTokenPromise = (async () => {
       // A pairing is newer than any build, so it wins over a built-in token.
-      const stored = await browser.storage.local.get(_PAIRED_BRIDGE_TOKEN_KEY).catch(() => ({}));
+      const stored = await _ask(() => browser.storage.local.get(_PAIRED_BRIDGE_TOKEN_KEY)).catch(() => ({}));
       const paired = String(stored?.[_PAIRED_BRIDGE_TOKEN_KEY] || "");
       if (/^[0-9a-f]{64}$/.test(paired)) return paired;
       try {
@@ -109,7 +132,7 @@ function _showPairingNeeded(problem) {
 // from before pairing answers 404 and is skipped: a newer one may listen on another port.
 async function _pairWithBridge(code) {
   let oldServer = false;
-  const stored = await browser.storage.local.get("mcpBridgeUrl").catch(() => ({}));
+  const stored = await _ask(() => browser.storage.local.get("mcpBridgeUrl")).catch(() => ({}));
   const candidates = [
     stored.mcpBridgeUrl,
     ...BRIDGE_PORTS.map((port) => `http://127.0.0.1:${port}`),
@@ -136,7 +159,7 @@ async function _pairWithBridge(code) {
     if (!response.ok || !/^[0-9a-f]{64}$/.test(token)) {
       return { ok: false, error: String(reply?.error || `The Safari MCP server refused the code (HTTP ${response.status}).`) };
     }
-    await browser.storage.local.set({ [_PAIRED_BRIDGE_TOKEN_KEY]: token });
+    await _ask(() => browser.storage.local.set({ [_PAIRED_BRIDGE_TOKEN_KEY]: token }));
     _bridgeAuthTokenPromise = null;
     _bridgeAuthProblem = "";
     _publishContentWakeToken().catch(() => {});
@@ -212,7 +235,7 @@ async function _bridgeSession(origin, controlKey = "") {
     proven = Boolean(current) && await proves(current);
     if (proven) {
       _bridgeAuthTokenPromise = Promise.resolve(current);
-      await browser.storage.local.remove(_PAIRED_BRIDGE_TOKEN_KEY).catch(() => {});
+      browser.storage.local.remove(_PAIRED_BRIDGE_TOKEN_KEY).catch(() => {});
     }
   }
   if (!proven) {
@@ -281,9 +304,9 @@ async function _publishContentWakeToken() {
       byte.toString(16).padStart(2, "0")
     ).join("");
     if (!/^[0-9a-f]{64}$/.test(wakeToken)) throw new Error("invalid content wake token");
-    await browser.storage.local.set({ [_CONTENT_WAKE_TOKEN_STORAGE_KEY]: wakeToken });
+    await _ask(() => browser.storage.local.set({ [_CONTENT_WAKE_TOKEN_STORAGE_KEY]: wakeToken }));
   } catch (error) {
-    await browser.storage.local.remove(_CONTENT_WAKE_TOKEN_STORAGE_KEY).catch(() => {});
+    browser.storage.local.remove(_CONTENT_WAKE_TOKEN_STORAGE_KEY).catch(() => {});
     throw error;
   }
 }
@@ -367,7 +390,7 @@ async function _goHome(windowId, tabs) {
 }
 
 async function _listTabsForSession(sessionId) {
-  const tabs = await browser.tabs.query(_windowQuery(_windowForSession(sessionId)));
+  const tabs = await _ask(() => browser.tabs.query(_windowQuery(_windowForSession(sessionId))));
   return tabs.filter((tab) => !_isHome(tab)).map((tab) => {
     const receipt = _receiptForOwnedTab(sessionId, tab);
     return {
@@ -388,7 +411,7 @@ async function _waitForNavigatedTab(tabId, timeoutMs = 12000) {
   const deadline = Date.now() + timeoutMs;
   let pause = 25;
   do {
-    const liveTab = await browser.tabs.get(tabId).catch(() => null);
+    const liveTab = await _ask(() => browser.tabs.get(tabId)).catch(() => null);
     // Safari can resolve tabs.update() with the requested URL while tabs.get() still
     // reports the bootstrap about:blank for a short interval. A receipt minted during
     // that gap is unusable on the very next command. Any HTTP(S) URL on this freshly
@@ -418,11 +441,11 @@ async function _newTabForSession(sessionId, payload) {
   const hadSessionWindow = _sessionWindowIds.has(sid);
   const preferredWindowId = _windowForSession(sessionId);
   let profileWindow = preferredWindowId
-    ? await browser.windows.get(preferredWindowId).catch(() => null)
+    ? await _ask(() => browser.windows.get(preferredWindowId)).catch(() => null)
     : null;
 
   if (!profileWindow) {
-    const existingWindows = await browser.windows.getAll();
+    const existingWindows = await _ask(() => browser.windows.getAll());
     // A window another new_tab is opening right now counts as existing.
     profileWindow = existingWindows[0] || await _windowBeingOpened || null;
   }
@@ -441,7 +464,7 @@ async function _newTabForSession(sessionId, payload) {
     _windowBeingOpened = opening.catch(() => null).finally(() => { _windowBeingOpened = null; });
     profileWindow = await opening;
     if (!onHome) {
-      newTab = (profileWindow.tabs?.length ? profileWindow.tabs : await browser.tabs.query({ windowId: profileWindow.id }))[0];
+      newTab = (profileWindow.tabs?.length ? profileWindow.tabs : await _ask(() => browser.tabs.query({ windowId: profileWindow.id })))[0];
     }
   }
   newTab ||= await browser.tabs.create({
@@ -541,7 +564,7 @@ async function _openPopupTabForSession(sessionId, sourceTab, rawPopupUrl, turn) 
   // report the direct relationship. Never adopt a nearby tab by URL or creation time.
   const linkedPopup = Number(popupTab?.openerTabId) === sourceTabId
     ? popupTab
-    : await browser.tabs.get(popupTab.id).catch(() => null);
+    : await _ask(() => browser.tabs.get(popupTab.id)).catch(() => null);
   if (!linkedPopup || Number(linkedPopup.openerTabId) !== sourceTabId) {
     // This exact tab was created by the call above and has not been granted ownership.
     // Remove the unusable OAuth child so it cannot be mistaken for a successful flow.
@@ -576,7 +599,7 @@ async function _closeTabForSession(sessionId, targetTab, payload) {
   const closeWindowId = explicitIndex
     ? (_windowForSession(sessionId) || targetTab?.windowId)
     : (targetTab?.windowId || _windowForSession(sessionId));
-  const windowTabs = await browser.tabs.query(_windowQuery(closeWindowId));
+  const windowTabs = await _ask(() => browser.tabs.query(_windowQuery(closeWindowId)));
   // Another command may be closing a tab of this window at this moment: that one no longer counts.
   // Read and marked with no await between, so two closes can never both see the other's tab.
   const staying = windowTabs.filter((tab) => !_closingTabs.has(tab.id));
@@ -652,7 +675,7 @@ async function _switchTabForSession(sessionId, targetTab, payload) {
       throw new Error("switch_tab requires a positive index or a valid receipt");
     }
     const switchWindowId = _windowForSession(sessionId) || targetTab?.windowId;
-    const tabs = await browser.tabs.query(_windowQuery(switchWindowId));
+    const tabs = await _ask(() => browser.tabs.query(_windowQuery(switchWindowId)));
     target = tabs.find((tab) => tab.index + 1 === requestedIndex)
       || tabs[requestedIndex - 1];
     if (!target) return "Tab not found at index " + requestedIndex;
@@ -717,7 +740,30 @@ self.addEventListener("unhandledrejection", (e) => {
 // Storage is read BEFORE connect() to avoid race condition.
 // NOTE: connect() at bottom of file is now called AFTER this resolves.
 let _statusWritten = null;
-let _startupReady = browser.storage.local.get(["mcpEnabled", "mcpRole", "mcpWake", "mcpBridgeUrl", "mcpBellV1", "mcpStatus"]).then(data => {
+let _startupAskedAt = 0; // while the answer is awaited: when it was asked for last
+let _startupHeard = null;
+const _startupReady = new Promise((resolve, reject) => { _startupHeard = { resolve, reject }; });
+function _readStartup() {
+  _startupAskedAt = Date.now();
+  _ask(() => browser.storage.local.get(["mcpEnabled", "mcpRole", "mcpWake", "mcpBridgeUrl", "mcpBellV1", "mcpStatus"]))
+    .then((data) => {
+      if (!_startupAskedAt) return; // an earlier question has been answered
+      _startupAskedAt = 0;
+      _overdue = 0;
+      _takeStartup(data);
+      _startupHeard.resolve();
+    })
+    .catch((error) => {
+      _startupAskedAt = 0;
+      _startupHeard.reject(error);
+    });
+}
+/** Resolves when this script knows what it has to know before it does anything. For whoever has been given an event. */
+function _started() {
+  if (_startupAskedAt && Date.now() - _startupAskedAt > _STUCK_MS && !_beginAnew()) _readStartup();
+  return _startupReady.catch(() => {});
+}
+function _takeStartup(data) {
   _enabled = data.mcpEnabled !== false;
   _statusWritten = data.mcpStatus ?? null;
   if (data.mcpRole === undefined && data.mcpBridgeUrl) {
@@ -729,7 +775,7 @@ let _startupReady = browser.storage.local.get(["mcpEnabled", "mcpRole", "mcpWake
   _wake = data.mcpWake || "";
   HTTP_URL = (_role === "idle" ? data.mcpBellV1?.url : data.mcpBridgeUrl) || HTTP_URL;
   if (!_enabled) updateBadge("OFF");
-});
+}
 
 // Listen for messages from popup
 browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -745,13 +791,7 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     // A page of the server itself is open to say that it looks for this profile, whatever its role.
     if (_isServerPage(sender.url || sender.tab.url)) _lookNow();
     else if (_bridgeWorkerSuperseded) return false;
-    // A page pinging while this worker sits in reconnect backoff is the earliest sign that
-    // the bridge is reachable again (the daemon releases wake polls while it has no verified
-    // worker). Retry now instead of waiting out a backoff of up to a minute.
-    else if (!isConnected && !_connecting && _role !== "idle") {
-      if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
-      connect();
-    }
+    else _pinged();
     sendResponse({ ok: true });
     return false;
   }
@@ -819,6 +859,16 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return false;
 });
 
+// A page pinging while this worker sits in reconnect backoff is the earliest sign that
+// the bridge is reachable again (the daemon releases wake polls while it has no verified
+// worker). Retry now instead of waiting out a backoff of up to a minute.
+async function _pinged() {
+  await _started();
+  if (!_enabled || _bridgeWorkerSuperseded || _role === "idle" || !_wantsConnection()) return;
+  if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
+  connect();
+}
+
 // A page-bound isolated content script sends an authority-free ping through this
 // Port every ten seconds. Receiving the Port message is itself the supported Safari
 // extension event that prevents (or wakes after) MV3 worker suspension. Do not turn
@@ -826,6 +876,8 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 // inspect only the fixed ping type, and never receive or return tab/session data.
 const _CONTENT_KEEPALIVE_PORT_NAME = "mcp-content-keepalive-v1";
 let _contentKeepalivePort = null;
+let _contentKeepaliveHeardAt = 0;
+const _PORT_QUIET_MS = 20000; // two of its pings
 function _disconnectContentKeepalivePort() {
   const port = _contentKeepalivePort;
   _contentKeepalivePort = null;
@@ -841,18 +893,24 @@ browser.runtime.onConnect.addListener((port) => {
     return;
   }
   // The content-side lease should already converge on one sender. Enforce the same
-  // invariant here so a brief storage-election race cannot leave many live Ports.
+  // invariant here so a brief storage-election race cannot leave many live Ports. But not
+  // for a page that says nothing any more: Safari does not always tell that a page has gone.
   if (_contentKeepalivePort && _contentKeepalivePort !== port) {
-    try { port.disconnect(); } catch (_) {}
-    return;
+    if (Date.now() - _contentKeepaliveHeardAt < _PORT_QUIET_MS) {
+      try { port.disconnect(); } catch (_) {}
+      return;
+    }
+    _disconnectContentKeepalivePort();
   }
   _contentKeepalivePort = port;
+  _contentKeepaliveHeardAt = Date.now();
   port.onDisconnect.addListener(() => {
     if (_contentKeepalivePort === port) _contentKeepalivePort = null;
   });
   port.onMessage.addListener((message) => {
     if (message?.type !== "ping") return;
-    // Intentionally empty: delivery of this event is the keepalive.
+    // Delivery of this event is the keepalive.
+    if (_contentKeepalivePort === port) _contentKeepaliveHeardAt = Date.now();
   });
 });
 
@@ -918,9 +976,9 @@ let _siteGate = true; // `siteGate: false` in the server's /connect reply takes 
 async function _sitesAllowed() {
   if (!_siteGate || !browser.permissions?.contains) return true;
   try {
-    if (await browser.permissions.contains({ origins: ["*://*/*"] })) return true;
+    if (await _ask(() => browser.permissions.contains({ origins: ["*://*/*"] }))) return true;
     // Safari may have written the same answer down in another way.
-    const given = new Set((await browser.permissions.getAll())?.origins || []);
+    const given = new Set((await _ask(() => browser.permissions.getAll()))?.origins || []);
     return given.has("<all_urls>") || given.has("*://*/*") || (given.has("http://*/*") && given.has("https://*/*"));
   } catch {
     return true; // a look that fails must not stop what works today
@@ -1006,9 +1064,12 @@ function _placePageScript() {
     const wanted = _enabled && _role === "automation";
     if (_pageScript && wanted === (_pageScript !== "none")) return;
     const ids = [_PAGE_SCRIPT.id];
-    const found = (await browser.scripting.getRegisteredContentScripts({ ids })).length > 0;
-    if (wanted && !found) await browser.scripting.registerContentScripts([_PAGE_SCRIPT]);
-    if (!wanted && found) await browser.scripting.unregisterContentScripts({ ids });
+    const isThere = async () => (await _ask(() => browser.scripting.getRegisteredContentScripts({ ids }))).length > 0;
+    const found = await isThere();
+    if (found !== wanted) {
+      await _ask(() => (wanted ? browser.scripting.registerContentScripts([_PAGE_SCRIPT]) : browser.scripting.unregisterContentScripts({ ids })))
+        .catch(async (error) => { if (await isThere() !== wanted) throw error; }); // asked twice, the second time is an error
+    }
     _pageScript = !wanted ? "none" : found ? "found" : "new";
   }).catch(() => {});
 }
@@ -1025,11 +1086,11 @@ let _alarmWork = Promise.resolve();
 /** `choose` gets the minutes between two alarms as it is, and says how many it should be. 0: no alarm. */
 function _wakeEvery(choose) {
   _alarmWork = _alarmWork.then(async () => {
-    const now = (await browser.alarms.get("keepalive"))?.periodInMinutes || 0;
+    const now = (await _ask(() => browser.alarms.get("keepalive")))?.periodInMinutes || 0;
     const wanted = choose(now);
     if (wanted === now) return;
     if (wanted) browser.alarms.create("keepalive", { periodInMinutes: wanted });
-    else await browser.alarms.clear("keepalive");
+    else await _ask(() => browser.alarms.clear("keepalive"));
   }).catch(() => {});
 }
 
@@ -1038,21 +1099,25 @@ function _wakeEvery(choose) {
 // a profile that has a server, at that server's own address. A server from before the roles cannot call a
 // profile that has stopped looking, so it is given more time, and never one that nobody has told apart yet.
 const _TURNED_AWAY_KEY = "mcpTurnedAwayV1"; // { times, at }
-async function _mayRest(turnedAway, home) {
+async function _mayRest(turnedAway, home, over) {
   if (_role === "automation" && !turnedAway.some(({ url }) => url === home)) return;
   let calling = turnedAway.filter(({ wake }) => wake);
   if (_role !== "idle") {
-    const stored = await browser.storage.local.get([_TURNED_AWAY_KEY, "mcpVerifiedProfile"]).catch(() => ({}));
+    const stored = await _ask(() => browser.storage.local.get([_TURNED_AWAY_KEY, "mcpVerifiedProfile"])).catch(() => ({}));
+    if (over()) return;
     const { times = 0, at = 0 } = stored[_TURNED_AWAY_KEY] || {};
     let enough = calling.length ? 3 : 5;
     if (turnedAway.every(({ held }) => held)) {
       // Another worker holds the lease. For some seconds that can be this script's own predecessor.
       if (Date.now() - at < 60000) return;
-      for (const { url } of turnedAway) if (await _knowsBells(url)) calling.push({ url, wake: "bell" });
+      for (const { url } of turnedAway) {
+        if (await _knowsBells(url)) calling.push({ url, wake: "bell" });
+        if (over()) return;
+      }
       if (!calling.length) return;
       enough = 5;
     } else if (!calling.length && !stored.mcpVerifiedProfile) return;
-    await browser.storage.local.set({ [_TURNED_AWAY_KEY]: { times: times + 1, at: Date.now() } }).catch(() => {});
+    browser.storage.local.set({ [_TURNED_AWAY_KEY]: { times: times + 1, at: Date.now() } }).catch(() => {});
     if (times + 1 < enough) return;
   } else if (!calling.length) return; // nothing new: it keeps the page that hears news for the toolbar button
   // The lowest port is the first server of this Mac, the one with the control routes.
@@ -1067,12 +1132,15 @@ async function _mayRest(turnedAway, home) {
 // for almost four hours. So a server that can call is told how before it has accepted this script. For a
 // server that works for one profile, connect() does so once the profile is proven. Any other server says only
 // that its place is taken. What this profile is stays open then, and the alarm goes on (_mayRest).
-async function _waitForThePlace(turnedAway, home) {
+async function _waitForThePlace(turnedAway, home, over) {
   if (_role === "idle" || !["", "legacy"].includes(_wake) || !_bellPossible()) return;
   for (const { url, held } of turnedAway) {
-    if (!held || (_role && url !== home) || !(await _knowsBells(url))) continue;
+    if (!held || (_role && url !== home)) continue;
+    const knows = await _knowsBells(url);
+    if (over()) return;
+    if (!knows) continue;
     HTTP_URL = url;
-    await browser.storage.local.set({ mcpBridgeUrl: url }).catch(() => {});
+    browser.storage.local.set({ mcpBridgeUrl: url }).catch(() => {});
     return _settle(_role, "bell");
   }
 }
@@ -1086,9 +1154,9 @@ async function _knowsBells(url) {
 // A reason to look for a server now, whatever was found before: the person did something, Safari has just
 // started, or the server itself called.
 async function _lookNow() {
-  await _startupReady.catch(() => {}); // a script that has just been loaded for this does not know its role yet
+  await _started(); // a script that has just been loaded for this does not know its role yet
   _askAgain(); // every caller of this function was given an event
-  if (isConnected || _connecting || !_enabled) return;
+  if (!_enabled || !_wantsConnection()) return;
   if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
   _bridgeWorkerSuperseded = false; // the one that replaced it may be gone. The server knows, and says no if not
   _reconnectDelay = 3000;
@@ -1112,13 +1180,13 @@ function _isServerPage(address) {
 // first attempt to connect is waited for, and while the popup stays open there is another now and then.
 let _popupLookedAt = 0;
 async function _statusForPopup() {
-  await _startupReady.catch(() => {});
+  await _started();
   const until = Date.now() + 1500;
   if (_enabled && Date.now() - _popupLookedAt > 10000) {
     _popupLookedAt = Date.now();
     await Promise.race([_lookNow(), sleep(1500)]);
   }
-  while (!isConnected && _connecting && Date.now() < until) await sleep(25); // the attempt of somebody else
+  while (!isConnected && _isConnecting() && Date.now() < until) await sleep(25); // the attempt of somebody else
   return { connected: isConnected, enabled: _enabled, auth: _bridgeAuthProblem, role: _role };
 }
 
@@ -1184,23 +1252,36 @@ function _fromBell(sender) {
   return !sender?.tab && sender?.url === browser.runtime.getURL(_BELL_PAGE);
 }
 
+/** Opens or closes that page. This answer gets lost like any other, and then it counts whether the page is there. */
+async function _changeBell(wanted, change) {
+  const silence = "Safari does not answer";
+  for (let again = false; ; again = true) {
+    try {
+      return await _withInjectionDeadline(change(), _PAGE_MS, silence);
+    } catch (error) {
+      if (await _ask(() => browser.offscreen.hasDocument()) === wanted) return;
+      if (again || error?.message !== silence) throw error;
+    }
+  }
+}
+
 /** Opens the page for the server in use, or a new one when it was told something else. False when it is not there. */
 function _ensureBell(on) {
   const url = HTTP_URL;
   _bellWork = _bellWork.then(async () => {
-    const told = (await browser.storage.local.get(_BELL_KEY))[_BELL_KEY];
+    const told = (await _ask(() => browser.storage.local.get(_BELL_KEY)))[_BELL_KEY];
     const ctx = /^[0-9a-f]{32}$/.test(told?.ctx) ? told.ctx
       : Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
     // Instead of the key itself, which stays in this script.
     const cap = await _bridgeHmacHex(`safari-mcp-bell-v1|${ctx}|${Number(new URL(url).port)}`);
-    const there = await browser.offscreen.hasDocument();
+    const there = await _ask(() => browser.offscreen.hasDocument());
     if (there && told?.cap === cap && told.url === url && told.on === on) return true;
-    await browser.storage.local.set({ [_BELL_KEY]: { ctx, url, on, cap } }); // read by the page as it opens
-    if (there) await browser.offscreen.closeDocument();
-    await browser.offscreen.createDocument({
+    await _ask(() => browser.storage.local.set({ [_BELL_KEY]: { ctx, url, on, cap } })); // read by the page as it opens
+    if (there) await _changeBell(false, () => browser.offscreen.closeDocument());
+    await _changeBell(true, () => browser.offscreen.createDocument({
       url: _BELL_PAGE, reasons: ["WORKERS"],
       justification: "Waits for the Safari MCP server on this Mac to call, so that nothing else has to run.",
-    });
+    }));
     return true;
   }).catch((error) => {
     console.warn("Safari MCP: no bell in this Safari:", error?.message || error);
@@ -1213,14 +1294,14 @@ function _ensureBell(on) {
 function _closeBell() {
   if (typeof browser.offscreen?.closeDocument !== "function") return Promise.resolve();
   _bellWork = _bellWork.then(async () => {
-    if (await browser.offscreen.hasDocument()) await browser.offscreen.closeDocument();
+    if (await _ask(() => browser.offscreen.hasDocument())) await _changeBell(false, () => browser.offscreen.closeDocument());
   }).catch(() => {});
   return _bellWork;
 }
 
 async function _answerBell(type) {
-  if (type === "mcpBell") return (await browser.storage.local.get(_BELL_KEY))[_BELL_KEY] || null;
-  await _startupReady.catch(() => {});
+  if (type === "mcpBell") return (await _ask(() => browser.storage.local.get(_BELL_KEY)))[_BELL_KEY] || null;
+  await _started();
   if (type === "mcpBellRetire") {
     // The server does not ring, or it is one from before the bell. Its reply to /connect says what else
     // wakes this script, and until then there is the alarm. Until this script starts again no server is
@@ -1237,7 +1318,48 @@ async function _answerBell(type) {
 // ========== HTTP LONG-POLLING TRANSPORT ==========
 
 let _connecting = false; // re-entrancy lock — the startup promise and the alarm can race into connect()
+// An attempt can wait for an answer that got lost, and it used to keep that lock for good: every later one found
+// it taken, while the events they came from kept this script loaded. The profile was without its server until
+// somebody restarted Safari (22.12.26, for hours). So the lock is for an attempt that moves. When it has stood still
+// for a while, the next event gives its place away. An event and no timer, because the timers of a script that
+// macOS lets rest may not run either.
+const _STUCK_MS = 12000;
+const _STUCK_MAX_MS = 120000;
+let _stuckAfter = _STUCK_MS; // doubled each time, or a Mac on which every step takes that long would never get there
+let _attempt = 0; // the one that has the place: its generation, and the time of its last step
+let _attemptMovedAt = 0;
+function _isConnecting() {
+  return _connecting && Date.now() - _attemptMovedAt < _stuckAfter;
+}
+/** Whether an event is a reason to connect: there is no connection, or a dead one, and nobody is at it. */
+function _wantsConnection() {
+  return (!isConnected || _pollLost()) && !_isConnecting();
+}
+
+// The last resort: this page loads itself again, which gives it a new line to Safari. Only when something stands
+// still for the second time in a row, never while a command runs, and once in the life of this page. Its
+// sessionStorage lasts through a reload and is gone when Safari unloads the page, so it can count that.
+const _ANEW_KEY = "mcpLoadedAnewV1";
+let _overdue = 0;
+function _beginAnew() {
+  if (++_overdue < 2 || _running.size || _oneRuns || typeof globalThis.location?.reload !== "function") return false;
+  try {
+    if (sessionStorage.getItem(_ANEW_KEY)) return false;
+    sessionStorage.setItem(_ANEW_KEY, "1");
+  } catch {
+    return false;
+  }
+  console.warn("Safari MCP Bridge: Safari does not answer this script, so it loads its page again");
+  _attemptMovedAt = Date.now(); // until then nobody begins anything
+  if (_startupAskedAt) _startupAskedAt = Date.now();
+  location.reload();
+  return true;
+}
+
+/** Called after every step of an attempt. True: the attempt is over, because another has its place or nobody wants it. */
 function _restartInvalidatedConnect(pollGeneration) {
+  if (pollGeneration !== _attempt) return true;
+  _attemptMovedAt = Date.now();
   if (_enabled && !_bridgeWorkerRetiring && pollGeneration === _pollLoopGeneration) return false;
   _connecting = false;
   // OFF→ON can happen while /connect or profile verification is awaiting Safari. The
@@ -1265,21 +1387,21 @@ function _orphanBackoffMs(streak) {
   return Math.min(60000 * 2 ** (streak - _ORPHAN_GRACE_SCANS - 1), 5 * 60000);
 }
 async function _orphanPauseActive(now = Date.now()) {
-  const stored = await browser.storage.local.get(_ORPHAN_UNTIL_KEY).catch(() => ({}));
+  const stored = await _ask(() => browser.storage.local.get(_ORPHAN_UNTIL_KEY)).catch(() => ({}));
   return Number(stored?.[_ORPHAN_UNTIL_KEY] || 0) > now;
 }
 async function _noteOrphanScan(now = Date.now()) {
-  const stored = await browser.storage.local.get(_ORPHAN_STREAK_KEY).catch(() => ({}));
+  const stored = await _ask(() => browser.storage.local.get(_ORPHAN_STREAK_KEY)).catch(() => ({}));
   const streak = Math.min(Number(stored?.[_ORPHAN_STREAK_KEY] || 0) + 1, 20);
   const pauseMs = _orphanBackoffMs(streak);
-  await browser.storage.local.set({
+  browser.storage.local.set({
     [_ORPHAN_STREAK_KEY]: streak,
     [_ORPHAN_UNTIL_KEY]: pauseMs ? now + pauseMs : 0,
   }).catch(() => {});
   return pauseMs;
 }
 async function _clearOrphanPause() {
-  await browser.storage.local.remove([_ORPHAN_STREAK_KEY, _ORPHAN_UNTIL_KEY]).catch(() => {});
+  browser.storage.local.remove([_ORPHAN_STREAK_KEY, _ORPHAN_UNTIL_KEY]).catch(() => {});
 }
 
 // What this worker can do beyond what every host knows, told on /connect. A host from before this
@@ -1291,37 +1413,52 @@ function _capabilities() {
 // `fresh`: the user just paired or switched the bridge on, a reason to look now.
 async function connect({ fresh = false } = {}) {
   if (!_enabled || _bridgeWorkerSuperseded || _bridgeWorkerRetiring) return;
+  const before = _pollLoopGeneration;
   if (fresh) {
     await _clearOrphanPause();
   } else if (await _orphanPauseActive()) {
     // The keepalive alarm looks again in a minute; nothing is scanned meanwhile.
     return;
   }
+  // That answer can be long in coming, and another call may have connected in the meantime. A second attempt
+  // would end its request for commands, and with it the command that the server has just handed out.
+  if (_pollLoopGeneration !== before) return;
   // One connect at a time: two near-simultaneous calls (cold start + alarm wake)
   // could each spawn a poll loop before the other assigned pollAbort.
-  if (_connecting) return;
+  if (_isConnecting()) return;
+  if (_connecting) {
+    console.warn(`Safari MCP Bridge: an attempt to connect stood still for ${Math.round((Date.now() - _attemptMovedAt) / 1000)}s, another takes its place`);
+    if (_beginAnew()) return;
+    _stuckAfter = Math.min(_stuckAfter * 2, _STUCK_MAX_MS);
+    _bridgeAuthTokenPromise = null; // perhaps that is what it waits for
+  }
   _connecting = true;
   // Invalidate the previous loop before aborting it. An AbortError from an intentional
   // reconnect must not see a still-true isConnected flag and continue alongside the
   // successor loop.
   const pollGeneration = ++_pollLoopGeneration;
+  _attempt = pollGeneration;
+  _attemptMovedAt = Date.now();
+  let ended = false;
+  const over = () => ended ||= _restartInvalidatedConnect(pollGeneration);
   isConnected = false;
   if (pollAbort) {
     try { pollAbort.abort(); } catch {}
     pollAbort = null;
   }
 
-  if (!(await _bridgeAuthToken().catch(() => ""))) {
+  const key = await _bridgeAuthToken().catch(() => "");
+  if (over()) return;
+  if (!key) {
     // A downloaded app before its first pairing. Pairing calls connect() itself; the retry
     // only covers a built-in token whose read failed once.
-    if (_restartInvalidatedConnect(pollGeneration)) return;
     _showPairingNeeded("unpaired");
     scheduleReconnect();
     _connecting = false;
     return;
   }
 
-  const storedBridge = await browser.storage.local.get("mcpBridgeUrl").catch(() => ({}));
+  const storedBridge = await _ask(() => browser.storage.local.get("mcpBridgeUrl")).catch(() => ({}));
   const candidates = [
     storedBridge.mcpBridgeUrl,
     ...BRIDGE_PORTS.map((port) => `http://127.0.0.1:${port}`),
@@ -1337,12 +1474,13 @@ async function connect({ fresh = false } = {}) {
   const turnedAway = []; // the servers that did not take this profile: { url, held, wake }
   for (const candidate of candidates) {
     try {
-      HTTP_URL = candidate;
       // Version the handshake in the URL so stale workers still cached by Safari are
       // rejected before they reach the legacy profile probe that creates a visible tab.
       // The optional reload capability travels in a header and is never logged or put in
       // a URL; the localhost bridge explicitly permits that one preflighted header.
       const reloadHandoffToken = await _storedReloadHandoffToken();
+      if (over()) return;
+      HTTP_URL = candidate;
       const connectHeaders = reloadHandoffToken
         ? { "X-Safari-MCP-Reload-Handoff": reloadHandoffToken }
         : {};
@@ -1351,7 +1489,7 @@ async function connect({ fresh = false } = {}) {
         headers: connectHeaders,
         signal: AbortSignal.timeout(1500),
       });
-      if (_restartInvalidatedConnect(pollGeneration)) return;
+      if (over()) return;
       if (res.status === 423) {
         leaseHeld = true;
         turnedAway.push({ url: candidate, held: true });
@@ -1361,12 +1499,14 @@ async function connect({ fresh = false } = {}) {
       if (!res.ok) continue;
 
       const data = await res.json().catch(() => ({}));
+      if (over()) return;
       _siteGate = data.siteGate !== false;
       if (data.profile) {
         _targetProfile = data.profile;
         // Safari runs a separate service worker per profile. Reject this daemon and
         // keep scanning when its target does not match the worker's proven identity.
-        const isCorrectProfile = await _verifyProfileMatch(data.profile);
+        const isCorrectProfile = await _verifyProfileMatch(data.profile, over);
+        if (over()) return;
         if (!isCorrectProfile) {
           console.log(`Safari MCP: bridge ${candidate} wants profile "${data.profile}" \u2014 trying next bridge`);
           identityRejected = true;
@@ -1377,13 +1517,14 @@ async function connect({ fresh = false } = {}) {
         // is taken, say, or the Mac is so busy that it comes too late (see _waitForThePlace).
         if (storedBridge.mcpBridgeUrl !== candidate) {
           storedBridge.mcpBridgeUrl = candidate;
-          await browser.storage.local.set({ mcpBridgeUrl: candidate }).catch(() => {});
+          browser.storage.local.set({ mcpBridgeUrl: candidate }).catch(() => {});
         }
         _settle("automation", data.wake || "legacy");
         const verifiedResponse = await _bridgeFetch(`${HTTP_URL}/extension-verified`, {
           method: "POST",
           signal: AbortSignal.timeout(1500),
         }).catch(() => null);
+        if (over()) return;
         if (!verifiedResponse?.ok) {
           if (verifiedResponse?.status === 423) {
             // The current lease holder is still healthy. This worker may be the valid
@@ -1398,23 +1539,26 @@ async function connect({ fresh = false } = {}) {
           }
           continue;
         }
-        await _discoverProfileWindow();
+        await _discoverProfileWindow(over);
+        if (over()) return;
       }
 
       // A command already dequeued by the previous generation keeps sole execution
       // ownership through its result POST. Starting the successor poll sooner could
-      // dequeue a second non-idempotent command in parallel.
+      // dequeue a second non-idempotent command in parallel. Waiting for that is not standing still.
+      _attemptMovedAt = Date.now() + _WEDGED_COMMAND_MS;
       await _commandExecutionTail.catch(() => {});
       const lanes = _lanesFrom(data.lanes);
       // Commands in lanes keep their order across a reconnect. A host that sends one command at a
       // time relies on nothing else running.
       if (lanes === 1) await Promise.all([..._running].map((entry) => entry.done));
-      if (_restartInvalidatedConnect(pollGeneration)) return;
-      await browser.storage.local.remove(_BRIDGE_RELOAD_HANDOFF_KEY).catch(() => {});
-      if (storedBridge.mcpBridgeUrl !== HTTP_URL) await browser.storage.local.set({ mcpBridgeUrl: HTTP_URL }).catch(() => {});
-      if (_restartInvalidatedConnect(pollGeneration)) return;
+      if (over()) return;
+      browser.storage.local.remove(_BRIDGE_RELOAD_HANDOFF_KEY).catch(() => {});
+      if (storedBridge.mcpBridgeUrl !== HTTP_URL) browser.storage.local.set({ mcpBridgeUrl: HTTP_URL }).catch(() => {});
       isConnected = true;
       _bridgeAuthProblem = "";
+      _stuckAfter = _STUCK_MS;
+      _overdue = 0;
       _reconnectDelay = 3000; // Reset backoff on success
       // A retry scheduled before this attempt succeeded (the wake alarm, a lease-held
       // backoff) would run connect() again seconds later, invalidate this healthy loop and
@@ -1433,7 +1577,7 @@ async function connect({ fresh = false } = {}) {
   }
 
   // No matching server available — retry with exponential backoff.
-  if (_restartInvalidatedConnect(pollGeneration)) return;
+  if (over()) return;
   isConnected = false;
   HTTP_URL = storedBridge.mcpBridgeUrl || candidates[0]; // the server in use, not the last one that was asked
   if (tokenRejected && !leaseHeld) {
@@ -1444,16 +1588,19 @@ async function connect({ fresh = false } = {}) {
     _bridgeAuthProblem = "";
     updateBadge("");
   }
-  if (leaseHeld) await _waitForThePlace(turnedAway, storedBridge.mcpBridgeUrl);
-  if (turnedAway.length && !tokenRejected) await _mayRest(turnedAway, storedBridge.mcpBridgeUrl);
-  if (_restartInvalidatedConnect(pollGeneration)) return;
+  if (leaseHeld) await _waitForThePlace(turnedAway, storedBridge.mcpBridgeUrl, over);
+  if (over()) return;
+  if (turnedAway.length && !tokenRejected) await _mayRest(turnedAway, storedBridge.mcpBridgeUrl, over);
+  if (over()) return;
   if (leaseHeld) {
     // This worker may be the valid successor once the lease holder exits.
     _stopHeartbeat();
     scheduleReconnect(3000);
   } else if (identityRejected && !tokenRejected) {
     // Hosts answered, none is this profile's: pause instead of rescanning every few seconds.
-    if (!(await _noteOrphanScan())) scheduleReconnect();
+    const pause = await _noteOrphanScan();
+    if (over()) return;
+    if (!pause) scheduleReconnect();
   } else {
     scheduleReconnect();
   }
@@ -1462,6 +1609,7 @@ async function connect({ fresh = false } = {}) {
 
 // In memory only: when Safari unloads this script before the time is up, the alarm or the server's call
 // loads it again. An idle profile waits for a reason instead.
+let _reconnectDueAt = 0;
 function scheduleReconnect(delayOverrideMs = null) {
   if (!_enabled || _bridgeWorkerSuperseded || _bridgeWorkerRetiring || _role === "idle") return;
   // Cancel any existing reconnect to prevent exponential growth
@@ -1471,6 +1619,7 @@ function scheduleReconnect(delayOverrideMs = null) {
   const delay = Number.isFinite(delayOverrideMs)
     ? Math.max(0, Number(delayOverrideMs))
     : _reconnectDelay;
+  _reconnectDueAt = Date.now() + delay;
   _reconnectTimer = setTimeout(() => {
     _reconnectTimer = null;
     connect();
@@ -1480,11 +1629,24 @@ function scheduleReconnect(delayOverrideMs = null) {
   }
 }
 
+// The request for the next command that is open. When the server has answered it and the answer got lost, this
+// script seems connected and hears of nothing. So after more than the server ever holds one, an event is a reason
+// to connect again (_wantsConnection). One that calls holds it for 5 seconds, one that opens a page for 25.
+const _POLL_LOST_MS = { bell: 12000, tab: 35000, legacy: 95000 };
+let _asking = null; // { since }
+function _pollLost() {
+  return Boolean(_asking) && Date.now() - _asking.since > (_POLL_LOST_MS[_wake] || _POLL_LOST_MS.legacy);
+}
+
+const _SUPERSEDED_MS = 60000;
+let _supersededAt = 0;
 async function pollForCommands(pollGeneration, lanes = 1) {
   while (isConnected && _enabled && !_bridgeWorkerRetiring && pollGeneration === _pollLoopGeneration) {
     let controller = null;
     let timeout = null;
     const bridgeUrl = HTTP_URL;
+    const asking = _asking = { since: Date.now() };
+    const heard = () => { if (_asking === asking) _asking = null; };
     try {
       controller = new AbortController();
       pollAbort = controller;
@@ -1505,6 +1667,7 @@ async function pollForCommands(pollGeneration, lanes = 1) {
         // A replacement worker completed profile verification. This stale worker must
         // stay dormant until Safari reloads it; reconnecting would steal the lease back.
         _bridgeWorkerSuperseded = true;
+        _supersededAt = Date.now();
         isConnected = false;
         updateBadge("");
         _stopHeartbeat();
@@ -1521,6 +1684,7 @@ async function pollForCommands(pollGeneration, lanes = 1) {
         // The order of arrival is the order in a lane, so the body is read before the next poll.
         // The command itself runs beside this loop, which asks for the next one at once.
         await _takeCommand(res, bridgeUrl).read;
+        heard();
         // Two more than the lanes, because closing a stuck tab and reloading this extension must
         // still get through when every lane is taken. Past that the host sends more than it said.
         if (_running.size >= lanes + 2) await Promise.race([..._running].map((entry) => entry.done));
@@ -1534,6 +1698,7 @@ async function pollForCommands(pollGeneration, lanes = 1) {
         let releaseClaim;
         const claim = new Promise((resolve) => { releaseClaim = resolve; });
         _commandExecutionTail = previousExecution.catch(() => {}).then(() => claim);
+        _oneRuns = true;
         let beat = null;
         let guard = null;
         try {
@@ -1541,6 +1706,7 @@ async function pollForCommands(pollGeneration, lanes = 1) {
           // packet used to throw SyntaxError here, fall through to "server gone", and
           // trigger a multi-second reconnect backoff. Skip the bad packet and keep polling.
           const msg = await res.json().catch(() => null);
+          heard();
           // executeAndReply blocks this loop, so /poll goes silent for as long as the
           // command runs. Beat while busy so it knows we are alive, including while a
           // previous generation finishes its already-claimed command.
@@ -1564,6 +1730,7 @@ async function pollForCommands(pollGeneration, lanes = 1) {
         } finally {
           if (beat) clearInterval(beat);
           if (guard) guard.cancel();
+          _oneRuns = false;
           releaseClaim();
         }
       }
@@ -1590,6 +1757,7 @@ async function pollForCommands(pollGeneration, lanes = 1) {
       // An intentional abort used to leave this timer alive. Ninety seconds later it
       // dereferenced the global pollAbort and killed a completely different, healthy
       // poll. Keep both timeout and controller local to their exact fetch.
+      heard();
       if (timeout) clearTimeout(timeout);
       if (pollAbort === controller) pollAbort = null;
     }
@@ -1599,6 +1767,7 @@ async function pollForCommands(pollGeneration, lanes = 1) {
 // Ceiling for one command. The host's own hard deadline is max(4×timeout, 180s) and its
 // longest tool timeout is 75s, so nothing legitimate is still awaited after five minutes.
 const _WEDGED_COMMAND_MS = 330000;
+let _oneRuns = false; // a command of a server that sends one at a time. The others are in _running
 function _wedgedCommandGuard(msg, bridgeUrl) {
   let timer = null;
   const fired = new Promise((resolve) => {
@@ -1845,9 +2014,9 @@ async function handleCommand(type, payload) {
       await _hydrateOwnedTabs();
       await _refreshAllReceiptIdentities();
     }
-    await browser.storage.local.set({
+    await _ask(() => browser.storage.local.set({
       [_BRIDGE_RELOAD_HANDOFF_KEY]: { token: reloadHandoff, issuedAt: Date.now() },
-    });
+    }));
     return { reloaded: true, version: browser.runtime.getManifest().version };
   }
   // Receipt-based targeting depends on durable ownership state, so hydrate it
@@ -1945,7 +2114,7 @@ async function handleCommand(type, payload) {
 
       if (!still) await _untilPageShows(tabId, payload.url);
 
-      const updated = await browser.tabs.get(tabId);
+      const updated = await _ask(() => browser.tabs.get(tabId));
       // Update this session's cache with new URL so subsequent commands target this tab
       _setSessionTab(sessionId, updated.id, updated.url, payload._turn);
       return { title: updated.title, url: updated.url, ...still };
@@ -1954,7 +2123,7 @@ async function handleCommand(type, payload) {
     case "go_back": {
       await browser.tabs.goBack(tabId);
       await waitForTabSettled(tabId, 3000);
-      const updated = await browser.tabs.get(tabId);
+      const updated = await _ask(() => browser.tabs.get(tabId));
       _setSessionTab(sessionId, updated.id, updated.url, payload._turn);
       return { title: updated.title, url: updated.url };
     }
@@ -1962,7 +2131,7 @@ async function handleCommand(type, payload) {
     case "go_forward": {
       await browser.tabs.goForward(tabId);
       await waitForTabSettled(tabId, 3000);
-      const updated = await browser.tabs.get(tabId);
+      const updated = await _ask(() => browser.tabs.get(tabId));
       _setSessionTab(sessionId, updated.id, updated.url, payload._turn);
       return { title: updated.title, url: updated.url };
     }
@@ -1971,7 +2140,7 @@ async function handleCommand(type, payload) {
       const since = Date.now();
       await browser.tabs.reload(tabId, { bypassCache: payload.hard || false });
       const still = await waitForTabLoad(tabId, 30000, since);
-      const updated = await browser.tabs.get(tabId);
+      const updated = await _ask(() => browser.tabs.get(tabId));
       return { title: updated.title, url: updated.url, ...still };
     }
 
@@ -1984,7 +2153,7 @@ async function handleCommand(type, payload) {
       // Rotate entirely in the extension worker. The old token can locate this exact
       // tab after a redirect, but it cannot authorize any page mutation on the new
       // origin. No MAIN-world injection and no page URL/history/hash mutation occurs.
-      const liveTab = await browser.tabs.get(tabId);
+      const liveTab = await _ask(() => browser.tabs.get(tabId));
       const origin = _receiptOrigin(liveTab.url);
       if (!origin) {
         throw new Error("Cannot issue a receipt for this tab URL");
@@ -2010,7 +2179,7 @@ async function handleCommand(type, payload) {
     // to another. The extension is the only party that actually knows the tab.
     case "get_tab_locus": {
       let tabsInWindow = [];
-      try { tabsInWindow = await browser.tabs.query({ windowId: targetTab.windowId }); } catch {}
+      try { tabsInWindow = await _ask(() => browser.tabs.query({ windowId: targetTab.windowId })); } catch {}
       const activeInWindow = tabsInWindow.find(t => t.active);
       // The window's on-screen origin, read from the page itself. This is what makes the
       // native click robust: matching a Safari window by URL/title/index is fragile (an
@@ -2450,7 +2619,7 @@ async function handleCommand(type, payload) {
         await browser.tabs.update(tabId, { url: href });
         await waitForTabLoad(tabId, payload.timeout || 30000);
         try {
-          const updated = await browser.tabs.get(tabId);
+          const updated = await _ask(() => browser.tabs.get(tabId));
           _setSessionTab(sessionId, updated.id, updated.url, payload._turn);
         } catch {}
         return "Navigated to: " + href;
@@ -2517,7 +2686,7 @@ async function handleCommand(type, payload) {
       } else {
         // Wait up to 200ms to detect if navigation started
         await sleep(50);
-        const currentTab = await browser.tabs.get(tabId).catch(() => null);
+        const currentTab = await _ask(() => browser.tabs.get(tabId)).catch(() => null);
         if (currentTab?.status === "loading") {
           await waitForTabLoad(tabId, 10000);
         } else {
@@ -3112,7 +3281,7 @@ async function handleCommand(type, payload) {
     // In turn with the captures, which put the selection back the way they found it.
     case "show_tab": {
       return await _withView(async () => {
-        const { state } = await browser.windows.get(targetTab.windowId);
+        const { state } = await _ask(() => browser.windows.get(targetTab.windowId));
         await browser.tabs.update(tabId, { active: true });
         await browser.windows.update(targetTab.windowId, { focused: true, ...(state === "minimized" ? { state: "normal" } : {}) });
         return { shown: true };
@@ -3183,7 +3352,7 @@ async function handleCommand(type, payload) {
       // the next command within TAB_CACHE_MS resolved against the PRE-navigation URL
       // and could fall through to the user's active tab.
       try {
-        const updated = await browser.tabs.get(tabId);
+        const updated = await _ask(() => browser.tabs.get(tabId));
         _setSessionTab(sessionId, updated.id, updated.url, payload._turn);
       } catch {}
       const maxLen = payload.maxLength || 50000;
@@ -4052,11 +4221,14 @@ async function _deriveServerEpoch(hint) {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("").slice(0, 36);
 }
 
+// Nobody waits for it: every request to the server comes through here.
 async function _storeServerEpoch(epoch) {
+  _serverEpochStoredAt = Date.now();
   try {
     await browser.storage.local.set({ [_SERVER_EPOCH_KEY]: { epoch, at: Date.now() } });
-    _serverEpochStoredAt = Date.now();
-  } catch {} // best effort: the next response names it again
+  } catch {
+    _serverEpochStoredAt = 0; // the next response names it again
+  }
 }
 
 // A cold worker starts with the identity the previous worker last stored, so that a tab
@@ -4067,7 +4239,7 @@ function _restoreServerEpoch() {
   if (!_serverEpochRestorePromise) {
     _serverEpochRestorePromise = (async () => {
       try {
-        const stored = (await browser.storage.local.get(_SERVER_EPOCH_KEY))?.[_SERVER_EPOCH_KEY];
+        const stored = (await _ask(() => browser.storage.local.get(_SERVER_EPOCH_KEY)))?.[_SERVER_EPOCH_KEY];
         if (!_serverBrowserEpoch && stored && /^[a-f0-9]{36}$/.test(String(stored.epoch || "")) &&
           typeof stored.at === "number" && (Date.now() - stored.at) < _SERVER_EPOCH_MAX_AGE_MS) {
           _serverBrowserEpoch = stored.epoch;
@@ -4087,11 +4259,11 @@ async function _noteBrowserEpochHint(hint) {
   const epoch = await _deriveServerEpoch(text);
   _lastEpochHint = text;
   if (epoch === _serverBrowserEpoch) {
-    if (Date.now() - _serverEpochStoredAt > _SERVER_EPOCH_REFRESH_MS) await _storeServerEpoch(epoch);
+    if (Date.now() - _serverEpochStoredAt > _SERVER_EPOCH_REFRESH_MS) _storeServerEpoch(epoch);
     return;
   }
   _serverBrowserEpoch = epoch;
-  await _storeServerEpoch(epoch);
+  _storeServerEpoch(epoch);
   if (_browserSessionEpoch !== epoch) {
     // Bumps the generation, so work stamped with the previous epoch aborts instead of
     // writing, and forces the next hydration to read storage under the new one.
@@ -4121,7 +4293,7 @@ async function _ensureBrowserSessionEpoch() {
       }
       let stored = null;
       try {
-        stored = await browser.storage.session.get(_BROWSER_SESSION_EPOCH_KEY);
+        stored = await _ask(() => browser.storage.session.get(_BROWSER_SESSION_EPOCH_KEY));
       } catch {
         throw new Error("Could not load browser-session identity");
       }
@@ -4134,7 +4306,7 @@ async function _ensureBrowserSessionEpoch() {
       }
       const epoch = _mintMcpTabMarker();
       try {
-        await browser.storage.session.set({ [_BROWSER_SESSION_EPOCH_KEY]: epoch });
+        await _ask(() => browser.storage.session.set({ [_BROWSER_SESSION_EPOCH_KEY]: epoch }));
       } catch {
         throw new Error("Could not persist browser-session identity");
       }
@@ -4142,7 +4314,7 @@ async function _ensureBrowserSessionEpoch() {
       // value that actually remains in storage may authorize receipts.
       let confirmed;
       try {
-        confirmed = await browser.storage.session.get(_BROWSER_SESSION_EPOCH_KEY);
+        confirmed = await _ask(() => browser.storage.session.get(_BROWSER_SESSION_EPOCH_KEY));
       } catch {
         throw new Error("Could not confirm browser-session identity");
       }
@@ -4176,7 +4348,7 @@ async function _hydrateOwnedTabs() {
     try {
       // Also asked outside a command: by a page, by a closed tab, by the popup.
       if (!(await _sitesAllowed())) throw new Error("no access to websites");
-      liveTabs = await browser.tabs.query({});
+      liveTabs = await _ask(() => browser.tabs.query({}));
     } catch {
       throw new Error("Could not verify live tabs for ownership recovery");
     }
@@ -4202,12 +4374,12 @@ async function _hydrateOwnedTabs() {
       }
     };
     try {
-      const stored = await browser.storage.session.get(_OWNED_TABS_KEY);
+      const stored = await _ask(() => browser.storage.session.get(_OWNED_TABS_KEY));
       mergeOwners(stored?.[_OWNED_TABS_KEY]);
     } catch {} // storage.session may be unavailable on Safari
     let localOwned;
     try {
-      localOwned = await browser.storage.local.get(_OWNED_TABS_LOCAL_KEY);
+      localOwned = await _ask(() => browser.storage.local.get(_OWNED_TABS_LOCAL_KEY));
     } catch {
       throw new Error("Could not load durable tab ownership");
     }
@@ -4219,7 +4391,7 @@ async function _hydrateOwnedTabs() {
 
     let receiptEnvelope = null;
     try {
-      const local = await browser.storage.local.get(_TAB_RECEIPTS_KEY);
+      const local = await _ask(() => browser.storage.local.get(_TAB_RECEIPTS_KEY));
       receiptEnvelope = local?.[_TAB_RECEIPTS_KEY] || null;
     } catch {
       throw new Error("Could not load durable tab receipts");
@@ -4339,22 +4511,13 @@ async function _persistOwnedTabs(requireDurableReceipt = false) {
       throw new Error("Browser session changed before tab authority could be persisted");
     }
 
-    let sessionWrite = Promise.resolve();
-    try {
-      sessionWrite = Promise.resolve(browser.storage.session.set({ [_OWNED_TABS_KEY]: owners }));
-    } catch {} // Safari may not implement storage.session
-
-    let localWrite;
-    try {
-      localWrite = Promise.resolve(browser.storage.local.set({
+    const results = await Promise.allSettled([
+      _ask(() => browser.storage.session.set({ [_OWNED_TABS_KEY]: owners })), // Safari may not implement storage.session
+      _ask(() => browser.storage.local.set({
         [_TAB_RECEIPTS_KEY]: receiptEnvelope,
         [_OWNED_TABS_LOCAL_KEY]: { browserEpoch, writer: _ENVELOPE_WRITER, at: Date.now(), tabs: owners },
-      }));
-    } catch (error) {
-      localWrite = Promise.reject(error);
-    }
-
-    const results = await Promise.allSettled([sessionWrite, localWrite]);
+      })),
+    ]);
     if (generation !== _browserEpochGeneration || browserEpoch !== _browserSessionEpoch) {
       throw new Error("Browser session changed while tab authority was being persisted");
     }
@@ -4466,7 +4629,7 @@ async function _refreshAllReceiptIdentities() {
     for (const [tabId, token] of [..._tokenByTabId]) {
       const record = _receiptByToken.get(token);
       if (!record) continue;
-      const tab = await browser.tabs.get(tabId).catch(() => null);
+      const tab = await _ask(() => browser.tabs.get(tabId)).catch(() => null);
       if (!tab) continue;
       updates.push({
         record,
@@ -4518,7 +4681,7 @@ async function _resolveReceiptTab(token, { allowOriginChange = false } = {}) {
       throw new Error("Tab safety: receipt belongs to an earlier browser session \u2014 Safari or the extension restarted after it was issued. Open the tab again with safari_new_tab.");
     }
 
-    const allTabs = await browser.tabs.query({});
+    const allTabs = await _ask(() => browser.tabs.query({}));
     const direct = allTabs.find((tab) => tab.id === record.tabId) || null;
     if (!direct) throw new Error("Tab safety: the receipt's tab is closed. Open a new one with safari_new_tab.");
     const directDigest = await _digestTabUrl(direct.url || "");
@@ -4717,20 +4880,32 @@ function _onTabUpdated(tabId, changeInfo, tab) {
     if (!_tokenByTabId.has(tabId)) return null;
     return tab && tab.id === tabId
       ? tab
-      : browser.tabs.get(tabId).catch(() => null);
+      : _ask(() => browser.tabs.get(tabId)).catch(() => null);
   }).then((resolved) => {
     if (resolved) return _refreshTabReceiptIdentity(resolved);
   }).catch(() => {});
 }
 
+// Remembers which profile this is, "" when nobody knows. Whoever has found out does not wait for it.
+function _noteProfile(name) {
+  _ask(() => (name
+    ? browser.storage.local.set({ mcpVerifiedProfile: name })
+    : browser.storage.local.remove("mcpVerifiedProfile"))).catch(() => {});
+}
+
 // Verify this extension instance is running in the expected profile.
 // Safari extensions see only their own profile's windows/tabs.
 // If the server expects a specific profile but this worker's windows don't match, we're in the wrong profile.
-async function _verifyProfileMatch(expectedProfile) {
+// `over` is asked after every step, and says when the attempt that wants to know has been given up.
+const _TITLE_BACK_MS = 10000; // more than the server and the page may take together
+async function _verifyProfileMatch(expectedProfile, over = () => false) {
+  const bridgeUrl = HTTP_URL;
   try {
     const expected = _canonicalProfileName(expectedProfile);
-    let allWindows = await browser.windows.getAll();
-    const stored = await browser.storage.local.get("mcpVerifiedProfile").catch(() => ({}));
+    let allWindows = await _ask(() => browser.windows.getAll());
+    if (over()) return false;
+    const stored = await _ask(() => browser.storage.local.get("mcpVerifiedProfile")).catch(() => ({}));
+    if (over()) return false;
     const storedProfile = _canonicalProfileName(stored.mcpVerifiedProfile);
     // No window in this profile → it cannot be the profile the server drives, and probing
     // would have to create one. Only a worker that this profile previously proved may
@@ -4746,7 +4921,7 @@ async function _verifyProfileMatch(expectedProfile) {
       if (storedProfile === expected) {
         // Migrate old values such as "wrong:<profile> — <tab title>" in place.
         if (stored.mcpVerifiedProfile !== expected) {
-          await browser.storage.local.set({ mcpVerifiedProfile: expected });
+          _noteProfile(expected);
         }
         return true;
       }
@@ -4763,7 +4938,8 @@ async function _verifyProfileMatch(expectedProfile) {
       console.log("Safari MCP: which profile this is can only be told with access to websites \u2014 rejecting for now");
       return false;
     }
-    allWindows = await browser.windows.getAll({ populate: true });
+    if (over()) return false;
+    allWindows = await _ask(() => browser.windows.getAll({ populate: true }));
     const nonce = `mcp-profile-check-${Date.now()}`;
     const candidateTabs = allWindows
       .flatMap(window => window.tabs || [])
@@ -4772,15 +4948,21 @@ async function _verifyProfileMatch(expectedProfile) {
     let checkTab = null;
     let previousTitle = "";
     for (const candidate of candidateTabs) {
+      if (over()) return false;
       try {
         const injected = await _withInjectionDeadline(browser.scripting.executeScript({
           target: { tabId: candidate.id },
-          func: (marker) => {
-            const title = document.title;
+          func: (marker, until, ms) => {
+            if (Date.now() > until) return { applied: false }; // nobody waits for this any more
+            // Perhaps an earlier check is not over yet. Its marker is not the title of this page.
+            const title = /^mcp-profile-check-\d+$/.test(document.title) ? globalThis.__mcpTitle ?? "" : document.title;
+            globalThis.__mcpTitle = title; // in the world of the extension, which the page does not see
             document.title = marker;
+            // This answer can get lost, and so can the call that puts the title back. Then the page does it.
+            setTimeout(() => { if (document.title === marker) document.title = title; }, ms);
             return { applied: document.title === marker, title };
           },
-          args: [nonce],
+          args: [nonce, Date.now() + MAIN_WORLD_INJECT_MS, _TITLE_BACK_MS],
         }));
         const probe = injected?.[0]?.result;
         if (probe?.applied) {
@@ -4800,7 +4982,7 @@ async function _verifyProfileMatch(expectedProfile) {
     // Ask the server to verify which profile has this nonce
     let verifyRes;
     try {
-      verifyRes = await _bridgeFetch(`${HTTP_URL}/verify-profile`, {
+      verifyRes = await _bridgeFetch(`${bridgeUrl}/verify-profile`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ nonce, expectedProfile }),
@@ -4828,16 +5010,12 @@ async function _verifyProfileMatch(expectedProfile) {
       }
       const detectedProfile = _canonicalProfileName(result.actualProfile);
       if (result.match || detectedProfile === expected) {
-        await browser.storage.local.set({ mcpVerifiedProfile: expected });
+        _noteProfile(expected);
         return true;
       } else {
         // Persist only a positive identity for this extension instance. "notfound" and
         // transient Apple Events errors are not identities and must not poison retries.
-        if (detectedProfile) {
-          await browser.storage.local.set({ mcpVerifiedProfile: detectedProfile });
-        } else {
-          await browser.storage.local.remove("mcpVerifiedProfile").catch(() => {});
-        }
+        _noteProfile(detectedProfile);
         return false;
       }
     }
@@ -4853,16 +5031,18 @@ async function _verifyProfileMatch(expectedProfile) {
 // Discover which windowId belongs to the target profile.
 // Safari extensions are per-profile — browser.windows/tabs APIs only see this profile's windows.
 // We still need to pin _profileWindowId so commands don't drift to wrong window on focus changes.
-async function _discoverProfileWindow() {
+async function _discoverProfileWindow(over = () => false) {
   if (!_targetProfile) return;
   try {
     // Try to restore from storage first (survives service worker restart)
     if (!_profileWindowId) {
       try {
-        const stored = await browser.storage.local.get("mcpProfileWindowId");
+        const stored = await _ask(() => browser.storage.local.get("mcpProfileWindowId"));
+        if (over()) return;
         if (stored.mcpProfileWindowId) {
           // Verify the window still exists
-          const win = await browser.windows.get(stored.mcpProfileWindowId).catch(() => null);
+          const win = await _ask(() => browser.windows.get(stored.mcpProfileWindowId)).catch(() => null);
+          if (over()) return;
           if (win) {
             _profileWindowId = stored.mcpProfileWindowId;
             console.log("Safari MCP: profile window restored from storage:", _profileWindowId);
@@ -4872,7 +5052,8 @@ async function _discoverProfileWindow() {
       } catch (_) {}
     }
 
-    const allWindows = await browser.windows.getAll();
+    const allWindows = await _ask(() => browser.windows.getAll());
+    if (over()) return;
     if (allWindows.length === 1) {
       _profileWindowId = allWindows[0].id;
     } else {
@@ -4897,7 +5078,8 @@ async function _getReceiptTargetTab(sessionId) {
   // Safari window. This does not grant ownership or discover tabs by URL.
   if (cache.tabId && _isTabOwnedBySession(sid, cache.tabId)) {
     try {
-      const cached = await browser.tabs.get(cache.tabId);
+      const cachedId = cache.tabId;
+      const cached = await _ask(() => browser.tabs.get(cachedId));
       if (cached) {
         _adoptWindowForSession(sid, cached.windowId);
         _setSessionTab(sid, cached.id, cached.url || "");
@@ -4913,7 +5095,7 @@ async function _getReceiptTargetTab(sessionId) {
   if (ownedIds && ownedIds.size) {
     for (const ownedId of [...ownedIds].reverse()) {
       let ownedTab = null;
-      try { ownedTab = await browser.tabs.get(ownedId); }
+      try { ownedTab = await _ask(() => browser.tabs.get(ownedId)); }
       catch { ownedIds.delete(ownedId); continue; }
       if (!ownedTab || !_isTabOwnedBySession(sid, ownedTab.id)) continue;
       _adoptWindowForSession(sid, ownedTab.windowId);
@@ -4936,7 +5118,8 @@ async function getTargetTab(_unusedReceipt, sessionId) {
   // PRIORITY 1: This session's cached tab from new_tab/switch_tab/navigate
   if (cache.tabId && (Date.now() - cache.time) < TAB_CACHE_MS) {
     try {
-      const cached = await browser.tabs.get(cache.tabId);
+      const cachedId = cache.tabId;
+      const cached = await _ask(() => browser.tabs.get(cachedId));
       if (cached && (!winId || cached.windowId === winId)) return cached;
     } catch { cache.tabId = null; }
   }
@@ -4954,7 +5137,7 @@ async function getTargetTab(_unusedReceipt, sessionId) {
   if (ownedIds && ownedIds.size) {
     for (const ownedId of [...ownedIds].reverse()) {
       let ownedTab = null;
-      try { ownedTab = await browser.tabs.get(ownedId); }
+      try { ownedTab = await _ask(() => browser.tabs.get(ownedId)); }
       catch { ownedIds.delete(ownedId); continue; } // closed since — forget it
       if (!ownedTab) { ownedIds.delete(ownedId); continue; }
       if (winId && ownedTab.windowId !== winId) continue;
@@ -4965,12 +5148,12 @@ async function getTargetTab(_unusedReceipt, sessionId) {
 
   // PRIORITY 3: Active tab of the profile window (no session bias)
   if (winId) {
-    const tabs = await browser.tabs.query({ active: true, windowId: winId });
+    const tabs = await _ask(() => browser.tabs.query({ active: true, windowId: winId }));
     if (tabs[0]) return tabs[0];
     console.warn("Safari MCP: profile window has no active tab, re-discovering...");
     await _discoverProfileWindow();
     if (winId) {
-      const retryTabs = await browser.tabs.query({ active: true, windowId: winId });
+      const retryTabs = await _ask(() => browser.tabs.query({ active: true, windowId: winId }));
       if (retryTabs[0]) return retryTabs[0];
     }
   }
@@ -4979,11 +5162,12 @@ async function getTargetTab(_unusedReceipt, sessionId) {
 
 async function getActiveTab() {
   // Prefer profile window if known
-  if (_profileWindowId) {
-    const tabs = await browser.tabs.query({ active: true, windowId: _profileWindowId });
+  const windowId = _profileWindowId;
+  if (windowId) {
+    const tabs = await _ask(() => browser.tabs.query({ active: true, windowId }));
     if (tabs[0]) return tabs[0];
   }
-  const tabs = await browser.tabs.query({ active: true, currentWindow: true });
+  const tabs = await _ask(() => browser.tabs.query({ active: true, currentWindow: true }));
   if (!tabs[0]) throw new Error("No active tab");
   return tabs[0];
 }
@@ -5259,7 +5443,7 @@ async function execInTabIsolated(func, args = [], tabId = null) {
       // Safari can finish a background navigation before its WebExtension access
       // grant settles. A rejected executeScript call has not run page code, so one
       // bounded retry cannot duplicate a click or other DOM action.
-      const tab = await browser.tabs.get(id).catch(() => null);
+      const tab = await _ask(() => browser.tabs.get(id)).catch(() => null);
       if (tab?.status === "loading") await waitForTabLoad(id, 3000).catch(() => {});
       await sleep(250);
       results = await execute();
@@ -6075,7 +6259,7 @@ const _STILL_LOADING = {
 async function waitForTabLoad(tabId, timeout = 30000, since = 0) {
   // Check if already complete BEFORE registering listeners (prevents missing instant-complete events)
   try {
-    const tab = await browser.tabs.get(tabId);
+    const tab = await _ask(() => browser.tabs.get(tabId));
     if (tab.status === "complete") return;
   } catch { return; } // Tab already gone
 
@@ -6180,10 +6364,10 @@ async function _selectAndCapture(tabId, capture) {
   let restoreTabId = null;
   if (tabId) {
     try {
-      const tabInfo = await browser.tabs.get(tabId);
+      const tabInfo = await _ask(() => browser.tabs.get(tabId));
       windowId = tabInfo.windowId;
       if (!tabInfo.active) {
-        const [selected] = await browser.tabs.query({ active: true, windowId: tabInfo.windowId });
+        const [selected] = await _ask(() => browser.tabs.query({ active: true, windowId: tabInfo.windowId }));
         if (selected && selected.id !== tabId) restoreTabId = selected.id;
         // Only selects the tab — does NOT bring the Safari window to the foreground
         await browser.tabs.update(tabId, { active: true });
@@ -6196,10 +6380,10 @@ async function _selectAndCapture(tabId, capture) {
   } finally {
     if (restoreTabId !== null) {
       // Awaited: the next capture must not start while this one still changes the selection.
-      const ours = await browser.tabs.get(tabId).catch(() => null);
+      const ours = await _ask(() => browser.tabs.get(tabId)).catch(() => null);
       if (ours?.active) {
         await browser.tabs.update(restoreTabId, { active: true })
-          .catch(async () => _goHome(windowId, await browser.tabs.query({ windowId }))).catch(() => {});
+          .catch(async () => _goHome(windowId, await _ask(() => browser.tabs.query({ windowId })))).catch(() => {});
       }
     }
   }
@@ -6354,7 +6538,7 @@ function _deepQueryScript() {
 async function waitForTabSettled(tabId, timeout = 3000) {
   // Brief pause to let navigation start
   await sleep(50);
-  const tab = await browser.tabs.get(tabId).catch(() => null);
+  const tab = await _ask(() => browser.tabs.get(tabId)).catch(() => null);
   if (tab?.status === "loading") {
     await waitForTabLoad(tabId, timeout);
   }
@@ -6380,11 +6564,19 @@ function _stopHeartbeat() {
 
 browser.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name !== "keepalive") return;
-  await _startupReady.catch(() => {}); // loaded for this alarm, the script does not know its role yet
+  await _started(); // loaded for this alarm, the script does not know its role yet
+  // A timer that is so late does not run: macOS lets this script rest. Then the alarm does its work.
+  const late = Boolean(_reconnectTimer) && Date.now() - _reconnectDueAt > 5000;
+  if (late) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
+  // Safari unloads a script whose place was taken, and the next one asks for that place again. With an older
+  // server the pages keep this one loaded, so after a while it asks too. The other one may be gone. The server
+  // knows, and says no while it is there.
+  if (_bridgeWorkerSuperseded && Date.now() - _supersededAt > _SUPERSEDED_MS) _bridgeWorkerSuperseded = false;
   // Only reconnect if disconnected, enabled, and no reconnect already scheduled or in
   // flight — a worker woken by this alarm is still connecting, not disconnected
-  if (!isConnected && !_connecting && _enabled && !_bridgeWorkerSuperseded && !_bridgeWorkerRetiring && !_reconnectTimer) {
-    scheduleReconnect();
+  if (_wantsConnection() && _enabled && !_bridgeWorkerSuperseded && !_bridgeWorkerRetiring && !_reconnectTimer) {
+    if (late) connect();
+    else scheduleReconnect();
   }
   // Restart heartbeat in case it was lost on worker restart
   if (_enabled && !_bridgeWorkerSuperseded && !_bridgeWorkerRetiring && !_heartbeatTimer) _startHeartbeat();
@@ -6396,6 +6588,7 @@ browser.alarms.onAlarm.addListener(async (alarm) => {
 console.log("Safari MCP Bridge: service worker started");
 browser.alarms.clear("reconnect")?.catch?.(() => {}); // an earlier version left it
 // Wait for storage to load before connecting (prevents race condition with _enabled)
+_readStartup();
 _startupReady.then(() => {
   if (!_enabled) {
     _wakeEvery(() => 0);
@@ -6556,4 +6749,4 @@ function _setPointerSwitch(value) {
   for (const [tabId, entry] of _pointers) if (entry.drawn) _tellPointer(tabId, { do: "gone" }).catch(() => {});
   _pointers.clear();
 }
-browser.storage.local.get("mcpPointer").then((kept) => _setPointerSwitch(kept?.mcpPointer), () => {});
+_ask(() => browser.storage.local.get("mcpPointer")).then((kept) => _setPointerSwitch(kept?.mcpPointer), () => {});

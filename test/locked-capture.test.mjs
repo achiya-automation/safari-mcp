@@ -408,7 +408,7 @@ test("the onclone fix inlines a <use> symbol and leaves an external sprite alone
 
 test("safari_doctor says whether the screen is locked and what that changes", () => {
   const body = fnBody("doctor");
-  assert.match(body, /, locked\] = await Promise\.all\(\[[\s\S]*?\n {4}isScreenLocked\(\),\n {2}\]\);/);
+  assert.match(body, /, locked, resting\] = await Promise\.all\(\[[\s\S]*?\n {4}isScreenLocked\(\),\n {4}quiet\(_safariRests\(\)\),\n {2}\]\);/);
   assert.match(body, /return doctorReport\(\{[^}]*\blocked\b/);
   assert.match(doctorReport({ safariOpen: true, locked: true }), /^🔒 Screen: locked — page tools keep working, screenshots and safari_save_pdf are drawn by the page/m);
   assert.match(doctorReport({ safariOpen: true, locked: false }), /^🔓 Screen: unlocked/m);

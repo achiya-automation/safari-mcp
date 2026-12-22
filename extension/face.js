@@ -37,11 +37,15 @@
   let agent = null; // the last agent's name, once it was looked up
   let shown = null; // what the button shows, and what the app was told: { icon, title, badge, menu, told }
 
+  // Safari can lose an answer. The background's way of asking (`_ask`) then asks again, so nothing here waits for ever.
+  const ask = (question) => (root._ask ? root._ask(question) : question());
+
   const memory = {
-    get: (key) => Promise.resolve(browser.storage.session?.get(key)).then((kept) => kept?.[key] || null, () => null),
+    get: (key) => ask(() => Promise.resolve(browser.storage.session?.get(key))).then((kept) => kept?.[key] || null, () => null),
     set: (key, value) => Promise.resolve(browser.storage.session?.set({ [key]: value })).catch(() => {}),
   };
-  const recalled = memory.get(SHOWN).then((kept) => { shown ??= kept; });
+  let recalling = null; // asked for when it is needed: while this file loads, background.js is not there yet
+  const recalled = () => (recalling ??= memory.get(SHOWN).then((kept) => { shown ??= kept; }));
 
   // ---------- what the background knows ----------
 
@@ -77,7 +81,7 @@
     link = answer.link;
     status = answer.status;
     seenAt = Date.now();
-    agent ??= String((await browser.storage.local.get("mcpFaceAgent").catch(() => null))?.mcpFaceAgent || "");
+    agent ??= String((await ask(() => browser.storage.local.get("mcpFaceAgent")).catch(() => null))?.mcpFaceAgent || "");
     if (status) {
       revision = Number(status.rev) || 0;
       void memory.set(LAST, { status, at: seenAt }); // the popover opens with this
@@ -86,7 +90,7 @@
         browser.storage.local.set({ mcpFaceAgent: agent }).catch(() => {}); // for sentences without a status
       }
     }
-    const allowed = await browser.permissions.contains(EVERY_SITE).catch(() => null); // never prompts
+    const allowed = await ask(() => browser.permissions.contains(EVERY_SITE)).catch(() => null); // never prompts
     // Only the profile agents work in has something to ask the person for.
     if (connected()) sites = allowed !== false;
     await show();
@@ -124,7 +128,7 @@
   }
 
   async function show() {
-    await recalled;
+    await recalled();
     const { icon, title, badge } = view();
     const menu = link === "old" ? "" : link === "live" ? (status?.paused ? "resume" : "pause") : shown?.menu || "";
     const before = shown || {};
@@ -171,7 +175,7 @@
   }
 
   // The pointer that presence.js draws on a page. background.js follows this value, and only `false` means off.
-  const pointerShows = async () => (await browser.storage.local.get("mcpPointer").catch(() => null))?.mcpPointer !== false;
+  const pointerShows = async () => (await ask(() => browser.storage.local.get("mcpPointer")).catch(() => null))?.mcpPointer !== false;
   // Safari has already moved the check mark, so what it says now is what the person sees.
   async function turnPointer(checked) {
     const shows = typeof checked === "boolean" ? checked : !(await pointerShows());
@@ -214,7 +218,7 @@
         return undefined;
       }
       // Not connected, perhaps only for a moment. Worth a question only when the button claims something.
-      return void recalled.then(() => { if (!shown || shown.icon !== "resting") soon(3000); });
+      return void recalled().then(() => { if (!shown || shown.icon !== "resting") soon(3000); });
     },
     /** The revision number on a bridge reply. Another number means that something a person could see changed. */
     revision(value) {
@@ -248,7 +252,7 @@
   }
 
   // A new Safari starts with the plain picture and an empty menu, whatever was remembered.
-  const afresh = () => { void recalled.then(() => { shown = null; soon(); }); };
+  const afresh = () => { void recalled().then(() => { shown = null; soon(); }); };
   browser.runtime.onStartup?.addListener(afresh);
   browser.runtime.onInstalled?.addListener(afresh);
   browser.alarms?.onAlarm.addListener((alarm) => { if (alarm?.name === LATER) { alarmAt = 0; void refresh(); } });

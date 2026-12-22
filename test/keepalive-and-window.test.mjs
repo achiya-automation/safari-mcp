@@ -52,6 +52,8 @@ test("the profile-window opener is opt-in, waits for established absence, and is
 
 test("a content-script ping makes a backed-off worker retry the bridge at once", () => {
   const handler = background.slice(background.indexOf('msg?.action === "mcpContentKeepalivePingV1"'), background.indexOf('msg.action === "setEnabled"'));
+  assert.match(handler, /_pinged\(\)/);
+  const pinged = background.slice(background.indexOf("async function _pinged("), background.indexOf("const _CONTENT_KEEPALIVE_PORT_NAME"));
   // Not in a profile that no agent works in: what its person reads there wakes nothing.
-  assert.match(handler, /if \(!isConnected && !_connecting && _role !== "idle"\) \{[\s\S]*connect\(\);/);
+  assert.match(pinged, /if \([^\n]*_role === "idle" \|\| !_wantsConnection\(\)\) return;[\s\S]*clearTimeout\(_reconnectTimer\)[\s\S]*connect\(\);/);
 });

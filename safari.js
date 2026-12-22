@@ -7403,6 +7403,17 @@ async function _helperState() {
 }
 
 /**
+ * Whether macOS lets Safari rest (App Nap), as it does while nobody can see a window of it: the priority of
+ * the process is then that of background work. Seen on 22.12.26 at a locked screen, and at an unlocked one with
+ * every window of Safari covered.
+ */
+async function _safariRests() {
+  const { stdout: pid } = await execFileAsync("pgrep", ["-x", "Safari"], { timeout: 2000 });
+  const { stdout: priority } = await execFileAsync("ps", ["-o", "pri=", "-p", pid.trim().split("\n")[0]], { timeout: 2000 });
+  return Number(priority) > 0 && Number(priority) <= 4;
+}
+
+/**
  * The report of safari_doctor (doctor.js has the words). It looks and changes nothing. `extension` is
  * how the extension stands (setup.js glance), which only index.js knows. `provesProfile`: this server
  * is the one that asks Safari which window belongs to SAFARI_PROFILE.
@@ -7412,7 +7423,7 @@ export async function doctor({ extension = null, provesProfile = false, pause = 
   const staleNode = staleNodeNote();
   const connected = extension?.connected === true;
   const running = isSafariRunning();
-  const [safariOpen, automation, helper, macos, locked] = await Promise.all([
+  const [safariOpen, automation, helper, macos, locked, resting] = await Promise.all([
     running.then((found) => connected || found),
     EXTENSION_ONLY ? null : _automation({ needed: provesProfile, running }),
     EXTENSION_ONLY ? null : _helperState(),
@@ -7420,9 +7431,10 @@ export async function doctor({ extension = null, provesProfile = false, pause = 
     // sw_vers is absent in sandboxes and CI.
     quiet(execFileAsync("sw_vers", ["-productVersion"], { timeout: 2000 })).then((found) => (found ? macosCompatNote(found.stdout).line : "")),
     isScreenLocked(),
+    quiet(_safariRests()),
   ]);
   return doctorReport({
-    extension, safariOpen, profile: SAFARI_PROFILE || "", provesProfile, automation, helper, macos, staleNode, locked, pause,
+    extension, safariOpen, profile: SAFARI_PROFILE || "", provesProfile, automation, helper, macos, staleNode, locked, resting, pause,
     userTabs: allowUserTabs(),
     // Of interest only without the extension, and asking Safari would need the permission.
     pageScripts: !connected && automation?.state === "allowed" ? await appleScriptJSAllowed({ fresh: true }) : null,
