@@ -112,6 +112,7 @@ export async function wholeServer({ mac, port, profile = "Agents", env = {} }) {
     env: {
       ...inherited, HOME: mac.home, PATH: `${mac.bin}:/usr/bin:/bin`, SAFARI_MCP_QUIET: "1", SAFARI_MCP_HTTP: "1",
       SAFARI_MCP_HTTP_PORT: String(httpPort), SAFARI_MCP_BRIDGE_PORT: String(port), SAFARI_MCP_BRIDGE_WS_PORT: String(await freePort()),
+      SAFARI_MCP_WAKE: "legacy", // waking the extension asks for programs too, and wake-bridge.test.mjs is about that
       ...(profile ? { SAFARI_PROFILE: profile } : {}), ...env,
     },
   });

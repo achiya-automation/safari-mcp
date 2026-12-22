@@ -319,6 +319,7 @@ function setup(mode) {
     process: { env: mode.profile ? { SAFARI_PROFILE: mode.profile } : {} },
     console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS,
     sendToExtension: (type, payload) => extension.send(type, payload),
+    _wakeWorker() {}, // the test itself brings the extension back
     _evictOldestTab: async () => null, _trackTab: own._trackTab, _untrackTab: own._untrackTab,
     _openedTabs: own._openedTabs, _ownedTabURLs: own._ownedTabURLs, _addOwnedURL: own._addOwnedURL,
     _removeOwnedURL: own._removeOwnedURL, _markBlankTabOpened: own._markBlankTabOpened,

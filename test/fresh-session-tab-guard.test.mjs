@@ -312,6 +312,7 @@ function loadServer(safari, extension = NO_EXTENSION, profile = "") {
     // marks it connected and verified again on a later turn. A wait made while the worker is away takes
     // the next of \`backBy\`: whether the worker is back when that wait ends (by default, yes).
     let backBy = [];
+    async function _waitForExtensionToWake() {} // without a profile: no wake is under way here
     async function _waitForVerifiedProfileExtension(ms) {
       if (_extensionConnected && _profileExtensionVerified) return true;
       commands.push({ type: "(waited for the profile's worker)", ms });

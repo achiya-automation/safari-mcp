@@ -15,6 +15,8 @@ import { randomUUID, randomBytes } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { VIEWPORT_SCRIPT, SAFE_AREA_SCRIPT, PWA_SCRIPT, WEBKIT_COMPAT_SCRIPT, ALL_SHEETS_FN } from "./injected-validators.js";
 import { escJsSingleQuote, escAppleScriptString, profileWindowTest } from "./injected-escape.js";
+import { safariSessionHint } from "./safari-session-hint.js";
+import { openWakePageScript, closeWakePageScript } from "./wake-page.js";
 import { PAGE_FIELD_JS, redactMarkupFieldValues } from "./sensitive-fields.js";
 import { currentSessionId } from "./session-context.js";
 import { allowUserTabs } from "./ownership-state.js";
@@ -348,6 +350,14 @@ function getTargetWindowRef() {
   return _targetWindowRef || 'front window';
 }
 
+// The profile's window as its name last proved it, with the Safari process it belongs to: a window
+// keeps its id for as long as that process runs. On a locked screen no window says its name, and
+// then this id is what tells the profile's window from the user's.
+let _provenWindow = { id: 0, safari: "" };
+export function provenWindowId() {
+  return _provenWindow.safari && _provenWindow.safari === safariSessionHint() ? _provenWindow.id : 0;
+}
+
 // Consecutive failed profile-window detections (#81) — drives the poll backoff,
 // the subprocess-fallback cutoff, and the missing-window log rate limit.
 let _profileMisses = 0;
@@ -360,7 +370,7 @@ async function refreshTargetWindow(force = false) {
   // Find the profile's window by its name (profileWindowTest) and verify the window ID still
   // matches. Only the id comes back: a window's name is its page's title, which can carry a
   // mail subject or a sign-in code, and this one went into the log.
-  const detectScript = `tell application "Safari"\n  repeat with w in every window\n${profileWindowTest(SAFARI_PROFILE, "w", "isProfileWindow")}\n    if isProfileWindow then return (id of w as text) & "|"\n  end repeat\n  return "0|"\nend tell`;
+  const detectScript = `tell application "Safari"\n  repeat with w in every window\n${profileWindowTest(SAFARI_PROFILE, "w", "isProfileWindow", provenWindowId())}\n    if isProfileWindow then return (id of w as text) & "|"\n  end repeat\n  return "0|"\nend tell`;
   let result = await osascriptFast(detectScript).catch(() => '0|');
   // The persistent helper occasionally returns '0|' for a window that genuinely
   // exists (daemon timeout / restart race). Before concluding the window is
@@ -381,6 +391,7 @@ async function refreshTargetWindow(force = false) {
     }
     _targetWindowRef = newRef;
     _targetWindowId = id;
+    _provenWindow = { id, safari: safariSessionHint() };
     _targetWindowCacheTime = now;
     _profileWindowMissing = false;
     _profileMisses = 0;
@@ -429,6 +440,67 @@ function _maybeOpenProfileWindow() {
     .catch((err) => _logProfile(`Open-window command failed: ${err.message}`));
 }
 
+// ========== WAKING THE EXTENSION (wake.js) ==========
+// What wake.js needs done in Safari. None of it may bring Safari or a tab forward: the page opens
+// behind the window's current tab, and the app that was in front is put back if macOS moves it. That
+// is done here and not by osascript(), which leaves the focus to whichever call is under way, while
+// these run on their own time beside the calls.
+async function _keepingFocus(action, settleMs = 0) {
+  const startedAt = Date.now();
+  const front = await saveFrontmostApp();
+  try {
+    return await action();
+  } finally {
+    if (settleMs) await new Promise((resolve) => setTimeout(resolve, settleMs));
+    await restoreFocusIfStolen(front, startedAt).catch(() => {});
+  }
+}
+let _wakePageWindowId = 0;
+/**
+ * Opens the local page in the profile's window: "opened", or why not (openWakePageScript).
+ * In a process of its own, which ends when its time is up: the helper would still run the script
+ * later, when nobody waits for the page any more.
+ */
+export async function openWakePage(url) {
+  if (!(await isSafariRunning())) return "nowindow"; // the script would start Safari, in front
+  const script = openWakePageScript({ profile: SAFARI_PROFILE || "", url, provenWindowId: provenWindowId() });
+  const { stdout } = await _keepingFocus(() => execFileAsync("osascript", ["-e", script], { timeout: 5000 }));
+  const windowId = Number(/^opened (\d+)\s*$/.exec(stdout)?.[1] || 0);
+  if (!windowId) return stdout.trim();
+  _wakePageWindowId = windowId;
+  if (SAFARI_PROFILE) _provenWindow = { id: windowId, safari: safariSessionHint() };
+  return "opened";
+}
+/** Closes it again. Answers how many were closed; a Safari that is closed has none left. */
+export async function closeWakePage(url) {
+  if (!(await isSafariRunning())) return 1;
+  const script = closeWakePageScript({
+    profile: SAFARI_PROFILE || "", url, windowId: _wakePageWindowId, provenWindowId: provenWindowId(),
+  });
+  const { stdout } = await _keepingFocus(() => execFileAsync("osascript", ["-e", script], { timeout: 5000 }));
+  return Number(stdout.trim()) || 0;
+}
+/** Starts Safari behind the app in front. */
+export async function openSafariInBackground() {
+  await _keepingFocus(() => execFileAsync("/usr/bin/open", ["-g", "-a", "Safari"], { timeout: 10000 }), 1500);
+}
+/** The profile's window is closed: runs the command that opens one, where one is configured. */
+export function openProfileWindow() {
+  _profileMisses = Math.max(_profileMisses, 3); // every window has just said its name
+  _maybeOpenProfileWindow();
+}
+
+// The background check below runs only while somebody works: every look is an Apple Event to
+// Safari, day and night, and each caller finds the window again by itself anyway. index.js names
+// every tool call here, and the check goes on for five minutes after the last one.
+const _WINDOW_WATCH_MS = 5 * 60_000;
+let _lastCommandAt = -Infinity;
+let _watchProfileWindow = () => {}; // set below, under a profile
+export function noteCommand() {
+  _lastCommandAt = Date.now();
+  _watchProfileWindow();
+}
+
 // Background verification: periodically check that cached window ID still belongs to profile
 if (SAFARI_PROFILE) {
   // Self-scheduling poll with exponential backoff (#81): 15s while the window is
@@ -457,7 +529,8 @@ if (SAFARI_PROFILE) {
         `tell application "Safari" to return name of ${_targetWindowRef}`,
         { noFocusGuard: true }
       ).catch(() => '');
-      if (name && !name.startsWith(`${SAFARI_PROFILE} \u2014`)) {
+      // "Safari" is what every window answers on a locked screen: it says nothing.
+      if (name && name !== "Safari" && !name.startsWith(`${SAFARI_PROFILE} \u2014`)) {
         // Window ID no longer belongs to profile — invalidate cache immediately
         _logProfile(`SAFETY: Window ${_targetWindowRef} no longer belongs to profile "${SAFARI_PROFILE}" (name: "${name}") — invalidating`);
         _targetWindowRef = null;
@@ -475,17 +548,20 @@ if (SAFARI_PROFILE) {
       await refreshTargetWindow(true);
     }
   };
+  let _pollTimer = null;
   const _schedulePoll = () => {
     const delay =
       _profileMisses > 0
         ? Math.min(_POLL_BASE_MS * 2 ** Math.min(_profileMisses, 5), _POLL_MAX_MS)
         : _POLL_BASE_MS;
-    setTimeout(async () => {
+    _pollTimer = setTimeout(async () => {
+      if (Date.now() - _lastCommandAt >= _WINDOW_WATCH_MS) { _pollTimer = null; return; }
       await _pollOnce().catch(() => {});
       _schedulePoll();
     }, delay);
+    _pollTimer.unref();
   };
-  _schedulePoll();
+  _watchProfileWindow = () => { if (!_pollTimer) _schedulePoll(); };
 }
 
 // Initialize profile window at startup (ES module top-level await)

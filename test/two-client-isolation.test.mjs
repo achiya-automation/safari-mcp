@@ -281,6 +281,7 @@ function loadServer(safari, extension = NO_EXTENSION) {
     // The default mode.
     _preferAppleScript: false, _extensionConnected: extension.connected, _profileExtensionVerified: false,
     _commandTimeouts: {}, _nullMeansFailure: new Set(), _autoWait,
+    _waitForExtensionToWake: async () => {}, // it was never here, so nothing is waited for
   };
   const server = new Function(
     ...Object.keys(deps),
