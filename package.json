@@ -104,6 +104,9 @@
     "glama.json",
     "LICENSE",
     "README.md",
+    "skills/safari/SKILL.md",
+    "skills/safari/references/cli.md",
+    "skills/safari/references/editors.md",
     "scripts/postinstall.cjs"
   ],
   "dependencies": {

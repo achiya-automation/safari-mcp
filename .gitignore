@@ -35,3 +35,6 @@ eslint-report.json
 
 # scripts/release-app.sh output (the notarized zip and its checksum)
 build/
+
+# What a person wrote for the skill about their own Mac: a folder that the skill is linked from holds it too
+skills/safari/references/this-mac.md
