@@ -159,7 +159,7 @@ async function _pairWithBridge(code) {
 // never goes on the wire: whatever listens on a bridge port could otherwise read it, and a
 // host that cannot prove the token is never trusted with this worker's commands.
 const _BRIDGE_PROOF_LABEL = "safari-mcp-bridge-v1";
-const _bridgeSessions = new Map(); // origin, and " control" for its control routes -> { nonce, expiresAt }
+const _bridgeSessions = new Map(); // origin, and " control" for its control routes -> { nonce, expiresAt, proofs }
 let _bridgeHmacKey = null; // { token, key }
 async function _bridgeHmacHex(message, controlKey = "") {
   const token = controlKey || await _bridgeAuthToken();
@@ -220,7 +220,7 @@ async function _bridgeSession(origin, controlKey = "") {
     throw _bridgeError("token-mismatch", "The bridge host could not prove the shared token");
   }
   // Renewed well before the host's 10-minute expiry.
-  const session = { nonce, expiresAt: Date.now() + 5 * 60 * 1000 };
+  const session = { nonce, expiresAt: Date.now() + 5 * 60 * 1000, proofs: {} };
   _bridgeSessions.set(place, session);
   return session;
 }
@@ -230,13 +230,16 @@ async function _bridgeFetch(url, init = {}, controlKey = "") {
   const headers = new Headers(init.headers || {});
   const sign = async () => {
     const session = await _bridgeSession(target.origin, controlKey);
-    const method = String(init.method || "GET").toUpperCase();
+    // The proof names the nonce and the route and nothing else, so each key makes it once for all the
+    // polls and results of a nonce. On a busy Mac every step outside this thread waits for its own turn.
+    const route = `${String(init.method || "GET").toUpperCase()}|${target.pathname}`;
+    const proof = session.proofs[controlKey + route] ||= await _bridgeHmacHex(
+      `${_BRIDGE_PROOF_LABEL}|client|${session.nonce}|${_bridgeWorkerId}|${Number(target.port)}|${route}`,
+      controlKey
+    );
     headers.set("X-Safari-MCP-Worker", _bridgeWorkerId);
     headers.set("X-Safari-MCP-Nonce", session.nonce);
-    headers.set("X-Safari-MCP-Proof", await _bridgeHmacHex(
-      `${_BRIDGE_PROOF_LABEL}|client|${session.nonce}|${_bridgeWorkerId}|${Number(target.port)}|${method}|${target.pathname}`,
-      controlKey
-    ));
+    headers.set("X-Safari-MCP-Proof", proof);
   };
   const forget = () => _bridgeSessions.delete(controlKey ? `${target.origin} control` : target.origin);
   await sign();
@@ -361,6 +364,7 @@ async function _listTabsForSession(sessionId) {
 // here is free. It stays well short of that ceiling.
 async function _waitForNavigatedTab(tabId, timeoutMs = 12000) {
   const deadline = Date.now() + timeoutMs;
+  let pause = 25;
   do {
     const liveTab = await browser.tabs.get(tabId).catch(() => null);
     // Safari can resolve tabs.update() with the requested URL while tabs.get() still
@@ -368,12 +372,23 @@ async function _waitForNavigatedTab(tabId, timeoutMs = 12000) {
     // that gap is unusable on the very next command. Any HTTP(S) URL on this freshly
     // created, already-owned tab is either the accepted destination or its redirect.
     const liveOrigin = _receiptOrigin(liveTab?.url);
-    if (/^https?:\/\//.test(liveOrigin)) return liveTab;
+    if (/^https?:\/\//.test(liveOrigin)) {
+      _addressWaiters.delete(tabId);
+      return liveTab;
+    }
     if (Date.now() >= deadline) break;
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    // Safari's own event ends the pause (_onTabUpdated). In case there is none it asks again, less and
+    // less often: a site that takes ten seconds to answer cost hundreds of questions.
+    await new Promise((resolve) => {
+      _addressWaiters.set(tabId, resolve);
+      setTimeout(resolve, pause);
+    });
+    pause = Math.min(pause * 2, 400);
   } while (true);
+  _addressWaiters.delete(tabId);
   return null;
 }
+const _addressWaiters = new Map(); // tab id -> resolve
 
 let _windowBeingOpened = null;
 async function _newTabForSession(sessionId, payload) {
@@ -417,7 +432,7 @@ async function _newTabForSession(sessionId, payload) {
   const openedWindowId = newTab.windowId || profileWindow.id;
   // A session that already owns a window must not move the shared default for every
   // other session merely because it opened another tab in its own window.
-  if (!_profileWindowId || !hadSessionWindow) {
+  if ((!_profileWindowId || !hadSessionWindow) && _profileWindowId !== openedWindowId) {
     _profileWindowId = openedWindowId;
     browser.storage.local.set({ mcpProfileWindowId: _profileWindowId }).catch(() => {});
   }
@@ -426,8 +441,10 @@ async function _newTabForSession(sessionId, payload) {
   const rawNavigationUrl = String(payload.url || "");
   const trackUrl = rawNavigationUrl || newTab.url || "about:blank";
   _setSessionTab(sessionId, newTab.id, trackUrl, payload._turn);
-  await _addOwnedTab(sessionId, newTab.id);
-  // Ownership is durable before navigation starts. Do not await a slow navigation:
+  // Owned before the navigation starts, and written together with the receipt: a stored owner without a
+  // receipt gives nobody any right (_hydrateOwnedTabs), so a write of its own bought nothing.
+  await _addOwnedTab(sessionId, newTab.id, { stored: false });
+  // Do not await a slow navigation:
   // Safari may otherwise hold this command past the bridge timeout. tabs.update itself
   // resolves once Safari accepts the new URL; it does not wait for the page load. Minting
   // before this point bound the receipt digest to about:blank, so the first real command
@@ -443,8 +460,8 @@ async function _newTabForSession(sessionId, payload) {
     if (!acceptedTab) {
       throw new Error("Safari did not accept the new tab navigation");
     }
-    // Never throw the tab away here. By this point it exists, ownership is already
-    // durable, and tabs.update() has accepted the destination — Safari is merely slow
+    // Never throw the tab away here. By this point it exists, this session owns it,
+    // and tabs.update() has accepted the destination — Safari is merely slow
     // to report it. Throwing stranded exactly that tab with no receipt and told the
     // caller creation had failed, which is how a busy profile locked a whole session
     // out of opening tabs. Fall back to the URL we asked for: same-origin navigations
@@ -1719,30 +1736,25 @@ async function handleCommand(type, payload) {
   // never gets one: the tab stayed open with nothing able to close it (geo-audit, 6.10.26).
   const allowReceiptOriginChange = type === "get_tab_receipt" || type === "close_tab" || type === "show_tab";
   let receiptResolved = false;
-  // new_tab CREATES its target, so a failure to resolve an existing one must not stop
-  // it. Once a profile holds several windows, resolution legitimately fails with
-  // "a same-URL tab exists in another window" — which used to make new_tab, the very
-  // command that recovers from that state, unusable.
   let targetTab;
-  try {
-    if (suppliedReceipt) {
-      // Throws a refusal naming the failed check; it never returns without a tab.
-      targetTab = await _resolveReceiptTab(suppliedReceipt, {
-        allowOriginChange: allowReceiptOriginChange,
-      });
-      receiptResolved = true;
-      payload._receiptTabId = targetTab.id;
-      // A valid receipt names one concrete tab. It may move a stateless session into
-      // that tab's extension-owned window, but never into an arbitrary window by URL.
-      _adoptWindowForSession(sessionId, targetTab.windowId);
-    } else {
-      targetTab = type === "get_tab_receipt"
-        ? await _getReceiptTargetTab(sessionId)
-        : await getTargetTab(null, sessionId);
-    }
-  } catch (resolveErr) {
-    if (type !== "new_tab") throw resolveErr;
+  if (type === "new_tab") {
+    // It makes its own tab. Looking for one first asked Safari about every tab of the session, and once a
+    // profile had several windows the search failed and stopped the very command that helps then.
     targetTab = { id: null, windowId: null, url: "" };
+  } else if (suppliedReceipt) {
+    // Throws a refusal naming the failed check; it never returns without a tab.
+    targetTab = await _resolveReceiptTab(suppliedReceipt, {
+      allowOriginChange: allowReceiptOriginChange,
+    });
+    receiptResolved = true;
+    payload._receiptTabId = targetTab.id;
+    // A valid receipt names one concrete tab. It may move a stateless session into
+    // that tab's extension-owned window, but never into an arbitrary window by URL.
+    _adoptWindowForSession(sessionId, targetTab.windowId);
+  } else {
+    targetTab = type === "get_tab_receipt"
+      ? await _getReceiptTargetTab(sessionId)
+      : await getTargetTab(null, sessionId);
   }
   const tabId = targetTab.id;
 
@@ -3891,10 +3903,13 @@ function _restoreServerEpoch() {
   return _serverEpochRestorePromise;
 }
 
+let _lastEpochHint = ""; // the one that _serverBrowserEpoch was made from
 async function _noteBrowserEpochHint(hint) {
   const text = String(hint || "");
+  if (text && text === _lastEpochHint && Date.now() - _serverEpochStoredAt < _SERVER_EPOCH_REFRESH_MS) return;
   if (!/^\d{1,8}:[ -~]{8,40}$/.test(text)) return;
   const epoch = await _deriveServerEpoch(text);
+  _lastEpochHint = text;
   if (epoch === _serverBrowserEpoch) {
     if (Date.now() - _serverEpochStoredAt > _SERVER_EPOCH_REFRESH_MS) await _storeServerEpoch(epoch);
     return;
@@ -4254,6 +4269,7 @@ async function _refreshTabReceiptIdentity(tab) {
     const nextIdentityDigest = await _digestTabUrl(tab.url || "");
     const previousWindowId = record.windowId;
     const previousIdentityDigest = record.identityDigest;
+    if (previousWindowId === Number(tab.windowId) && previousIdentityDigest === nextIdentityDigest) return;
     record.windowId = Number(tab.windowId);
     record.identityDigest = nextIdentityDigest;
     // Deliberately keep receiptOrigin unchanged. A redirect may update identity for
@@ -4358,12 +4374,12 @@ async function _resolveReceiptTab(token, { allowOriginChange = false } = {}) {
   });
 }
 
-function _addOwnedTab(sessionId, tabId) {
+function _addOwnedTab(sessionId, tabId, { stored = true } = {}) {
   return _withReceiptMutationLock(async () => {
     const sid = sessionId || _DEFAULT_SESSION;
     if (!_sessionOwnedTabs.has(sid)) _sessionOwnedTabs.set(sid, new Set());
     _sessionOwnedTabs.get(sid).add(tabId);
-    return _persistOwnedTabs();
+    return stored ? _persistOwnedTabs() : [];
   });
 }
 
@@ -4499,13 +4515,14 @@ function _onTabRemoved(tabId) {
       }
     }
     // Also remove from owned tabs — prevents stale ownership on externally closed tabs
-    for (const [sid, ownedSet] of _sessionOwnedTabs) {
-      ownedSet.delete(tabId);
-    }
+    let known = false;
+    for (const ownedSet of _sessionOwnedTabs.values()) known = ownedSet.delete(tabId) || known;
     const token = _tokenByTabId.get(tabId);
-    _tokenByTabId.delete(tabId);
+    known = _tokenByTabId.delete(tabId) || known;
     if (token) _receiptByToken.delete(token);
-    await _persistOwnedTabs();
+    // Not for a tab of the person, and not again for one that close_tab has already written off: the next
+    // command would wait for that write.
+    if (known) await _persistOwnedTabs();
   }).catch(() => {});
 }
 
@@ -4517,6 +4534,7 @@ function _onTabUpdated(tabId, changeInfo, tab) {
     _injectionBlockedTabs.delete(tabId);
   }
   if (!changeInfo.url) return;
+  _addressWaiters.get(tabId)?.();
   _hydrateOwnedTabs().then(() => {
     if (!_tokenByTabId.has(tabId)) return null;
     return tab && tab.id === tabId

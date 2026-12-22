@@ -61,6 +61,7 @@ function worker({ local = new Map(), session = new Map(), minted = [] } = {}) {
     let _serverBrowserEpoch = "";
     let _serverEpochStoredAt = 0;
     let _serverEpochRestorePromise = null;
+    let _lastEpochHint = "";
     let _ownedTabsHydrated = true;
     ${fnSource("_withBrowserEpochStorageLock")}
     ${fnSource("_adoptBrowserSessionEpoch")}

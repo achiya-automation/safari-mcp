@@ -93,8 +93,9 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
     onMessage: event(), onConnect: event(), onStartup: event(), onInstalled: event(),
   };
   // The background that is loaded, how to load it again, and whom it may reach: startExtension() fills
-  // these in. `heard`: the events that load it when it is not there.
-  const background = { running: null, start: null, bridges: [], heard: new Set() };
+  // these in. `heard`: the events that load it when it is not there. `deaf`: how many of the next messages
+  // are lost, as when they come while Safari unloads it.
+  const background = { running: null, start: null, bridges: [], heard: new Set(), deaf: 0 };
   const rouse = (name) => {
     if (background.running || !background.heard.has(name)) return null;
     background.start();
@@ -107,6 +108,7 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
   const seen = {
     asked: [], captures: 0, windowsCreated: 0, writes: [], lastTabClosed: 0, loads: 0, maxLoads: 0,
     badges: [], reloads: [], focused: [], selected: [], injected: [], bells: 0, loaded: 0,
+    calls: {}, // how often each function of tabs and windows was called, by the extension or by a test
   };
   let access = sites;
   let nextTab = 100;
@@ -152,8 +154,14 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
     if (active || inWindow(windowId).length === 1) select(tab.id);
     return tab;
   };
-  // "?load=300" in an address makes that page load for 300 ms.
+  // "?answers=900" in an address: the site takes 900 ms to answer, and the tab shows until then what it
+  // showed before. "?load=300": from then on the page loads for 300 ms.
   const load = (tab, url) => {
+    const late = Number(/[?&]answers=(\d+)/.exec(url)?.[1] || 0);
+    if (!late) return arrive(tab, url);
+    setTimeout(() => { if (tabs.has(tab.id)) arrive(tab, url); }, late);
+  };
+  const arrive = (tab, url) => {
     tab.url = url;
     tab.own = /^safari-web-extension:/.test(url);
     pages.get(tab.id).closeDialog?.();
@@ -363,9 +371,19 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
   /** A message to the background, which Safari loads for it when it is not there. */
   async function deliver(message, sender) {
     await wait();
+    if (background.deaf > 0) { background.deaf -= 1; return new Promise(() => {}); }
     return (background.running || rouse("onMessage"))?.message(message, sender);
   }
 
+  for (const part of ["tabs", "windows"]) {
+    for (const [name, call] of Object.entries(browser[part])) {
+      if (typeof call !== "function") continue;
+      browser[part][name] = (...args) => {
+        seen.calls[`${part}.${name}`] = (seen.calls[`${part}.${name}`] || 0) + 1;
+        return call(...args);
+      };
+    }
+  }
   return {
     browser, tabs, windows, pages, events, kept, seen, dialog, openWindow, openTab, background, deliver,
     /** Safari unloads the background, as it does 30 seconds after the last event that it was given. */

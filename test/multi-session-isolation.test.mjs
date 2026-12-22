@@ -145,19 +145,17 @@ test("falling back to the shared window keeps first-command behaviour", () => {
 });
 
 test("new_tab survives a profile that already has several windows", () => {
-  // new_tab CREATES its target, so failing to resolve an existing one must not stop it.
-  // With several windows open, resolution legitimately throws "a same-URL tab exists in
-  // another window" — which made new_tab, the very command that recovers from that
-  // state, impossible to run.
+  // new_tab CREATES its target, so it looks for no existing one. With several windows open that
+  // search legitimately failed ("a same-URL tab exists in another window"), which made new_tab,
+  // the very command that recovers from that state, impossible to run.
   const fn = background.slice(
     background.indexOf("async function handleCommand("),
     background.indexOf("TAB OWNERSHIP GUARD")
   );
-  assert.ok(/catch \(resolveErr\)/.test(fn), "resolution failure must be catchable");
-  assert.ok(
-    /if \(type !== "new_tab"\) throw resolveErr/.test(fn),
-    "only new_tab may proceed past a resolution failure — everything else must still throw"
-  );
+  const own = fn.indexOf('if (type === "new_tab") {');
+  const search = fn.indexOf("await getTargetTab(null, sessionId)");
+  assert.ok(own > 0 && own < search, "new_tab must not wait for a search that can fail");
+  assert.ok(!fn.includes("catch ("), "a search that fails must stop every other command");
 });
 
 test("the cross-profile guard checks the session's window, not the shared one", () => {
