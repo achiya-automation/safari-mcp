@@ -295,9 +295,9 @@ describe("the app reads the status", { skip: noSwift }, () => {
     assert.deepEqual([answer.left, answer.held, answer.done, answer.tabs, answer.sessions], [{ tabs: 0, hosts: [] }, 0, [], { open: 0, idle: 0 }, 0]);
   });
 
-  test("without marks that could turn a sentence around", async () => {
-    const answer = await read({ ...EMPTY, jobs: [{ id: "j1", task: "Pay \u202Eevil\u202C\n\u0007now", host: `${"a".repeat(400)}.example` }] });
-    assert.equal(answer.jobs[0].task, "Pay evil  now");
+  test("without marks that could turn a sentence around, and with single spaces", async () => {
+    const answer = await read({ ...EMPTY, jobs: [{ id: "j1", task: "  Pay \u202Eevil\u202C\n\u0007\uE001now", host: `${"a".repeat(400)}.example` }] });
+    assert.equal(answer.jobs[0].task, "Pay evil now");
     assert.equal(answer.jobs[0].host.length, 160);
   });
 });
