@@ -33,7 +33,7 @@ function door({ handlers = {}, ends = async () => true, closedHow = {}, renewed 
     description: name, shape: { ...shape, receipt: z.string().optional() },
     handler: async (args) => { ran.push({ name, args, by: context.getStore() }); return handlers[name] ? handlers[name](args) : text(`${name} did it`); },
   }];
-  const tools = new Map([tool("read_page"), tool("click", { selector: z.string().optional() }), tool("evaluate", { script: z.string() }), tool("screenshot"), tool("close_tab")]);
+  const tools = new Map([tool("read_page"), tool("click", { selector: z.string().optional() }), tool("evaluate", { script: z.string() }), tool("screenshot"), tool("close_tab"), tool("doctor")]);
   const here = { closes: false, run: (work) => work(), leave: async () => true };
   let signal;
   const line = createCommandLine({
@@ -141,6 +141,12 @@ test("messages name the commands of a shell, not the tools of an agent", async (
   const several = await door({ handlers: { click: () => text("Element not found: #a") } }).ask({ steps: [{ do: "read" }, { do: "click" }] });
   assert.equal(several.message, "Step 2 of 2 (click): Element not found: #a. Step 1 ran.");
   assert.deepEqual(several.answer, [{ text: "read_page did it" }], "what was read before it is not lost");
+  const tells = () => text("The extension is not connected. Call safari_setup, then run safari_doctor again.");
+  const { answer } = await door({ handlers: { doctor: tells, read_page: tells } }).ask({ steps: [{ do: "doctor" }, { do: "read" }] });
+  assert.deepEqual(answer, [
+    { text: "The extension is not connected. Call safari-mcp setup, then run safari-mcp doctor again." },
+    { text: "The extension is not connected. Call safari_setup, then run safari_doctor again." },
+  ], "the doctor's own words are put in those of a shell, and a page's are left as they are");
 });
 
 test("a page is its text; where it stopped, and that the tab had moved, are told beside it", async () => {

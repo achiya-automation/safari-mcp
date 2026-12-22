@@ -221,6 +221,9 @@ for (const [kind, options] of [["with a profile", { profile: "Automation" }], ["
       assert.equal(reply.code, 10, `${args.join(" ")}: ${reply.err}`);
       replies.push(reply);
     }
+    const looked = await s.shell("look", BANK, "--json");
+    assert.deepEqual([looked.code, JSON.parse(looked.out).tab], [10, undefined], "it opened nothing, and the tab from before is not what it is about");
+    replies.push(looked);
     const listed = await s.call("safari_list_tabs");
     assert.deepEqual(JSON.parse(listed.text).filter((tab) => tab.blocked).map(({ blocked, title, safeUrl }) => ({ blocked, title, safeUrl })), Array(2).fill({ blocked: "bank.test", title: undefined, safeUrl: undefined }));
     kept(s, [...replies, listed]);

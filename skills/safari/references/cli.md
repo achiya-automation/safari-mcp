@@ -77,7 +77,7 @@ safari-mcp fill "#note" - < note.txt
 
 - The text of a page comes 20,000 characters at a time, and a note says where the next part begins. `--file` puts all of it in a private file, to search with grep.
 - A picture is a file, `.jpg` or `.png`. Without a name it goes to a private folder. Private files are kept for an hour.
-- `--json` prints one object: `ok`, `exit`, `tab`, `url`, `title`, `seconds`, `answers` and `notes`, and after an error `code`, `ran` (`no`, `maybe` or `yes`), `message` and `next`.
+- `--json` prints one object: `ok`, `exit`, `tab`, `url`, `title`, `seconds`, `answers`, `notes` and `done` (how many steps ran), and after an error `code`, `ran` (`no`, `maybe` or `yes`), `message` and `next`.
 
 | Exit | What happened | Did it run? |
 |---|---|---|

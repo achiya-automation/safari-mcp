@@ -187,7 +187,7 @@ test("the numbers that a command ends with, and the parts of --json, are those t
   const parts = quoted(cli.prose.match(/^- `--json` prints one object.*$/m)[0]);
   const { out } = await shell(`safari-mcp look ${EXAMPLE} --json\nsafari-mcp click "Not there" --json || true\nsafari-mcp nonsense --json || true`);
   for (const line of out.trim().split("\n")) {
-    assert.deepEqual(Object.keys(JSON.parse(line)).filter((part) => !parts.includes(part) && part !== "done"), [], line);
+    assert.deepEqual(Object.keys(JSON.parse(line)).filter((part) => !parts.includes(part)), [], line);
   }
 });
 

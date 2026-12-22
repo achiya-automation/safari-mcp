@@ -59,6 +59,7 @@ const TAB_IS_GONE = /the receipt's tab is closed|no record of that receipt/;
 const COMMANDS = {
   safari_doctor: "doctor", safari_new_tab: "open", safari_close_tab: "close", safari_read_page: "read", safari_snapshot: "see",
   safari_wait_for: "wait", safari_list_tabs: "tabs", safari_screenshot: "shot", safari_navigate: "go", safari_evaluate: "run",
+  safari_setup: "setup",
 };
 const inShell = (text) => text
   .replace(/^(?:⚠️ )?Tab safety: (\w)/, (_, first) => first.toUpperCase())
@@ -95,6 +96,8 @@ function answerOf(said) {
       const { text, part } = pageText(block.text);
       answer.push({ text });
       if (part) notes.push(`These are ${partNote(part)}.`);
+    } else if (from === "safari_doctor") {
+      answer.push({ text: inShell(block.text) }); // the server's own words, not a page's
     } else answer.push({ text: from === "safari_help" ? block.text.replaceAll('{do:"help"}', "safari-mcp tools") : block.text });
   }
   return { answer, notes };
@@ -192,7 +195,8 @@ export function createCommandLine({ authorized, maxBody, context, wall, hostFor,
       const { answer, notes: asides } = answerOf(said);
       const open = tabsNow(session);
       // A tab that AppleScript opened has no receipt. It is the session's current one: the one opened just now, or the only one.
-      const at = open.find(({ receipt }) => receipt && receipt === tab) || (!tab && (opened ? opened.stays : open.length === 1) && open.at(-1));
+      // Where the address was to be opened and was not, the reply is about no tab, also when there is one from before.
+      const at = open.find(({ receipt }) => receipt && receipt === tab) || (!tab && (opened ? opened.stays : !call.url && open.length === 1) && open.at(-1));
       const why = failure && inShell(failure.why);
       return {
         ok: !failure, answer, done,
