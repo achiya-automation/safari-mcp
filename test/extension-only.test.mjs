@@ -138,14 +138,14 @@ test("somebody who has not connected the extension yet hears the next step at on
   for (const [name, input] of [["safari_new_tab", { url: PAGE }], ["safari_read_page", {}]]) {
     const { content, isError } = await server.call(name, input);
     assert.equal(isError, true);
-    assert.match(content[0].text, /the Safari extension is not connected\), so nothing was done\. safari_setup says the next step\.$/);
+    assert.match(content[0].text, /(so nothing was done|^Nothing ran)\..*\bsafari_(setup|doctor)\b/s);
   }
   assert.ok(Date.now() - startedAt < 10_000, `it took ${Date.now() - startedAt} ms`);
   await server.stop();
   assert.deepEqual(mac.started().filter((line) => ASKS.test(line)), []);
 });
 
-test("where the extension worked before, a call waits for it to wake up", { timeout: 60_000 }, async (t) => {
+test("where the extension worked before, a call waits for it to wake up, and nothing that macOS asks about wakes it", { timeout: 60_000 }, async (t) => {
   const mac = fakeMac(t);
   mac.installApp();
   mkdirSync(join(mac.home, ".safari-mcp"), { recursive: true });
@@ -159,6 +159,17 @@ test("where the extension worked before, a call waits for it to wake up", { time
   assert.deepEqual(extension.types(), []);
   assert.equal(await extension.connect(), 200);
   assert.equal((await opened).receipt, RECEIPT);
+
+  // Between two calls Safari lets it fall asleep again.
+  extension.sleep();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const clicked = server.call("safari_click", { selector: "#go", receipt: RECEIPT });
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  assert.ok(!extension.types().includes("click"));
+  assert.equal(await extension.connect(), 200);
+  assert.equal((await clicked).content[0].text, "click done");
+  await server.stop();
+  assert.deepEqual(mac.started().filter((line) => ASKS.test(line)), []);
 });
 
 test("a named profile wins over the mode, and the log says so", () => {

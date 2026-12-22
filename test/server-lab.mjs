@@ -14,6 +14,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { hmacHex, requestProofMessage, serverProofMessage } from "../bridge-challenge.js";
 import { EXTENSION_ID } from "../setup.js";
+import { SAFARI_EXTENSION_STORAGE_GLOB } from "../worker-ledger.js";
 
 const PROTOCOL = readFileSync(new URL("../index.js", import.meta.url), "utf8").match(/EXTENSION_BRIDGE_PROTOCOL = "([^"]+)"/)[1];
 
@@ -86,6 +87,10 @@ export function fakeMac(t) {
       const extension = join(home, "Applications", "Safari MCP.app", "Contents", "PlugIns", "Safari MCP Extension.appex");
       mkdirSync(join(extension, "Contents", "Resources"), { recursive: true });
       writeFileSync(join(extension, "Contents", "Resources", "manifest.json"), JSON.stringify({ permissions }));
+      // What the extension stored, where Safari keeps it. Whoever looks into it starts sqlite3.
+      const stored = join(home, SAFARI_EXTENSION_STORAGE_GLOB, "C0FFEE00-0000-4000-8000-000000000001", `${EXTENSION_ID} (TEAM)`);
+      mkdirSync(stored, { recursive: true });
+      writeFileSync(join(stored, "LocalStorage.db"), "");
       writeFileSync(join(state, "pluginkit"),
         `     ${EXTENSION_ID}(2.10.38)\tC0FFEE00-0000-4000-8000-000000000000\t2026-12-22 06:26:29 +0000\t${extension}\n (1 plug-in)\n`);
     },
@@ -168,6 +173,7 @@ export function fakeExtension({ port, key = "", build = "2.10.38", run = () => (
   const url = (path) => `http://127.0.0.1:${port}${path}`;
   let session = null;
   let polling = false;
+  let awake = new AbortController();
   const extension = {
     id, key,
     /** Types a code into the popup. */
@@ -187,10 +193,10 @@ export function fakeExtension({ port, key = "", build = "2.10.38", run = () => (
       session = trusted ? answer.nonce : null;
       return trusted;
     },
-    async request(method, path, body) {
+    async request(method, path, body, signal) {
       assert.ok(session, "the extension has not met the host yet");
       return fetch(url(path), {
-        method,
+        method, signal,
         headers: {
           Origin: origin, "Content-Type": "application/json", "X-Safari-MCP-Worker": id, "X-Safari-MCP-Nonce": session,
           "X-Safari-MCP-Proof": hmacHex(extension.key, requestProofMessage({
@@ -206,16 +212,22 @@ export function fakeExtension({ port, key = "", build = "2.10.38", run = () => (
       const response = await extension.request("POST", `/connect?verifier=existing-tab-v1&protocol=${PROTOCOL}&build=${build}`);
       if (response.status === 200) {
         polling = true;
+        awake = new AbortController();
         void work();
       }
       return response.status;
+    },
+    /** What Safari does to an idle extension: its open request ends, and nobody asks for commands any more. */
+    sleep() {
+      polling = false;
+      awake.abort();
     },
     stop() { polling = false; },
   };
   async function work() {
     while (polling) {
       try {
-        const response = await extension.request("GET", "/poll");
+        const response = await extension.request("GET", "/poll", undefined, awake.signal);
         if (response.status === 204) continue;
         if (response.status !== 200) return;
         const command = await response.json();
