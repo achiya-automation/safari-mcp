@@ -324,12 +324,33 @@ test("stopped by the person: hollow, and soon out of the way", async () => {
 test("a picture for the agent is taken without the pointer", async () => {
   const page = open();
   await page.tell({ do: "point", how: "press", target: { selector: "#buy" } });
+  assert.match(page.drawn().adoptedStyleSheets[0].text, /\.away\{opacity:0!important\}/);
+  const away = () => page.find(".all").classList.contains("away");
   await page.tell({ do: "away" });
-  assert.equal(page.find(".all").hidden, true);
+  assert.equal(away(), true);
+  assert.equal(page.find(".all").hidden, false, "taken away and put back, a sentence would be read out again");
   await page.tell({ do: "back" });
-  assert.equal(page.find(".all").hidden, false);
+  assert.equal(away(), false);
   await page.tell({ do: "gone" });
   assert.equal(page.drawn(), null);
+});
+
+test("a page that comes into view only for a picture does not draw it there, and shows it to whoever comes to look", async () => {
+  const page = open({ visible: false, times: { AWAY_MS: 200 } });
+  await page.tell({ do: "point", how: "press", target: { selector: "#buy" } });
+  await page.tell({ do: "away" });
+  page.look(true);
+  await page.tell({ do: "here", state: "waiting", says: SAYS }); // while the picture is taken
+  await sleep(20);
+  assert.equal(page.drawn(), null);
+  page.look(false);
+  await page.tell({ do: "back" });
+  assert.equal(page.drawn(), null);
+  page.look(true);
+  assert.match(text(page.find(".line")), /^Claude is waiting for you\./);
+  // Whoever took a picture may be gone before it says so.
+  await page.tell({ do: "away" });
+  await until(() => !page.find(".all").classList.contains("away"), "the pointer's return");
 });
 
 test("it steps aside for the person's own mouse, not for one that a script moves", async () => {

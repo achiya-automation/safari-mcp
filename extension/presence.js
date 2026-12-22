@@ -17,6 +17,7 @@
   const REST_MS = 20000; // no order for so long: the pointer turns hollow
   const LEAVE_MS = 75000; // and then it goes
   const STOPPED_MS = 6000; // the person took over, so it does not stay in the way
+  const AWAY_MS = 20000; // no picture takes so long: whoever takes it is gone
   const UNDER = 72; // what the pointer and its name need under a field
   const ARROW = "M0 0v16.4l3.8-3.6 2.6 6.1 3-1.3-2.6-5.9h5.6z";
   // The agent's name in a sentence comes between these two, and is drawn as its tag: the same one as in the popover.
@@ -28,6 +29,7 @@
 @media print{:host{display:none!important}}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
+.away{opacity:0!important}
 .x,.y,.me{position:absolute;left:0;top:0}
 .x,.y{will-change:transform}
 .me{--c:#D04500;transition:opacity .2s}
@@ -65,6 +67,7 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
   let kept = null; // the order that came while nobody was looking: { order, since }
   let mouse = null; // the person's own, while the pointer is drawn
   let timer = 0;
+  let away = 0; // a timer, for as long as a picture is taken
 
   const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -457,12 +460,30 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
   }
 
   function whenLookedAt() {
-    if (document.visibilityState !== "visible" || !kept) return;
+    if (document.visibilityState !== "visible" || away || !kept) return;
     document.removeEventListener("visibilitychange", whenLookedAt);
     const { order, since } = kept;
     kept = null;
     if (order.state !== "waiting" && state !== "waiting" && Date.now() - since > LEAVE_MS) return remove();
     void show(order, true).catch(() => {});
+  }
+
+  // A picture for the agent is taken without the pointer: it may lie on the very word the agent wants to read. It is only
+  // made transparent, because a sentence that is taken away and put back is read out again. A page that comes into view for
+  // the picture does not draw it either.
+  async function stepOut() {
+    clearTimeout(away);
+    away = setTimeout(stepBack, AWAY_MS);
+    if (!ui) return;
+    ui.all.classList.add("away");
+    if (document.visibilityState !== "visible") return;
+    await Promise.race([new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))), pause(80)]);
+  }
+  function stepBack() {
+    clearTimeout(away);
+    away = 0;
+    ui?.all.classList.remove("away");
+    whenLookedAt();
   }
 
   /**
@@ -480,20 +501,12 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
       await leave();
       return nothing;
     }
-    // A picture for the agent is taken without the pointer: it may lie on the very word the agent wants to read.
-    if (order.do === "away") {
-      if (ui) ui.all.hidden = true;
-      if (document.visibilityState === "visible") {
-        await Promise.race([new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))), pause(80)]);
-      }
-      return nothing;
-    }
-    if (order.do === "back") {
-      if (ui && document.visibilityState === "visible") ui.all.hidden = false;
+    if (order.do === "away" || order.do === "back") {
+      await (order.do === "away" ? stepOut() : stepBack());
       return nothing;
     }
     if (!(document.documentElement instanceof HTMLElement)) return nothing; // an SVG or XML file
-    if (document.visibilityState !== "visible") {
+    if (document.visibilityState !== "visible" || away) {
       if (!kept) document.addEventListener("visibilitychange", whenLookedAt);
       // A question stays open while the agent looks at the page again and again.
       const open = kept?.order.state === "waiting" && !order.state ? { state: "waiting", says: kept.order.says } : {};

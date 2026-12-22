@@ -140,6 +140,7 @@ async function screenshotElement(selector, page, { decode = null, timers = { set
     ${sourceBetween(background, "const _CAPTURE_MS =", "\nfunction _captureTab(")}
     ${topLevelFunction("function _makeLock(")}
     const _withView = _makeLock();
+    const _withoutPointer = (_tabId, capture) => capture();
     ${topLevelFunction("function _captureTab(")}
     ${topLevelFunction("function _withTabSelected(")}
     ${topLevelFunction("async function _selectAndCapture(")}
@@ -151,11 +152,11 @@ async function screenshotElement(selector, page, { decode = null, timers = { set
   )(createImageBitmap, document, deadlineOn(timers));
   const caseBody = sourceBetween(handleCommand, 'case "screenshot_element":', "\n    case ");
   const run = new Function(
-    "browser", "execInTab", "_withTabSelected", "_captureTab", "_cropCapture", "tabId", "payload", "_withoutPointer",
+    "browser", "execInTab", "_withTabSelected", "_captureTab", "_cropCapture", "tabId", "payload",
     // The newline keeps a trailing `//` comment in the extracted body from eating the braces.
     `"use strict"; return (async () => { switch ("screenshot_element") { ${caseBody}\n} })();`
   );
-  const result = await run(browser, execInTab, withTabSelected, captureTab, cropCapture, 42, { selector }, (_tabId, capture) => capture());
+  const result = await run(browser, execInTab, withTabSelected, captureTab, cropCapture, 42, { selector });
   return { result, events };
 }
 

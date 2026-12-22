@@ -2296,10 +2296,10 @@ async function handleCommand(type, payload) {
       return _withTabSelected(tabId, async (windowId) => {
         // Use JPEG with quality 50 to reduce size (~600KB PNG → ~60KB JPEG)
         try {
-          const dataUrl = await _withoutPointer(tabId, () => _captureTab(windowId, {
+          const dataUrl = await _captureTab(windowId, {
             format: "jpeg",
             quality: 50,
-          }));
+          });
           return dataUrl.split(",")[1];
         } catch (_) {
           // Permission lost or window not visible — signal MCP to use AppleScript fallback
@@ -2331,7 +2331,7 @@ async function handleCommand(type, payload) {
           return { left, top, width: r.width, height: r.height, viewportWidth: window.innerWidth };
         }, [payload.selector], tabId);
         if (!box) return null;
-        return _withoutPointer(tabId, () => _captureTab(windowId, { format: "png" })).catch(() => null);
+        return _captureTab(windowId, { format: "png" }).catch(() => null);
       });
       if (!box) return "Element not found: " + payload.selector;
       // Same signal as "screenshot": outside a profile the AppleScript crop can still try.
@@ -6357,7 +6357,7 @@ function _captureTab(windowId, options) {
 }
 
 function _withTabSelected(tabId, capture) {
-  return _withView(() => _selectAndCapture(tabId, capture));
+  return _withView(() => _withoutPointer(tabId, () => _selectAndCapture(tabId, capture)));
 }
 async function _selectAndCapture(tabId, capture) {
   let windowId = _profileWindowId || null;
@@ -6630,14 +6630,17 @@ function _pointerOf(tabId) {
   return entry;
 }
 
+const _inPointerPage = (tabId, what) => browser.scripting.executeScript({ target: { tabId }, world: "ISOLATED", ...what });
+// Nothing comes back from a page that has no pointer.
+async function _tellDrawnPointer(tabId, order) {
+  return (await _inPointerPage(tabId, { func: (o) => globalThis.__mcpPresence?.(o), args: [order] }))?.[0]?.result;
+}
 // Most pages never see an agent, so the file goes into a page with the first order and not with every page load.
 async function _tellPointer(tabId, order) {
-  const inPage = (what) => browser.scripting.executeScript({ target: { tabId }, world: "ISOLATED", ...what });
-  const tell = async () => (await inPage({ func: (o) => globalThis.__mcpPresence?.(o), args: [order] }))?.[0]?.result;
-  const answer = await tell();
+  const answer = await _tellDrawnPointer(tabId, order);
   if (answer) return answer;
-  await inPage({ files: ["presence.js"] });
-  return tell();
+  await _inPointerPage(tabId, { files: ["presence.js"] });
+  return _tellDrawnPointer(tabId, order);
 }
 
 // Where a command acts. What it writes stays out of it.
@@ -6716,14 +6719,15 @@ function _pointerSays(agent, words, ask) {
   };
 }
 
-// The pointer is for the person. In a picture for the agent it could lie on the very word the agent wants to read.
+// The pointer is for the person. In a picture for the agent it could lie on the very word the agent wants to read. Every
+// page is asked: this script may have been loaded again since it was drawn, and a page draws it when it comes into view.
 async function _withoutPointer(tabId, capture) {
-  if (!_pointers.get(tabId)?.drawn) return capture();
-  await Promise.race([_tellPointer(tabId, { do: "away" }), sleep(300)]).catch(() => {});
+  if (!Number.isInteger(tabId)) return capture();
+  await Promise.race([_tellDrawnPointer(tabId, { do: "away" }), sleep(300)]).catch(() => {});
   try {
     return await capture();
   } finally {
-    _tellPointer(tabId, { do: "back" }).catch(() => {});
+    _tellDrawnPointer(tabId, { do: "back" }).catch(() => {});
   }
 }
 

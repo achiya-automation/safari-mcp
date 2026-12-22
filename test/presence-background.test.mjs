@@ -159,6 +159,29 @@ test("a picture for the agent is taken without the pointer, and the pointer come
   assert.deepEqual(orders(tab.id).slice(-2).map((one) => [one.do, one.pictures]), [["away", 0], ["back", 1]]);
 });
 
+test("nor does a page behind others draw it when it comes into view for the picture", async (t) => {
+  const { work, orders, safari, bridge } = await lab(t);
+  const tab = await work("https://shop.example/", { front: false });
+  await bridge.open("A", "https://other.example/"); // it lies over the first
+  await tab.send("click", { selector: "#buy" }); // the page keeps the order for whoever comes to look
+  const views = [];
+  safari.browser.tabs.onActivated.addListener(({ tabId }) => views.push([tabId === tab.id, orders(tab.id).at(-1).do]));
+  assert.equal((await tab.send("screenshot")).error, null);
+  await until(() => orders(tab.id).at(-1).do === "back", "the pointer's return");
+  assert.deepEqual(views, [[true, "away"], [false, "away"]]);
+});
+
+test("a pointer that was drawn before Safari unloaded this script is not in the picture either", async (t) => {
+  const { work, orders, safari, bridge } = await lab(t);
+  const tab = await work("https://shop.example/");
+  await tab.send("click", { selector: "#buy" });
+  await until(() => bridge.held() === 1, "the bell");
+  safari.unload();
+  assert.equal((await tab.send("screenshot")).error, null);
+  await until(() => orders(tab.id).at(-1).do === "back", "the pointer's return");
+  assert.deepEqual(orders(tab.id).slice(-2).map((one) => [one.do, one.pictures]), [["away", 0], ["back", 1]]);
+});
+
 test("the person can switch the pointer off, and it goes at once", async (t) => {
   const { work, orders, extension } = await lab(t);
   const tab = await work("https://shop.example/");
