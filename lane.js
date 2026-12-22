@@ -33,6 +33,12 @@ export const LINE_TICK_MS = 1_000;
  * server counts a worker as gone 30 s after it last asked.
  */
 export const POLL_HOLD_MS = 25_000;
+/**
+ * The same for an extension that the server can ring. That one stops asking by itself, with the first
+ * empty answer that comes more than 20 s after the last event Safari gave it, and 30 s after that event
+ * Safari unloads it. A request that is still open then takes the command with it that comes just then.
+ */
+export const BELL_HOLD_MS = 5_000;
 
 /** How many commands an extension that can run them side by side is given at once. */
 export const MAX_LANES = 3;
@@ -193,14 +199,16 @@ export function createLine() {
     runsOf,
     /** Whether its commands carry the name of the agent, for the pointer on the page. */
     isNamed: (worker) => Boolean(offers.get(worker)?.named),
+    /** How long it is left waiting when there is nothing to do. */
+    holdOf: (worker) => (offers.get(worker)?.rings ? BELL_HOLD_MS : POLL_HOLD_MS),
 
     /**
      * What this worker was promised on /connect: how many commands at once, and the agent's name
-     * beside each of them. `leader` holds the lease.
+     * beside each of them. `rings`: the server can ring it. `leader` holds the lease.
      */
-    offer(worker, count, { leader = "", named = false } = {}) {
+    offer(worker, count, { leader = "", named = false, rings = false } = {}) {
       offers.delete(worker);
-      if (count > 1 || named) offers.set(worker, { count, named });
+      if (count > 1 || named || rings) offers.set(worker, { count, named, rings });
       // Safari starts a new worker for every profile whenever it wakes the extension.
       for (const other of offers.keys()) {
         if (offers.size <= 64) break;

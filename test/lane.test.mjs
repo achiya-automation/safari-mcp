@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
   createLine, nextInLine, nextAmongLanes, inTheWay, laneOf, patience, noAnswer, emptyAnswer, pausedAnswer, lineError, withAnswer, failureLine, lineReport,
-  COMPANY_MS, MAX_WAIT_MS, NO_BEAT_MS, POLL_HOLD_MS, RUN_FORGOTTEN_MS, STUCK_AFTER_MS,
+  BELL_HOLD_MS, COMPANY_MS, MAX_WAIT_MS, NO_BEAT_MS, POLL_HOLD_MS, RUN_FORGOTTEN_MS, STUCK_AFTER_MS,
 } from "../lane.js";
 
 // With the last test Node ends this process (--test-force-exit) and drops what its runner has not read
@@ -314,6 +314,16 @@ describe("how long a call waits", () => {
 
   test("an empty poll ends well before the extension's own 90 s and the server's 30 s", () => {
     assert.ok(POLL_HOLD_MS > 5_000 && POLL_HOLD_MS < 30_000);
+  });
+
+  test("one that the server can ring gets its empty answer sooner, for as long as it says so", () => {
+    const line = createLine();
+    assert.equal(line.holdOf("w"), POLL_HOLD_MS, "a worker nobody has met");
+    line.offer("w", 1, { rings: true });
+    assert.deepEqual([line.holdOf("w"), line.lanesOf("w"), line.isNamed("w")], [BELL_HOLD_MS, 1, false]);
+    line.offer("w", 3);
+    assert.equal(line.holdOf("w"), POLL_HOLD_MS, "it connected again without its bell");
+    assert.ok(BELL_HOLD_MS < 10_000, "or no answer comes between 20 and 30 s after the last event");
   });
 });
 

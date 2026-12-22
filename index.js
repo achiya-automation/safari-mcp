@@ -36,7 +36,7 @@ import { redactUrl, redactPath, redactUrlFields, redactRequestList, redactLinks 
 import { createSafariSessionHintReader } from "./safari-session-hint.js";
 import { createStaleWorkerPolicy, leaseBuildVerdict, LEASE_BUILD_PREFERENCE_MS, HOME_CONTEXT_ALIVE_MS } from "./worker-upgrade.js";
 import {
-  LINE_TICK_MS, MAX_LANES, MAX_WAIT_MS, POLL_HOLD_MS, WAKE_WAIT_MS,
+  LINE_TICK_MS, MAX_LANES, MAX_WAIT_MS, WAKE_WAIT_MS,
   createLine, emptyAnswer, failureLine, lineError, lineReport, noAnswer, patience, pausedAnswer, withAnswer,
 } from "./lane.js";
 import {
@@ -1574,7 +1574,7 @@ try {
       }
     }
 
-    // GET /poll — extension asks for next command (long-poll, up to POLL_HOLD_MS)
+    // GET /poll — extension asks for next command (long-poll, for as long as lane.js says)
     if (req.method === "GET" && req.url === "/poll") {
       _stampControlRev(res);
       const pollingWorkerId = _requireActiveHttpWorker(req, res);
@@ -1629,7 +1629,7 @@ try {
           done();
           res.writeHead(204);
           res.end();
-        }, POLL_HOLD_MS);
+        }, _line.holdOf(pollingWorkerId));
         const done = () => {
           clearTimeout(timer);
           _httpPollWaiters.delete(check);
@@ -1743,7 +1743,8 @@ try {
       // An extension from before the lanes offers nothing, and keeps getting one command at a time.
       const can = new Set(String(connectUrl.searchParams.get("can") || "").slice(0, 200).split(","));
       const lanes = can.has("lanes") ? _LANES : 1;
-      _line.offer(workerId, lanes, { leader: _activeHttpWorkerId, named: can.has("pointer") && process.env.SAFARI_MCP_POINTER !== "off" });
+      const named = can.has("pointer") && process.env.SAFARI_MCP_POINTER !== "off";
+      _line.offer(workerId, lanes, { leader: _activeHttpWorkerId, named, rings: can.has("bell") });
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ status: "connected", profile: process.env.SAFARI_PROFILE || null, lanes }));
       return;

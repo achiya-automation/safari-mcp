@@ -394,6 +394,18 @@ describe("the line to Safari", TOGETHER, () => {
       assert.equal((await read).result, "text");
     });
 
+    test("one that the server can ring has stopped asking when Safari unloads it", async (t) => {
+      const { server, worker } = await ready(t, { can: "bell,lanes,show" });
+      const click = server.send("A", "click");
+      const command = await worker.take();
+      const lastEvent = server.now(); // Safari unloads it 30 s after this, and it stops asking 20 s after this
+      await server.secs(8);
+      await worker.answer(command);
+      assert.equal((await click).result, "done");
+      do assert.equal(await worker.next(), null); while (server.now() - lastEvent <= 20);
+      about(23, server.now() - lastEvent);
+    });
+
     test("as long as it asks it keeps its place, and 20 s after it was last there another one gets it", async (t) => {
       const { server, worker } = await ready(t);
       const poll = worker.poll();
