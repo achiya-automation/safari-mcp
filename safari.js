@@ -2070,7 +2070,9 @@ function _offRoute(fn) { return _pageRoute.run(null, fn); }
 let _appleScriptJS = { allowed: null, at: 0 };
 export async function appleScriptJSAllowed({ fresh = false } = {}) {
   if (!fresh && _appleScriptJS.allowed !== null && Date.now() - _appleScriptJS.at < 60000) return _appleScriptJS.allowed;
-  if (!(await isSafariRunning())) return null; // the question itself would open Safari
+  // The question itself would open Safari. "is running" inside the script is no way around that:
+  // macOS 27 opened an app while it compiled a script that asked this first.
+  if (!(await isSafariRunning())) return null;
   let allowed = null;
   try {
     await execFileAsync("osascript", ["-e", 'tell application "Safari" to do JavaScript "1" in document 1'], { timeout: 8000 });
