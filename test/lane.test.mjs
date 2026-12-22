@@ -374,7 +374,7 @@ describe("what a call without an answer is told", () => {
     assert.match(noAnswer({ ...base, type: "new_tab", dispatched: true }).message, /^The Safari extension took the new tab .*look at safari_list_tabs before/);
     assert.match(noAnswer({ ...base, type: "reload_extension", dispatched: true }).message, /wait a few seconds, then run safari_doctor/);
     // Some commands are only a part of a tool. An agent has never heard their names.
-    assert.match(noAnswer({ ...base, type: "get_tab_receipt", reads: true, dispatched: true }).message, /^The Safari extension did not answer the question about this tab within/);
+    assert.match(noAnswer({ ...base, type: "get_tab_receipt", reads: true, dispatched: true }).message, /^The Safari extension did not answer the question about a tab within/);
     assert.match(noAnswer({ ...base, type: "click_open_popup", dispatched: true }).message, /^The page took the click and did not answer/);
     assert.doesNotMatch(noAnswer({ ...base, type: "list_tabs", reads: true, dispatched: true }).message, /the page/);
   });

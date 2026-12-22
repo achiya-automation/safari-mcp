@@ -287,8 +287,8 @@ const secs = (ms) => `${Math.max(1, Math.round(ms / 1000))} s`;
 const mins = (ms) => `${Math.round(ms / 60_000)} min`;
 // Parts of a tool that are no tool themselves. The agent never asked for them by these names.
 const PARTS = new Map([
-  ["get_tab_receipt", "question about this tab"], ["get_tab_locus", "question about this tab"],
-  ["mark_tab", "mark on this tab"], ["click_open_popup", "click"],
+  ["get_tab_receipt", "question about a tab"], ["get_tab_locus", "question about a tab"],
+  ["mark_tab", "mark on a tab"], ["click_open_popup", "click"],
 ]);
 const plain = (type) => PARTS.get(type) ?? String(type).replace(/_/g, " ");
 const tool = (type) => (PARTS.has(type) ? `the ${plain(type)}` : `safari_${type}`);
