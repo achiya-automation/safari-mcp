@@ -141,9 +141,11 @@ test("a link from the window leads to a part of the README that is there", () =>
 });
 
 test("the manifest names only files that exist", () => {
+  // The icon of the button is one file, or one for every size.
+  const button = manifest.action.default_icon;
   const named = [
     ...Object.values(manifest.icons), ...manifest.background.scripts, ...manifest.content_scripts.flatMap((one) => one.js),
-    manifest.action.default_popup, ...Object.values(manifest.action.default_icon),
+    manifest.action.default_popup, ...(typeof button === "string" ? [button] : Object.values(button)),
   ];
   for (const file of named) assert.ok(existsSync(join(ROOT, "extension", file)), `the manifest names ${file}`);
 });
