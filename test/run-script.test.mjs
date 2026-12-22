@@ -26,6 +26,7 @@ const sites = () => ({
       "#buy": says("Buy"), "#mail": { tag: "INPUT", value: "" },
       "#leave": { tag: "BUTTON", text: "Leave", click: (tab, safari) => { safari.load(tab, LOGIN); } },
       "#sign-in": { tag: "BUTTON", text: "Sign in", popup: LOGIN },
+      "#sso": { tag: "BUTTON", text: "Company sign-in", popup: OLD },
     },
   },
   [NEWS]: { title: "News", text: "Today", elements: { "#buy": says("Buy") } },
@@ -208,6 +209,8 @@ for (const [mode, options] of [["with a profile", { profile: "Automation" }], ["
       assert.deepEqual([reply.content.length, page(reply).url, s.safari.opened.length], [1, NEWS, 0]);
       const popup = await run(s, { url: SHOP, steps: [{ do: "clickAndOpenPopup", selector: "#sign-in" }, { do: "wait", text: "Who are you" }, { do: "read" }] });
       assert.deepEqual([popup.content.length, page(popup).url, s.safari.opened.length], [1, LOGIN, 0]);
+      const led = await run(s, { url: SHOP, steps: [{ do: "click_and_open_popup", selector: "#sso" }, { do: "wait", ms: 400 }, { do: "click", selector: "#buy" }] });
+      assert.deepEqual([led.isError, s.safari.effects], [false, [`Buy on ${LOGIN}`]], "a sign-in window often goes on to another site as it opens");
       const own = await run(s, { url: SHOP, steps: [{ do: "read" }, { do: "close_tab" }] });
       assert.deepEqual([own.isError, page(own).url, s.safari.opened.length], [false, SHOP, 0]);
     });

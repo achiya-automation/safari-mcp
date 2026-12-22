@@ -2959,14 +2959,16 @@ function _howItClosed(receipt) {
 
 // Whether the caller has heard what a tab shows, asked by _followTab. A tool that opens a page tells an address and a
 // title at most; every other reply is about the page itself. An error tells nothing.
-const _SENDS_ITS_TAB_ON = new Set(["new_tab", "wait_for_new_tab", "navigate", "go_back", "go_forward", "reload"]);
+const _SENDS_ITS_TAB_ON = new Set(["new_tab", "wait_for_new_tab", "click_and_open_popup", "navigate", "go_back", "go_forward", "reload"]);
 function _noteWhatWasSeen(name, args, reply) {
   const op = name.replace(/^safari_/, "");
   if (op !== "new_tab" && ACTS_ON_NO_TAB.has(name)) return;
   const text = String(reply?.content?.[0]?.text ?? "");
   let named = args?.receipt;
-  if (op === "new_tab" || op === "wait_for_new_tab") {
-    try { named = JSON.parse(text).receipt; } catch { return; }
+  // These are about the tab that their reply names, when there is one.
+  if (op === "new_tab" || op === "wait_for_new_tab" || op === "click_and_open_popup") {
+    named = text.match(/"receipt": ?"([\w-]+)"|\. Its receipt: ([\w-]+)$/)?.slice(1).find(Boolean);
+    if (!named) return;
   }
   const receipt = _receiptToken(named) || _getActiveReceipt();
   if (!receipt) return;
