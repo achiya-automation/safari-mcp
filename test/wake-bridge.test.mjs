@@ -6,6 +6,8 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { controlKey } from "../control.js";
+import { signedClient } from "./control-harness.mjs";
 import { makeMac, startServer } from "./wake-lab.mjs";
 
 const NEW = "bell,lanes,show,control"; // what a current extension tells /connect
@@ -203,6 +205,32 @@ test("without a profile a call waits for an extension that comes back, and not f
   const { text, isError } = await call;
   assert.equal(isError, false, text);
   assert.match(text, /From the extension/);
+});
+
+test("a pause is seen at once in the toolbar of every profile, and a step of an agent only in its own", async (t) => {
+  const server = await startServer(t);
+  const agents = server.extension({ can: NEW });
+  await asleep(server, agents);
+  const elsewhere = server.extension({ can: NEW }); // a profile where nobody works
+  const person = signedClient(server.port, controlKey(server.mac.secret(".safari-mcp-bridge-token")));
+  // Without a ring a page is answered only after 50 seconds, with nothing.
+  const rung = async (bell) => Object.keys((await Promise.race([bell, server.secs(10)]))?.body || {});
+
+  let icon = elsewhere.bell("idle");
+  let bell = agents.bell();
+  assert.equal((await person("POST /control/v1/pause/30")).code, 200);
+  assert.deepEqual(await Promise.all([rung(bell), rung(icon)]), [["ring"], ["ring"]], "the extension rests in both");
+
+  icon = elsewhere.bell("idle");
+  bell = agents.bell();
+  assert.equal((await person("POST /control/v1/resume")).code, 200);
+  assert.deepEqual(await Promise.all([rung(bell), rung(icon)]), [["ring"], ["ring"]], "and when it is over");
+
+  icon = elsewhere.bell("idle");
+  const call = server.send("click", { selector: "#buy" });
+  await (await agents.load()).serve("clicked");
+  assert.deepEqual(await call, { result: "clicked" });
+  assert.equal(await Promise.race([icon, server.secs(0.5)]), undefined, "a profile where nobody works is left alone");
 });
 
 test("while nobody works, a server starts no process and runs no timer", async (t) => {

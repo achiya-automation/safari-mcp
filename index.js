@@ -2307,10 +2307,18 @@ function _wakeWorker(reason) {
   }
 }
 
-// What the toolbar icons of the other profiles show has changed (waiting, paused or trouble): each
-// of their pages is told once to ask again.
+// The toolbar of every profile shows these, wherever the agents work. All else is news only there, and
+// comes with the answers to that extension's own requests.
+const _SHOWN_EVERYWHERE = new Set(["waiting", "paused", "trouble"]);
+_control.onState((state, before) => {
+  if (_SHOWN_EVERYWHERE.has(state) || _SHOWN_EVERYWHERE.has(before)) _ringIdlePages();
+});
+
+// Each profile's page is told once to ask again. The agents' own one is rung only while it sleeps: an
+// open request of its brings the news by itself.
 function _ringIdlePages() {
   _bells.ringIdle();
+  if (!_httpPollWaiters.size) _bells.ringAutomation();
 }
 
 // Lines for safari_doctor: how the extension is woken, and how long the last wake took.
