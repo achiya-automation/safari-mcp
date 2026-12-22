@@ -134,7 +134,7 @@
     else describeBefore(link, kit);
 
     view.icon = ICONS[view.kind] || "resting";
-    if (live) view.badge = badge(status);
+    if (live) view.badge = badge(status, view.kind);
     // The tooltip changes only with the state, not with every page that comes and goes.
     const short = view.kind === "working" ? say("working_some", agent)
       : view.kind === "waiting" && view.detail ? `${say("ask", agent)}: ${view.detail}`
@@ -150,9 +150,10 @@
     return view;
   }
 
-  // Safari paints every badge red, so it is kept for the one thing that needs the person: open questions.
-  function badge(status) {
-    const count = Array.isArray(status.asks) ? status.asks.length : 0;
+  // Safari paints every badge red, so it is kept for the one thing that needs the person: open questions. While they
+  // have stopped the agents none does.
+  function badge(status, kind) {
+    const count = kind !== "paused" && Array.isArray(status.asks) ? status.asks.length : 0;
     return count > 99 ? "99+" : count ? String(count) : "";
   }
 
@@ -168,6 +169,10 @@
     const active = jobs.filter((job) => seenAt - Number(job.at || 0) <= ACTIVE_MS);
     const asks = (Array.isArray(status.asks) ? status.asks : []).filter((ask) => ask && typeof ask === "object");
     const leftOver = Math.max(0, Math.trunc(Number(status.left?.tabs) || 0));
+    const connected = Number(status.sessions) > 0; // so an agent could start at any moment
+
+    // Whoever stopped the agents reads that before everything else, also before what Safari or an agent wants of them.
+    if (status.state === "paused") return stopped(kit, status, status.paused?.by === "focus" ? "focus" : "you");
 
     if (status.state === "waiting" && asks.length) {
       const [ask] = asks;
@@ -185,17 +190,14 @@
       if (!near && connection.shown?.includes(ask.id)) {
         view.or = say("or_done");
         view.secondary = goOn("done", { id: ask.id });
-      } else {
-        view.or = say("or");
-        view.secondary = button("pause", "do_stop_all");
-      }
+      } else orStop(kit);
       if (asks.length > 1) view.more = say.count("asks", asks.length - 1);
       else if (active.some((job) => host(job.host) !== host(ask.host))) view.more = say("others");
       return;
     }
 
     // Safari would stop an agent at every new site. That is this profile's own matter, which the server cannot see.
-    if (connection.sites === false && connection.here) return asksPerSite(kit);
+    if (connection.sites === false && connection.here) return asksPerSite(kit, status.state === "working");
 
     if (status.state === "trouble") {
       const code = String(status.trouble?.code || "");
@@ -211,8 +213,6 @@
       return;
     }
 
-    if (status.state === "paused") return stopped(kit, status, status.paused?.by === "focus" ? "focus" : "you");
-
     if (status.state === "working" || (active.length && !["left", "resting"].includes(status.state))) {
       describeWork(active, kit);
       if (leftOver) view.left = { text: say.count("leftover", leftOver), lead: say("can"), ...closing(leftOver, kit) };
@@ -227,11 +227,23 @@
       tell("left", say.count("left", leftOver));
       view.lead = say("can");
       view.primary = closing(leftOver, kit);
+      if (connected) orStop(kit);
       return;
     }
-    const first = !what && !page?.owned && Number(status.sessions) > 0;
+    const first = connected && !what && !page?.owned && !(Number(status.tabs?.open) > 0);
     tell("resting", say("resting", tagged), first ? say("resting_ready") : "");
     if (page?.owned) view.here = say("here_held", agent);
+    // An agent that thinks between two steps looks like one that is done. Before the first page of all there is nothing
+    // to stop.
+    if (connected && !first) {
+      view.lead = say("to_be_sure");
+      view.primary = button("pause", "do_stop_all");
+    }
+  }
+
+  function orStop({ say, button, view }) {
+    view.or = say("or");
+    view.secondary = button("pause", "do_stop_all");
   }
 
   // Closing is not the main button: a page the agent left may hold something the person still wants to see.
@@ -295,7 +307,8 @@
     view.primary = goOn("resume", { main: true });
   }
 
-  function asksPerSite({ say, button, tell, view, connection }) {
+  function asksPerSite(kit, working = false) {
+    const { say, button, tell, view, connection } = kit;
     if (connection.refused) {
       tell("sites", say("sites_no"), say("sites_refused"));
       view.primary = button("allow", "do_again", { main: true });
@@ -304,6 +317,7 @@
     tell("sites", say("sites"));
     view.lead = say("sites_lead");
     view.primary = button("allow", "do_allow", { main: true });
+    if (working) orStop(kit);
   }
 
   // The way in by a code, for a Mac where the two did not find each other by themselves. The button opens the form.

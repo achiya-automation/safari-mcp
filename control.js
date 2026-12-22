@@ -494,12 +494,18 @@ export function createControl(deps) {
     const hold = pauseHold();
     if (!hold) held.sessions.clear();
     const stuck = currentTrouble();
+    const open = jobs.openAsks();
     const next = jobs.status({
-      rev, trouble: stuck, held: held.sessions.size,
+      rev, trouble: stuck,
+      // A job with a question open waits as well, although no call of it was refused.
+      held: hold ? new Set([...held.sessions, ...open.map((ask) => ask.session)]).size : 0,
       paused: hold && { by: hold.by, until: hold.until, since: hold.since },
     });
     next.notify = notify();
-    const told = notices.look({ notify: next.notify, asks: jobs.openAsks(), trouble: stuck && { since: stuck.since, waiting: longestWait() } });
+    // Nobody who stopped the agents is called to one of them. What is still open is told when they may go on.
+    const told = notices.look({
+      notify: next.notify, asks: hold ? [] : open, trouble: stuck && !hold ? { since: stuck.since, waiting: longestWait() } : null,
+    });
     next.notices = told.list;
     noticesChangeAt = told.next;
     // The time of the last call moves all the time and is no news, nor is the order that follows from it.
@@ -814,6 +820,7 @@ export function createControl(deps) {
     if (reply.answer === "paused") return refuse(currentCall.getStore(), question.session, reply.until);
     const stillPaused = reply.until
       ? ` The user has paused browser agents ${reply.until}, so every other Safari tool still answers PAUSED_BY_USER.` : "";
+    const later = reply.until ? " The question is shown again when they let you go on." : "";
     if (reply.answer === "done") {
       return textResult(`done: the person says it is taken care of. Look at the page again (safari_snapshot) before you go on.${stillPaused}`);
     }
@@ -823,7 +830,7 @@ export function createControl(deps) {
     return textResult(
       "still waiting: the person has not answered yet, and nothing was done in the page. Call safari_ask_person again with the same " +
       "receipt to go on waiting. The question stays open for 30 minutes after your last call, so other work can be done in between." +
-      (reply.shown ? "" : " Nothing on this Mac shows such questions yet, so ask the person in your reply as well.") + stillPaused
+      (reply.shown ? "" : " Nothing on this Mac shows such questions yet, so ask the person in your reply as well.") + stillPaused + later
     );
   }
 
@@ -834,8 +841,9 @@ export function createControl(deps) {
 
   // What the page shows now. It is asked each time, so no order can leave an old state on the page.
   function pointerState(receipt) {
+    if (pauseHold()) return { state: "stopped" };
     const open = jobs.askAbout(receipt);
-    if (!open) return { state: pauseHold() ? "stopped" : "working" };
+    if (!open) return { state: "working" };
     return { state: "waiting", words: plainWords(open.what, 80), ask: open.id, ...(open.ref && { ref: open.ref }) };
   }
 

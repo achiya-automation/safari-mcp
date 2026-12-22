@@ -59,16 +59,16 @@ test("the status object has exactly the fields of the contract", () => {
   assert.deepEqual({ ...ask, id: "" }, { id: "", what: "Sign in to GitHub", host: "github.com", since: START + 5000 });
 });
 
-test("state is the first that is true: waiting, trouble, paused, working, left, resting", () => {
+test("state is the first that is true: paused, waiting, trouble, working, left, resting", () => {
   const w = world();
   const paused = { by: "user", until: null, since: START };
   const trouble = { code: "asleep", since: START };
   w.newTab(RECEIPT_A, "https://example.com/");
   const question = w.jobs.ask({ session: "s1", receipt: RECEIPT_A, what: "Enter the code" });
-  assert.equal(w.jobs.status({ paused, trouble }).state, "waiting");
+  assert.equal(w.jobs.status({ paused, trouble }).state, "paused", "whoever stopped the agents hears that first");
+  assert.equal(w.jobs.status({ trouble }).state, "waiting");
   w.jobs.answer(question.id);
-  assert.equal(w.jobs.status({ paused, trouble }).state, "trouble");
-  assert.equal(w.jobs.status({ paused }).state, "paused");
+  assert.equal(w.jobs.status({ trouble }).state, "trouble");
   assert.equal(w.jobs.status().state, "working");
   w.t += 60_001;
   assert.equal(w.jobs.status().state, "resting", "a minute after the last call nobody is working, and the page is not left yet");
@@ -435,6 +435,9 @@ test("the pages an agent works in: a call that runs, or one in the last minute",
   assert.deepEqual(recent(), [RECEIPT_B]);
   w.t += 60_000;
   assert.deepEqual(recent(), []);
+  w.jobs.ask({ session: "s1", receipt: RECEIPT_A, what: "Sign in" });
+  w.t += 5 * 60_000;
+  assert.deepEqual(recent(), [RECEIPT_A], "and one whose question is still open");
 });
 
 test("pages nobody uses: two hours without a call from their session, counted from the end of a pause, never with an open question", () => {

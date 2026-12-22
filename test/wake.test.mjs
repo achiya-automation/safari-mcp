@@ -155,7 +155,7 @@ test("where bells are switched off, the page is told to go away", () => {
 // ---------- waking ----------
 
 /** A bridge, a Safari and an extension that do what the test says. */
-function world({ mode = "bell", hasProfile = true, bell = false, met = true, safari = true, tab = () => "opened", ping = false } = {}) {
+function world({ mode = "bell", hasProfile = true, bell = false, met = true, safari = true, tab = () => "opened", ping = false, canOpenTab = true } = {}) {
   const clock = fakeClock();
   const state = { listening: false, waiting: false, running: false, lifeAt: -Infinity, connected: true, met };
   const seen = []; // what was done, with the time it was done at
@@ -164,7 +164,7 @@ function world({ mode = "bell", hasProfile = true, bell = false, met = true, saf
   const w = {
     clock, state, seen, logs: [], safari, held: bell,
     waker: createWaker({
-      mode, hasProfile, clock, line: () => ({ ...state }),
+      mode, hasProfile, canOpenTab, clock, line: () => ({ ...state }),
       log: (line) => w.logs.push(line),
       bells: {
         ringAutomation() { if (w.held) did("ring"); return w.held; },
@@ -450,6 +450,15 @@ test("the reply to /connect says how the worker will be woken", () => {
     assert.equal(waker.sleeps("w"), sleeps, `${mode}, can=${can}: only one that says what it can do sleeps by design`);
   }
   assert.equal(world().waker.sleeps(""), false);
+});
+
+test("where nothing here could wake it, the extension stays awake by itself", () => {
+  for (const [mode, can, told, sleeps] of [["bell", "bell,lanes", "bell", true], ["bell", "lanes", "legacy", false], ["tab", "bell", "legacy", false]]) {
+    const { waker } = world({ mode, canOpenTab: false });
+    assert.equal(waker.tell("w", can), told, `${mode}, can=${can}`);
+    assert.equal(waker.sleeps("w"), sleeps, `${mode}, can=${can}`);
+  }
+  assert.match(world({ canOpenTab: false }).waker.report()[0], /^wake: no bell held .+, so the extension stays awake by itself$/);
 });
 
 test("the worker that leads stays known however long it sleeps and however many others come by", () => {

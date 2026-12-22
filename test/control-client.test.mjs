@@ -207,6 +207,10 @@ test("with several that run, each is asked, and the most urgent is told first", 
   const asking = await listen(t, { act: closing, state: status({ state: "waiting", agent: "Cursor", asks: [{ id: "a1", what: "Sign in", host: "bank.example", since: NOW }], tabs: { open: 1, idle: 0 } }) });
   const mac = terminal(t, { ports: [resting.port, working.port, await freePort(), asking.port] });
   assert.deepEqual(await mac.run("status"), [0, "Cursor needs you on bank.example: Sign in.\nClaude is working in github.com.", ""]);
+  const before = working.state;
+  working.state = status({ state: "paused", paused: { by: "user", until: null, since: NOW } });
+  assert.match((await mac.run("status"))[1], /^The agents are paused\. .+\nCursor needs you/, "that they are stopped comes before everything else");
+  working.state = before;
   assert.deepEqual(await mac.run("show-tabs"), [0, "The page is in front of you in Safari.", ""]);
   assert.deepEqual(await mac.run("close-tabs --all"), [0, "Closed 3 pages.", ""]);
   assert.deepEqual(await mac.run("status"), [0, "No agent is working in Safari.", ""], "said once, not once for each");

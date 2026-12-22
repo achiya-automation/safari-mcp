@@ -2325,6 +2325,7 @@ const _bells = createBells({
 const _waker = createWaker({
   mode: _WAKE_MODE,
   hasProfile: _preferAppleScript,
+  canOpenTab: !safari.EXTENSION_ONLY, // AppleScript opens it
   log: (line) => console.error(`[Safari MCP] ${line}`),
   line: () => ({
     listening: _httpPollWaiters.size > 0 || !!_extensionWs,

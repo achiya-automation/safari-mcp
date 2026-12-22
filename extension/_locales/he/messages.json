@@ -327,6 +327,10 @@
     "message": "או",
     "description": "Between two buttons in the same sentence."
   },
+  "to_be_sure": {
+    "message": "ליתר ביטחון אפשר",
+    "description": "Before the button 'stop everything', when no agent is using Safari right now but one could start at any moment."
+  },
   "whenever": {
     "message": "מתי שנוח,",
     "description": "Leads to the button go_on while everything is stopped."

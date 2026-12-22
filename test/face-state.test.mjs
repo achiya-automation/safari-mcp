@@ -55,6 +55,7 @@ test("every state says one thing, with at most one main button and three jobs, i
 const EXPECTED = {
   "resting, connected for the first time": ["Claude isn\u2019t using Safari now. It\u2019s ready. Just ask it for something.", "", "resting", ""],
   "resting, with the last thing done": ["Claude isn\u2019t using Safari now.", "Last: Ordered a keyboard, 20 minutes ago", "resting", ""],
+  "resting between two steps": ["Claude isn\u2019t using Safari now. To be sure, [stop everything]", "Last: Ordered a keyboard, 20 minutes ago", "resting", ""],
   "working in one page": ["Claude is filling in a form on facebook.com. You can [stop it] or [go there]", "", "working", ""],
   "working in one page, with a task": ["Claude is working on github.com. Checking open pull requests. You can [stop it] or [go there]", "", "working", ""],
   "working in the page in front": ["Claude is filling in a form here. You can [stop it]", "", "working", ""],
@@ -68,6 +69,9 @@ const EXPECTED = {
   "stopped by the person": ["You stopped it. Safari is yours. Whenever you like, [!let Claude go on]", "3 jobs are waiting", "paused", ""],
   "stopped, with nothing waiting": ["You stopped it. Safari is yours. Whenever you like, [!let Claude go on]", "The pages stayed as they were", "paused", ""],
   "stopped for a while": ["You stopped it until 3:15 PM. Safari is yours. Whenever you like, [!let Claude go on]", "One job is waiting", "paused", ""],
+  "stopped, with a question open": ["You stopped it. Safari is yours. Whenever you like, [!let Claude go on]", "One job is waiting", "paused", ""],
+  "stopped, and Safari cannot be reached": ["You stopped it. Safari is yours. Whenever you like, [!let Claude go on]", "The pages stayed as they were", "paused", ""],
+  "stopped, where Safari asks on every site": ["You stopped it. Safari is yours. Whenever you like, [!let Claude go on]", "The pages stayed as they were", "paused", ""],
   "stopped by Focus": ["Focus stopped it. Safari is yours. Whenever you like, [!let Claude go on]", "2 jobs are waiting", "paused", ""],
   "cannot reach Safari": ["Claude can\u2019t reach Safari. There\u2019s no answer. [!Connect them again]", "", "trouble", ""],
   "cannot reach Safari: asleep": ["Claude can\u2019t reach Safari. The connection fell asleep. [!Connect them again]", "", "trouble", ""],
@@ -76,8 +80,9 @@ const EXPECTED = {
   "cannot reach Safari: trying": ["Claude can\u2019t reach Safari. There\u2019s no answer. [!Connecting\u2026]", "", "trouble", ""],
   "cannot reach Safari: tried": ["Claude can\u2019t reach Safari. Still no answer. Quit Safari and open it again. [!Try again]", "", "trouble", ""],
   "one page left behind": ["One page was left open, and nobody is using it. You can [close it]", "", "resting", ""],
-  "many pages left behind": ["14 pages were left open, and nobody is using them. You can [close them]", "Last: github.com, yesterday", "resting", ""],
+  "many pages left behind": ["14 pages were left open, and nobody is using them. You can [close them] or [stop everything]", "Last: github.com, yesterday", "resting", ""],
   "Safari asks on every site": ["Safari asks on every site. To keep things from stopping halfway, [!allow all sites]", "", "trouble", ""],
+  "Safari asks on every site, while an agent works": ["Safari asks on every site. To keep things from stopping halfway, [!allow all sites] or [stop everything]", "", "trouble", ""],
   "Safari asks on every site: refused": ["Safari didn\u2019t allow it. In its settings, under Extensions, choose Safari MCP, then Always Allow on Every Website. [!Try again]", "", "trouble", ""],
   "opened a moment ago": ["One moment.", "", "resting", ""],
   "still connecting": ["Connecting\u2026", "", "resting", ""],
@@ -146,11 +151,11 @@ test("a time is never torn from its number at the end of a line", () => {
 test("the first state of the list that is true is the one that is told", () => {
   // The server orders them; the popover follows `state` and does not decide again from the other fields.
   const everything = {
-    ...sample("waiting for the person").status, paused: { by: "user", until: null, since: NOW }, held: 2,
+    ...sample("waiting for the person").status, state: "paused", paused: { by: "user", until: null, since: NOW }, held: 2,
     trouble: { code: "asleep", since: NOW }, left: { tabs: 3, hosts: ["example.com"] },
   };
-  assert.equal(see(everything).kind, "waiting");
-  for (const state of ["trouble", "paused", "working", "left", "resting"]) {
+  assert.equal(see(everything).kind, "paused");
+  for (const state of ["waiting", "trouble", "working", "left", "resting"]) {
     const status = { ...everything, state, jobs: [{ id: "j1", agent: "Claude", host: "example.com", task: null, doing: "reading", since: NOW, at: NOW }] };
     assert.equal(see(status).kind, state === "resting" ? "left" : state, state);
   }
@@ -163,6 +168,28 @@ test("stopping comes first in nobody's way: Stop and Close are never the main bu
       if (["pause", "close"].includes(button.act)) assert.equal(button.main, false, `${one.name}: ${button.label}`);
     }
   }
+});
+
+test("while the agents are stopped nothing asks for the person: no question, no number, no permission", () => {
+  for (const one of SAMPLES.filter(({ status }) => status?.paused)) {
+    for (const lang of LANGUAGES) {
+      const view = viewOf(window, one, lang);
+      assert.deepEqual([view.kind, view.icon, view.badge, view.primary.act, view.primary.main, view.secondary], ["paused", "paused", "", "resume", true, null], one.name);
+    }
+  }
+});
+
+test("as long as an agent could start, one press stops them all, whatever the button shows", () => {
+  const offers = (one) => buttonsOf(viewOf(window, one, "en")).some((button) => button.act === "pause");
+  const without = SAMPLES.filter((one) => one.status?.sessions && !one.status.paused && !offers(one)).map((one) => one.name);
+  assert.deepEqual(without, [
+    "resting, connected for the first time", // nothing has happened yet, and nothing to stop
+    "waiting, after the page was shown", // two buttons are there already
+    "cannot reach Safari", "cannot reach Safari: asleep", "cannot reach Safari: not connected", "cannot reach Safari: closed",
+    "cannot reach Safari: trying", "cannot reach Safari: tried", // they cannot do anything
+    "Safari asks on every site", "Safari asks on every site: refused", // the first step, before any work
+  ]);
+  assert.equal(offers({ status: { ...sample("many pages left behind").status, sessions: 0 } }), false, "and none is offered where nobody could start");
 });
 
 test("a button says which page or question it is about", () => {

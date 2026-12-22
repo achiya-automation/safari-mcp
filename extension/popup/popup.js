@@ -194,7 +194,8 @@
       root.close();
       return true;
     },
-    done: ({ id }) => order(`ask/${id}/done`),
+    // The button says that the agent goes on, so it does, also when everything was stopped a moment ago.
+    done: async ({ id }) => (await order(`ask/${id}/done`)) && (!status?.paused || order("resume", (next) => !next.paused)),
     close: () => order("close-tabs/idle"),
     async fix() {
       connection.repair = "trying";

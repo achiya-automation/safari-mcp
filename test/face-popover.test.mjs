@@ -153,6 +153,21 @@ test("\"Take me there\" goes there and closes; back in the popover it is possibl
   assert.equal(second.sentence(), "Claude is filling in a form on facebook.com.");
 });
 
+test("\"let Claude go on\" is true also when everything was stopped a moment before", async () => {
+  const server = fakeServer({ status: at("waiting for the person") });
+  const browser = fakeBrowser({ local: { ...LOCAL } });
+  await (await popover({ server, browser })).press("Take me there");
+  const page = await popover({ server, browser });
+  server.order = (path) => {
+    // Stopped with the keys or in the terminal, and the news is still on its way here.
+    if (path === "ask/a3/done") server.change({ state: "paused", paused: { by: "user", until: null, since: NOW }, asks: [], jobs: [] });
+    if (path === "resume") server.change({ state: "working", paused: null, jobs: at("working in one page").jobs });
+  };
+  await page.press("let Claude go on");
+  assert.deepEqual(server.asked.filter((one) => one.startsWith("POST")).slice(-2), ["POST /control/v1/ask/a3/done", "POST /control/v1/resume"]);
+  assert.equal(page.sentence(), "Claude is filling in a form on facebook.com.");
+});
+
 test("a row of the list leads to its page", async () => {
   const server = fakeServer({ status: at("working in two pages") });
   const page = await popover({ server });

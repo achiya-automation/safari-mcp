@@ -338,7 +338,7 @@ test("the shortcut stops and starts by what is true now, not by what the button 
   const page = await backgroundPage({ server });
   const press = async (name) => { page.browser.commands.onCommand.fire(name); await settle(); };
   await press("toggle-pause");
-  assert.equal(server.control().at(-1), "POST pause/60");
+  assert.equal(server.control().at(-1), "POST pause/0", "until the same keys are pressed again, as the button stops them");
   server.status = { ...at("stopped by the person"), rev: 50 }; // stopped from the menu bar meanwhile
   await press("toggle-pause");
   assert.equal(server.control().at(-1), "POST resume");
@@ -383,6 +383,19 @@ test("the word on the page says to the server that it is done, and the button fo
   assert.equal(shown(page)[0], "needs");
   assert.equal(await page.window.Face.answered("a3"), true);
   assert.deepEqual([server.control().at(-1), ...shown(page).slice(0, 1), page.button.badge], ["POST ask/a3/done", "working", ""]);
+});
+
+test("the word on the page is true when everything was stopped meanwhile, too: the agent goes on", async () => {
+  const server = fakeServer({ status: at("stopped, with a question open") });
+  server.order = (path) => {
+    if (path === "ask/a3/done") server.change({ asks: [] });
+    if (path === "resume") server.change({ state: "working", paused: null, held: 0, jobs: at("working in one page").jobs });
+  };
+  const page = await backgroundPage({ server });
+  assert.equal(shown(page)[0], "paused");
+  assert.equal(await page.window.Face.answered("a3"), true);
+  assert.deepEqual(server.control().filter((one) => one.startsWith("POST")), ["POST ask/a3/done", "POST resume"]);
+  assert.equal(shown(page)[0], "working");
 });
 
 test("without a server that takes it, the page is told so and nothing changes", async () => {
