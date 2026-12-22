@@ -119,7 +119,7 @@ test("only host names leave: no address, title, receipt, session or token, whate
 
 test("plain words stay as the agent wrote them", () => {
   for (const text of [
-    "Checking open pull requests", "Sign in to LinkedIn", "בודק הזמנות פתוחות", "Approve code 483920 in the app", "Compare prices and/or shipping",
+    "Checking open pull requests", "Sign in to LinkedIn", "公開中の依頼を確認しています", "Approve code 483920 in the app", "Compare prices and/or shipping",
     "Report for 2026-12-22", "Read the release-2026-notes on docs.example2.com", "Fill form 3 of 12 (50% done)", "Réserver une table à 20:30",
   ]) assert.equal(plainWords(text), text);
   assert.equal(plainWords("Open https://www.shop.example/cart?id=1 now"), "Open shop.example now");
