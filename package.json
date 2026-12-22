@@ -82,6 +82,7 @@
     "mcp-helpers.js",
     "injected-validators.js",
     "injected-escape.js",
+    "native-window.js",
     "sensitive-fields.js",
     "agent-guide.js",
     "text-window.js",
