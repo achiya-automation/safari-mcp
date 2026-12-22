@@ -5002,7 +5002,7 @@ server.tool(
 server.tool(
   "safari_save_pdf",
   "Save the current page as a PDF file (an image of the whole page). No Safari UI interaction needed, and no tab is switched: a page that is not on show draws itself, and the reply says so.",
-  { path: z.string().describe("Absolute file path to save the PDF (e.g. /Users/am/Downloads/page.pdf)") },
+  { path: z.string().describe("Absolute file path to save the PDF (e.g. /Users/you/Downloads/page.pdf)") },
   async (args) => {
     const result = await safari.savePDF(args);
     return textResult(result);
