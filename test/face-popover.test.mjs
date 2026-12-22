@@ -324,6 +324,28 @@ test("the field for the code opens from the word that asks for it, and speaks to
   assert.equal(page.document.querySelector("[aria-expanded]"), null);
 });
 
+test("a code that is typed at once finds its field: the setup says \"click the icon, type the code and press Return\"", async () => {
+  const browser = unpaired(() => ({ ok: true }));
+  const page = await popover({ browser });
+  const field = page.document.querySelector("#code");
+  for (const key of ["x", " ", "\u05d0"]) assert.equal((await page.key(key, { target: page.document.body, code: "KeyX" })).defaultPrevented, false);
+  assert.equal(page.shown(".code label"), "", "nothing but a digit opens it");
+  const first = await page.key("4", { target: page.document.body, code: "Digit4" });
+  assert.deepEqual([first.defaultPrevented, page.document.activeElement, field.value], [true, field, "4"]);
+  field.value = "48291";
+  field.blur();
+  await page.key("\u0663", { target: page.document.body, code: "Digit3" });
+  assert.deepEqual([page.document.activeElement, field.value], [field, "4829-13"], "and leads back to it with the rest");
+  field.value = "4829-1376";
+  field.form.dispatchEvent(new page.window.Event("submit", { cancelable: true })); // what Return does in a form
+  await page.time.pass(20);
+  assert.deepEqual(browser.sent.filter(({ action }) => action === "pairBridge"), [{ action: "pairBridge", code: "4829-1376" }]);
+
+  const connected = await popover({ server: fakeServer({ status: at("working in one page") }) });
+  await connected.key("4", { target: connected.document.body, code: "Digit4" });
+  assert.equal(connected.shown(".code label"), "", "where no code is asked for a digit means nothing");
+});
+
 test("the word that opened the field closes it as well, and news while a person types moves nothing", async () => {
   const page = await popover({ browser: unpaired(() => ({ ok: true })) });
   await page.press("I have a code");

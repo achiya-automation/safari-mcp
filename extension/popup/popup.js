@@ -250,7 +250,8 @@
   // The code is typed by key as well as by letter: with a Hebrew or Arabic layout the same key gives another sign,
   // and a French one gives digits only with Shift.
   function typed(event) {
-    if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing || LATIN.test(event.key) || event.key.length > 1) return "";
+    if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing || event.key.length > 1) return "";
+    if (LATIN.test(event.key)) return event.key;
     const [, digit, letter] = /^(?:(?:Digit|Numpad)(\d)|Key([A-Z]))$/.exec(event.code) || [];
     return digit || (letter && !/\p{Script=Latin}/u.test(event.key) ? letter : "") || "";
   }
@@ -266,13 +267,18 @@
   }
 
   document.addEventListener("keydown", (event) => {
+    const sign = typed(event);
     if (event.target === at?.field) {
-      const sign = typed(event);
-      if (sign) {
+      if (sign && !LATIN.test(event.key)) {
         event.preventDefault();
         at.field.setRangeText(sign, at.field.selectionStart, at.field.selectionEnd, "end");
         at.field.value = tidy(at.field.value);
       }
+    } else if (/\d/.test(sign) && [at?.primary, at?.secondary].some((button) => button?.view?.act === "type")) {
+      // Whoever was told to click here and type the code does just that. The first digit opens the field.
+      event.preventDefault();
+      FaceRender.typing(at, true);
+      at.field.value = tidy(at.field.value + sign);
     } else if (event.key === "Enter" && !event.target?.closest?.("button") && at?.primary.view?.main) {
       // Return presses the main button, as in any Mac window. With the field for the code open, it leads there.
       event.preventDefault();
