@@ -281,7 +281,7 @@ function loadServer(safari, extension = NO_EXTENSION) {
     allowUserTabs: own.allowUserTabs, BLANK_TAB_SENTINEL: own.BLANK_TAB_SENTINEL,
     // The default mode.
     _preferAppleScript: false, _extensionConnected: extension.connected, _profileExtensionVerified: false,
-    _commandTimeouts: {}, _nullMeansFailure: new Set(), _autoWait,
+    _commandTimeouts: {}, _nullMeansFailure: new Set(), _autoWait, _IS_DAEMON: true, _safariSessionHint: () => "501:now",
     _waitForExtensionToWake: async () => {}, // it was never here, so nothing is waited for
   };
   const server = new Function(

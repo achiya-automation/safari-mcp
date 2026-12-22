@@ -421,6 +421,42 @@ test("a question ends without an answer when its time is over, or when its agent
   assert.deepEqual([w.jobs.openAsk("s1", RECEIPT_A), over], [null, []], "one that was answered is only put away");
 });
 
+test("before a tab is closed: whether the person was asked about it, and which session works in it", () => {
+  const over = [];
+  const w = world({ askOver: (ask) => over.push(ask) });
+  w.newTab(RECEIPT_A, "https://one.example/");
+  w.t += 1000;
+  w.newTab(RECEIPT_B, "https://two.example/");
+  const asked = () => [...w.opened.keys()].filter((key) => w.jobs.asking(key));
+  assert.deepEqual(asked(), []);
+  w.jobs.ask({ session: "s1", receipt: RECEIPT_A, what: "Sign in" });
+  assert.deepEqual(asked(), [RECEIPT_A]);
+  w.jobs.ask({ session: "s1", what: "Pick a day" });
+  assert.deepEqual(asked(), [RECEIPT_A, RECEIPT_B], "without a receipt it is about the page the session opened last");
+  w.jobs.answer(w.jobs.openAsk("s1", RECEIPT_A).id);
+  assert.deepEqual(asked(), [RECEIPT_B], "one that was answered is over");
+  w.t += 30 * 60_000;
+  assert.deepEqual(asked(), [], "and so is one whose time is over");
+
+  // Another process of the server shows this one. It keeps the page here as well, and that is all it does here.
+  over.length = 0;
+  w.jobs.ask({ session: "s1", receipt: RECEIPT_A, what: "Sign in", elsewhere: true });
+  assert.deepEqual([asked(), w.jobs.openAsks(), w.jobs.askAbout(RECEIPT_A), w.jobs.status().asks], [[RECEIPT_A], [], null, []]);
+  w.t += 30 * 60_000;
+  assert.deepEqual([asked(), over], [[], []], "its end is told where it was shown");
+  w.jobs.ask({ session: "s1", receipt: RECEIPT_A, what: "Sign in", elsewhere: true });
+  w.jobs.ask({ session: "s1", receipt: RECEIPT_A, what: "Sign in" });
+  assert.equal(w.jobs.openAsks().length, 1, "asked again when that process is gone, it is shown here");
+
+  const holders = () => [RECEIPT_A, RECEIPT_B].map((receipt) => w.jobs.holder(receipt));
+  assert.deepEqual(holders(), ["s1", "s1"]);
+  w.call("safari_read_page", { receipt: RECEIPT_A, session: "s2" });
+  assert.deepEqual(holders(), ["s2", "s1"], "whoever used it last");
+  w.jobs.sessionEnded("s2");
+  assert.deepEqual(holders(), ["", "s1"], "nobody once that session has ended");
+  assert.deepEqual([w.jobs.holder("receipt_CCCCCCCCCCCCCCCCCCCC3"), w.jobs.holder("")], ["", ""]);
+});
+
 test("the pages an agent works in: a call that runs, or one in the last minute", () => {
   const w = world();
   w.newTab(RECEIPT_A, "https://one.example/");

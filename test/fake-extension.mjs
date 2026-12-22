@@ -344,8 +344,10 @@ const JPEG = "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP////////////////////////////////
 function connectExtension({ port, token, profile, safari }) {
   const newWorker = () => randomBytes(16).toString("hex");
   const headers = { Origin: "safari-web-extension://0123ABCD-test", "X-Safari-MCP-Token": token, "X-Safari-MCP-Worker": newWorker() };
+  const line = new AbortController();
   const request = (method, path, body) => fetch(`http://127.0.0.1:${port}${path}`, {
     method, headers: { ...headers, ...(body ? { "Content-Type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}),
+    signal: line.signal,
   });
   const connect = async () => {
     const hello = await request("POST", `/connect?verifier=existing-tab-v1&protocol=popup-opener-lease-v2&build=${EXTENSION_BUILD}`);
@@ -374,6 +376,8 @@ function connectExtension({ port, token, profile, safari }) {
   const start = () => { void loop(); };
   return {
     connect, start, stop: () => { stopped = true; },
+    /** Safari itself is gone, and with it the request that was open. */
+    die: () => { stopped = true; line.abort(); },
     /**
      * Safari took the background page and gave the extension a new one. What the old one had in hand is never answered.
      * Loading takes Safari a moment, so the server meets the new one after the last word of the old one.
@@ -412,10 +416,10 @@ function installServer(root) {
   mkdirSync(app);
   mkdirSync(join(root, "home"));
   for (const name of STAND_INS) {
-    // To the server, Safari is running, the screen is unlocked unless `locked` exists, and AppleScript may run no script
-    // in a page, as on every new Mac.
+    // To the server, Safari is running unless `closed` exists, the screen is unlocked unless `locked` does, and AppleScript
+    // may run no script in a page, as on every new Mac.
     const says = {
-      pgrep: `case "$*" in *Safari) echo 4242; exit 0 ;; esac; exit 1`,
+      pgrep: `[ -e "${root}/closed" ] && exit 1; case "$*" in *Safari) echo 4242; exit 0 ;; esac; exit 1`,
       ps: `case "$*" in *lstart*) echo "Tue Dec 22 12:00:00 2026"; exit 0 ;; esac; exit 1`,
       ioreg: `[ -e "${root}/locked" ] && echo "<key>CGSSessionScreenIsLocked</key><true/>"; exit 0`,
       osascript: `case "$*" in *'do JavaScript "1" in document 1'*|*'then return (id of w as text) & "|"'*) ;; *) echo osascript >> "${root}/called" ;; esac
@@ -516,9 +520,31 @@ export async function startSafari({ profile = "", http = false, extension = true
     }
     return {
       safari, client, close, root, restart: () => worker.restart(),
+      /** The app that started the server quits: its end of the pipe closes, and the extension goes on working. The time
+       *  until the server is gone, in ms. A shared daemon has no such pipe and gets a signal, as from launchd. */
+      quit: async () => {
+        const from = Date.now();
+        if (!http) await first.close();
+        else { const gone = new Promise((resolve) => child.once("exit", resolve)); child.kill("SIGTERM"); await gone; }
+        return Date.now() - from;
+      },
+      /** A second server beside this one, as another app or another chat starts it. Its calls reach Safari through the first. */
+      another: async () => {
+        const transport = new StdioClientTransport({ command: process.execPath, args: [join(app, "index.js")], cwd: app, env: serverEnv, stderr: "pipe" });
+        let said = "";
+        transport.stderr.on("data", (chunk) => { said += chunk; });
+        const made = new Client({ name: "another-app", version: "0.0.0" });
+        clients.push(made);
+        await made.connect(transport);
+        return { client: made, quit: () => made.close(), log: () => said };
+      },
       call: async (name, args = {}, by = first, options = undefined) => outcome(await by.callTool({ name, arguments: args }, undefined, options)),
       tools: async (by = first) => (await by.listTools()).tools,
       lock: (locked) => (locked ? writeFileSync(join(root, "locked"), "") : rmSync(join(root, "locked"), { force: true })),
+      /** Safari unloaded the extension's background script, and nothing here can wake it. */
+      extensionSleeps: () => worker.die(),
+      /** The person quits Safari: its pages and its extension are gone. */
+      quitSafari: () => { worker.die(); safari.tabs = []; writeFileSync(join(root, "closed"), ""); },
       /** The stand-ins that were called, the ways to the real Mac the server tried. Two things that touch nothing are left
        *  out: its question whether AppleScript may run page scripts, and its look for the profile's window. */
       called: () => (existsSync(join(root, "called")) ? readFileSync(join(root, "called"), "utf8").trim().split("\n") : []),

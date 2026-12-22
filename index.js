@@ -7,7 +7,7 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { startTransport } from "./transport.js";
+import { planTransport, startTransport } from "./transport.js";
 import { currentSessionId, sessionCtx } from "./session-context.js";
 import { z } from "zod";
 import * as safari from "./safari.js";
@@ -226,7 +226,8 @@ function _daemonSessionId() {
 // ========== MEMORY GUARD: track & auto-close MCP-opened tabs ==========
 // Daemon log lines carry a wall-clock prefix so focus-restore traces and reaper kills can be
 // matched to the operation that was running (stdio mode stays byte-identical).
-if (process.env.SAFARI_MCP_HTTP && process.env.SAFARI_MCP_HTTP !== "0") {
+const _IS_DAEMON = planTransport(process.env).kind === "http"; // one process for many clients, and not one app's own
+if (_IS_DAEMON) {
   const _rawErr = console.error.bind(console);
   console.error = (...args) => _rawErr(new Date().toISOString().slice(11, 19), ...args);
 }
@@ -331,11 +332,19 @@ async function _evictOldestTab(sessionId) {
 // tabs it opened. They used to stay open until the daemon restarted, up to MAX_TABS for every
 // finished session. A tab whose close failed stays tracked, so shutdown and the memory sweep
 // still see it. Idea from PR #202 by @fahadjibransheikh.
-async function _closeSessionTabs(sessionId, why) {
+// A receipt is good for whoever holds it: another agent that was given it, or the same one after it
+// connected again. A tab that another session works in now goes over to that session, and closes with it.
+async function _closeSessionTabs(sessionId, why, asked = []) {
   const key = `${SESSION_ID}:${sessionId}`;
   _activeReceipts.delete(key);
   let closed = 0;
   for (const [tabKey, info] of _sessionTabs(key)) {
+    if (asked.includes(tabKey)) continue;
+    const holder = _control.holder(info.receipt);
+    if (holder && holder !== key) {
+      info.sessionId = holder;
+      continue;
+    }
     const outcome = await _oneCloseAtATime(() => _closeTrackedTab(info));
     if (outcome === "failed") continue;
     _untrackTab(tabKey, outcome === "closed" ? why : "");
@@ -345,11 +354,13 @@ async function _closeSessionTabs(sessionId, why) {
 }
 
 // The person's side hears of it before the tabs close, which is how they count as finished and not as taken away, and
-// once more for a call that ended meanwhile.
+// once more for a call that ended meanwhile. A question ends with its session, but not the page it was about: the person may
+// be typing there. That one closes when nobody has used it for long.
 async function _endSession(sessionId, why) {
   const key = `${SESSION_ID}:${sessionId}`;
+  const asked = _sessionTabs(key).map(([tabKey]) => tabKey).filter((tabKey) => _control.asking(tabKey));
   _control.sessionEnded(key);
-  await _closeSessionTabs(sessionId, why);
+  await _closeSessionTabs(sessionId, why, asked);
   _control.sessionEnded(key);
 }
 
@@ -439,34 +450,48 @@ function _receiptNeedsExtension(tool) {
   );
 }
 
-// Close all MCP-opened tabs on process exit
+// Close all MCP-opened tabs on process exit, each as at the end of an HTTP session: the extension by its receipt, AppleScript by
+// its marker. Two kinds of tab stay open: one that the person was asked something about, because they may be typing there, and
+// one that an agent goes on working in.
 async function _cleanupTabs() {
   if (_openedTabs.size === 0) return;
-  // The extension-only mode closes them as an HTTP session's end does: the extension, by receipt.
-  if (safari.EXTENSION_ONLY) {
-    console.error(`[Safari MCP] Cleanup: closing ${_openedTabs.size} MCP-opened tabs through the extension`);
-    for (const info of [..._openedTabs.values()]) await _oneCloseAtATime(() => _closeTrackedTab(info));
+  // Safari is closed, and its tabs with it. Either way of closing them would start it again.
+  if (_safariSessionHint() === "") {
     _openedTabs.clear();
     return;
   }
-  // A named Safari profile is extension-only: never mutate it through the
-  // AppleScript compatibility backend during process shutdown. Explicit tab
-  // closes are ownership-checked by the extension while the session is alive.
-  if (_preferAppleScript) {
-    console.error(`[Safari MCP] Cleanup: leaving ${_openedTabs.size} profile tabs for extension-safe cleanup`);
-    _openedTabs.clear();
-    return;
+  const all = _openedTabs.size;
+  const asked = [];
+  const used = [];
+  const due = [];
+  for (const tab of _openedTabs) {
+    const [key, info] = tab;
+    (_control.asking(key) ? asked : _goesOn(_control.holder(info.receipt)) ? used : due).push(tab);
   }
-  console.error(`[Safari MCP] Cleanup: closing ${_openedTabs.size} MCP-opened tabs`);
-  // Find each tab by its identity marker in the script that closes it — indices shift after
-  // every closure, and the marker is the only coordinate that survives navigation. closeTab()
-  // with no index would close only this session's active tab (#68).
-  for (const info of [..._openedTabs.values()]) {
-    try {
-      await _oneCloseAtATime(() => safari.closeTabByMarker(info.marker));
-    } catch {}
-  }
+  let closed = 0;
+  const close = async ([key, info]) => {
+    const outcome = await _closeTrackedTab(info);
+    if (outcome === "closed") closed++;
+    if (outcome !== "failed") _openedTabs.delete(key);
+  };
+  // The extension closes several at once. After a close by AppleScript the tabs behind it have new numbers, so there one
+  // follows the other.
+  await _oneCloseAtATime(() => Promise.all(due.filter(([, info]) => info.receipt).map(close)));
+  for (const tab of due.filter(([, info]) => !info.receipt)) await _oneCloseAtATime(() => close(tab));
+  console.error(`[Safari MCP] Cleanup: ${[
+    `closed ${closed} of ${all} tab(s)`,
+    asked.length && `left ${asked.length} open that the person was asked about`,
+    used.length && `left ${used.length} open for agents that go on`,
+  ].filter(Boolean).join(", ")}`);
   _openedTabs.clear();
+}
+
+// Whether the agent of a session goes on after this process. The clients of the shared daemon do: they connect again, with the
+// receipts they hold. The app that started a stdio server has quit, and its own session and the looks of its scripts end with
+// it. Any other session belongs to an agent of another process, which was given a receipt of this one.
+function _goesOn(session) {
+  if (!session || _IS_DAEMON) return Boolean(session);
+  return session !== `${SESSION_ID}:_default` && !session.startsWith(`${SESSION_ID}:batch:`);
 }
 
 // Periodic memory check — proactive monitoring with warning + action thresholds
@@ -618,8 +643,18 @@ async function _shutdown() {
   // Cap tab cleanup — if the daemon/Safari is wedged at shutdown (exactly when a SIGTERM
   // tends to arrive), listTabs/closeTab can each block for their full timeout; never let
   // that hang the exit past 3s.
-  await Promise.race([_cleanupTabs(), new Promise(r => setTimeout(r, 3000))]);
+  await Promise.race([_cleanupTabs().then(_leaveLast).catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
   process.exit(0);
+}
+
+// The servers that one app started end together, and the tabs of all of them close through the one that holds the extension.
+// So that one goes last: when no other server is at work or has been heard for a moment.
+let _peerHeardAt = -Infinity;
+let _peerCalls = 0;
+async function _leaveLast() {
+  if (!_isExtensionHost || _IS_DAEMON || Date.now() - _peerHeardAt > 20_000) return; // each one asks every 10 s
+  const from = Date.now();
+  while (_peerCalls || Date.now() - Math.max(from, _peerHeardAt) < 700) await new Promise((r) => setTimeout(r, 50));
 }
 
 for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
@@ -634,7 +669,7 @@ for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
 }
 process.on("exit", () => {
   if (_openedTabs.size > 0) {
-    console.error(`[Safari MCP] Exit: ${_openedTabs.size} tabs were tracked for cleanup`);
+    console.error(`[Safari MCP] Exit: ${_openedTabs.size} tab(s) this server opened may still be open`);
   }
 });
 
@@ -2045,6 +2080,7 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow", provenId)}
         res.end(JSON.stringify({ error: "Forbidden: invalid local token" }));
         return;
       }
+      _peerHeardAt = Date.now();
       const requestUrl = new URL(req.url, `http://127.0.0.1:${HTTP_PORT}`);
       const requestedProfile = requestUrl.searchParams.get("profile") || "";
       const hostProfile = process.env.SAFARI_PROFILE || "";
@@ -2071,6 +2107,7 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow", provenId)}
         if (bodyTooLarge) return;
         let call = { as: "", reads: false, waited: 0 };
         let tellWait = false; // only a server that says how long its call has waited hears how long it did in the end
+        _peerCalls += 1;
         try {
           const { type, payload, profile = "", as = type, reads, waited, agent, task, idleMin } = JSON.parse(body);
           tellWait = waited !== undefined;
@@ -2120,6 +2157,9 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow", provenId)}
           const { message, dispatched, code, ran } = withAnswer(err, { type: call.as, reads: call.reads });
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: message, dispatched, code, ran, waited: tellWait ? call.waited : undefined }));
+        } finally {
+          _peerCalls -= 1;
+          _peerHeardAt = Date.now();
         }
       });
       return;
@@ -2336,9 +2376,10 @@ const _waker = createWaker({
   }),
   bells: _bells,
   safariRunning: () => _safariSessionHint() !== "",
-  openSafari: () => safari.openSafariInBackground(),
+  // A server that ends opens nothing any more: nobody would close it again. The bell still wakes an extension that sleeps.
+  openSafari: async () => { if (!_cleaningUp) await safari.openSafariInBackground(); },
   safariGone: () => _forgetSafari(),
-  openTab: () => safari.openWakePage(wakePageUrl(HTTP_PORT)),
+  openTab: async () => (_cleaningUp ? "ending" : safari.openWakePage(wakePageUrl(HTTP_PORT))),
   closeTab: () => safari.closeWakePage(wakePageUrl(HTTP_PORT)),
   openWindow: () => safari.openProfileWindow(),
   // Pages of the profile with the extension's script in them wake it as soon as they are answered.

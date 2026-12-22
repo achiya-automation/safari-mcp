@@ -806,11 +806,23 @@ export function createControl(deps) {
     return reply(answer || "waiting");
   }
 
+  // The popup talks to the process that holds the extension, so the question has to be there. This one takes a note of
+  // it: it is the one that closes the page, and it does not while the question is open.
+  async function askThere(question) {
+    if (bridge.isHost()) return null;
+    const note = jobs.ask({ ...question, elsewhere: true });
+    note.waiting += 1;
+    const reply = await tellHost({ kind: "ask", ...question }, askHoldMs + 5000);
+    note.waiting -= 1;
+    note.at = now();
+    if (reply?.answer !== "waiting") jobs.collect(note);
+    return reply;
+  }
+
   // The handler of safari_ask_person.
   async function askPerson({ what, receipt, ref }, extra) {
     const question = { session: deps.sessionKey(), receipt: newest(receipt) || deps.activeReceipt(), what, ref };
-    // The popup talks to the process that holds the extension, so the question has to be there.
-    const reply = await tellHost({ kind: "ask", ...question }, askHoldMs + 5000) || await askHere(question, extra?.signal);
+    const reply = await askThere(question) || await askHere(question, extra?.signal);
     if (reply.answer === "paused") return refuse(currentCall.getStore(), question.session, reply.until);
     const stillPaused = reply.until
       ? ` The user has paused browser agents ${reply.until}, so every other Safari tool still answers PAUSED_BY_USER.` : "";
@@ -997,6 +1009,8 @@ export function createControl(deps) {
     gate, refuseCommand, whileWaiting, beforeStep, beforeAppleScript, askPerson, aboutCall, proxied, status,
     // The name to show for the agent of a session, or "" when it gave none.
     agentOf: (session) => jobs.agentOf(session) || "",
+    // Whether the person was asked about a tracked tab and has not answered, and the session that works in a page now.
+    asking: jobs.asking, holder: jobs.holder,
     routes: (req, res) => personRoutes(req, res) || peerRoute(req, res),
     sessionEnded: (key) => { jobs.sessionEnded(key); changed(true); },
     // Null, or { by, until } while the person has paused the agents.

@@ -304,7 +304,7 @@ function loadServer(safari, extension = NO_EXTENSION, profile = "") {
     allowUserTabs: own.allowUserTabs, BLANK_TAB_SENTINEL: own.BLANK_TAB_SENTINEL,
     // The default mode, or a named profile whose extension worker is connected and verified.
     _preferAppleScript: !!profile, _extensionConnected: extension.connected, _profileExtensionVerified: !!profile,
-    _commandTimeouts: {}, _nullMeansFailure: new Set(), _autoWait, commands,
+    _commandTimeouts: {}, _nullMeansFailure: new Set(), _autoWait, _IS_DAEMON: true, _safariSessionHint: () => "501:now", commands,
   };
   const server = new Function(
     ...Object.keys(deps),
