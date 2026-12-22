@@ -459,6 +459,9 @@ function runPage(name, { reach, tell, pauses }) {
 // ---------------------------------------------------------------------------------------------
 // The server's side
 
+/** The scripts that Safari has unloaded, by the id each of them gave itself. */
+const unloaded = new Set();
+
 /**
  * Hands out commands in the order they were sent, and never holds one back for its lane: what is
  * under test is that the extension keeps the order itself.
@@ -578,7 +581,8 @@ export async function startBridge({ lanes = 3, wake = "bell", profile = null, to
         });
       }
       state.polls -= 1;
-      if (res.destroyed) return undefined;
+      // Its script may be gone, and the end of its request not here yet. It takes no command with it.
+      if (res.destroyed || unloaded.has(signed.workerId)) return res.destroy();
       if (!queue.length) return answer(204);
       const command = queue.shift();
       const slow = state.slowBodies.shift();
@@ -603,6 +607,7 @@ export async function startBridge({ lanes = 3, wake = "bell", profile = null, to
     const id = `c${nextId++}`;
     const started = Date.now();
     const reply = new Promise((resolve) => { waiting.set(id, resolve); }).then((answer) => ({ ...answer, ms: answer.at - started }));
+    setTimeout(() => waiting.get(id)?.({ error: `the lab: nobody answered ${type} within a minute`, at: Date.now() }), 60000).unref();
     queue.push({ id, type, payload: { sessionId: "S", ...payload }, ...(lane === undefined ? {} : { lane }) });
     for (const done of [...open]) done();
     setTimeout(() => { if (unheard()) ring(1, "automation"); }, 50);
@@ -659,6 +664,7 @@ export function startExtension(options) {
   if (token) safari.kept.local.mcpPairedBridgeTokenV1 = token;
 
   let alive = true;
+  let workerId = "";
   const timers = new Map(); // the ones that still run: id -> what stops it
   const log = [];
   const requests = [];
@@ -726,6 +732,7 @@ export function startExtension(options) {
     if (!allowed.some((base) => String(url).startsWith(base))) throw new TypeError("nothing listens at " + new URL(url).origin);
     const headers = new Headers(init.headers || {});
     headers.set("Origin", "safari-web-extension://0123ABCD-test");
+    workerId = headers.get("X-Safari-MCP-Worker") || workerId;
     const entry = { path: new URL(url).pathname, method: init.method || "GET", at: Date.now(), body: init.body };
     requests.push(entry);
     const response = await fetch(url, { ...init, headers, signal: init.signal ? AbortSignal.any([init.signal, gone.signal]) : gone.signal });
@@ -737,6 +744,7 @@ export function startExtension(options) {
     if (safari.background.running === extension) safari.background.running = null;
     for (const [id, clear] of timers) clear(id);
     timers.clear();
+    unloaded.add(workerId);
     gone.abort();
     for (const view of Object.values(listeners)) for (const listener of [...view.mine.keys()]) view.removeListener(listener);
   }
