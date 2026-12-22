@@ -301,23 +301,30 @@ test("a command still in line is dropped by a pause and never runs; one already 
 });
 
 test("a call that waits hears of the pause also when macOS does not report that the record changed", async () => {
-  // The folder of the record is a link. It leads to another folder from one moment to the next, and nothing happens
-  // in the one that is watched.
-  const [before, after, link] = ["before", "after", "link"].map((name) => join(folder, name));
-  for (const dir of [before, after]) mkdirSync(dir);
-  createHoldFile(join(after, "control.json")).pause(0);
-  symlinkSync(before, link);
-  const w = world({ file: join(link, "control.json") });
-  const inLine = () => w.command("click", () => new Promise((_, reject) => { w.queue.push({ type: "click", reject }); }));
-  const own = w.tool("safari_click", inLine)({}, {});
-  const ofAnother = w.control.proxied({ type: "click", payload: { sessionId: "theirs" } }, inLine).catch((error) => error.message);
-  await sleep(20);
-  rmSync(link);
-  symlinkSync(after, link);
-  const heard = await Promise.race([Promise.all([own, ofAnother]), sleep(5000)]);
-  assert.ok(heard, "still waiting after five seconds");
-  assert.equal(text(heard[0]), pauseText("until the user resumes"));
-  assert.equal(heard[1], `Tab safety: ${pauseText("until the user resumes")}`);
+  const paused = pauseText("until the user resumes");
+  await Promise.all([
+    ["a call of this process", (w, inLine) => w.tool("safari_click", inLine)({}, {}).then(text), paused],
+    ["a command of another process", (w, inLine) => w.control.proxied({ type: "click", payload: { sessionId: "theirs" } }, inLine)
+      .catch((error) => error.message), `Tab safety: ${paused}`],
+  ].map(async ([who, call, answer], n) => {
+    // The folder of the record is a link. It leads to another folder from one moment to the next, and nothing happens
+    // in the one that is watched.
+    const [before, after, link] = ["before", "after", "link"].map((name) => join(folder, `${name}-${n}`));
+    for (const dir of [before, after]) mkdirSync(dir);
+    createHoldFile(join(after, "control.json")).pause(0);
+    symlinkSync(before, link);
+    let looks = 0;
+    const w = world({ file: join(link, "control.json"), now: () => { looks += 1; return Date.now(); } });
+    const waiting = call(w, () => w.command("click", () => new Promise((_, reject) => { w.queue.push({ type: "click", reject }); })));
+    await sleep(20);
+    rmSync(link);
+    symlinkSync(after, link);
+    assert.equal(await Promise.race([waiting, sleep(5000)]), answer, who);
+    await sleep(100);
+    looks = 0;
+    await sleep(1200);
+    assert.equal(looks, 0, `${who}: nobody waits any more, so nobody looks either`);
+  }));
 });
 
 test("closing a page stays in line through a pause", async () => {
