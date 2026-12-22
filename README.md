@@ -636,7 +636,7 @@ None of the three takes away the tab you are looking at, and all of them work on
 | `safari_analyze_page` | Full page analysis in one call |
 | `safari_setup` | Connect Safari one step at a time: finds out by itself what is missing and says the one next step |
 | `safari_doctor` | What works and what is missing: the extension first, then the macOS permissions a few tools need, then the connection in detail |
-| `safari_reload_extension` | Hot-reload the Safari MCP Bridge extension without a manual toggle |
+| `safari_reload_extension` | Hot-reload the Safari MCP extension without a manual toggle |
 
 ### Automation (1)
 | Tool | Description |
