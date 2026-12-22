@@ -1,0 +1,236 @@
+// The person's side in the whole server: index.js itself, a real MCP client, a scripted extension, and nobody's
+// Safari. What control.js and jobs.js do on their own is in their own tests; this is about where index.js asks them.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { controlKey } from "../control.js";
+import { SAFARI_EXTENSION_STORAGE_GLOB } from "../worker-ledger.js";
+import { call, fakeExtension, freePort, makeMac, signedClient, wholeServer } from "./control-harness.mjs";
+
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+const PAUSED = /^PAUSED_BY_USER until \d\d:\d\d\. The user paused browser agents; nothing was done\. Do not retry/;
+
+/** One server with an extension, given to every test in turn. */
+let mac, server, extension, agent;
+test.before(async () => {
+  mac = makeMac();
+  server = await wholeServer({ mac, port: await freePort() });
+  extension = await fakeExtension(server);
+  agent = await server.agent();
+});
+test.afterEach(() => server.ask("POST /control/v1/resume"));
+test.after(async () => {
+  extension?.stop();
+  await server?.stop();
+  mac?.remove();
+});
+const receiptOf = (reply) => JSON.parse(reply.text).receipt;
+// Asking which app is in front, or what this process is allowed to do, touches no page.
+const reachesSafari = (line) => /^(?:osascript|open|screencapture|safari-helper)\b/.test(line) &&
+  !/^safari-helper .*"(?:getFrontApp|preflight)"|do JavaScript "1" in document 1/.test(line);
+// The best of three, because a busy Mac can hold any single call up for longer than it takes.
+async function quickly(by, name, args) {
+  const replies = [];
+  while (replies.length < 3 && !replies.some((reply) => reply.ms < 100)) replies.push(await by(name, args));
+  assert.ok(replies.at(-1).ms < 100, `${name} took ${replies.map((reply) => Math.round(reply.ms)).join(", ")} ms`);
+  return replies[0];
+}
+const newTab = async (args = {}, by = agent) => receiptOf(await by("safari_new_tab", { url: "https://example.com/", ...args }));
+
+test("the control key opens these routes and nothing else, and nothing else opens them", async () => {
+  const { port, httpPort, token, ask } = server;
+  const peerToken = readFileSync(join(mac.home, ".safari-mcp-proxy-token"), "utf8").trim();
+  assert.equal((await ask("GET /control/v1/status")).code, 200);
+  for (const headers of [{}, { "x-safari-mcp-token": token }, { "x-local-token": peerToken }, { authorization: `Bearer ${token}` }]) {
+    assert.equal((await call(port, "GET", "/control/v1/status", headers)).code, 401);
+    assert.equal((await call(port, "POST", "/control/v1/pause/0", headers)).code, 401);
+  }
+  await assert.rejects(signedClient(port, token)("GET /control/v1/status"), /does not hold the key/);
+  assert.equal((await ask("GET /control/v1/status", { key: token })).code, 401, "signed with the bridge token itself");
+  assert.equal((await server.status()).paused, null, "none of these paused anything");
+
+  // A web page is turned away before the key is looked at, and the port of the MCP server knows no such route.
+  assert.equal((await call(port, "GET", `/control/v1/challenge?c=${"ab".repeat(24)}`, { origin: "https://evil.example" })).code, 403);
+  assert.equal((await ask("GET /control/v1/status", { headers: { origin: "https://evil.example" } })).code, 403);
+  assert.notEqual((await call(httpPort, "GET", "/control/v1/status")).code, 200);
+
+  // The other way round: what the control key signs is no extension and no other server.
+  const worker = { origin: "safari-web-extension://0123ABCD-test" };
+  for (const line of ["GET /poll", "POST /heartbeat", "POST /connect?verifier=existing-tab-v1&protocol=popup-opener-lease-v2"]) {
+    assert.equal((await ask(line, { headers: worker, signPath: line.split(" ")[1].split("?")[0] })).code, 401, line);
+  }
+  assert.equal((await call(port, "POST", "/proxy-command", { "x-local-token": controlKey(token) }, "{}")).code, 403);
+});
+
+test("a person sees what an agent is doing in words and host names, and never an address, a title or a receipt", async () => {
+  extension.answers.new_tab = ({ url }) => ({ title: "Secret title", safeUrl: url, receipt: "R".repeat(8) + "abcdefgh12345678ijkl", tabIndex: 1 });
+  const receipt = await newTab({ url: "https://clinic.example/private/path?token=abc123", task: "Booking an appointment" });
+  delete extension.answers.new_tab;
+  const status = await server.status();
+  const job = status.jobs.find((one) => one.host === "clinic.example");
+  assert.deepEqual([job.agent, job.task, job.doing], ["Claude", "Booking an appointment", "opening"]);
+  assert.deepEqual([status.state, status.agent, status.sessions], ["working", "Claude", 1]);
+  const all = JSON.stringify(status);
+  for (const secret of ["private", "path", "token", "abc123", "Secret title", receipt, server.token, mac.root]) assert.ok(!all.includes(secret), secret);
+
+  await agent("safari_read_page", { receipt });
+  assert.equal((await server.status()).jobs.find((one) => one.id === job.id).doing, "reading");
+  await agent("safari_close_tab", { receipt });
+  const after = await server.status();
+  assert.equal(after.jobs.some((one) => one.id === job.id), false);
+  assert.deepEqual([after.done[0].task, after.done[0].host], ["Booking an appointment", "clinic.example"]);
+});
+
+test("during a pause a call is answered in under 100 ms and nothing reaches the extension", async () => {
+  const receipt = await newTab();
+  const { body: paused } = await server.ask("POST /control/v1/pause/30");
+  assert.deepEqual([paused.state, paused.paused.by], ["paused", "user"]);
+  const before = extension.commands.length;
+  for (const [name, args] of [["safari_read_page", { receipt }], ["safari_new_tab", { url: "https://example.com/" }], ["safari_list_tabs", {}],
+    ["safari_evaluate", { receipt, script: "1" }], ["safari_run_script", { steps: [{ action: "readPage", args: {} }] }], ["safari_reload_extension", {}]]) {
+    const reply = await quickly(agent, name, args);
+    assert.match(reply.text, PAUSED, name);
+    assert.equal(reply.isError, true, name);
+  }
+  assert.equal(extension.commands.length, before);
+  assert.equal((await server.status()).held, 1, "one agent was refused, however often it asked");
+
+  // How things stand, and closing one's own page, work all the same.
+  assert.match((await agent("safari_doctor")).text, /Pause: ON, until \d\d:\d\d\. Only the user ends it/);
+  assert.equal((await agent("safari_close_tab", { receipt })).isError, false);
+  assert.equal(extension.sent("close_tab").at(-1).payload.receipt, receipt);
+
+  const { body: resumed } = await server.ask("POST /control/v1/resume");
+  assert.equal(resumed.paused, null);
+  assert.equal((await agent("safari_new_tab", { url: "https://example.com/" })).isError, false);
+});
+
+test("a call that waits for the extension hears of the pause at once, and never runs", async () => {
+  const receipt = await newTab();
+  extension.asleep = true;
+  await server.until("the poll that was still open", async () => { await agent("safari_doctor"); return true; });
+  // The open poll takes one command. The next one finds nobody and waits.
+  const first = agent("safari_read_page", { receipt });
+  await sleep(300);
+  const second = agent("safari_read_page", { receipt });
+  await sleep(500);
+  const before = extension.sent("read_page").length;
+  const pausedAt = performance.now();
+  await server.ask("POST /control/v1/pause/0");
+  const reply = await second;
+  assert.match(reply.text, /^PAUSED_BY_USER until the user resumes\. The user paused browser agents; nothing was done\./);
+  assert.ok(performance.now() - pausedAt < 1000, "at once");
+  await first;
+  extension.asleep = false;
+  await server.ask("POST /control/v1/resume");
+  await sleep(300);
+  assert.equal(extension.sent("read_page").length, before, "the refused call did not run after the pause either");
+});
+
+test("a script stops at the step where the pause began, and says so", async () => {
+  const receipt = await newTab();
+  extension.answers.read_page = async () => { await server.ask("POST /control/v1/pause/60"); return JSON.stringify({ title: "", url: "", text: "read" }); };
+  const clicks = extension.sent("click").length;
+  const reply = await agent("safari_run_script", { steps: [
+    { action: "readPage", args: { receipt } }, { action: "click", args: { receipt, selector: "#pay" } }, { action: "click", args: { receipt, selector: "#pay" } },
+  ] });
+  delete extension.answers.read_page;
+  assert.match(reply.text, /PAUSED_BY_USER until \d\d:\d\d\. The user paused browser agents while this call was running: what had already started was finished, and nothing after it was done\./);
+  assert.equal(reply.isError, true);
+  assert.equal(extension.sent("click").length, clicks);
+});
+
+test("every poll reply names the revision of the status, so the extension knows when to look", async () => {
+  const { rev } = await server.status();
+  assert.ok(rev > 0);
+  await server.ask("POST /control/v1/pause/0");
+  await server.ask("POST /control/v1/resume");
+  const then = (await server.status()).rev;
+  assert.ok(then >= rev + 2);
+  await newTab(); // a command takes the open poll back with it
+  await server.until("a poll with the new revision", () => extension.revisions.at(-1) >= then);
+});
+
+test("a second server on the same Mac obeys the pause, and the one with the extension lists what its agents do", async () => {
+  const second = await wholeServer({ mac, port: server.port });
+  try {
+    assert.match(second.log(), /in use/);
+    const other = await second.agent("some-other-client");
+    const receipt = await newTab({ url: "https://second.example/a/b", task: "Reading the news" }, other);
+    const job = (await server.status()).jobs.find((one) => one.host === "second.example");
+    assert.deepEqual([job?.agent, job?.task], ["some-other-client", "Reading the news"]);
+    const seen = extension.commands.length;
+    await server.ask("POST /control/v1/pause/120");
+    await sleep(300); // it looks at the record four times a second
+    assert.match((await quickly(other, "safari_read_page", { receipt })).text, PAUSED);
+    assert.equal(extension.commands.length, seen);
+    await server.until("the refused agent on the list", async () => (await server.status()).held === 1);
+    await server.ask("POST /control/v1/resume");
+    await sleep(300);
+    assert.equal((await other("safari_read_page", { receipt })).isError, false);
+    await other("safari_close_tab", { receipt });
+  } finally {
+    await second.stop();
+  }
+});
+
+test("no program that could reach the person's own Safari ran in any of this", () => {
+  assert.deepEqual(mac.called().filter(reachesSafari), []);
+});
+
+test("without a profile there is another way into Safari, and a pause closes it in the middle of a call as well", async () => {
+  const other = makeMac();
+  other.safariRuns();
+  const plain = await wholeServer({ mac: other, port: await freePort(), profile: "" });
+  const worker = await fakeExtension(plain);
+  try {
+    const claude = await plain.agent();
+    const receipt = await newTab({}, claude);
+    // The extension fails while the person presses the button. AppleScript would be tried next.
+    const pauseThen = (then) => async () => { await plain.ask("POST /control/v1/pause/0"); return then(); };
+    const fails = () => { throw new Error("The page did not answer"); };
+    for (const [name, command, answer, args] of [
+      ["safari_read_page", "read_page", fails, {}], ["safari_extract_meta", "evaluate", fails, {}],
+      ["safari_native_click", "get_tab_locus", () => ({ windowId: 1, index: 1 }), { x: 5, y: 5 }],
+    ]) {
+      worker.answers[command] = pauseThen(answer);
+      const before = other.called().filter(reachesSafari).length;
+      const reply = await claude(name, { receipt, ...args });
+      assert.match(reply.text, /PAUSED_BY_USER until the user resumes/, name);
+      assert.equal(reply.isError, true, name);
+      assert.deepEqual(other.called().filter(reachesSafari).slice(before), [], `${name} reached for Safari`);
+      delete worker.answers[command];
+      await plain.ask("POST /control/v1/resume");
+    }
+    // A script does its steps through AppleScript here. The one that runs finishes, and no other begins.
+    const script = claude("safari_run_script", { steps: [{ action: "waitForTime", args: { ms: 700 } }, { action: "waitForTime", args: { ms: 1 } }] });
+    await sleep(300);
+    await plain.ask("POST /control/v1/pause/0");
+    assert.match((await script).text, /^PAUSED_BY_USER until the user resumes\. The user paused browser agents while this call was running/);
+  } finally {
+    worker.stop();
+    await plain.stop();
+    other.remove();
+  }
+});
+
+test("the switch in the toolbar of an older extension stops the agents too, although it tells the server nothing", async () => {
+  const other = makeMac();
+  // What Safari keeps for the extension in one profile, where worker-ledger.js looks for it.
+  const store = join(other.home, SAFARI_EXTENSION_STORAGE_GLOB, "0123-ABCD", "com.achiya-automation.safari-mcp.Extension (0123)");
+  mkdirSync(store, { recursive: true });
+  execFileSync("/usr/bin/sqlite3", [join(store, "LocalStorage.db"), "CREATE TABLE extension_storage (key TEXT, value TEXT);" +
+    `INSERT INTO extension_storage VALUES ('mcpVerifiedProfile','"Agents"'),('mcpStatus','"paused"'),('_heartbeat','${Date.now()}');`]);
+  const old = await wholeServer({ mac: other, port: await freePort() });
+  try {
+    const reply = await (await old.agent())("safari_new_tab", { url: "https://example.com/" });
+    assert.match(reply.text, /^PAUSED_BY_USER until the user resumes\./);
+    assert.ok(reply.ms < 5000, `${Math.round(reply.ms)} ms, where a call used to wait for the extension for 30 s and more`);
+    assert.equal((await old.status()).state, "paused");
+  } finally {
+    await old.stop();
+    other.remove();
+  }
+});

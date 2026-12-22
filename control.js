@@ -169,8 +169,8 @@ export function pauseText(until, { started = false } = {}) {
 
 // The same as an error, for the places inside a tool call where the pause stops it. "Tab safety:" is how the
 // server marks a refusal that must never be tried another way (extensionOrFallback), older servers included.
-function pausedError(hold, extra = {}) {
-  return Object.assign(new Error(`Tab safety: ${pauseText(untilWords(hold))}`), { code: "PAUSED_BY_USER", dispatched: false, ...extra });
+function pausedError(hold, { started = false, ...extra } = {}) {
+  return Object.assign(new Error(`Tab safety: ${pauseText(untilWords(hold), { started })}`), { code: "PAUSED_BY_USER", dispatched: false, ...extra });
 }
 
 // "until 14:30" out of a pause reply, whichever process wrote it, else "".
@@ -515,11 +515,11 @@ export function createControl(deps) {
         const reply = await currentCall.run(run, () => handler(...call));
         const text = reply?.content?.[0]?.text;
         facts = reply?.isError ? { error: String(text) } : factsOf(op, text);
-        // A step was refused and the script answered as if nothing had happened: the pause is the news.
-        if (run.refused && !JSON.stringify(reply?.content ?? "").includes("PAUSED_BY_USER")) {
-          return { ...reply, content: [...(reply?.content ?? []), { type: "text", text: pauseText(run.refused, { started: true }) }], isError: true };
-        }
-        return reply;
+        if (!run.refused) return reply;
+        // A step was refused and the tool answered as if nothing had happened: the pause is the news.
+        const content = [...(reply?.content ?? [])];
+        if (!JSON.stringify(content).includes("PAUSED_BY_USER")) content.push({ type: "text", text: pauseText(run.refused, { started: true }) });
+        return { ...reply, content, isError: true };
       } catch (err) {
         const message = String(err?.message || err);
         facts = { error: message };
@@ -543,11 +543,19 @@ export function createControl(deps) {
     for (let run = currentCall.getStore(); run; run = run.outer) run.started += 1;
   }
 
+  // The error that stops a call in the middle. The call is marked too, for a tool that catches the error and answers
+  // as if nothing had happened.
+  function stopped(hold) {
+    const run = currentCall.getStore();
+    for (let one = run; one; one = one.outer) one.refused = untilWords(hold);
+    return pausedError(hold, { uncounted: true, started: run?.started > 0 });
+  }
+
   // Before a command goes to the extension, however it got there: null, or the error to refuse it with.
   function refuseCommand(type) {
     if (!HARMLESS.has(type) && !currentCall.getStore()?.exempt) {
       const hold = pauseHold();
-      if (hold) return pausedError(hold, { uncounted: true });
+      if (hold) return stopped(hold);
       countStarted();
     }
     expectExtension();
@@ -556,7 +564,7 @@ export function createControl(deps) {
 
   function stopWhenPaused() {
     const hold = currentCall.getStore()?.exempt ? null : pauseHold();
-    if (hold) throw pausedError(hold, { uncounted: true });
+    if (hold) throw stopped(hold);
   }
 
   // Inside a wait for the extension. Throws once the person paused the agents, which ends the wait.
@@ -575,7 +583,7 @@ export function createControl(deps) {
   async function beforeAppleScript() {
     if (currentCall.getStore()?.exempt) return;
     const hold = pauseHold() || (extensionIsHere() ? null : await pauseHoldWithSwitch());
-    if (hold) throw pausedError(hold, { uncounted: true });
+    if (hold) throw stopped(hold);
     countStarted();
   }
 

@@ -187,7 +187,7 @@ function world(options = {}) {
 }
 
 // Moves the mocked clock in steps, so that what one timer starts can finish before the next one is due.
-async function tick(t, ms, step = 1000) {
+async function tick(t, ms, step = ms > 10 * MIN ? 20_000 : 1000) {
   for (let left = ms; left > 0; left -= step) {
     t.mock.timers.tick(Math.min(step, left));
     await new Promise(setImmediate);
@@ -634,7 +634,6 @@ test("reconnect asks for it once and answers at once", async () => {
 });
 
 // ---------- pages nobody uses ----------
-
 
 test("a page whose agent made no call for two hours is closed by its receipt", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_766_400_000_000 });
