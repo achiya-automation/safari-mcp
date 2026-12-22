@@ -180,12 +180,13 @@ test("whether Safari lets AppleScript run page scripts is read from the error's 
 
 // ---------- 2. what index.js does with them ----------
 
-const ROUTING = `${cut("function _pageRefusedScripts(", "\n// The cookie / localStorage / sessionStorage tools")}
+const ROUTING = `async function _waitForExtensionToWake() { _extensionConnected = wakes(); }
+${cut("function _pageRefusedScripts(", "\n// The cookie / localStorage / sessionStorage tools")}
 ${cut("const _PAGE_TOOLS = new Map(", "\n// SAFARI_MCP_TOOLS (idea from PR #204")}
 return { _asPageTool, _pageTool, _PAGE_TOOLS };`;
 const CSP = "Error: CSP blocked all strategies - the script did not run. Falling back to AppleScript.";
 
-function routing({ replies, allowed = false, connected = true, profile = true, owned = true, receipt = "active", rotated = null } = {}) {
+function routing({ replies, allowed = false, connected = true, profile = true, owned = true, receipt = "active", rotated = null, wakes = () => false } = {}) {
   const sent = [];
   const state = { active: receipt, aliases: [] };
   const answers = [...(replies || [])];
@@ -201,6 +202,7 @@ function routing({ replies, allowed = false, connected = true, profile = true, o
     _sanitizeTabResult: (value) => value,
     _withRotationAdvice: (err) => Object.assign(err, { advised: true }),
     _waitForVerifiedProfileExtension: async () => {},
+    wakes,
     _preferAppleScript: profile,
     _extensionConnected: connected,
     _profileExtensionVerified: connected,
@@ -289,6 +291,21 @@ test("a tab only AppleScript knows stays with AppleScript", async () => {
   const h = routing({ replies: [], receipt: "", owned: false });
   assert.equal((await h.call("extract_meta")).content[0].text, "no route");
   assert.equal(h.sent.length, 0);
+});
+
+test("without a profile, an extension that sleeps is woken before AppleScript gets the script", async () => {
+  const asleep = { profile: false, connected: false, receipt: "mine" };
+  const woken = routing({ ...asleep, replies: ["{}"], wakes: () => true });
+  assert.equal((await woken.call("extract_meta")).content[0].text, "{}");
+  assert.deepEqual(woken.sent.map((c) => c.receipt), ["mine"]);
+
+  const gone = routing(asleep);
+  assert.equal((await gone.call("extract_meta")).content[0].text, "no route", "AppleScript does it, as before");
+  assert.equal(gone.sent.length, 0);
+
+  const awake = routing({ profile: false, replies: ["{}"], wakes: () => { throw new Error("nobody sleeps"); } });
+  await awake.call("extract_meta");
+  assert.equal(awake.sent.length, 1);
 });
 
 test("every page tool, and no other tool, gets the receipt parameter", () => {

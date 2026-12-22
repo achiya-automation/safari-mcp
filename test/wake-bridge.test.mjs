@@ -172,6 +172,25 @@ test("safari_doctor says how the extension is woken, that it sleeps, and how lon
   assert.match(text, /last wake: \d+ s ago, with the bell in \d+ ms/);
 });
 
+test("without a profile a call waits for an extension that comes back, and not for one that was never here", async (t) => {
+  const server = await startServer(t, { profile: "", speed: 5 }); // so that it is soon known to be silent
+  const agent = await server.agent();
+  await agent("safari_list_tabs");
+  assert.deepEqual(server.mac.done(), [], "AppleScript was asked at once, and no page opened");
+
+  // An extension from before the bell: silent for half a minute, it counts as gone.
+  const extension = server.extension();
+  await asleep(server, extension);
+  await server.until("the silence to be noticed", () => server.log().includes("Extension disconnected (HTTP poll timeout)"));
+  const call = agent("safari_list_tabs");
+  await server.until("the page", () => server.mac.done().length);
+  const worker = await extension.load();
+  assert.equal((await worker.serve([{ index: 1, title: "From the extension", url: "https://example.com/" }])).type, "list_tabs");
+  const { text, isError } = await call;
+  assert.equal(isError, false, text);
+  assert.match(text, /From the extension/);
+});
+
 test("while nobody works, a server starts no process and runs no timer", async (t) => {
   const tenMinutes = async (options, use = async (_server) => {}) => {
     const server = await startServer(t, { speed: 120, ...options });

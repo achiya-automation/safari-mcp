@@ -707,6 +707,13 @@ async function _waitForVerifiedProfileExtension(timeoutMs) {
   return false;
 }
 
+// Without a profile AppleScript can do most of the work, so a call waits only while a wake is under
+// way that may still bring the extension: a second as a rule, and never longer than 8 (wake.js).
+async function _waitForExtensionToWake(type) {
+  _wakeWorker(type);
+  while (_waker.busy() && !_extensionConnected) await new Promise((resolve) => setTimeout(resolve, 100));
+}
+
 // ========== EXTENSION BRIDGE (WebSocket + HTTP polling) ==========
 function _bridgePort(name, fallback) {
   const value = Number.parseInt(process.env[name] || "", 10);
@@ -3058,6 +3065,7 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
   if (_preferAppleScript && (!_extensionConnected || !_profileExtensionVerified)) {
     await _waitForVerifiedProfileExtension(30000);
   }
+  if (!_preferAppleScript && !_extensionConnected) await _waitForExtensionToWake(extensionType);
   // Without a named profile a new tab gets a shorter grace. Safari suspends the worker now
   // and then, and an AppleScript tab opened in that gap has no receipt, which the extension
   // refuses once it is back. So when the extension served this daemon in the last two minutes,
@@ -3344,6 +3352,7 @@ async function _pageTool(op, args, run, flags) {
   _assertTabOwnership(op, named);
   // Read before anything waits: a call alongside can make another tab the session's current one.
   const receipt = named.receipt || _getActiveReceipt();
+  if (!_preferAppleScript && !_extensionConnected) await _waitForExtensionToWake(op);
   if (!_extensionReaches(receipt)) return run();
   const route = { op, receipt, ...flags, beside: false, ran: 0, moved: false };
   const reply = await safari.withPageRoute({ run: (script, viaAppleScript) => _runPageScript(script, viaAppleScript, route) }, run);
