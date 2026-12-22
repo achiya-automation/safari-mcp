@@ -446,6 +446,7 @@ async function _cleanupTabs() {
 // Periodic memory check — proactive monitoring with warning + action thresholds
 const WEBKIT_WARNING_THRESHOLD_MB = Math.round(WEBKIT_MEMORY_LIMIT_MB * 0.7); // 70% = warning
 let _memoryCheckTimer = null;
+let _memoryCheckDueAt = 0;
 let _lastMemoryWarningTime = 0;
 
 // ── Cross-instance memory-monitor lock ───────────────────────────────────────
@@ -509,8 +510,15 @@ async function _closeOldestMCPTab() {
 }
 
 function _startMemoryMonitor() {
-  const checkInterval = Math.min(MEMORY_CHECK_INTERVAL_MS, 30000); // Max 30s between checks
-  _memoryCheckTimer = setInterval(async () => {
+  // Closing pages this server opened is all a check can do. Once nobody works, a single open
+  // page needs none until the next tool call (_noteWork), and several are looked at now and then.
+  const working = Date.now() - _lastWorkAt < WORK_WINDOW_MS;
+  if (!working && _openedTabs.size < 2) return;
+  const checkInterval = working ? Math.min(MEMORY_CHECK_INTERVAL_MS, 30000) : WORK_WINDOW_MS; // Max 30s between checks
+  if (_memoryCheckTimer && _memoryCheckDueAt <= Date.now() + checkInterval) return;
+  clearTimeout(_memoryCheckTimer);
+  _memoryCheckDueAt = Date.now() + checkInterval;
+  _memoryCheckTimer = setTimeout(async () => {
     try {
       // Every instance may sweep — but only its OWN _openedTabs, and only one
       // per cycle: _tryAcquireMemoryLock() below already serializes sweepers
@@ -549,9 +557,28 @@ function _startMemoryMonitor() {
           _releaseMemoryLock();
         }
       }
-    } catch {}
+    } catch {
+    } finally {
+      _memoryCheckTimer = null;
+      _startMemoryMonitor();
+    }
   }, checkInterval);
   _memoryCheckTimer.unref();
+}
+
+// Somebody uses the tools. What matters only then (the watch over the profile's window, the
+// memory check, the profile check tab) goes on for five minutes after the last call and stops
+// by itself, so an unused server starts no process and wakes for nothing. A server that has just
+// started counts as in use: somebody is setting it up.
+// Under a profile the memory check can only log: _closeOldestMCPTab() refuses to touch profile
+// tabs, and its RSS reading hides compressed and swapped pages (433MB of RSS against 6.8GB of
+// footprint, 27.9).
+const WORK_WINDOW_MS = 5 * 60_000;
+let _lastWorkAt = Date.now();
+function _noteWork() {
+  _lastWorkAt = Date.now();
+  safari.noteCommand();
+  if (!process.env.SAFARI_PROFILE) _startMemoryMonitor();
 }
 
 // Cleanup on exit
@@ -3367,6 +3394,7 @@ const server = new McpServer(
     if (_registeredTools && !_registeredTools.has(name)) return undefined;
     const [description, schema, handler] = _asPageTool(name, rest);
     const tool = register(name, description, schema, async (...call) => {
+      _noteWork();
       try {
         return await handler(...call);
       } catch (err) {
@@ -5527,10 +5555,6 @@ try {
   }
 } catch { /* banner is best-effort, never block startup */ }
 }
-
-// Under a profile the monitor can only log: _closeOldestMCPTab() refuses to touch profile tabs, and
-// its RSS reading hides compressed/swapped pages (433MB of RSS against 6.8GB of footprint, 27.9).
-if (!process.env.SAFARI_PROFILE) _startMemoryMonitor();
 
 // Runtime guard for the silent stale-identity regression (#29): postinstall re-signs the
 // helper to a stable id so the Accessibility grant persists, but `npm ci`, `--ignore-scripts`,

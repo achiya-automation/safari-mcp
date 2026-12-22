@@ -429,6 +429,17 @@ function _maybeOpenProfileWindow() {
     .catch((err) => _logProfile(`Open-window command failed: ${err.message}`));
 }
 
+// The background check below runs only while somebody works: every look is an Apple Event to
+// Safari, day and night, and each caller finds the window again by itself anyway. index.js names
+// every tool call here, and the check goes on for five minutes after the last one.
+const _WINDOW_WATCH_MS = 5 * 60_000;
+let _lastCommandAt = -Infinity;
+let _watchProfileWindow = () => {}; // set below, under a profile
+export function noteCommand() {
+  _lastCommandAt = Date.now();
+  _watchProfileWindow();
+}
+
 // Background verification: periodically check that cached window ID still belongs to profile
 if (SAFARI_PROFILE) {
   // Self-scheduling poll with exponential backoff (#81): 15s while the window is
@@ -475,17 +486,20 @@ if (SAFARI_PROFILE) {
       await refreshTargetWindow(true);
     }
   };
+  let _pollTimer = null;
   const _schedulePoll = () => {
     const delay =
       _profileMisses > 0
         ? Math.min(_POLL_BASE_MS * 2 ** Math.min(_profileMisses, 5), _POLL_MAX_MS)
         : _POLL_BASE_MS;
-    setTimeout(async () => {
+    _pollTimer = setTimeout(async () => {
+      if (Date.now() - _lastCommandAt >= _WINDOW_WATCH_MS) { _pollTimer = null; return; }
       await _pollOnce().catch(() => {});
       _schedulePoll();
     }, delay);
+    _pollTimer.unref();
   };
-  _schedulePoll();
+  _watchProfileWindow = () => { if (!_pollTimer) _schedulePoll(); };
 }
 
 // Initialize profile window at startup (ES module top-level await)
