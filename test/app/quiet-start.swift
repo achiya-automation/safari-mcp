@@ -56,12 +56,16 @@ final class NotificationBoard: NSObject, NoticeBoard {
         exit(1)
     }
 
+    private static var iconCameAt = Date.distantPast
+
     /// Puts words in the place of everything with which the app comes to the screen.
     private static func keepOffTheScreen() {
-        let start = Date()
-        let icon: @convention(block) (NSApplication, Int) -> Bool = { _, _ in MainActor.assumeIsolated { say(["icon": true]) }; return true }
+        let icon: @convention(block) (NSApplication, Int) -> Bool = { _, _ in
+            MainActor.assumeIsolated { iconCameAt = Date(); say(["icon": true]) }
+            return true
+        }
         let front: @convention(block) (NSWindow) -> Void = { _ in
-            MainActor.assumeIsolated { say(["window": ["says": "\((NSApp.delegate as! AppDelegate).model.page.moment)", "after": Date().timeIntervalSince(start)]]) }
+            MainActor.assumeIsolated { say(["window": ["says": "\((NSApp.delegate as! AppDelegate).model.page.moment)", "after": Date().timeIntervalSince(iconCameAt)]]) }
         }
         let key: @convention(block) (NSWindow) -> Void = { _ in }
         let active: @convention(block) (NSApplication, Bool) -> Void = { _, _ in MainActor.assumeIsolated { say(["active": true]) }; exit(0) }

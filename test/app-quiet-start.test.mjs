@@ -1,5 +1,7 @@
 // Safari MCP starts the app when there is something to tell. Here the real app starts that way, from its first
 // line on, and nothing of it may show: no window, no icon in the Dock, and the person keeps the focus.
+// It also starts as it does for a person who opens it, and even then nothing comes to the screen of whoever runs
+// these tests: the app only tells what would.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -46,8 +48,8 @@ async function start(notices, ...words) {
 }
 const moment = (ms) => new Promise((done) => setTimeout(done, ms));
 
-describe("the app starts because there is something to tell", { skip: noSwift || (hasScreen() ? false : "needs somebody logged in at the screen"), concurrency: true }, () => {
-  test("with nothing to tell it is gone after a few seconds, and nobody saw it", async () => {
+describe("the real app starts", { skip: noSwift || (hasScreen() ? false : "needs somebody logged in at the screen"), concurrency: true }, () => {
+  test("because there could be something to tell: without it, it is gone after a few seconds, and nobody saw it", async () => {
     const app = await start([]);
     const { code, ms } = await app.left;
     assert.equal(code, 0);
@@ -76,8 +78,8 @@ describe("the app starts because there is something to tell", { skip: noSwift ||
     assert.equal((await app.left).code, 0, app.complaints());
     assert.deepEqual(app.events.map((event) => Object.keys(event)[0]), ["icon", "started", "window", "active"]);
     const { says, after } = app.events[2].window;
-    // On a Mac that is this busy it comes empty after a second, instead of not at all.
-    assert.ok(says !== "unknown" || after >= 1, `it came empty after ${after} s`);
+    // Should Safari not answer, the window comes empty after three seconds, and not never.
+    assert.ok(says !== "unknown" || after >= 3, `it came empty after ${after} s`);
   });
 
   test("the window stands in the middle of the screen from its first moment on", async (t) => {

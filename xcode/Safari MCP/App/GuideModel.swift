@@ -46,9 +46,10 @@ final class GuideModel: ObservableObject {
         _ = await (safari, rest)
     }
 
-    /// Comes back when there is a first page, and after a second at the latest.
+    /// Comes back when there is a first page. Safari answers in a moment, on a very busy Mac in a second or two,
+    /// and should it never answer, nobody waits for it longer than this.
     func knowsWhatToSay() async {
-        let deadline = Date() + 1
+        let deadline = Date() + 3
         while page.moment == .unknown, Date() < deadline { try? await Task.sleep(for: .milliseconds(20)) }
     }
 
