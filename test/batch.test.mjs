@@ -9,9 +9,10 @@ import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { test } from "node:test";
 import { z } from "zod";
-import { runBatch, toolName } from "../batch.js";
+import { runBatch, runSteps } from "../batch.js";
 import { describe } from "../describe.js";
 import { createBatchHost } from "../host.js";
+import { toolName } from "../registry.js";
 
 const URL_ = "https://shop.test/basket";
 const text = (what) => ({ content: [{ type: "text", text: what }] });
@@ -130,6 +131,60 @@ test("help shows what an action takes, and lists only names when a word is about
   assert.equal(describe(actions, "get_3"), "get_3: Reads. More.\n  It takes nothing.");
   assert.equal(describe(actions, "FORM"), "fill: Fill, e.g. a form.");
   assert.equal(describe(actions, "reads").split(" ").length, 13);
+});
+
+// The command line (endpoint.js) says in its own words what came of a call, so it needs the facts and not the reply.
+test("what came of a call is told apart from the words of its reply", async () => {
+  const outcome = async (args, options) => {
+    const fake = fakeHost({ page: async (receipt) => ({ address: URL_, title: `Basket of ${receipt}` }), ...options });
+    return { ...await runSteps(args, fake.host), log: fake.log };
+  };
+  const stopped = async (click, args = {}) => (await outcome({ steps: [{ do: "read" }, { do: "click" }, { do: "read" }], ...args }, { handlers: { click } })).failure;
+
+  const { error, ...miss } = await stopped(() => text("Element not found: #a"));
+  assert.deepEqual(miss, { at: "Step 2 of 3 (click): ", why: "Element not found: #a.", rest: "Step 1 ran; step 3 did not.", code: "MISS", ran: "no" });
+  assert.ok(error instanceof Error);
+  const closed = Object.assign(new Error("This receipt's tab is closed."), { code: "TAB", ran: "no", closed: true });
+  const thrown = await stopped(() => { throw closed; });
+  assert.deepEqual([thrown.code, thrown.ran, thrown.error], ["TAB", "no", closed]);
+  assert.deepEqual((({ code, ran, why }) => [code, ran, why])(await stopped(() => ({ ...text("Not now"), isError: true }))), [undefined, undefined, "Not now."]);
+  assert.deepEqual((({ code, ran }) => [code, ran])((await outcome({ steps: [{ do: "wait", text: "Paid", timeout: 100 }] })).failure), ["TIMEOUT", "no"]);
+  const overtaken = await stopped(() => new Promise(() => {}), { timeout: 1000 });
+  assert.deepEqual([overtaken.code, overtaken.ran], ["TIMEOUT", "maybe"], "nobody knows how that step ended");
+  await assert.rejects(outcome({ steps: [{ do: "fly" }] }), { code: "USAGE", ran: "no" });
+  await assert.rejects(outcome({ url: URL_, timeout: 1000, steps: [] }, { look: async () => null }), { code: "BUSY", ran: "no" });
+
+  const words = async (tell) => (await outcome({ steps: [{ do: "click" }, { do: "read" }], return: tell })).said.map(({ block }) => block.text);
+  assert.deepEqual([await words(), await words("all"), await words("bare")], [["read_page did it"], ["click: click did it", "read_page did it"], ["click did it", "read_page did it"]]);
+  const moved = (answer) => () => ({ content: [answer, { type: "text", text: "The tab had moved." }] });
+  const picture = { type: "image", data: "/9j/", mimeType: "image/jpeg" };
+  const { said } = await outcome({ steps: [{ do: "click" }, { do: "shot" }], return: "bare" }, { handlers: { click: moved({ type: "text", text: "Clicked" }), screenshot: moved(picture) } });
+  assert.deepEqual(said.map(({ block, from, aside }) => [from, aside, block.text ?? block.type]), [
+    ["safari_click", false, "Clicked"], ["safari_click", true, "The tab had moved."], ["safari_screenshot", false, "image"], ["safari_screenshot", true, "The tab had moved."],
+  ], "a script gets the answer alone, and what the server says about it apart from it");
+});
+
+test("the address and the title of the page are asked for only by a caller who shows them, and only of a tab that is there", async () => {
+  const pages = async (args, options) => {
+    const asked = [];
+    const fake = fakeHost({ page: async (receipt) => { asked.push(receipt); return { address: URL_, title: "Basket", moved: "The tab had moved." }; }, ...options });
+    fake.host.tools.set("safari_close_tab", { description: "Close. More.", shape: {}, handler: async () => text("Closed.") });
+    return { asked, ...await runSteps(args, fake.host) };
+  };
+  const plain = await pages({ steps: [{ do: "click" }] });
+  assert.deepEqual([plain.asked, plain.page], [[], null]);
+  const shown = await pages({ steps: [{ do: "click" }], page: true });
+  assert.deepEqual([shown.asked, shown.page.title, shown.notes], [["CURRENT"], "Basket", ["The tab had moved."]]);
+  const kept = await pages({ url: URL_, steps: [], keepOpen: true, page: true });
+  assert.deepEqual([kept.asked, kept.opened, kept.done], [["NEW"], { receipt: "NEW", stays: true, closed: true }, 0]);
+  for (const [what, args, options] of [
+    ["the call closed the tab", { steps: [{ do: "close_tab" }] }],
+    ["no page came", { url: URL_, steps: [] }, { open: async () => { throw new Error("not connected"); } }],
+    ["a step is still running in it", { steps: [{ do: "click" }], timeout: 1000 }, { handlers: { click: () => new Promise(() => {}) } }],
+  ]) {
+    const { asked, page } = await pages({ ...args, page: true }, options);
+    assert.deepEqual([asked, page], [[], null], what);
+  }
 });
 
 test("three looks at a time: the next one gets the place of the first that has closed its tab", async () => {

@@ -31,7 +31,7 @@ function _prune(dir, now) {
   let files = [];
   try {
     files = readdirSync(dir)
-      .filter((name) => name.endsWith(".txt"))
+      .filter((name) => /\.(?:txt|jpg|png)$/.test(name))
       .map((name) => {
         try { return { name, at: statSync(join(dir, name)).mtimeMs }; } catch { return null; }
       })
@@ -45,17 +45,26 @@ function _prune(dir, now) {
   });
 }
 
-/** Writes `text` to a new private file and returns the reply that names it. */
-export function saveOutput(text, kind, { dir = outputDir(), now = Date.now() } = {}) {
-  const body = String(text ?? "");
+/** Writes `data` to a new private file in the folder, and returns its path. */
+function _save(data, kind, ext, { dir = outputDir(), now = Date.now() }) {
   _privateDir(dir);
   _prune(dir, now);
   const safeKind = String(kind).replace(/[^a-z0-9_-]/gi, "") || "output";
-  const file = join(dir, `${safeKind}-${now}-${randomBytes(4).toString("hex")}.txt`);
-  writeFileSync(file, body, { mode: 0o600, flag: "wx" });
+  const file = join(dir, `${safeKind}-${now}-${randomBytes(4).toString("hex")}.${ext}`);
+  writeFileSync(file, data, { mode: 0o600, flag: "wx" });
+  return file;
+}
+
+/** Writes `text` to a new private file and returns the reply that names it. */
+export function saveOutput(text, kind, options = {}) {
+  const body = String(text ?? "");
+  const file = _save(body, kind, "txt", options);
   const lines = body ? body.split("\n").length : 0;
   return `Saved to ${file} (${body.length.toLocaleString("en-US")} characters, ${lines.toLocaleString("en-US")} lines). Search or read it with your own file tools; it is deleted after an hour.`;
 }
+
+/** Writes a picture ("jpg" or "png") that a shell command took and gave no name, and returns its path. */
+export const savePicture = (data, type, options = {}) => _save(data, "picture", type, options);
 
 /** A read_page reply ({title, url, text}) as plain text, so a search tool sees real line breaks. */
 export function pageAsText(reply) {

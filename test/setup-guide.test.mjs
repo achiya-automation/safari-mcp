@@ -54,10 +54,7 @@ test("a document that names the hidden Safari setting says in the same line what
 
 // The guide and the message after an install send people to this command. A cli.js that does not
 // know the word starts a server instead, which says nothing and never ends.
-const ROUTE = 'else if (process.argv[2] === "setup") await (await import("./setup.js")).setupCommand();';
-test("npx safari-mcp setup says the next step and ends", {
-  skip: !read("cli.js").includes("setup") && `cli.js does not know the word yet. It takes one line: ${ROUTE}`,
-}, async (t) => {
+test("npx safari-mcp setup says the next step and ends", async (t) => {
   const { stdout } = await promisify(execFile)(process.execPath, ["cli.js", "setup"], {
     cwd: new URL("../", import.meta.url), timeout: 20_000,
     env: { ...fakeMac(t).env, SAFARI_MCP_BRIDGE_PORT: String(await freePort()) },

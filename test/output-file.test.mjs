@@ -12,7 +12,7 @@ import { test } from "node:test";
 import { mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync, utimesSync, chmodSync, symlinkSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { saveOutput, pageAsText, OUTPUT_KEEP_FILES } from "../output-file.js";
+import { saveOutput, savePicture, pageAsText, OUTPUT_KEEP_FILES } from "../output-file.js";
 
 const scratch = () => mkdtempSync(join(tmpdir(), "safari-mcp-output-test-"));
 
@@ -51,6 +51,19 @@ test("files older than an hour go, and the folder keeps at most 50", () => {
   const left = readdirSync(dir);
   assert.ok(!left.includes("page-1-aaaa.txt"));
   assert.equal(left.length, OUTPUT_KEEP_FILES);
+});
+
+test("a picture is kept the same way, and goes with the files that are older than an hour", () => {
+  const dir = join(scratch(), "output");
+  const now = Date.now();
+  const file = savePicture(Buffer.from([1, 2, 3]), "jpg", { dir, now });
+  assert.match(file, /\/output\/picture-\d+-[0-9a-f]{8}\.jpg$/);
+  assert.deepEqual([...readFileSync(file)], [1, 2, 3]);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  const old = (now - 2 * 3600 * 1000) / 1000;
+  utimesSync(file, old, old);
+  saveOutput("x", "page", { dir, now });
+  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith(".jpg")), []);
 });
 
 test("a folder another account could read is made private; a link in its place is refused", () => {

@@ -27,7 +27,8 @@ const json = (path) => JSON.parse(readFileSync(join(root, path), "utf8"));
 const LEFT_OUT = [
   "extension/", // Safari takes it from the app
   "safari-helper", "safari-helper.swift", "safari-helper.entitlements", // never started in the extension-only mode
-  "cli.js", "scripts/postinstall.cjs", "skills/", // for the terminal
+  "cli.js", "client.js", "commands.js", "tab-names.js", "control-client.js", "scripts/postinstall.cjs", // for the terminal
+  "skills/safari/SKILL.md", "skills/safari/references/cli.md", "skills/safari/references/editors.md", // for Claude Code
   "README.md", "glama.json",
 ];
 

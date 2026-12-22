@@ -95,6 +95,12 @@
     "registry.js",
     "batch.js",
     "host.js",
+    "endpoint.js",
+    "blocked-hosts.js",
+    "client.js",
+    "commands.js",
+    "tab-names.js",
+    "skill-install.js",
     "describe.js",
     "script-repair.js",
     "text-window.js",
@@ -111,6 +117,9 @@
     "glama.json",
     "LICENSE",
     "README.md",
+    "skills/safari/SKILL.md",
+    "skills/safari/references/cli.md",
+    "skills/safari/references/editors.md",
     "scripts/postinstall.cjs"
   ],
   "dependencies": {

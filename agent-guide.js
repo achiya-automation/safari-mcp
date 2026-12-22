@@ -12,8 +12,8 @@
 // captured headers) is deliberately left unannotated, so a client that eases approval for
 // read-only tools does not ease it for those.
 
-// The tools a session uses most, in one list, so that one search loads them all.
-const USUAL_TOOLS = [
+// The tools a session uses most, in one list, so that one search loads them all. The skill (skills/safari) names the same.
+export const USUAL_TOOLS = [
   "safari_run_script", "safari_new_tab", "safari_evaluate", "safari_screenshot", "safari_snapshot",
   "safari_read_page", "safari_navigate", "safari_click", "safari_fill", "safari_wait_for",
   "safari_eval_file", "safari_close_tab",

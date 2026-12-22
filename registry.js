@@ -1,4 +1,4 @@
-// The one rule that every tool of the server shares: a call can name its tab.
+// What every tool of the server shares: a call can name its tab, and a tool has one name for everybody who calls it.
 //
 // The MCP SDK drops, without a word, every argument a tool's schema does not list. A tool without a `receipt` parameter
 // therefore took a call that named its tab and worked on the session's current tab, which was sometimes another one.
@@ -10,6 +10,15 @@ export const ACTS_ON_NO_TAB = new Set([
   "safari_new_tab", "safari_list_tabs", "safari_run_script", "safari_wait", "safari_setup", "safari_doctor", "safari_ask_person",
   "safari_reload_extension", "safari_clipboard_read", "safari_clipboard_write",
 ]);
+
+// A step of safari_run_script and a command of the shell (client.js) may leave out the prefix, use a shorter word, or a name
+// that an action had before.
+const SHORT = { read: "read_page", see: "snapshot", shot: "screenshot", eval: "evaluate", go: "navigate" };
+const FORMER = { getElementInfo: "get_element", querySelectorAll: "query_all", waitForTime: "wait" };
+const snake = (verb) => verb.replace(/^.*safari_/, "").replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+
+/** The tool that a step calls "shot", "readPage" or "safari_read_page". */
+export const toolName = (verb) => `safari_${SHORT[verb] || FORMER[verb] || snake(verb)}`;
 
 /**
  * A tool's description, parameters and handler, with a receipt for a tool that has none of its own.

@@ -431,7 +431,7 @@ echo "execution error: Safari got an error: You must enable 'Allow JavaScript fr
       .replaceAll("/tmp/safari-mcp-profile.log", join(root, "profile.log")));
   }
   copyFileSync(join(CHECKOUT, "package.json"), join(app, "package.json"));
-  cpSync(join(CHECKOUT, "extension"), join(app, "extension"), { recursive: true });
+  for (const folder of ["extension", "skills"]) cpSync(join(CHECKOUT, folder), join(app, folder), { recursive: true });
   symlinkSync(join(CHECKOUT, "node_modules"), join(app, "node_modules"));
   writeFileSync(join(app, "safari-helper"), `#!/bin/sh\nwhile read -r line; do echo '{"error":"there is no Safari in this test"}'; done\n`);
   chmodSync(join(app, "safari-helper"), 0o755);
@@ -515,7 +515,7 @@ export async function startSafari({ profile = "", http = false, extension = true
       worker.start();
     }
     return {
-      safari, client, close, root, restart: () => worker.restart(),
+      safari, client, close, root, port, restart: () => worker.restart(),
       call: async (name, args = {}, by = first, options = undefined) => outcome(await by.callTool({ name, arguments: args }, undefined, options)),
       tools: async (by = first) => (await by.listTools()).tools,
       lock: (locked) => (locked ? writeFileSync(join(root, "locked"), "") : rmSync(join(root, "locked"), { force: true })),
