@@ -5,6 +5,7 @@ import Foundation
 ///   keys <token | missing | unreadable | not_private>   which key a helper would use
 ///   group <name>                                        whether that name gives it a folder at all
 ///   sites <message as JSON>                             what a message says about the websites
+///   remember <true | false> <version>, allows <version> what the extension last reported about them
 @main struct Tool {
     static func main() throws {
         let words = Array(CommandLine.arguments.dropFirst())
@@ -23,6 +24,8 @@ import Foundation
         case "sites":
             let message = try JSONSerialization.jsonObject(with: Data(words[2].utf8), options: .fragmentsAllowed)
             print(ExtensionReply.sites(in: message).map(String.init) ?? "-")
+        case "remember": store.remember(allowsSites: words[2] == "true", in: words[3])
+        case "allows": print(store.allowsSites(in: words[2]).map(String.init) ?? "-")
         default: exit(64)
         }
     }

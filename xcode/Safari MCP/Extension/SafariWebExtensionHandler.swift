@@ -23,7 +23,7 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         // The extension waits two seconds at most, so everything else comes after the answer.
         if let token { SharedStore.shared.write(ControlClient.Keys(bridge: token).control, to: .controlKey) }
         guard ExtensionReply.question(in: message) == .status else { return }
-        if let sites = ExtensionReply.sites(in: message) { SharedStore.shared.write(sites ? version : nil, to: .allowedSites) }
+        if let sites = ExtensionReply.sites(in: message) { SharedStore.shared.remember(allowsSites: sites, in: version) }
         // The extension asks for the status when something changed. That is the moment for the switch in
         // Control Center to look again.
         if #available(macOS 26.0, *) { ControlCenter.shared.reloadControls(ofKind: AgentsControlKind.name) }

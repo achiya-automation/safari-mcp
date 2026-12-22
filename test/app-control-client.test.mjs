@@ -116,6 +116,17 @@ describe("the app talks to the running Safari MCP", { skip: noSwift }, () => {
     assert.equal((await client([older.port, current.port])("status")).state, "resting", "a current one is preferred on any port");
   });
 
+  test("sees that Safari MCP runs even when its secret cannot be read, and gives nothing away", async () => {
+    const page = await stranger((_req, res) => { res.writeHead(200, { "Content-Type": "application/json" }); res.end('{"nonce":"x","proof":"y"}'); });
+    const server = await control();
+    assert.deepEqual(await client([page.port, server.port], "none")("alive"), { alive: true });
+    assert.deepEqual(await client([page.port, await closedPort()], "none")("alive"), { alive: false });
+    for (const { method, url, headers } of [...server.seen, ...page.heard]) {
+      assert.match(`${method} ${url}`, /^GET \/challenge\?c=[0-9a-f]{48}$/);
+      assert.ok(!Object.keys(headers).some((name) => name.startsWith("x-safari")), "nothing is signed");
+    }
+  });
+
   test("answers within two seconds when nobody does", async () => {
     const nobody = await client([await closedPort(), await closedPort()])("status");
     assert.equal(nobody.error, "notRunning");

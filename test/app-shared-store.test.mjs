@@ -65,6 +65,18 @@ describe("what the app and its helpers share", { skip: noSwift }, () => {
     }
   });
 
+  test("a yes about the websites counts for one version of the app, a no counts until the next report", () => {
+    const folder = temporaryFolder("sites");
+    const allows = (version) => run(folder, "allows", version);
+    assert.equal(allows("2.11.0"), "-", "nobody said anything yet");
+    run(folder, "remember", "true", "2.11.0");
+    assert.equal(allows("2.11.0"), "true");
+    assert.equal(allows("2.12.0"), "-", "Safari forgets the websites when the app is replaced");
+    run(folder, "remember", "false", "2.11.0");
+    assert.equal(allows("2.11.0"), "false");
+    assert.equal(allows("2.12.0"), "false");
+  });
+
   test("only a clear yes or no counts as an answer about the websites", () => {
     const sites = (message) => run("none", "sites", JSON.stringify(message));
     assert.equal(sites({ v: 1, type: "status", sites: true }), "true");

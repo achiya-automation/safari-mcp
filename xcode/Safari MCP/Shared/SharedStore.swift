@@ -11,7 +11,7 @@ import Foundation
 struct SharedStore: Sendable {
     enum Item: String, CaseIterable {
         case controlKey = "control-key"
-        /// The app version in which the extension last reported that it may work on every website.
+        /// What the extension last said about the websites: see allowsSites.
         case allowedSites = "allowed-sites"
     }
 
@@ -35,6 +35,15 @@ struct SharedStore: Sendable {
         guard let file = folder?.appendingPathComponent(item.rawValue), let text = try? String(contentsOf: file, encoding: .utf8) else { return nil }
         return item == .controlKey && !TokenFile.isToken(text) ? nil : text
     }
+
+    /// Whether Safari lets the extension work on every website, as the extension last reported it. A "yes"
+    /// counts for one version of the app only, because Safari forgets it when the app is replaced.
+    func allowsSites(in version: String) -> Bool? {
+        guard let said = read(.allowedSites) else { return nil }
+        return said == "no" ? false : said == version ? true : nil
+    }
+
+    func remember(allowsSites: Bool, in version: String) { write(allowsSites ? version : "no", to: .allowedSites) }
 
     /// Writes only a change, so that a message from the extension does not touch the disk each time.
     func write(_ text: String?, to item: Item) {

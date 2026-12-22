@@ -15,6 +15,11 @@ import Foundation
         }
         while let line = readLine() {
             let words = line.split(separator: " ").map(String.init)
+            if words == ["alive"] {
+                print(#"{"alive":\#(await client.looksAlive())}"#)
+                fflush(stdout)
+                continue
+            }
             guard let call = call(words) else { print(#"{"error":"the test asked for an unknown call"}"#); continue }
             let start = ContinuousClock.now
             var answer: [String: Any]

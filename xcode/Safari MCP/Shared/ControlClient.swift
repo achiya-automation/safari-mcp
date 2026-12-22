@@ -141,6 +141,23 @@ actor ControlClient {
 
     // MARK: Finding it
 
+    /// Whether something on the four ports speaks like Safari MCP. For the case that its secret cannot be
+    /// read here: it proves nothing, and nothing but a random number is sent.
+    func looksAlive() async -> Bool {
+        struct Answer: Decodable { var nonce, proof: String }
+        let end = ContinuousClock.now + .seconds(1), http = http
+        return await withTaskGroup(of: Bool.self) { group in
+            for port in ports {
+                group.addTask {
+                    guard let (code, body) = try? await http.ask("GET", port: port, path: "/challenge?c=" + Proof.nonce(), until: end), code == 200 else { return false }
+                    return (try? JSONDecoder().decode(Answer.self, from: body)).map { TokenFile.isToken($0.proof) } ?? false
+                }
+            }
+            for await isAlive in group where isAlive { return true }
+            return false
+        }
+    }
+
     private enum Listener: Sendable {
         case current(Line), older, stranger
     }
