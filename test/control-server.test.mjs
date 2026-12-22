@@ -271,6 +271,7 @@ test("an extension that draws the agent's pointer hears what the agent waits for
       await host.ask("POST /control/v1/resume");
       await host.until("its end", () => orders().length === 4);
       assert.deepEqual(orders().map((one) => one.state), ["waiting", "working", "stopped", "working"]);
+      await sleep(300); // the other server looks at the record four times a second
       // The name beside every other command comes with the line that hands them out (lane.js).
       if (/_agentName\(command/.test(readFileSync(join(mac.app, "index.js"), "utf8"))) assert.equal(drawing.sent("new_tab").at(-1).agent, name);
       await by("safari_close_tab", { receipt });
