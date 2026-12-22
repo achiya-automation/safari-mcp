@@ -429,6 +429,15 @@ test("the reply to /connect says how the worker will be woken", () => {
   assert.equal(world().waker.sleeps(""), false);
 });
 
+test("the worker that leads stays known however long it sleeps and however many others come by", () => {
+  const { waker } = world();
+  waker.tell("leads", "bell");
+  for (let i = 0; i < 500; i++) {
+    waker.tell(`other profile ${i}`, null); // an older copy of the extension, once a minute
+    assert.equal(waker.sleeps("leads"), true, `after ${i}`);
+  }
+});
+
 test("the page of the automation profile is rung once when nobody leads, as after a restart", () => {
   const w = world({ bell: true });
   const bell = {};
@@ -440,11 +449,12 @@ test("the page of the automation profile is rung once when nobody leads, as afte
   assert.deepEqual(w.seen, ["0 ring once"]);
 });
 
-test("SAFARI_MCP_WAKE=legacy leaves everything to the extension's alarm", async () => {
-  const w = world({ mode: "legacy", bell: true, safari: false });
-  w.command();
+test("SAFARI_MCP_WAKE=legacy leaves everything to the extension's alarm and to pages that are open anyway", async () => {
+  const w = world({ mode: "legacy", bell: true, safari: false, ping: true });
+  for (let i = 0; i < 12; i++) { w.command(); await w.clock.pass(250); } // a call that waits asks four times a second
+  assert.deepEqual(w.seen, ["0 ping pages", "1000 ping pages", "2000 ping pages"]);
   await w.clock.pass(120_000);
-  assert.deepEqual(w.seen, []);
+  assert.equal(w.seen.length, 3);
   assert.equal(w.clock.pending(), 0);
   assert.match(w.waker.report()[0], /only the extension's own alarm/);
 });

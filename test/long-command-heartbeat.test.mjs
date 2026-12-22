@@ -46,7 +46,7 @@ test("server exposes /heartbeat and treats it as liveness", () => {
 });
 
 test("stale detector spares a worker that is mid-command", () => {
-  const timer = index.slice(index.indexOf("const _staleHttpTimer"), index.indexOf("_staleHttpTimer.unref()"));
+  const timer = index.slice(index.indexOf("function _dropSilentWorker()"), index.indexOf("function _watchHttpWorker()"));
   assert.ok(
     timer.includes("_pendingRequests.size") && timer.includes("_extensionLastHeartbeat"),
     "stale detector must check for in-flight work backed by a recent beat"

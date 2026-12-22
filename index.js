@@ -1397,6 +1397,7 @@ try {
         _extensionConnected = true;
         console.error("[Safari MCP] Extension reconnected via poll");
       }
+      _watchHttpWorker();
       const queuedCommand = _dequeueHttpCommand(pollingWorkerId);
       if (queuedCommand) {
         res.writeHead(200, { "Content-Type": "application/json" });
@@ -1544,6 +1545,7 @@ try {
       if (!process.env.SAFARI_PROFILE) _extensionLastPollTime = Date.now();
       const wake = _waker.tell(workerId, connectUrl.searchParams.get("can"));
       _waker.connected(workerId, originId);
+      _watchHttpWorker();
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ status: "connected", profile: process.env.SAFARI_PROFILE || null, wake }));
       return;
@@ -1616,6 +1618,7 @@ try {
         console.error(`[Safari MCP] Extension connected and profile-verified via HTTP polling (worker ${workerId.slice(0, 8)})`);
       }
       _extensionLastPollTime = Date.now();
+      _watchHttpWorker();
       _scheduleKeepaliveTab();
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ status: "verified" }));
@@ -1891,15 +1894,8 @@ async function _proxyToExtension(type, payload, timeoutMs = 30000) {
 // look like a dead worker. See POST /heartbeat.
 // Detect stale HTTP connection (no poll in 30s = disconnected)
 // Only applies to primary instance (extension host) — not proxy mode
-const _staleHttpTimer = setInterval(() => {
-  // After a daemon restart the profile worker can sit in its reconnect backoff for minutes
-  // (measured 9 min on 4.9.26) while pages of the profile are already long-polling us for
-  // wake-ups. Releasing those polls makes each page ping the worker, and a pinged worker
-  // retries /connect at once (extension ≥2.10.9) instead of waiting out the backoff.
-  if (_isExtensionHost && process.env.SAFARI_PROFILE && !_profileExtensionVerified && _contentWakePolls.size) {
-    _releaseContentWakePolls();
-  }
-  if (_isExtensionHost && _extensionConnected && !_extensionWs && _extensionLastPollTime > 0 && !_holderSleeps()) {
+function _dropSilentWorker() {
+  if (_isExtensionHost && _extensionConnected && !_extensionWs && _extensionLastPollTime > 0) {
     if (Date.now() - _extensionLastPollTime > _HTTP_WORKER_DISCONNECT_MS) {
       if (process.env.SAFARI_PROFILE && Date.now() - _extensionLastPollTime <= _HTTP_WORKER_PARK_GRACE_MS) return;
       // A command already delivered to this worker is an at-most-once fence.
@@ -1927,8 +1923,19 @@ const _staleHttpTimer = setInterval(() => {
       console.error("[Safari MCP] Extension disconnected (HTTP poll timeout)");
     }
   }
-}, 5000);
-_staleHttpTimer.unref();  // stale-detection must not keep the Node process alive on its own
+}
+// Looked at every 5 seconds, for as long as there is a worker whose silence means something. One
+// that this server wakes is silent between commands, and then nothing runs here either.
+let _staleHttpTimer = null;
+function _watchHttpWorker() {
+  if (_staleHttpTimer || !_extensionConnected || _holderSleeps()) return;
+  _staleHttpTimer = setTimeout(() => {
+    _staleHttpTimer = null;
+    _dropSilentWorker();
+    _watchHttpWorker();
+  }, 5000);
+  _staleHttpTimer.unref();  // stale-detection must not keep the Node process alive on its own
+}
 
 // ========== WAKING THE EXTENSION (wake.js) ==========
 // What wake.js may see and do here. It decides when.
@@ -1975,8 +1982,7 @@ const _waker = createWaker({
 function _wakeWorker(reason) {
   if (!_isExtensionHost) return;
   try {
-    if (_WAKE_MODE === "legacy") _releaseContentWakePolls();
-    else _waker.wake();
+    _waker.wake();
   } catch (err) {
     console.error(`[Safari MCP] waking the extension (${reason}) failed: ${err.message}`);
   }

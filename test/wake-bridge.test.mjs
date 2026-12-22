@@ -171,3 +171,32 @@ test("safari_doctor says how the extension is woken, that it sleeps, and how lon
   assert.match(text, /wake: bell, held, so a command wakes the extension at once/);
   assert.match(text, /last wake: \d+ s ago, with the bell in \d+ ms/);
 });
+
+test("while nobody works, a server starts no process and runs no timer", async (t) => {
+  const tenMinutes = async (options, use = async (_server) => {}) => {
+    const server = await startServer(t, { speed: 120, ...options });
+    await use(server);
+    await server.skip(6 * 60); // some of what a tool call starts goes on for five minutes
+    await server.secs(60);
+    await server.did();
+    await server.secs(10 * 60);
+    return server.did();
+  };
+  const current = (server) => asleep(server, server.extension({ can: NEW }));
+  const older = (server) => asleep(server, server.extension());
+  // The page of the extension asks for the bell again each time it was answered.
+  const withBell = async (server) => {
+    const extension = server.extension({ can: NEW });
+    await asleep(server, extension);
+    (async () => { while ((await extension.bell()).code === 204); })().catch(() => {}); // until the server ends
+  };
+  const [bell, ...others] = await Promise.all([
+    tenMinutes({}, withBell), tenMinutes({}, current), tenMinutes({}, older), tenMinutes({}),
+    tenMinutes({ profile: "" }, current), tenMinutes({ profile: "" }, older), tenMinutes({ profile: "" }),
+  ]);
+  for (const [i, did] of others.entries()) assert.deepEqual(did, { processes: [], timers: [] }, `case ${i + 1}`);
+  // Held for 50 seconds each time, because Safari gives up on a request after 60.
+  assert.deepEqual(bell.processes, []);
+  assert.ok(bell.timers.length >= 10 && bell.timers.length <= 12, `${bell.timers.length} timers`);
+  assert.ok(bell.timers.every((from) => from.includes("/wake.js")), bell.timers.join("\n"));
+});

@@ -11,7 +11,7 @@
 //   the tab   Without a bell, a small local page is opened for a moment in the profile's window, in the
 //             background (wake-page.js). Its load wakes the extension, and it is closed again as soon
 //             as the extension asks for a command.
-//   nothing   The extension's own alarm brings it back, as it always did.
+//   nothing   The extension's own alarm brings it back, or a page of the profile that is open anyway.
 // SAFARI_MCP_WAKE=legacy|tab|bell stops at an earlier one of these. The default is the bell.
 //
 // index.js owns the bridge (its queue, its lease, its routes) and hands in what this module needs to
@@ -39,6 +39,8 @@ const BELLS_MAX = 64;
 const TAB_AFTER_MS = 250;
 // Longer when open pages of the profile were just asked to wake it: they are quicker when they can.
 const TAB_AFTER_PING_MS = 1000;
+// Each of those pages asks again as soon as it was answered, so a call that waits asks them this often.
+const PING_AGAIN_MS = 1000;
 const TAB_OPEN_MS = 20_000;
 // Between two tries. Doubled after each one that woke nobody: where the extension is switched off, no
 // tab should flicker at every call.
@@ -243,6 +245,7 @@ export function createWaker({
   let keeper = null; // runs only while a command waits or runs
   let runningSince = 0;
   let rungAt = -Infinity;
+  let pingedAt = -Infinity;
   let contactAt = -Infinity;
   let safariOpenedAt = -Infinity;
   let tab = null; // the one local page this server has open
@@ -465,8 +468,13 @@ export function createWaker({
      * calls while a wake is under way shares it.
      */
     wake() {
-      if (mode === "legacy") return;
       const now = clock.now();
+      if (mode === "legacy") {
+        if (now - pingedAt < PING_AGAIN_MS) return;
+        pingedAt = now;
+        pingPages();
+        return;
+      }
       const state = look();
       if (state.waiting || state.running) keep();
       else wantedUntil = now + WANTED_MS;
@@ -493,7 +501,12 @@ export function createWaker({
       return answer;
     },
     /** Whether this worker sleeps between commands by design, so that its silence means nothing. */
-    sleeps: (workerId) => ["bell", "tab"].includes(told.get(workerId)),
+    sleeps(workerId) {
+      const how = told.get(workerId);
+      if (!how) return false;
+      remember(told, workerId, how); // others may come by all day while this one, which leads, sleeps
+      return how !== "legacy";
+    },
     /** An accepted /connect. */
     connected(workerId, origin = "") {
       const now = clock.now();

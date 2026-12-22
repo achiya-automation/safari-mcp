@@ -185,8 +185,8 @@ test("a healthy HTTP worker keeps its lease unless reload grants an exact one-sh
   harness.untrack();
   assert.equal(harness.mayReplace("worker-b", armedHandoff.token, harness.now + 1), true);
   const staleTimer = index.slice(
-    index.indexOf("const _staleHttpTimer = setInterval("),
-    index.indexOf("_staleHttpTimer.unref()")
+    index.indexOf("function _dropSilentWorker()"),
+    index.indexOf("function _watchHttpWorker()")
   );
   assert.match(staleTimer, /_activeHttpWorkerHasDispatchedRequest\(\)/);
   assert.ok(
