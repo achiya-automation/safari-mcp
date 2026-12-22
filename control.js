@@ -260,6 +260,7 @@ const LOOK_AT_MS = [1000, 5000, 15_000, 30_000]; // when a missing extension is 
 const TROUBLE_AFTER_MS = 4500;
 const TROUBLE_FORGET_MS = 10 * 60_000;
 const SWITCH_READ_MS = 10_000;
+const RECORD_LOOK_MS = 1000; // while a call is under way
 const STILL_WAITS_MS = 5000; // how often a process says again that a call of its own waits for the extension
 const POINTER_WAIT_MS = 1000; // nobody waits longer for what the pointer on a page answers
 const POINTER_LINE_MS = 10_000; // and it waits no longer than this for a page that is still busy
@@ -403,6 +404,23 @@ export function createControl(deps) {
       endTimer.unref?.();
     }
     changed(true);
+  }
+
+  // macOS tells of a change of the record, but not of one in the first moments of watching, and those are long on a
+  // busy Mac. A call that only waits for its turn would never hear of the pause then, so the record is also looked at
+  // for as long as a call is under way. What such a look finds is told like any other change.
+  let underWay = 0;
+  let looking = null;
+  function callBegins() {
+    underWay += 1;
+    looking ||= setInterval(() => holds.active(), RECORD_LOOK_MS);
+    looking.unref?.();
+  }
+  function callEnds() {
+    underWay -= 1;
+    if (underWay > 0) return;
+    clearInterval(looking);
+    looking = null;
   }
 
   // ---------- an extension that does not answer ----------
@@ -566,6 +584,7 @@ export function createControl(deps) {
         task: () => record.task,
       };
       changed();
+      callBegins();
       let facts = {};
       try {
         if (hold) return refuse(run, session, untilWords(hold));
@@ -589,6 +608,7 @@ export function createControl(deps) {
         if (paused) return refuse(run, session, untilWords(paused));
         throw err;
       } finally {
+        callEnds();
         waiting.delete(run);
         jobs.end(record, facts);
         changed();
@@ -665,6 +685,7 @@ export function createControl(deps) {
     });
     changed();
     expectExtension(record);
+    callBegins();
     let facts = {};
     try {
       const result = await send();
@@ -674,6 +695,7 @@ export function createControl(deps) {
       facts = { error: String(err?.message || err) };
       throw err;
     } finally {
+      callEnds();
       waiting.delete(record);
       jobs.end(record, facts);
       changed();
@@ -1003,6 +1025,7 @@ export function createControl(deps) {
     },
     close() {
       holds.close();
+      clearInterval(looking);
       for (const timer of [closer, endTimer, newsTimer, tellSoon]) clearTimeout(timer);
     },
   };

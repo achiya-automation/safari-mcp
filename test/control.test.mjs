@@ -3,7 +3,7 @@
 // and the whole server are in control-server.test.mjs.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -298,6 +298,26 @@ test("a command still in line is dropped by a pause and never runs; one already 
   finish();
   assert.equal(text(await running), "the page");
   assert.equal(w.queue.length, 0);
+});
+
+test("a call that waits hears of the pause also when macOS does not report that the record changed", async () => {
+  // The folder of the record is a link. It leads to another folder from one moment to the next, and nothing happens
+  // in the one that is watched.
+  const [before, after, link] = ["before", "after", "link"].map((name) => join(folder, name));
+  for (const dir of [before, after]) mkdirSync(dir);
+  createHoldFile(join(after, "control.json")).pause(0);
+  symlinkSync(before, link);
+  const w = world({ file: join(link, "control.json") });
+  const inLine = () => w.command("click", () => new Promise((_, reject) => { w.queue.push({ type: "click", reject }); }));
+  const own = w.tool("safari_click", inLine)({}, {});
+  const ofAnother = w.control.proxied({ type: "click", payload: { sessionId: "theirs" } }, inLine).catch((error) => error.message);
+  await sleep(20);
+  rmSync(link);
+  symlinkSync(after, link);
+  const heard = await Promise.race([Promise.all([own, ofAnother]), sleep(5000)]);
+  assert.ok(heard, "still waiting after five seconds");
+  assert.equal(text(heard[0]), pauseText("until the user resumes"));
+  assert.equal(heard[1], `Tab safety: ${pauseText("until the user resumes")}`);
 });
 
 test("closing a page stays in line through a pause", async () => {
