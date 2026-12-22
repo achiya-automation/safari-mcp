@@ -130,6 +130,35 @@ test("a key is not sent while another window is in front, and the clipboard is l
   }
 });
 
+test("each tool's description says what the person sees, what it needs, and when it is refused", async () => {
+  // The descriptions said that everything stays in the background and that no window matters. What is true of a tool is
+  // what it does here, so its words are held against that.
+  const source = readFileSync(new URL("../index.js", import.meta.url), "utf8");
+  const describes = (tool) => JSON.parse(source.match(new RegExp(`"safari_${tool}",\\n  ("(?:[^"\\\\]|\\\\.)*"),`))[1]);
+  const about = {};
+  for (const [name, tool] of EACH) {
+    const behind = mac();
+    const reply = await behind.call(tool.call);
+    const covered = mac({ front: 22 });
+    const refused = await covered.call(tool.call).then(() => false, (err) => /another Safari window/.test(err.message));
+    assert.doesNotMatch(reply, /background|focus|restored/, `${name} says more than it knows`);
+    const seen = about[name.split(" ")[0]] ||= {};
+    seen.shown ||= switches(behind).length > 0;
+    seen.copies ||= behind.copies.length > 0;
+    seen.refused ||= refused;
+  }
+  for (const [tool, { shown, copies, refused }] of Object.entries(about)) {
+    const words = describes(tool);
+    assert.equal(/The person sees this tab in its window for a moment, then their own tab again/.test(words), shown, tool);
+    assert.equal(/while another Safari window is in front of the one with this tab/.test(words), refused, tool);
+    assert.equal(/clipboard/.test(words), copies, tool);
+    assert.match(words, /Needs the macOS permissions Automation and Accessibility\./, tool);
+    assert.match(words, /On a locked screen it \w+ (?:with )?page events instead/, tool);
+    assert.doesNotMatch(words, /WAF|bot|steal|background|WITHOUT|always/, tool);
+  }
+  assert.deepEqual(Object.keys(about), ["native_click", "native_hover", "native_type", "native_keyboard"]);
+});
+
 test("nothing is sent when the user picks another tab right before it, and their choice stays", async () => {
   const last = { native_click: "stamp", "native_type into a field": "stamp", native_hover: "measure 11", "native_type into an editor": "measure 11", native_keyboard: "measure 11" };
   for (const [name, tool] of EACH) {

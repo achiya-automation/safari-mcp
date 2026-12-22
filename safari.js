@@ -2946,9 +2946,10 @@ export async function rightClick({ selector, x, y }) {
 
 // ========== NATIVE CLICK (accessibility press — produces isTrusted: true) ==========
 // Unlike JS clicks (dispatchEvent/element.click), this is a click WebKit itself performs:
-// mousedown/mouseup/click arrive with isTrusted:true, so isTrusted-gated handlers (WAFs,
-// Google's editors, G2, Cloudflare) accept it. It goes through the accessibility tree,
-// not the mouse: Safari is never activated, no window is raised and the cursor stays put.
+// mousedown/mouseup/click arrive with isTrusted:true, for handlers that take nothing else.
+// It goes through the accessibility tree, not the mouse: Safari is never activated, no
+// window is raised and the cursor stays put. That tree holds only the tab on show in each
+// window, so the person sees this one in its window for a moment (_withTargetTabFronted).
 // (The CGEvent click it replaces only landed when Safari was frontmost, so it activated
 // Safari and moved the cursor — stealing the user's focus on every call.)
 
@@ -3101,15 +3102,16 @@ async function _nativeClickImpl({ selector, text, x, y, ref, doubleClick = false
   }
   const clickType = doubleClick ? 'Native double-clicked' : 'Native clicked';
   const label = target.tag + (target.text ? ` "${target.text}"` : '');
-  return `${clickType}: ${label} (${how}; Safari stayed in the background)`;
+  return `${clickType}: ${label} (${how})`;
 }
 
 // ========== NATIVE HOVER (OS-level CGEvent mouse move — triggers real :hover and mouseenter) ==========
 // JS-dispatched mouseenter events work for most React components, but some UIs
 // (Discord sidebar, virtualized CSS :hover tooltips, custom portal-rendered
 // tooltips) only respond to a real OS-level cursor position. This function
-// moves the physical cursor to the target, dwells for tooltips to render,
-// then optionally restores the cursor to its original position.
+// tells Safari's process alone that the mouse is over the target, dwells for
+// tooltips to render, and then, if asked, that it is back where it really is.
+// The person's cursor does not move for it.
 export async function nativeHover(args) {
   return _saying("Nothing was hovered", async () => {
     await assertScreenUnlocked();
@@ -3152,7 +3154,7 @@ async function _nativeHoverImpl({ selector, text, x, y, ref, dwellMs = 500, rest
   await _helperNativeHover(screenX, screenY, geo.windowId, dwellMs, restoreMouse);
 
   const label = viewportCoords.tag + (viewportCoords.text ? ` "${viewportCoords.text}"` : '');
-  return `Native hovered: ${label} at screen (${screenX},${screenY}) for ${dwellMs}ms${restoreMouse ? ' (mouse restored)' : ''}`;
+  return `Native hovered: ${label} at screen (${screenX},${screenY}) for ${dwellMs}ms${restoreMouse ? ', then it ended' : ''}`;
 }
 
 // ========== FORM INPUT ==========
@@ -3690,10 +3692,10 @@ const macKeyCodeMap = {
   ",": 43, "/": 44, n: 45, m: 46, ".": 47, "`": 50,
 };
 
-// Native keyboard via CGEvent — sends a single key (with optional modifiers)
-// to the Safari window WITHOUT activating Safari or moving the mouse.
-// This produces isTrusted:true events that bypass React trust checks (Discord ProseMirror,
-// Slack virtualized editors, etc.) without any focus stealing. Requires Safari window ID.
+// Native keyboard via CGEvent — sends a single key (with optional modifiers) to Safari,
+// without activating it or moving the mouse. It arrives with isTrusted:true, for editors
+// that take nothing else. Safari hands it to its front window, whatever window ID it names,
+// so it is held back while that is not this tab's (_assertSessionTabInFront).
 // Native type via clipboard paste (CGEvent Cmd+V targeted to Safari window).
 // Inserts text into ANY editor (ProseMirror, Slate, Draft.js, regular inputs,
 // contenteditable, cross-origin iframes) by going through the real paste pipeline.
@@ -3744,7 +3746,7 @@ async function _nativeTypeImpl({ value, selector, ref }) {
   } finally {
     _axUnstamp(target.id);
   }
-  return `Typed ${value.length} chars into ${target.tag} (accessibility input, isTrusted; Safari stayed in the background)`;
+  return `Typed ${value.length} chars into ${target.tag} (accessibility input, isTrusted)`;
 }
 
 export async function nativeKeyboard(args) {
@@ -3771,7 +3773,7 @@ async function _nativeKeyboardImpl({ key, modifiers = [] }) {
   const normalized = (modifiers || []).map(m => String(m).toLowerCase());
   await _helperNativeKeyboard(keyCode, normalized, geo.windowId);
   const modsLabel = normalized.length ? normalized.join("+") + "+" : "";
-  return `Native key: ${modsLabel}${k} (CGEvent to window ${geo.windowId}, no focus steal)`;
+  return `Native key: ${modsLabel}${k} (sent to window ${geo.windowId}; a snapshot shows whether the page took it)`;
 }
 
 // System Events key codes — only used for paste_image, upload_file, save_pdf
@@ -3941,7 +3943,8 @@ export async function pressKey({ key, modifiers = [] }) {
 // Uses OS-level clipboard + CGEvent Cmd+V to insert text. Produces a REAL paste event
 // that ProseMirror/Slate/Draft.js process through their native paste handlers, updating
 // internal model state (not just the DOM). Also works for cross-origin iframes.
-// NO focus steal — sends CGEvent Cmd+V targeted to Safari window ID.
+// Safari is not activated for it, and has to have this tab's window in front already: a key
+// goes to Safari's front window, whatever window ID it names (_assertSessionTabInFront).
 //
 // Why this matters: synthetic DOM manipulation (safari_fill's "synthetic paste") writes
 // to the DOM but doesn't update React/ProseMirror state. Discord's onSubmit reads from

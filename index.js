@@ -4576,7 +4576,7 @@ async function _nativeOrPageEvents(args, native, pageEvents) {
 
 server.tool(
   "safari_native_click",
-  "Real click performed by WebKit through the macOS accessibility tree — mousedown/mouseup/click arrive with isTrusted: true, so WAF/bot-gated and isTrusted-checking handlers accept it (G2, Cloudflare, Google editors). Runs in the background: Safari is never activated, no window is raised and the mouse does not move. Use when regular safari_click has no effect or is rejected. Use ref (from snapshot), selector, text, or x/y. When using ref, always take a FRESH safari_snapshot first. On a locked screen it clicks with page events instead.",
+  "A real click, made by Safari itself (isTrusted: true), for a page that ignores safari_click. The person sees this tab in its window for a moment, then their own tab again; Safari does not come forward, and the pointer does not move. Needs the macOS permissions Automation and Accessibility. Name the element by ref, selector, text or x/y. On a locked screen it clicks with page events instead.",
   {
     receipt: _RECEIPT_PARAM,
     ref: z.string().optional().describe("Ref ID from safari_snapshot (e.g. '0_5')"),
@@ -4623,7 +4623,7 @@ async function _tabLocusFromExtension() {
 
 server.tool(
   "safari_native_hover",
-  "OS-level mouse hover via macOS CGEvent — moves the real cursor to an element to trigger native :hover / mouseenter handlers. Use for obfuscated UIs where JS-dispatched mouseenter isn't enough, like Discord server sidebars (tooltips only appear on real hover) or portal-rendered tooltips. After hover, call safari_wait_for or safari_evaluate to read the tooltip. Dwells for dwellMs to let tooltips render, then restores the original cursor position by default. Requires Safari window to be visible. On a locked screen it hovers with page events instead.",
+  "Tells Safari that the real mouse is over an element, to open a menu or a tooltip that safari_hover leaves closed. It lasts dwellMs; take a safari_snapshot right after it. The person sees this tab in its window for a moment, then their own tab again; their pointer stays where it is. Needs the macOS permissions Automation and Accessibility. Since macOS 26 it may not reach the page. On a locked screen it hovers with page events instead, by ref or selector.",
   {
     receipt: _RECEIPT_PARAM,
     ref: z.string().optional().describe("Ref ID from safari_snapshot"),
@@ -4632,7 +4632,7 @@ server.tool(
     x: z.coerce.number().optional().describe("Viewport X coordinate"),
     y: z.coerce.number().optional().describe("Viewport Y coordinate"),
     dwellMs: z.coerce.number().optional().default(500).describe("Milliseconds to dwell over the element so tooltips render (clamped 0-5000)"),
-    restoreMouse: z.boolean().optional().default(true).describe("Restore cursor to original position after dwell"),
+    restoreMouse: z.boolean().optional().default(true).describe("Then tell Safari that the mouse is back where it really is. false may keep open what the hover opened"),
     requireTrusted: z.boolean().optional().describe("On a locked screen, fail instead of falling back to page events"),
   },
   async (args) => {
@@ -4648,11 +4648,11 @@ server.tool(
 
 server.tool(
   "safari_native_keyboard",
-  "OS-level keyboard event via macOS CGEvent — sends a real keypress (with optional modifiers) to the Safari window WITHOUT activating Safari or stealing focus. Use when safari_press_key's JS path doesn't reach React trust-gated handlers (Discord ProseMirror Enter, Slack send, virtualized editors). Keys: enter, return, tab, escape, space, delete, backspace, up/down/left/right, home, end, pageup, pagedown, f1-f6, a-z, 0-9 and common punctuation. Modifiers: cmd, shift, alt, ctrl. Produces isTrusted:true events. Never activates Safari — runs entirely in the background. On a locked screen it sends page key events instead.",
+  "A real key press, with modifiers if wanted (isTrusted: true), for a page that ignores safari_press_key, such as a chat that sends on Enter. Safari gives a key to its front window, so nothing is sent while another Safari window is in front of the one with this tab. The person sees this tab in its window for a moment, then their own tab again; Safari does not come forward. Needs the macOS permissions Automation and Accessibility. Since macOS 26 it may not reach the page: check with safari_snapshot. On a locked screen it sends page events instead.",
   {
     receipt: _RECEIPT_PARAM,
-    key: z.string().describe("Key name: enter, escape, tab, space, arrow keys, letters, digits, etc."),
-    modifiers: z.array(z.string()).optional().default([]).describe("Modifier keys: cmd, shift, alt, ctrl"),
+    key: z.string().describe("enter, tab, escape, space, backspace, up, down, left, right, home, end, pageup, pagedown, f1 to f6, a letter, a digit or a punctuation mark"),
+    modifiers: z.array(z.string()).optional().default([]).describe("cmd, shift, alt, ctrl"),
     requireTrusted: z.boolean().optional().describe("On a locked screen, fail instead of falling back to page events"),
   },
   async (args) => {
@@ -4666,10 +4666,10 @@ server.tool(
 
 server.tool(
   "safari_native_type",
-  "Insert text as real input, in the background (Safari is never activated). Inputs and textareas get it through the macOS accessibility tree (isTrusted beforeinput/input, any language, clipboard untouched); rich editors (contenteditable) get a real paste (Cmd+V to the Safari window). Unlike safari_fill which manipulates DOM directly (breaking React/ProseMirror state), this goes through the real paste pipeline — ProseMirror/Slate/Draft.js process the paste event natively and update their internal model. After native_type, pressing Enter (via safari_native_keyboard) will actually submit the form because the framework state matches the DOM. Saves and restores the user's clipboard. No focus stealing. Use for Discord, Slack, and any editor where safari_fill works visually but the content isn't 'really there' when you try to submit. On a locked screen it types with page events instead, clipboard untouched.",
+  "Types text as real input (isTrusted: true), for an editor that shows the text of safari_fill and submits without it. An input or a textarea takes it directly. A rich editor, or a frame of another site, gets a paste with Command-V: nothing is typed while another Safari window is in front of the one with this tab, copied text is put back on the clipboard, and a copied picture or file is not. Since macOS 26 that paste may not arrive: check with safari_verify_state. The person sees this tab in its window for a moment, then their own tab again; Safari does not come forward. Needs the macOS permissions Automation and Accessibility. On a locked screen it types with page events instead.",
   {
     receipt: _RECEIPT_PARAM,
-    value: z.string().describe("Text to insert via clipboard paste"),
+    value: z.string().describe("The text to type"),
     selector: z.string().optional().describe("CSS selector of the editor element to focus first"),
     ref: z.string().optional().describe("Ref ID from safari_snapshot to focus first"),
     requireTrusted: z.boolean().optional().describe("On a locked screen, fail instead of falling back to page events"),
