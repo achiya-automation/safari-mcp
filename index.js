@@ -1160,6 +1160,15 @@ function _dropQueuedCommands(matches, error) {
   }
 }
 
+// The workers that draw the agent's pointer on the page (`can=pointer` on /connect).
+const _pointerWorkers = new Set();
+function _notePointer(workerId, can) {
+  _pointerWorkers.delete(workerId);
+  if (process.env.SAFARI_MCP_POINTER === "off" || !String(can || "").split(",").includes("pointer")) return;
+  _pointerWorkers.add(workerId);
+  if (_pointerWorkers.size > 64) _pointerWorkers.delete([..._pointerWorkers].find((id) => id !== _activeHttpWorkerId));
+}
+
 function _wakeWorker(_reason) {} // provided by polish/wake
 const _control = createControl({
   log: (line) => console.error(`[Safari MCP] ${line}`),
@@ -1180,6 +1189,7 @@ const _control = createControl({
     present: _extensionIsHere,
     generation: () => _extensionConnectionGeneration,
     refusedToken: () => [..._rejectedWorkerIdsLogged].some((key) => key.startsWith("token:")),
+    pointer: () => _pointerWorkers.has(_activeHttpWorkerId),
   },
   dropQueued: _dropQueuedCommands,
   closeTab: (tab) => _oneCloseAtATime(() => _closeTrackedTab(tab)),
@@ -1199,6 +1209,10 @@ function _pauseHold() {
 // Lines for safari_doctor.
 function _pauseReport() {
   return _control.report();
+}
+// The name that goes beside a command to a worker which draws the pointer. "" when that agent gave none.
+function _agentName(sessionId) {
+  return _control.agentOf(sessionId);
 }
 
 // ========== HTTP POLLING SERVER (for Safari extensions — WebSocket blocked) ==========
@@ -1588,6 +1602,7 @@ try {
       const build = /^[A-Za-z0-9._-]{1,40}$/.test(announcedBuild) ? announcedBuild : "";
       const originId = _extensionOriginId(req.headers.origin);
       _rememberConnectingHttpWorker(workerId, _reloadHandoffToken(req), build, originId);
+      _notePointer(workerId, connectUrl.searchParams.get("can"));
       ledgerNoteConnect(_workerLedger, workerId);
       _noteUnverifiedWorker(workerId);
       // When SAFARI_PROFILE is set, don't mark as connected until profile is verified.
@@ -2086,7 +2101,7 @@ function _handleExtensionResponse(msg, respondingWorkerId = "") {
 const _THERMAL_FILE = process.env.SAFARI_MCP_THERMAL_FILE || "";
 const _THERMAL_MAX = parseFloat(process.env.SAFARI_MCP_THERMAL_MAX || "80");
 const _THERMAL_WAIT_MS = parseInt(process.env.SAFARI_MCP_THERMAL_WAIT_MS || "20000", 10);
-const _THERMAL_FREE = new Set(["close_tab", "list_tabs", "get_tab_receipt", "get_tab_locus", "mark_tab", "switch_tab", "reload_extension"]);
+const _THERMAL_FREE = new Set(["close_tab", "list_tabs", "get_tab_receipt", "get_tab_locus", "mark_tab", "switch_tab", "reload_extension", "pointer"]);
 
 function _chipTemp() {
   try {
@@ -5254,6 +5269,7 @@ server.tool(
   "Ask the person at this Mac for the one thing only they can do in this page: sign in, type the code from their phone, solve a CAPTCHA, confirm a payment. They see your sentence on their screen with a button to press when it is done. Holds up to 50 s and answers \"done\" or \"still waiting\"; call it again with the same receipt to go on waiting. Never ask them to give you a password or a code.",
   {
     what: z.string().describe("What they should do, in one short sentence that makes sense without this conversation (e.g. 'Sign in to LinkedIn'). No addresses, no secrets"),
+    ref: z.string().optional().describe("Ref ID from safari_snapshot of the field or button they need, to point at it on the page"),
     receipt: _RECEIPT_PARAM,
   },
   _control.askPerson

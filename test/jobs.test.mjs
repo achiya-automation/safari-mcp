@@ -9,7 +9,7 @@ const RECEIPT_B = "receipt_BBBBBBBBBBBBBBBBBBBB2";
 const START = 1_766_400_000_000;
 
 // A server with an injected clock and its own list of tracked tabs, as index.js keeps it.
-function world({ browser = () => "101:Mon Dec 22 09:00:00 2026" } = {}) {
+function world({ browser = () => "101:Mon Dec 22 09:00:00 2026", askOver = (_ask) => {} } = {}) {
   const w = {
     t: START, opened: new Map(), aliases: new Map(), origins: new Map(), browser,
     open(receipt, url, session = "s1") {
@@ -18,7 +18,7 @@ function world({ browser = () => "101:Mon Dec 22 09:00:00 2026" } = {}) {
     },
   };
   w.jobs = createJobs({
-    now: () => w.t, openedTabs: () => w.opened, browser: () => w.browser(),
+    now: () => w.t, openedTabs: () => w.opened, browser: () => w.browser(), askOver,
     newest: (receipt) => w.aliases.get(receipt) || receipt || "",
     addressOf: (receipt) => w.origins.get(w.aliases.get(receipt) || receipt) || null,
   });
@@ -363,6 +363,52 @@ test("closing the page ends the question about it", () => {
   w.opened.clear();
   assert.equal(w.jobs.status().asks.length, 0);
   assert.deepEqual(heard, ["closed"]);
+});
+
+test("a question ends without an answer when its time is over, or when its agent works in that page again", () => {
+  const over = [];
+  const w = world({ askOver: (ask) => over.push(ask) });
+  w.newTab(RECEIPT_A, "https://one.example/");
+  w.newTab(RECEIPT_B, "https://two.example/");
+  const ask = () => w.jobs.ask({ session: "s1", receipt: RECEIPT_A, what: "Sign in" });
+  ask();
+  assert.equal(w.jobs.asksEndAt(), START + 30 * 60_000);
+  w.t += 30 * 60_000;
+  assert.deepEqual([w.jobs.status().asks, over], [[], [{ receipt: RECEIPT_A, sessionId: "s1", expired: true }]]);
+  assert.equal(w.jobs.asksEndAt(), Infinity);
+
+  over.length = 0;
+  const { id } = ask();
+  for (const [name, receipt] of [["safari_snapshot", RECEIPT_A], ["safari_evaluate", RECEIPT_A], ["safari_click", RECEIPT_B]]) w.call(name, { receipt });
+  assert.equal(w.jobs.askAbout(RECEIPT_A)?.id, id, "looking at the page and work elsewhere leave it open");
+  const waiting = ask();
+  waiting.waiting = 1;
+  w.call("safari_click", { receipt: RECEIPT_A });
+  assert.equal(w.jobs.askAbout(RECEIPT_A)?.id, id, "a call waits for the answer at this moment");
+  waiting.waiting = 0;
+  w.call("safari_click", { receipt: RECEIPT_A });
+  assert.deepEqual([w.jobs.askAbout(RECEIPT_A), over], [null, [{ receipt: RECEIPT_A, sessionId: "s1", expired: false }]]);
+
+  over.length = 0;
+  w.jobs.answer(ask().id);
+  w.call("safari_fill", { receipt: RECEIPT_A });
+  assert.deepEqual([w.jobs.openAsk("s1", RECEIPT_A), over], [null, []], "one that was answered is only put away");
+});
+
+test("the pages an agent works in: a call that runs, or one in the last minute", () => {
+  const w = world();
+  w.newTab(RECEIPT_A, "https://one.example/");
+  w.newTab(RECEIPT_B, "https://two.example/");
+  const recent = () => w.jobs.recent().map((page) => page.receipt).sort();
+  assert.deepEqual(recent(), [RECEIPT_A, RECEIPT_B]);
+  w.t += 59_000;
+  const call = w.jobs.begin({ session: "s1", agent: "Claude", name: "safari_wait_for", receipt: RECEIPT_B });
+  w.t += 60_000;
+  assert.deepEqual(recent(), [RECEIPT_B]);
+  w.jobs.end(call);
+  assert.deepEqual(recent(), [RECEIPT_B]);
+  w.t += 60_000;
+  assert.deepEqual(recent(), []);
 });
 
 test("pages nobody uses: two hours without a call from their session, counted from the end of a pause, never with an open question", () => {

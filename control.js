@@ -14,7 +14,7 @@
 import { mkdirSync, readFileSync, renameSync, statSync, watch, writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { createChallengeStore, hmacHex, issueChallenge, verifyRequest } from "./bridge-challenge.js";
-import { agentName, createJobs, currentCall, doingOf } from "./jobs.js";
+import { agentName, askWords, createJobs, currentCall, doingOf, plainWords } from "./jobs.js";
 import { createNoticeApp, createNotices, NOTIFY } from "./notices.js";
 import { errorResult, textResult } from "./response.js";
 import { canonicalProfileName } from "./worker-ledger.js";
@@ -248,8 +248,8 @@ export function createControlRoutes({ key, port, status, watch: watchFor, act })
 // asking the person, which waits for the person anyway.
 const EXEMPT = new Set(["safari_doctor", "safari_close_tab", "safari_setup", "safari_ask_person"]);
 // Commands of the extension that do no work in a page: closing one, finding the one to close, showing one to
-// the person who asked for it, and replacing the extension's own worker.
-const HARMLESS = new Set(["close_tab", "get_tab_receipt", "get_tab_locus", "show_tab", "reload_extension"]);
+// the person who asked for it, drawing the agent's pointer, and replacing the extension's own worker.
+const HARMLESS = new Set(["close_tab", "get_tab_receipt", "get_tab_locus", "show_tab", "pointer", "reload_extension"]);
 
 const ASK_HOLD_MS = 50_000; // clients commonly give up on a call after 60 s
 const PEER_PATH = "/control/peer";
@@ -258,6 +258,9 @@ const LOOK_AT_MS = [1000, 5000, 15_000, 30_000]; // when a missing extension is 
 const TROUBLE_AFTER_MS = 4500;
 const TROUBLE_FORGET_MS = 10 * 60_000;
 const SWITCH_READ_MS = 10_000;
+const POINTER_WAIT_MS = 1000; // nobody waits longer for what the pointer on a page answers
+const POINTER_LINE_MS = 10_000; // and it waits no longer than this for a page that is still busy
+const ANSWER_SHOWN_MS = 1700; // the page says for 1.5 s that the agent goes on, when that is where the person pressed
 
 // SAFARI_MCP_TAB_IDLE_MIN: minutes without a call after which a page is closed; 0 = never.
 export function idleMinutes(value) {
@@ -294,6 +297,8 @@ export function createControl(deps) {
   const jobs = createJobs({
     now, openedTabs: deps.openedTabs, newest, addressOf: deps.originOf,
     ended: (job) => { notices.ended(job, notify()); changed(true); },
+    // Not at once: this can come up while the status is made for a reply, and a new command would answer that request too.
+    askOver: ({ expired, ...page }) => { setImmediate(() => void point(page, expired ? { state: "gone" } : undefined)); },
     // Safari is known to be closed only when no process of that name runs and its extension is silent too.
     browser: () => deps.safariSession() || (bridge.present() ? null : ""),
   });
@@ -318,7 +323,10 @@ export function createControl(deps) {
   let toolbarSwitch = { readAt: -Infinity, off: false, unreadable: false, reading: null };
 
   function pauseHold() {
-    if (switchHold && (extensionIsHere() || bridge.generation() !== switchHold.generation)) switchHold = null;
+    if (switchHold && (extensionIsHere() || bridge.generation() !== switchHold.generation)) {
+      switchHold = null;
+      setImmediate(pauseChanged);
+    }
     const hold = holds.active();
     if (!switchHold || (hold && hold.until === null)) return hold;
     return { by: "user", until: null, since: switchHold.since };
@@ -372,6 +380,7 @@ export function createControl(deps) {
   let wasPaused = Boolean(holds.active());
   function pauseChanged() {
     const hold = pauseHold();
+    const turned = Boolean(hold) !== wasPaused;
     if (hold) {
       missing = trouble = null;
       // Nothing that is still in line starts any more, and whoever waits for it hears so at once.
@@ -381,6 +390,7 @@ export function createControl(deps) {
       closeUnusedLater(jobs.unused({ idleMs, floor: pauseEndedAt }).next - now());
     }
     wasPaused = Boolean(hold);
+    if (turned) for (const page of jobs.recent()) void point(page);
     clearTimeout(endTimer);
     // The pause ends by the clock alone. This only tells whoever is watching.
     if (hold && hold.until !== null) {
@@ -476,13 +486,14 @@ export function createControl(deps) {
   }
 
   // Answers whoever watches, starts the app when there is something new to tell, and sleeps until the next change
-  // that comes by itself: a notice is due, a held request runs out, or a page becomes one that was left behind.
+  // that comes by itself: a notice is due, a question or a held request runs out, or a page becomes one that was left
+  // behind.
   function tellNews() {
     clearTimeout(newsTimer);
     const current = status();
     for (const watcher of [...watchers]) if (watcher.rev !== current.rev || watcher.until <= now()) watcher.end(current);
     // Only the process that holds the extension answers the app, so only that one starts it.
-    let next = Math.min(noticesChangeAt, bridge.isHost() ? noticeApp.call(current.notices) : Infinity);
+    let next = Math.min(noticesChangeAt, jobs.asksEndAt(), bridge.isHost() ? noticeApp.call(current.notices) : Infinity);
     if (watchers.size) next = Math.min(next, jobs.nextChangeAt(), ...[...watchers].map((watcher) => watcher.until));
     if (next === Infinity) return;
     newsTimer = setTimeout(tellNews, Math.max(10, next - now() + 1));
@@ -691,7 +702,8 @@ export function createControl(deps) {
       if (message.kind !== "ask") return send(400);
       const left = new AbortController();
       res.on("close", () => left.abort());
-      return send(200, await askHere({ session, receipt: String(message.receipt || ""), what: message.what }, left.signal));
+      const { receipt = "", what, ref = "" } = message;
+      return send(200, await askHere({ session, receipt: String(receipt), what, ref: String(ref) }, left.signal));
     });
     return true;
   }
@@ -701,18 +713,28 @@ export function createControl(deps) {
   let personLooks = false; // something that shows questions has asked for the status
 
   // Holds the question for up to 50 s: "done", "waiting", "closed", or "paused" for a new question in a pause.
-  async function askHere({ session, receipt, what }, signal) {
+  async function askHere({ session, receipt, what, ref = "" }, signal) {
     const reply = (answer) => {
       const hold = pauseHold();
       return { answer, shown: personLooks, until: hold ? untilWords(hold) : "" };
     };
     const known = jobs.openAsk(session, receipt);
-    if (known?.answer) { jobs.collect(known); return reply("done"); }
+    if (known?.answer) {
+      jobs.collect(known);
+      // They said so about what they were asked then. Something else is a new question.
+      if (known.what === askWords(what)) return reply("done");
+    }
     // A person who stopped the agents is not asked something new. What they were asked before they may answer.
-    if (!known && pauseHold()) return reply("paused");
-    const entry = jobs.ask({ session, receipt, what });
+    if ((!known || known.answer) && pauseHold()) return reply("paused");
+    const entry = jobs.ask({ session, receipt, what, ref: ref.slice(0, 40) });
     entry.waiting += 1;
     changed(true);
+    // Whoever has the page in front of them reads it there, and is not told at once by the Mac as well (notices.js).
+    void point({ receipt: entry.receipt, sessionId: session }).then((seen) => {
+      if (!seen || entry.seen) return;
+      entry.seen = true;
+      changed(true);
+    });
     const answer = await new Promise((resolve) => {
       const finish = (value) => {
         clearTimeout(timer);
@@ -734,8 +756,8 @@ export function createControl(deps) {
   }
 
   // The handler of safari_ask_person.
-  async function askPerson({ what, receipt }, extra) {
-    const question = { session: deps.sessionKey(), receipt: newest(receipt) || deps.activeReceipt(), what };
+  async function askPerson({ what, receipt, ref }, extra) {
+    const question = { session: deps.sessionKey(), receipt: newest(receipt) || deps.activeReceipt(), what, ref };
     // The popup talks to the process that holds the extension, so the question has to be there.
     const reply = await tellHost({ kind: "ask", ...question }, askHoldMs + 5000) || await askHere(question, extra?.signal);
     if (reply.answer === "paused") return refuse(currentCall.getStore(), question.session, reply.until);
@@ -752,6 +774,36 @@ export function createControl(deps) {
       "receipt to go on waiting. The question stays open for 30 minutes after your last call, so other work can be done in between." +
       (reply.shown ? "" : " Nothing on this Mac shows such questions yet, so ask the person in your reply as well.") + stillPaused
     );
+  }
+
+  // ---------- the agent's pointer on the page ----------
+  // The extension draws it for a person who looks at a page while an agent works there. Two things only the server
+  // knows: that the agent waits for the person, and that the person stopped the agents. It is a picture. So nobody
+  // waits for it longer than a second, nothing is woken for it, and nothing follows from an error.
+
+  // What the page shows now. It is asked each time, so no order can leave an old state on the page.
+  function pointerState(receipt) {
+    const open = jobs.askAbout(receipt);
+    if (!open) return { state: pauseHold() ? "stopped" : "working" };
+    return { state: "waiting", words: plainWords(open.what, 80), ask: open.id, ...(open.ref && { ref: open.ref }) };
+  }
+
+  // Answers whether the person has that page in front of them.
+  async function point({ receipt, sessionId }, order = pointerState(receipt)) {
+    const agent = jobs.agentOf(sessionId);
+    if (!agent || !receipt || !bridge.isHost() || !bridge.pointer() || !extensionIsHere()) return false;
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(resolve, POINTER_WAIT_MS); });
+    timer.unref?.();
+    try {
+      const told = deps.send("pointer", { receipt: newest(receipt), sessionId, agent, ...order }, POINTER_LINE_MS);
+      const answer = await Promise.race([told, late]);
+      return answer?.seen === true;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   // ---------- closing and showing pages ----------
@@ -861,8 +913,10 @@ export function createControl(deps) {
     else if (action === "show-tabs") return showTabs();
     else if (action === "show") return showPage(argument);
     else if (action === "ask") {
+      const page = jobs.find(argument);
       const answered = jobs.answer(argument);
       changed(true);
+      if (answered) setTimeout(() => void point(page), ANSWER_SHOWN_MS).unref?.();
       return answered;
     } else if (action === "notify") holds.setNotify(argument);
     else if (action === "reconnect") deps.reconnect();
@@ -890,6 +944,8 @@ export function createControl(deps) {
 
   return {
     gate, refuseCommand, whileWaiting, beforeStep, beforeAppleScript, askPerson, aboutCall, proxied, status,
+    // The name to show for the agent of a session, or "" when it gave none.
+    agentOf: (session) => jobs.agentOf(session) || "",
     routes: (req, res) => personRoutes(req, res) || peerRoute(req, res),
     sessionEnded: (key) => { jobs.sessionEnded(key); changed(true); },
     // Null, or { by, until } while the person has paused the agents.

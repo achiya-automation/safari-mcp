@@ -242,6 +242,45 @@ test("a second server on the same Mac obeys the pause, and the one with the exte
   }
 });
 
+test("an extension that draws the agent's pointer hears what the agent waits for, and that the person stopped it", async () => {
+  const port = await freePort();
+  const host = await wholeServer({ mac, port });
+  const drawing = await fakeExtension({ ...host, can: "lanes,pointer", answers: { pointer: () => ({ seen: true }) } });
+  const [second, silent] = await Promise.all([
+    wholeServer({ mac, port }),
+    wholeServer({ mac, port: await freePort(), env: { SAFARI_MCP_POINTER: "off" } }),
+  ]);
+  const off = await fakeExtension({ ...silent, can: "lanes,pointer" });
+  try {
+    await newTab({}, await silent.agent());
+    for (const [by, name] of [[await host.agent(), "Claude"], [await second.agent("some-other-client"), "some-other-client"]]) {
+      const receipt = await newTab({ url: "https://bank.example/" }, by);
+      const orders = () => drawing.sent("pointer").map((one) => one.payload).filter((order) => order.receipt === receipt);
+      const waiting = by("safari_ask_person", { receipt, what: "Sign in to your bank", ref: "0_5" });
+      await host.until("the question on the page", () => orders().length === 1);
+      const [{ id }] = (await host.status()).asks;
+      const [{ sessionId, ...order }] = orders();
+      assert.deepEqual(order, { receipt, agent: name, state: "waiting", words: "Sign in to your bank", ask: id, ref: "0_5" });
+      assert.equal(sessionId, drawing.sent("new_tab").at(-1).payload.sessionId);
+      await host.ask(`POST /control/v1/ask/${id}/done`);
+      assert.match((await waiting).text, /^done/);
+      await host.until("the page without it", () => orders().length === 2);
+      await host.ask("POST /control/v1/pause/0");
+      await host.until("the pause on the page", () => orders().length === 3);
+      await host.ask("POST /control/v1/resume");
+      await host.until("its end", () => orders().length === 4);
+      assert.deepEqual(orders().map((one) => one.state), ["waiting", "working", "stopped", "working"]);
+      // The name beside every other command comes with the line that hands them out (lane.js).
+      if (/_agentName\(command/.test(readFileSync(join(mac.app, "index.js"), "utf8"))) assert.equal(drawing.sent("new_tab").at(-1).agent, name);
+      await by("safari_close_tab", { receipt });
+    }
+    assert.deepEqual([off.sent("pointer"), extension.sent("pointer")], [[], []], "switched off, and an extension from before");
+  } finally {
+    for (const one of [drawing, off]) one.stop();
+    await Promise.all([host, second, silent].map((one) => one.stop()));
+  }
+});
+
 test("no program that could reach the person's own Safari ran in any of this", () => {
   assert.deepEqual(mac.called().filter(reachesSafari), []);
 });

@@ -76,6 +76,9 @@ export function plainWords(value, max = 80) {
   return letters.length > max ? `${letters.slice(0, max - 1).join("").trimEnd()}…` : text;
 }
 
+// What an agent asks of the person. The list shows all of it, the page (control.js) its beginning.
+export const askWords = (what) => plainWords(what, 160);
+
 // The name to show for a client: "Claude" for every one of Anthropic's, else its own name, cleaned.
 export function agentName(clientName) {
   const name = plainWords(clientName, 24);
@@ -110,6 +113,9 @@ const NO_PAGE = new Set("new_tab list_tabs doctor setup reload_extension clipboa
 // commands arrive one by one, and not what their agent is doing.
 const AROUND = new Set(["mark_tab", "get_url", "get_title"]);
 
+// What an agent does to a page, and not only with its eyes.
+const ACTS = new Set(["opening", "clicking", "filling"]);
+
 // A page that disappears during one of these was closed by its agent.
 const CLOSES = new Set(["close_tab", "run_script"]);
 
@@ -133,6 +139,8 @@ export const shortId = (letter) => letter + randomBytes(4).toString("hex");
  * @param {() => string | null} [deps.browser] names the running Safari; "" while it is closed, null when unknown
  * @param {(job: { agent: string | null, task: string | null, host: string | null, answered: boolean, tookMs: number }) => void} [deps.ended]
  *   told of every page its agent was done with
+ * @param {(ask: { receipt: string, sessionId: string, expired: boolean }) => void} [deps.askOver]
+ *   told of a question that nobody answered and nobody waits for any more
  */
 export function createJobs({
   now = Date.now,
@@ -141,11 +149,12 @@ export function createJobs({
   addressOf = () => null,
   browser = () => null,
   ended = () => {},
+  askOver = () => {},
 } = {}) {
   const sessions = new Map(); // session key → { agent, at, workedAt, running, closing, ended, left, idleMs }
   const pages = new Map(); // id → { id, session, receipt, marker, opened, host, task, doing, since, at, running, browser, answered }
   const gone = new Set(); // tabs the server still tracks although their page is closed
-  const asks = new Map(); // id → { id, session, agent, receipt, what, host, since, at, waiting, answer, seen, heard }
+  const asks = new Map(); // id → { id, session, agent, receipt, what, ref, host, since, at, waiting, answer, seen, heard }
   let done = [];
 
   function sessionOf(key) {
@@ -232,7 +241,7 @@ export function createJobs({
       if (silent) for (const page of [...pages.values()]) if (page.session === key) drop(page);
       if (silent || (session.ended && ![...pages.values()].some((page) => page.session === key))) sessions.delete(key);
     }
-    for (const ask of [...asks.values()]) if (!ask.waiting && t - ask.at >= ASK_MS) asks.delete(ask.id);
+    for (const ask of [...asks.values()]) if (!ask.waiting && t - ask.at >= ASK_MS) dropAsk(ask, true);
   }
 
   // ---------- calls ----------
@@ -262,6 +271,9 @@ export function createJobs({
       page.at = t;
       if (!AROUND.has(op)) page.doing = doingOf(op);
       if (url && doingOf(op) === "opening") page.host = hostOf(url) || page.host;
+      // The agent acts in the page again, so it no longer waits for the person there. It may have seen for itself
+      // that the thing is done, and nobody pressed the button.
+      if (ACTS.has(page.doing)) for (const ask of [...asks.values()]) if (!ask.waiting && sameTarget(ask, page)) dropAsk(ask, false);
     }
     if (task) noteCallTask(call, task);
     return call;
@@ -342,20 +354,21 @@ export function createJobs({
   const sameTarget = (ask, page) => (ask.receipt ? newest(ask.receipt) === newest(page.receipt) : false);
 
   // One question per page (per session for a call without a receipt). Asked again, it is the same question.
-  function ask({ session, receipt = "", what, agent = agentOf(session) }) {
+  function ask({ session, receipt = "", what, ref = "", agent = agentOf(session) }) {
     prune();
     const token = newest(receipt);
     let entry = [...asks.values()].find((one) => (token ? newest(one.receipt) === token : !one.receipt && one.session === session));
     const page = token ? pageByReceipt(token) : null;
     if (!entry) {
       entry = {
-        id: shortId("a"), session, agent, receipt: token, what: "", host: null, since: now(), at: now(), waiting: 0, answer: "",
-        seen: false, heard: new Set(),
+        id: shortId("a"), session, agent, receipt: token, what: "", ref: "", host: null, since: now(), at: now(), waiting: 0,
+        answer: "", seen: false, heard: new Set(),
       };
       asks.set(entry.id, entry);
     }
     entry.at = now();
-    entry.what = plainWords(what, 160) || entry.what || "Something only you can do";
+    entry.what = askWords(what) || entry.what || "Something only you can do";
+    entry.ref = ref || entry.ref;
     entry.host = page?.host || hostOf(addressOf(token)) || entry.host;
     return entry;
   }
@@ -372,6 +385,11 @@ export function createJobs({
     entry.answer = answer;
     if (answer === "closed") asks.delete(entry.id);
     for (const hear of [...entry.heard]) hear(answer);
+  }
+
+  function dropAsk(entry, expired) {
+    asks.delete(entry.id);
+    if (!entry.answer) askOver({ receipt: entry.receipt, sessionId: entry.session, expired });
   }
 
   function answer(id) {
@@ -414,6 +432,9 @@ export function createJobs({
   // The questions nobody answered yet, oldest first.
   const openAsks = () => [...asks.values()].filter((entry) => !entry.answer).sort((a, b) => a.since - b.since);
 
+  // When the first question runs out that no call waits for right now, or Infinity.
+  const asksEndAt = () => Math.min(Infinity, ...[...asks.values()].filter((entry) => !entry.waiting).map((entry) => entry.at + ASK_MS));
+
   function status({ rev = 0, paused = null, trouble = null, held = 0 } = {}) {
     const t = now();
     sync();
@@ -450,7 +471,7 @@ export function createJobs({
     const times = [];
     for (const session of sessions.values()) if (session.workedAt) times.push(session.workedAt + WORKING_MS);
     for (const page of pages.values()) times.push(page.at + QUIET_MS, lastCall(page) + QUIET_MS);
-    for (const entry of asks.values()) if (!entry.waiting) times.push(entry.at + ASK_MS);
+    times.push(asksEndAt());
     return Math.min(Infinity, ...times.filter((time) => time > t));
   }
 
@@ -478,8 +499,12 @@ export function createJobs({
   }
 
   return {
-    begin, end, noteTask: noteCallTask, sessionEnded, status, nextChangeAt, unused,
+    begin, end, noteTask: noteCallTask, sessionEnded, status, nextChangeAt, asksEndAt, unused, agentOf,
     ask, openAsk, openAsks, answer, collect,
+    // The question nobody answered yet about one page, or null.
+    askAbout: (receipt) => openAsks().find((entry) => sameTarget(entry, { receipt })) || null,
+    // The pages an agent works in: with a call in the last minute.
+    recent: () => visiblePages().filter((page) => page.receipt && (busy(page) || now() - page.at < WORKING_MS)).map(describe),
     // Everything open, or only what was left behind.
     pages: (which) => visiblePages().filter((page) => which === "all" || isLeft(page, now())).map(describe),
     find: (id) => {
