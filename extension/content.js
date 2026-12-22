@@ -6,8 +6,8 @@
 //      and survives even on pages (Google Search Console, Google admin, modern banks)
 //      that block new policy creation after page load. MCP evaluate strategies
 //      consult `window.__mcpTrustedPolicy` first.
-// Runs in MAIN world via manifest "world": "MAIN" — no script injection needed,
-// so CSP cannot block it.
+// Runs in MAIN world, where the background registers it (background.js, _placePageScript): only in a
+// profile an agent works in. No script injection is needed, so CSP cannot block it.
 
 // Last-resort evaluate path for pages that stall scripting.executeScript outright
 // (business.facebook.com: the injected evaluate never answers, so every evaluate died on

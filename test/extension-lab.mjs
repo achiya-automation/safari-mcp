@@ -309,7 +309,7 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
         await wait();
         need(target.tabId);
         await asks("scripting.executeScript");
-        seen.injected.push({ tab: target.tabId, world, args });
+        seen.injected.push({ tab: target.tabId, world, args, files });
         return onPage(target.tabId, async (page) => {
           if (files) return [{ frameId: 0, result: null }];
           if (page.slowMs) await sleep(page.slowMs);
@@ -331,7 +331,10 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
         await wait();
         for (const id of ids || [...kept.scripts.keys()]) kept.scripts.delete(id);
       },
-      getRegisteredContentScripts: async () => { await wait(); return structuredClone([...kept.scripts.values()]); },
+      getRegisteredContentScripts: async ({ ids } = {}) => {
+        await wait();
+        return structuredClone([...kept.scripts.values()].filter((script) => !ids || ids.includes(script.id)));
+      },
     },
     permissions: {
       contains: async () => { await wait(); return access === "granted" && siteWords === "*://*/*"; },

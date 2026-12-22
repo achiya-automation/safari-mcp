@@ -766,9 +766,11 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     // _sessionOwnedTabs, not the receipts: a new tab is owned before it navigates, but its
     // receipt is minted after, so the page's first load would ask too early.
     _watchTabs();
-    return _hydrateOwnedTabs().catch(() => {}).then(() => ({
-      owned: _tokenByTabId.has(tabId) || [..._sessionOwnedTabs.values()].some((ids) => ids.has(tabId)),
-    }));
+    return _hydrateOwnedTabs().catch(() => {}).then(async () => {
+      const owned = _tokenByTabId.has(tabId) || [..._sessionOwnedTabs.values()].some((ids) => ids.has(tabId));
+      if (owned) await _bringPageScript(tabId, sender.url || sender.tab.url).catch(() => {});
+      return { owned };
+    });
   }
   // The bell (popup/bell.js) says no more than that the server has something for this profile.
   if (msg.type === "mcpRing" || msg.type === "mcpBell" || msg.type === "mcpBellRetire") {
@@ -786,6 +788,7 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       _disconnectContentKeepalivePort();
       _wakeEvery(() => 0);
       _closeBell();
+      _placePageScript();
       updateBadge("OFF");
     } else {
       updateBadge("");
@@ -956,6 +959,7 @@ function _settle(role, wake) {
 /** Everything that follows from the role, whether a server has just said it or storage.local did. */
 function _liveByRole() {
   if (!_enabled) return;
+  _placePageScript();
   if (_wake !== "legacy") {
     _stopHeartbeat();
     _disconnectContentKeepalivePort();
@@ -966,6 +970,44 @@ function _liveByRole() {
   else _wakeEvery((minutes) => minutes || 1); // less often each time: see the alarm
   if (!rings) return void _closeBell();
   _ensureBell(_role).then((there) => { if (!there && _role === "automation") _wakeEvery(() => 5); });
+}
+
+// content.js replaces three functions of a page before the page's own scripts run. Only so can an agent see
+// the closed parts of a page, and a page that nobody shows go on drawing. The person's own pages need none of
+// it, so the manifest does not name it: Safari is told to add it in a profile an agent works in.
+const _WITHOUT_PAGE_SCRIPT = [ // these sites do not work with it
+  "*.linkedin.com", "*.x.com", "*.twitter.com", "*.producthunt.com",
+  "mail.google.com", "calendar.google.com", "chat.google.com", "meet.google.com",
+];
+const _PAGE_SCRIPT = {
+  id: "page",
+  js: ["content.js"],
+  matches: ["<all_urls>"],
+  excludeMatches: _WITHOUT_PAGE_SCRIPT.map((host) => `*://${host}/*`),
+  runAt: "document_start",
+  world: "MAIN",
+  persistAcrossSessions: true,
+};
+let _pageScript = ""; // "found": Safari knew it when this script was loaded. "new": it was told since. "none"
+let _pageScriptWork = Promise.resolve();
+function _placePageScript() {
+  _pageScriptWork = _pageScriptWork.then(async () => {
+    const wanted = _enabled && _role === "automation";
+    if (_pageScript && wanted === (_pageScript !== "none")) return;
+    const ids = [_PAGE_SCRIPT.id];
+    const found = (await browser.scripting.getRegisteredContentScripts({ ids })).length > 0;
+    if (wanted && !found) await browser.scripting.registerContentScripts([_PAGE_SCRIPT]);
+    if (!wanted && found) await browser.scripting.unregisterContentScripts({ ids });
+    _pageScript = !wanted ? "none" : found ? "found" : "new";
+  }).catch(() => {});
+}
+/** For the page of an agent that Safari began to load before it knew: every update of the extension makes it forget. */
+async function _bringPageScript(tabId, url) {
+  await _pageScriptWork;
+  if (_pageScript === "found" || !/^https?:/.test(url || "")) return;
+  const site = new URL(url).hostname;
+  if (_WITHOUT_PAGE_SCRIPT.some((host) => site === host.replace("*.", "") || (host[0] === "*" && site.endsWith(host.slice(1))))) return;
+  await browser.scripting.executeScript({ target: { tabId }, files: _PAGE_SCRIPT.js, world: "MAIN" });
 }
 
 let _alarmWork = Promise.resolve();
