@@ -321,8 +321,11 @@ test("AppleScript never re-runs an evaluate the extension may have started", () 
   assert.match(fallback, /\} else if \(hardCspBlock\) \{/);
   assert.match(background, /CSP blocked all strategies - the script did not run/);
   // Only a command that never left the queue, or never had an extension to go to, is safe
-  // to run elsewhere.
-  assert.match(index, /new Error\("Extension not connected"\), \{ dispatched: false \}/);
-  assert.match(index, /new Error\(`Extension timeout after \$\{timeoutMs\}ms`\), \{ dispatched: qi < 0 \}/);
-  assert.match(index, /\{ dispatched: !queued\.has\(id\) \}/);
+  // to run elsewhere: every error says which of the two it is.
+  const send = index.slice(index.indexOf("function _sendToExtension("), index.indexOf("const _commandTimeouts"));
+  assert.match(send, /if \(!_extensionConnected\) \{\s*reject\(lineError\(noAnswer\(\{ [^}]*dispatched: false/);
+  const ends = index.slice(index.indexOf("function _loseRunningCommands("), index.indexOf("// ========== WEBSOCKET SERVER"));
+  assert.match(ends, /if \(startedAt\) _failCommand\(id, lineError\(noAnswer\(\{ [^}]*dispatched: true, gone: true/);
+  assert.match(send, /const expire = \(\) => \{[\s\S]*?noAnswer\(\{ [^}]*dispatched: true/, "its time is up only once a worker has it");
+  assert.match(ends, /_failCommand\(command\.id, lineError\(noAnswer\(\{[^}]*dispatched: false/, "in line, nothing ran");
 });

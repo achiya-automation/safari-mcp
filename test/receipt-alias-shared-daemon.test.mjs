@@ -44,6 +44,7 @@ import assert from "node:assert/strict";
 import { test, beforeEach, after } from "node:test";
 import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { autoWaitFrom } from "./auto-wait-harness.mjs";
+import { lineStubs } from "./line-lab.mjs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -313,7 +314,7 @@ function setup(mode) {
   const extension = makeExtension();
   const safari = fakeSafari();
   const deps = {
-    safari, SESSION_ID: "daemon", currentSessionId: session,
+    ...lineStubs, safari, SESSION_ID: "daemon", currentSessionId: session,
     process: { env: mode.profile ? { SAFARI_PROFILE: mode.profile } : {} },
     console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS,
     sendToExtension: (type, payload) => extension.send(type, payload),
@@ -349,7 +350,7 @@ async function outcome(call) {
 const json = (result) => JSON.parse(result.content[0].text);
 const CLICKED = JSON.stringify(textResult("Clicked"));
 // Long enough for the fake extension's promises to settle, far shorter than the 250ms in which
-// a call that waits for the profile's worker checks on it again.
+// a call that waits for the profile's worker checks on it again (lineStubs).
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 // The agent opens a tab and hands its receipt to the subagent, which works in the tab with it:

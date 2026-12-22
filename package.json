@@ -78,6 +78,7 @@
     "bridge-challenge.js",
     "safari-session-hint.js",
     "worker-upgrade.js",
+    "lane.js",
     "node-compat.js",
     "mcp-helpers.js",
     "injected-validators.js",

@@ -24,8 +24,8 @@ test("domScreenshot runs every step through the evaluator it is given", () => {
 test("a profile session draws the page through the extension instead of refusing", () => {
   const begin = INDEX.indexOf("async function extensionOrFallback(");
   const body = INDEX.slice(begin, INDEX.indexOf("\n}\n", begin));
-  const draw = body.indexOf("result = await options.drawInPage(sentPayload);");
-  const refuse = body.indexOf('throw new Error(`Safari profile extension unavailable for "${extensionType}"; refusing AppleScript fallback`)');
+  const draw = body.indexOf("result = await options.drawInPage(sentPayload, call);");
+  const refuse = body.indexOf("// A named profile ends here, never in AppleScript.");
   assert.ok(draw > 0 && refuse > draw, "the drawing runs before the refusal");
   assert.match(body, /_preferAppleScript && permissionDenied && options\.drawInPage/);
   assert.match(body, /permissionDenied = isPermissionDenied;/);

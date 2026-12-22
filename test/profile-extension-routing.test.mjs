@@ -11,6 +11,7 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { leaseBuildVerdict } from "../worker-upgrade.js";
+import { createLine } from "../lane.js";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
@@ -196,7 +197,7 @@ test("a healthy HTTP worker keeps its lease unless reload grants an exact one-sh
   );
   assert.ok(
     staleTimer.indexOf("_activeHttpWorkerHasDispatchedRequest()") <
-      staleTimer.indexOf('_drainOnDisconnect("HTTP poll timeout")'),
+      staleTimer.indexOf("_drainOnDisconnect()"),
     "stale cleanup must not drain a dispatched command"
   );
   assert.match(staleTimer, /pending\.reloadHandoff === _reloadHttpWorkerHandoff/);
@@ -293,29 +294,29 @@ test("HTTP command dispatch and results stay bound to exactly one worker", () =>
   const events = [];
   const harness = Function(
     "clearTimeout", "_armReloadHttpWorkerHandoff", "_cancelReloadHttpWorkerHandoff", "events",
+    "_line", "_pauseHold", "_commandsAtOnce",
     `const _pendingRequests = new Map();
      const _commandQueue = [];
+     let _reloadHttpWorkerHandoff = null;
      ${dequeueSource}
      ${responseSource}
+     const request = (cmd) => ({
+       as: cmd.type, call: {}, since: Date.now(), timeoutMs: 30000,
+       dispatchedWorkerId: "",
+       startedAt: 0,
+       timer: null,
+       armTimer: () => "armed",
+       reloadHandoff: null,
+       resolve: (value) => events.push(["resolved", cmd.id, value]),
+       reject: (error) => events.push(["rejected", cmd.id, error.message]),
+     });
      return {
        add: (cmd) => {
-         _pendingRequests.set(cmd.id, {
-           dispatchedWorkerId: "",
-           timer: 1,
-           reloadHandoff: null,
-           resolve: (value) => events.push(["resolved", cmd.id, value]),
-           reject: (error) => events.push(["rejected", cmd.id, error.message]),
-         });
+         _pendingRequests.set(cmd.id, request(cmd));
          _commandQueue.push(cmd);
        },
        addWebSocket: (cmd) => {
-         _pendingRequests.set(cmd.id, {
-           dispatchedWorkerId: "",
-           timer: 1,
-           reloadHandoff: null,
-           resolve: (value) => events.push(["resolved", cmd.id, value]),
-           reject: (error) => events.push(["rejected", cmd.id, error.message]),
-         });
+         _pendingRequests.set(cmd.id, request(cmd));
        },
        addOrphan: (cmd) => _commandQueue.push(cmd),
        dequeue: _dequeueHttpCommand,
@@ -327,14 +328,24 @@ test("HTTP command dispatch and results stay bound to exactly one worker", () =>
     () => {},
     () => true,
     () => {},
-    events
+    events,
+    createLine(),
+    () => null,
+    () => 1
   );
 
   harness.addOrphan({ id: "expired", type: "click" });
   harness.add({ id: "click-1", type: "click" });
+  assert.deepEqual(
+    [harness.pending("click-1").startedAt, harness.pending("click-1").timer],
+    [0, null],
+    "the time a command may run does not start while it stands in line"
+  );
   const command = harness.dequeue("worker-a");
   assert.equal(command.id, "click-1");
   assert.equal(harness.pending("click-1").dispatchedWorkerId, "worker-a");
+  assert.ok(harness.pending("click-1").startedAt > 0);
+  assert.equal(harness.pending("click-1").timer, "armed");
   assert.equal(harness.dequeue("worker-b"), null, "the same click must never be delivered twice");
 
   assert.equal(
@@ -823,8 +834,8 @@ test("new_tab recreates a closed verified-profile window through WebExtension AP
   assert.match(newTabCase, /browser\.windows\.getAll\(\)/);
   assert.match(newTabCase, /browser\.windows\.create\(\{ url: "about:blank", focused: false \}\)/);
   assert.doesNotMatch(index, /SAFARI_PROFILE_WINDOW_OPENER|PROFILE_WINDOW_OPENER/);
-  assert.match(index, /_waitForVerifiedProfileExtension\(30000\)/);
-  assert.match(index, /refusing AppleScript fallback/);
+  assert.match(index, /if \([^)]+\) await _untilExtensionIsBack\("new_tab", call\);/);
+  assert.match(index, /A named profile ends here, never in AppleScript/);
   const verifier = background.slice(
     background.indexOf("async function _verifyProfileMatch("),
     background.indexOf("async function _discoverProfileWindow(")
@@ -837,8 +848,8 @@ test("a proxy new_tab also restores a closed profile window on the extension hos
     index.indexOf('if (req.method === "POST" && req.url === "/proxy-command")'),
     index.indexOf('res.writeHead(404)')
   );
-  const recoveryAt = proxyHandler.indexOf('if (type === "new_tab") await _waitForVerifiedProfileExtension(30000);');
-  const sendAt = proxyHandler.indexOf('await sendToExtension(type, commandPayload, timeout)');
+  const recoveryAt = proxyHandler.indexOf('if (_preferAppleScript) await _untilExtensionIsBack(name, call);');
+  const sendAt = proxyHandler.indexOf('await sendToExtension(type, commandPayload, timeout, call)');
   assert.ok(recoveryAt >= 0, "proxy handler must wait for the profile worker for new_tab");
   assert.ok(sendAt > recoveryAt, "profile worker recovery must happen before proxying new_tab");
 });
@@ -859,13 +870,12 @@ test("named-profile commands never fall back to AppleScript", () => {
     index.indexOf("// Read version from package.json")
   );
   assert.match(routing, /if \(_preferAppleScript\) throw new Error/);
-  assert.match(routing, /if \(_preferAppleScript\) \{[\s\S]*refusing AppleScript fallback/);
+  const refusal = routing.indexOf("// A named profile ends here, never in AppleScript.");
+  assert.match(routing.slice(refusal, routing.indexOf("await fallbackFn()")), /throw sentPayload[\s\S]*lineError[\s\S]*lineError/);
   assert.match(routing, /const savedApp = _preferAppleScript \? null/);
-  assert.match(
-    routing,
-    /if \(_preferAppleScript && \(!_extensionConnected \|\| !_profileExtensionVerified\)\) \{[\s\S]*_waitForVerifiedProfileExtension\(30000\)/,
-    "a suspended profile worker must get a safe reconnect window before the command is sent"
-  );
+  const waits = routing.indexOf("if (_preferAppleScript) await _untilExtensionIsBack(extensionType, call);");
+  assert.ok(waits > 0 && waits < routing.indexOf("await sendToExtension("),
+    "a suspended profile worker must get a safe reconnect window before the command is sent");
 });
 
 test("secondary instances proxy only to a host with the same Safari profile", () => {
