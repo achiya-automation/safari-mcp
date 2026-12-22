@@ -36,6 +36,7 @@ import { createWall } from "./blocked-hosts.js";
 import { runBatch } from "./batch.js";
 import { createBatchHost } from "./host.js";
 import { announce, createCommandLine } from "./endpoint.js";
+import { olderSkill } from "./skill-install.js";
 import { runnableScript, stayInPage, markedScript, newMark, thrownBy, wasItAValue, scriptThrew, scriptTookTooLong } from "./script-repair.js";
 import { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } from "./text-window.js";
 import { redactUrl, redactPath, redactUrlFields, redactRequestList, redactLinks } from "./url-redact.js";
@@ -5709,7 +5710,7 @@ server.tool(
     const result = await safari.doctor();
     // Best-effort: the permission checklist above must never be lost to a bridge error.
     const bridge = await _extensionBridgeReport().catch((e) => ["", `🔌 Extension bridge: report failed (${String(e.message || e).slice(0, 80)})`]);
-    return textResult([result, ...bridge].join("\n"));
+    return textResult([result, ...olderSkill(), ...bridge].join("\n"));
   }
 );
 

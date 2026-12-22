@@ -92,6 +92,7 @@
     "client.js",
     "commands.js",
     "tab-names.js",
+    "skill-install.js",
     "describe.js",
     "script-repair.js",
     "text-window.js",
