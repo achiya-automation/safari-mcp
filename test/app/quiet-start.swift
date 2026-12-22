@@ -1,12 +1,13 @@
 import AppKit
 
-/// Usage: quiet-start <port> <secret> [press | look | window]
+/// Usage: quiet-start <port> <secret> [press | look | window | open]
 ///
 /// The real app from its first line on, with a small server and with a notification center made of paper. It
 /// starts the way Safari MCP starts it, through its address, and nobody asked for a window. With "press" it
 /// starts because somebody pressed the button of a notification. With "look" it also does what the window does
 /// all the time while it is open, without the window. With "window" it makes the window and never shows it, tells
-/// where it would stand, and lets it grow at the lower edge of the screen.
+/// where it would stand, and lets it grow at the lower edge of the screen. With "open" it starts as it does for a
+/// person who opens it, and what would then come to the screen is only told.
 /// It prints one line of JSON for everything that happens, and ends at the first thing a person could notice.
 extension ControlClient {
     static let ofTheApp = ControlClient(ports: [Int(CommandLine.arguments[1])!], as: "app") { .success(.init(bridge: CommandLine.arguments[2])) }
@@ -26,7 +27,7 @@ final class NotificationBoard: NSObject, NoticeBoard {
     private var model: GuideModel?
 
     func start() {
-        Self.callByAddress()
+        if CommandLine.arguments.contains("open") { Self.keepOffTheScreen() } else { Self.callByAddress() }
         if CommandLine.arguments.contains("press") { Task { await onPress(.init(id: "a1", kind: .ask, isDone: true)) } }
         if CommandLine.arguments.contains("look") {
             let model = GuideModel(feed: ControlFeed(control: .ofTheApp), board: self)
@@ -53,6 +54,21 @@ final class NotificationBoard: NSObject, NoticeBoard {
         guard let noticed else { return }
         say(["noticed": noticed])
         exit(1)
+    }
+
+    /// Puts words in the place of everything with which the app comes to the screen.
+    private static func keepOffTheScreen() {
+        let start = Date()
+        let icon: @convention(block) (NSApplication, Int) -> Bool = { _, _ in MainActor.assumeIsolated { say(["icon": true]) }; return true }
+        let front: @convention(block) (NSWindow) -> Void = { _ in
+            MainActor.assumeIsolated { say(["window": ["says": "\((NSApp.delegate as! AppDelegate).model.page.moment)", "after": Date().timeIntervalSince(start)]]) }
+        }
+        let key: @convention(block) (NSWindow) -> Void = { _ in }
+        let active: @convention(block) (NSApplication, Bool) -> Void = { _, _ in MainActor.assumeIsolated { say(["active": true]) }; exit(0) }
+        for (type, name, block) in [(NSApplication.self, "setActivationPolicy:", icon), (NSWindow.self, "orderFrontRegardless", front), (NSWindow.self, "makeKeyWindow", key),
+                                    (NSApplication.self, "activate", active), (NSApplication.self, "activateIgnoringOtherApps:", active)] as [(AnyClass, String, Any)] {
+            if let method = class_getInstanceMethod(type, NSSelectorFromString(name)) { method_setImplementation(method, imp_implementationWithBlock(block)) }
+        }
     }
 
     private static func makeWindow() {

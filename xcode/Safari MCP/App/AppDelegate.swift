@@ -82,15 +82,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func show() {
         isOpen = true
         NSApp.setActivationPolicy(.regular)
-        let window = window ?? makeWindow()
-        self.window = window
-        if window.isMiniaturized { window.deminiaturize(nil) }
-        // In front in any case, also when macOS takes a moment to make the app the active one.
-        window.orderFrontRegardless()
-        window.makeKey()
-        // In the next turn, because the menu bar comes only when the app has its icon already.
-        Task { if #available(macOS 14.0, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) } }
+        // From here on somebody waits for what the window says.
+        feed.isWatched = true
         if following == nil { following = Task { await model.follow() } }
+        // Not in the same turn as the icon, because the menu bar comes only when the app has that already.
+        Task {
+            // Without its first page a new window would come up small and empty, and then jump.
+            if window == nil { await model.knowsWhatToSay() }
+            let window = window ?? makeWindow()
+            self.window = window
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            // In front in any case, also when macOS takes a moment to make the app the active one.
+            window.orderFrontRegardless()
+            window.makeKey()
+            if #available(macOS 14.0, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
+        }
     }
 
     func makeWindow() -> NSWindow {

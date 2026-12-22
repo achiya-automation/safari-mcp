@@ -71,6 +71,15 @@ describe("the app starts because there is something to tell", { skip: noSwift ||
     assert.deepEqual(app.words(), ["started", "left"]);
   });
 
+  test("a person who opens it gets its icon and its window, which comes with something in it", async () => {
+    const app = await start([], "open");
+    assert.equal((await app.left).code, 0, app.complaints());
+    assert.deepEqual(app.events.map((event) => Object.keys(event)[0]), ["icon", "started", "window", "active"]);
+    const { says, after } = app.events[2].window;
+    // On a Mac that is this busy it comes empty after a second, instead of not at all.
+    assert.ok(says !== "unknown" || after >= 1, `it came empty after ${after} s`);
+  });
+
   test("the window stands in the middle of the screen from its first moment on", async (t) => {
     const app = await start([], "window");
     assert.equal((await app.left).code, 0);

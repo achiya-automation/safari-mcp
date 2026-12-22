@@ -46,6 +46,12 @@ final class GuideModel: ObservableObject {
         _ = await (safari, rest)
     }
 
+    /// Comes back when there is a first page, and after a second at the latest.
+    func knowsWhatToSay() async {
+        let deadline = Date() + 1
+        while page.moment == .unknown, Date() < deadline { try? await Task.sleep(for: .milliseconds(20)) }
+    }
+
     private func repeating(_ look: @MainActor () async -> Duration) async {
         while !Task.isCancelled {
             let pause = await look()
