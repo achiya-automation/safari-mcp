@@ -2593,7 +2593,7 @@ export async function click({ selector, text, x, y, ref }) {
 
   let result;
   if (ref) {
-    result = await clickWithRetry(coreJS(`mcpFindRef('${ref}')`, `Element not found: ref=${ref}`));
+    result = await clickWithRetry(coreJS(`mcpFindRef('${escJsSingleQuote(ref)}')`, `Element not found: ref=${ref}`));
   } else if (selector) {
     const sel = escJsSingleQuote(selector);
     result = await clickWithRetry(coreJS(`mcpQuerySelectorDeep('${sel}')`, `Element not found: ${selector}`));
@@ -2648,7 +2648,7 @@ export async function doubleClick({ selector, x, y, ref }) {
   }
   if (x !== undefined && y !== undefined) {
     return runJS(
-      `(function(){var el=document.elementFromPoint(${Number(x)},${Number(y)});if(!el)return 'No element at (${x},${y})';el.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true}));return 'Double-clicked: '+el.tagName+' at (${x},${y})';})()`
+      `(function(){var el=document.elementFromPoint(${Number(x)},${Number(y)});if(!el)return 'No element at (${Number(x)},${Number(y)})';el.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true}));return 'Double-clicked: '+el.tagName+' at (${Number(x)},${Number(y)})';})()`
     );
   }
   throw new Error("doubleClick requires selector or x/y coordinates");
@@ -2663,7 +2663,7 @@ export async function rightClick({ selector, x, y }) {
   }
   if (x !== undefined && y !== undefined) {
     return runJS(
-      `(function(){var el=document.elementFromPoint(${Number(x)},${Number(y)});if(!el)return 'No element at (${x},${y})';el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}));return 'Right-clicked: '+el.tagName+' at (${x},${y})';})()`
+      `(function(){var el=document.elementFromPoint(${Number(x)},${Number(y)});if(!el)return 'No element at (${Number(x)},${Number(y)})';el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}));return 'Right-clicked: '+el.tagName+' at (${Number(x)},${Number(y)})';})()`
     );
   }
   throw new Error("rightClick requires selector or x/y coordinates");
@@ -2870,9 +2870,10 @@ async function _nativeHoverImpl({ selector, text, x, y, ref, dwellMs = 500, rest
   if (ref || selector || text) {
     let jsExpr;
     if (ref) {
+      const safeRef = escJsSingleQuote(ref);
       jsExpr = `(function(){
-        var el = mcpFindRef('${ref}');
-        if (!el) return JSON.stringify({error: 'Element not found: ref=${ref}'});
+        var el = mcpFindRef('${safeRef}');
+        if (!el) return JSON.stringify({error: 'Element not found: ref=${safeRef}'});
         el.scrollIntoView({block:'center', behavior:'instant'});
         var rect = el.getBoundingClientRect();
         return JSON.stringify({
@@ -3632,12 +3633,13 @@ export async function pressKey({ key, modifiers = [] }) {
     }
 
     // Other Cmd shortcuts — dispatch JS KeyboardEvent
+    const cmdKey = escJsSingleQuote(k);
     await runJS(
       `(function(){
         var el = document.activeElement || document.body;
-        var e = new KeyboardEvent('keydown', {key:'${k}',code:'Key${k.toUpperCase()}',metaKey:true,ctrlKey:false,bubbles:true,cancelable:true});
+        var e = new KeyboardEvent('keydown', {key:'${cmdKey}',code:'Key${escJsSingleQuote(k.toUpperCase())}',metaKey:true,ctrlKey:false,bubbles:true,cancelable:true});
         el.dispatchEvent(e);
-        el.dispatchEvent(new KeyboardEvent('keyup', {key:'${k}',metaKey:true,bubbles:true}));
+        el.dispatchEvent(new KeyboardEvent('keyup', {key:'${cmdKey}',metaKey:true,bubbles:true}));
         return 'Pressed';
       })()`
     );
@@ -4671,12 +4673,12 @@ export async function scroll({ direction = "down", amount = 500 }) {
   const y = direction === "up" ? -Number(amount) : Number(amount);
   // Single call: scroll + return position
   return runJS(
-    `(function(){window.scrollBy(0,${y});return 'Scrolled ${direction} ${amount}px. Position: '+JSON.stringify({x:window.scrollX,y:window.scrollY,height:document.documentElement.scrollHeight});})()`
+    `(function(){window.scrollBy(0,${y});return 'Scrolled ${y < 0 ? "up" : "down"} ${Math.abs(y)}px. Position: '+JSON.stringify({x:window.scrollX,y:window.scrollY,height:document.documentElement.scrollHeight});})()`
   );
 }
 
 export async function scrollTo({ x = 0, y = 0 }) {
-  return runJS(`(function(){window.scrollTo(${Number(x)},${Number(y)});return 'Scrolled to (${x},${y})';})()`);
+  return runJS(`(function(){window.scrollTo(${Number(x)},${Number(y)});return 'Scrolled to (${Number(x)},${Number(y)})';})()`);
 }
 
 // ========== TAB MANAGEMENT ==========
@@ -6467,7 +6469,7 @@ export async function setCookie({ name, value, domain, path: cookiePath, expires
   if (domain) cookie += `; domain=${escJsSingleQuote(domain)}`;
   if (expires) cookie += `; expires=${escJsSingleQuote(expires)}`;
   if (secure) cookie += '; secure';
-  if (sameSite) cookie += `; samesite=${sameSite}`;
+  if (sameSite) cookie += `; samesite=${escJsSingleQuote(sameSite)}`;
   return pageJS(`document.cookie='${cookie}'; 'Cookie set: ${safeName}'`);
 }
 
@@ -6818,8 +6820,8 @@ export async function throttleNetwork({ profile, latency, downloadKbps, uploadKb
     offline: { latency: 0, download: 0, upload: 0 },
   };
   const p = profile ? profiles[profile.toLowerCase()] : null;
-  const lat = p ? p.latency : (latency || 0);
-  const dl = p ? p.download : (downloadKbps || 0);
+  const lat = p ? p.latency : (Number(latency) || 0);
+  const dl = p ? p.download : (Number(downloadKbps) || 0);
 
   if (profile === "offline") {
     await runJS(
@@ -6833,7 +6835,7 @@ export async function throttleNetwork({ profile, latency, downloadKbps, uploadKb
 
   if (lat > 0) {
     await runJS(
-      `window.__mcp_throttle={active:true,profile:'${profile || "custom"}',latency:${lat},downloadKbps:${dl}};
+      `window.__mcp_throttle={active:true,profile:'${escJsSingleQuote(profile || "custom")}',latency:${lat},downloadKbps:${dl}};
       var origFetch=window.__mcp_origFetch||window.fetch;
       window.__mcp_origFetch=origFetch;
       window.fetch=function(){var args=arguments;return new Promise(function(resolve){
@@ -7269,10 +7271,11 @@ export async function detectForms() {
 // ========== SCROLL TO ELEMENT ==========
 
 export async function scrollToElement({ selector, text, block = "center", timeout = 10000 }) {
+  const safeBlock = String(block).replace(/[^a-z]/gi, '') || 'center';
   if (selector) {
     const sel = escJsSingleQuote(selector);
     return runJS(
-      `(function(){var el=document.querySelector('${sel}');if(!el)return 'Element not found: ${sel}';el.scrollIntoView({behavior:'smooth',block:'${block}'});var r=el.getBoundingClientRect();return 'Scrolled to: '+el.tagName+' at y='+Math.round(r.y);})()`
+      `(function(){var el=document.querySelector('${sel}');if(!el)return 'Element not found: ${sel}';el.scrollIntoView({behavior:'smooth',block:'${safeBlock}'});var r=el.getBoundingClientRect();return 'Scrolled to: '+el.tagName+' at y='+Math.round(r.y);})()`
     );
   }
   if (text) {
@@ -7280,7 +7283,6 @@ export async function scrollToElement({ selector, text, block = "center", timeou
     // Each check+scroll is one synchronous step; the loop is driven from Node because
     // `do JavaScript` can't await an in-page delay (see _evaluateAsync).
     const safeText = escJsSingleQuote(text);
-    const safeBlock = String(block).replace(/[^a-z]/gi, '') || 'center';
     const tab = await _sessionTab('scrollToElement');
     const stepJs =
       `(function(){` +
