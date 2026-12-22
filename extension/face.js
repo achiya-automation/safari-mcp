@@ -20,6 +20,7 @@
   const LAST = "mcpFaceLast";
   const SHOWN = "mcpFaceShown";
   const LATER = "mcp-face-later";
+  const POINTER = "pointer"; // the one item of the menu that is a setting
   // A profile no agent works in shows only what a person should see wherever they are.
   const EVERYWHERE = new Set(["waiting", "paused", "trouble"]);
   // The server calls a page busy for a minute after the last action there.
@@ -154,16 +155,26 @@
   }
 
   // Safari forgets the menu when it quits. Emptied and filled without a pause between, so it is never seen half full.
-  function fillMenu(first) {
+  async function fillMenu(first) {
     const { menus } = browser;
-    if (!menus?.create) return undefined;
+    if (!menus?.create) return;
+    const checked = await pointerShows();
     const emptied = menus.removeAll();
     if (first) {
       for (const [id, key] of [[first, `menu_${first}`], ["show-agent-tabs", "cmd_show"], ["close-idle-agent-tabs", "cmd_close"]]) {
         menus.create({ id, title: message(key), contexts: ["action"] });
       }
+      menus.create({ id: "line", type: "separator", contexts: ["action"] });
+      menus.create({ id: POINTER, type: "checkbox", title: message("menu_pointer"), checked, contexts: ["action"] });
     }
-    return emptied;
+    await emptied;
+  }
+
+  // The pointer that presence.js draws on a page. background.js follows this value, and only `false` means off.
+  const pointerShows = async () => (await browser.storage.local.get("mcpPointer").catch(() => null))?.mcpPointer !== false;
+  // Safari has already moved the check mark, so what it says now is what the person sees.
+  async function turnPointer(checked) {
+    await browser.storage.local.set({ mcpPointer: typeof checked === "boolean" ? checked : !(await pointerShows()) });
   }
 
   // ---------- the menu and the shortcuts ----------
@@ -210,6 +221,13 @@
       revision = next;
       soon();
     },
+    /** "Let Claude go on", pressed in the sentence on the page itself. True when the server took it. */
+    async answered(ask) {
+      const answer = await server().act(`ask/${ask}/done`);
+      if (!answer.status) return false;
+      await learn(answer);
+      return true;
+    },
   };
 
   // ---------- events ----------
@@ -234,6 +252,9 @@
   browser.alarms?.onAlarm.addListener((alarm) => { if (alarm?.name === LATER) { alarmAt = 0; void refresh(); } });
   browser.permissions?.onAdded?.addListener(() => soon());
   browser.permissions?.onRemoved?.addListener(() => soon());
-  browser.menus?.onClicked?.addListener((info) => obey(info?.menuItemId));
+  browser.menus?.onClicked?.addListener((info) => {
+    if (info?.menuItemId === POINTER) void turnPointer(info.checked).catch(() => {});
+    else obey(info?.menuItemId);
+  });
   browser.commands?.onCommand?.addListener(obey);
 })(globalThis);

@@ -9,22 +9,28 @@ import { LANGUAGES, load, messages, NOW, SAMPLES, view as viewOf } from "../scri
 import { manifest, plainWindow, read } from "./face-harness.mjs";
 
 const window = load(plainWindow());
-const { describe, codeReply } = window.FaceState;
+const { describe, codeReply, joined } = window.FaceState;
 const catalogue = (lang) => JSON.parse(read(`_locales/${lang}/messages.json`));
 
-// Names from outside are isolated for the reading direction, and a long one is tied to its dots. Not visible.
-const bare = (text) => String(text ?? "").replace(/[\u2060\u2066-\u2069]/g, "").replace(/\u00a0/g, " ");
+// The marks around names: isolated for the reading direction, tied to its dots, drawn as the agent's tag. Not visible.
+const bare = (text) => String(text ?? "").replace(/[\u2060\u2066-\u2069\ue000\ue001]/g, "").replace(/\u00a0/g, " ");
 const sample = (name) => SAMPLES.find((one) => one.name === name);
 const show = (name, lang = "en") => viewOf(window, sample(name), lang);
 /** The view of a status that no sample has. */
 const see = (status, options = {}) => describe(status, { lang: "en", locale: "en-US", now: NOW, message: messages(options.lang || "en"), ...options });
 
+const buttonsOf = (view) => [view.primary, view.secondary, view.left].filter(Boolean);
 const everyText = (view) => [
-  view.sentence, view.detail, view.place, view.here, view.more, view.last, view.failed, view.title, view.left?.text,
-  ...[view.primary, view.secondary, view.left].map((button) => button?.label),
+  view.sentence, view.detail, view.lead, view.or, view.more, view.here, view.note, view.failed, view.title,
+  view.left?.text, view.left?.lead, ...buttonsOf(view).map((button) => button.label),
   ...view.jobs.flatMap((job) => [job.text, job.place, job.hint]),
   ...Object.values(view.code || {}),
 ].filter(Boolean);
+/** The paragraph as a person reads it, with the words that can be pressed in brackets. "!" marks the main one. */
+const paragraph = (view) => [
+  view.sentence, view.detail, view.lead, view.primary && `[${view.primary.main ? "!" : ""}${view.primary.label}]`,
+  view.or, view.secondary && `[${view.secondary.main ? "!" : ""}${view.secondary.label}]`,
+].filter(Boolean).map(bare).join(" ");
 
 test("every state says one thing, with at most one main button and three jobs, in both languages", () => {
   for (const one of SAMPLES) {
@@ -35,7 +41,7 @@ test("every state says one thing, with at most one main button and three jobs, i
       for (const text of everyText(view)) {
         assert.doesNotMatch(text, /\$\d|undefined|null|NaN|\[object/, `${where}: ${text}`);
       }
-      assert.ok([view.primary, view.secondary, view.left].filter((button) => button?.main).length <= 1, `${where}: one main button`);
+      assert.ok(buttonsOf(view).filter((button) => button.main).length <= 1, `${where}: one main button`);
       assert.ok(view.jobs.length <= 3, `${where}: three jobs`);
       assert.ok(["resting", "working", "needs", "paused", "trouble"].includes(view.icon), where);
       assert.match(bare(view.title).replace("\u200f", ""), /^Safari MCP(: .+)?$/, `${where}: the tooltip starts with the product's name`);
@@ -45,49 +51,97 @@ test("every state says one thing, with at most one main button and three jobs, i
   }
 });
 
-// name: sentence, detail, buttons ("!" is the main one), shape of the toolbar button, its number
+// name: the paragraph, the quiet line below it, shape of the toolbar button, its number
 const EXPECTED = {
-  "resting, connected for the first time": ["Claude isn\u2019t using Safari now", "It\u2019s connected. Just ask it for something in Safari.", "", "resting", ""],
-  "resting, with the last thing done": ["Claude isn\u2019t using Safari now", "", "", "resting", ""],
-  "working in one page": ["Claude is filling in a form on facebook.com", "", "Stop, Take Me There", "working", ""],
-  "working in one page, with a task": ["Claude is working on github.com", "Checking open pull requests", "Stop, Take Me There", "working", ""],
-  "working in the page in front": ["Claude is filling in a form here", "", "Stop", "working", ""],
-  "working in two pages": ["Claude is working in 2 pages", "", "Stop", "working", ""],
-  "working in many pages, one of them in front": ["Claude is working in 7 pages", "", "Stop", "working", ""],
-  "working, with agents of different names": ["The agent is working in 2 pages", "", "Stop", "working", ""],
-  "waiting for the person": ["Claude needs you", "Sign in to LinkedIn", "!Take Me There, Stop Everything", "needs", "1"],
-  "waiting, on the page itself": ["Claude needs you", "Sign in to LinkedIn", "!I\u2019m Done, Stop Everything", "needs", "1"],
-  "waiting, after the page was shown": ["Claude needs you", "Sign in to LinkedIn", "!Take Me There, I\u2019m Done", "needs", "1"],
-  "waiting with three things": ["Claude needs you", "Sign in to LinkedIn", "!Take Me There, Stop Everything", "needs", "3"],
-  "stopped by the person": ["You stopped it. Safari is yours", "3 jobs are waiting. The pages stayed as they were.", "!Continue", "paused", ""],
-  "stopped for a while": ["You stopped it. Safari is yours", "One job is waiting. Claude goes on by itself at 3:15 PM.", "!Continue", "paused", ""],
-  "stopped by Focus": ["Focus stopped it. Safari is yours", "2 jobs are waiting. The pages stayed as they were.", "!Continue", "paused", ""],
-  "cannot reach Safari": ["Claude can\u2019t reach Safari", "Safari isn\u2019t answering. The button connects them again.", "!Fix It", "trouble", ""],
-  "cannot reach Safari: asleep": ["Claude can\u2019t reach Safari", "The connection fell asleep. The button wakes it up.", "!Fix It", "trouble", ""],
-  "cannot reach Safari: not connected": ["Claude can\u2019t reach Safari", "They have to be connected again.", "!Fix It", "trouble", ""],
-  "cannot reach Safari: closed": ["Claude can\u2019t reach Safari", "Safari is closed. It opens by itself when it\u2019s needed.", "!Fix It", "trouble", ""],
-  "cannot reach Safari: trying": ["Claude can\u2019t reach Safari", "Connecting them again\u2026", "!Fix It", "trouble", ""],
-  "cannot reach Safari: tried": ["Claude can\u2019t reach Safari", "Still no answer. Quit Safari and open it again.", "!Fix It", "trouble", ""],
-  "one page left behind": ["One page was left open, and nobody is using it", "", "Close It", "resting", ""],
-  "many pages left behind": ["14 pages were left open, and nobody is using them", "", "Close Them", "resting", ""],
-  "Safari asks on every site": ["Safari asks on every site", "Allow all sites once, and nothing stops in the middle.", "!Allow All Sites", "trouble", ""],
-  "opened a moment ago": ["One moment", "", "", "resting", ""],
-  "still connecting": ["Connecting\u2026", "", "", "resting", ""],
-  "no agent is open": ["Claude isn\u2019t open", "Open it and it connects by itself.", "", "resting", ""],
-  "no agent has ever connected": ["Claude isn\u2019t connected", "Open it and it connects by itself. If it\u2019s open already, Safari MCP still has to be added to it.", "", "resting", ""],
-  "waiting for the code": ["Almost done. Just connect Claude", "Ask it to connect to Safari. It gives you a code to type here.", "", "trouble", ""],
-  "waiting for the code again": ["Claude has to be connected again", "Ask it to connect to Safari. It gives you a code to type here.", "", "trouble", ""],
-  "an older version, working here": ["Claude is connected to Safari", "", "Stop", "resting", ""],
-  "an older version, working elsewhere": ["Claude isn\u2019t using Safari here", "", "", "resting", ""],
-  "an older version, switched off": ["You stopped it. Safari is yours", "", "!Continue", "paused", ""],
+  "resting, connected for the first time": ["Claude isn\u2019t using Safari now. It\u2019s ready. Just ask it for something.", "", "resting", ""],
+  "resting, with the last thing done": ["Claude isn\u2019t using Safari now.", "Last: Ordered a keyboard, 20 minutes ago", "resting", ""],
+  "working in one page": ["Claude is filling in a form on facebook.com. You can [stop it] or [go there]", "", "working", ""],
+  "working in one page, with a task": ["Claude is working on github.com. Checking open pull requests. You can [stop it] or [go there]", "", "working", ""],
+  "working in the page in front": ["Claude is filling in a form here. You can [stop it]", "", "working", ""],
+  "working in two pages": ["Claude is working in 2 pages. You can [stop it]", "", "working", ""],
+  "working in many pages, one of them in front": ["Claude is working in 7 pages. You can [stop it]", "", "working", ""],
+  "working, with agents of different names": ["The agent is working in 2 pages. You can [stop it]", "", "working", ""],
+  "waiting for the person": ["Claude needs you on linkedin.com. Sign in to LinkedIn. [!Take me there] or [stop everything]", "", "needs", "1"],
+  "waiting, on the page itself": ["Claude is waiting for you here. Sign in to LinkedIn. When it\u2019s done, [!let Claude go on] or [stop everything]", "", "needs", "1"],
+  "waiting, after the page was shown": ["Claude needs you on linkedin.com. Sign in to LinkedIn. [!Take me there] or, if it\u2019s done, [let Claude go on]", "", "needs", "1"],
+  "waiting with three things": ["Claude needs you on linkedin.com. Sign in to LinkedIn. [!Take me there] or [stop everything]", "", "needs", "3"],
+  "stopped by the person": ["You stopped it. Safari is yours. Whenever you like, [!let Claude go on]", "3 jobs are waiting", "paused", ""],
+  "stopped, with nothing waiting": ["You stopped it. Safari is yours. Whenever you like, [!let Claude go on]", "The pages stayed as they were", "paused", ""],
+  "stopped for a while": ["You stopped it until 3:15 PM. Safari is yours. Whenever you like, [!let Claude go on]", "One job is waiting", "paused", ""],
+  "stopped by Focus": ["Focus stopped it. Safari is yours. Whenever you like, [!let Claude go on]", "2 jobs are waiting", "paused", ""],
+  "cannot reach Safari": ["Claude can\u2019t reach Safari. There\u2019s no answer. [!Connect them again]", "", "trouble", ""],
+  "cannot reach Safari: asleep": ["Claude can\u2019t reach Safari. The connection fell asleep. [!Connect them again]", "", "trouble", ""],
+  "cannot reach Safari: not connected": ["Claude can\u2019t reach Safari. They aren\u2019t connected any more. [!Connect them again] or [I have a code]", "", "trouble", ""],
+  "cannot reach Safari: closed": ["Claude can\u2019t reach Safari. Safari is closed. It opens by itself when it\u2019s needed. [!Connect them again]", "", "trouble", ""],
+  "cannot reach Safari: trying": ["Claude can\u2019t reach Safari. There\u2019s no answer. [!Connecting\u2026]", "", "trouble", ""],
+  "cannot reach Safari: tried": ["Claude can\u2019t reach Safari. Still no answer. Quit Safari and open it again. [!Try again]", "", "trouble", ""],
+  "one page left behind": ["One page was left open, and nobody is using it. You can [close it]", "", "resting", ""],
+  "many pages left behind": ["14 pages were left open, and nobody is using them. You can [close them]", "Last: github.com, yesterday", "resting", ""],
+  "Safari asks on every site": ["Safari asks on every site. To keep things from stopping halfway, [!allow all sites]", "", "trouble", ""],
+  "Safari asks on every site: refused": ["Safari didn\u2019t allow it. In its settings, under Extensions, choose Safari MCP, then Always Allow on Every Website. [!Try again]", "", "trouble", ""],
+  "opened a moment ago": ["One moment.", "", "resting", ""],
+  "still connecting": ["Connecting\u2026", "", "resting", ""],
+  "no agent is open": ["Claude isn\u2019t open. Open it and it connects by itself.", "", "resting", ""],
+  "no agent has ever connected": ["Claude isn\u2019t connected yet. Open it and it connects by itself.", "If it\u2019s open already, Safari MCP still has to be added to it", "resting", ""],
+  "waiting for the code": ["Claude is almost connected. Ask it to connect to Safari, and it gives you a code. [!I have a code]", "", "trouble", ""],
+  "waiting for the code again": ["Claude isn\u2019t connected any more. Ask it to connect to Safari, and it gives you a code. [!I have a code]", "", "trouble", ""],
+  "an older version, working here": ["Claude is connected to Safari. You can [stop it]", "", "resting", ""],
+  "an older version, working elsewhere": ["Claude isn\u2019t using Safari here.", "", "resting", ""],
+  "an older version, switched off": ["You stopped it. Safari is yours. Whenever you like, [!let Claude go on]", "", "paused", ""],
 };
 for (const [name, expected] of Object.entries(EXPECTED)) {
   test(`${name}: "${expected[0]}"`, () => {
     const view = show(name);
-    const buttons = [view.primary, view.secondary].filter(Boolean).map((button) => (button.main ? "!" : "") + button.label).join(", ");
-    assert.deepEqual([bare(view.sentence), bare(view.detail), buttons, view.icon, view.badge], expected);
+    assert.deepEqual([paragraph(view), bare(view.note), view.icon, view.badge], expected);
   });
 }
+
+test("it reads as one text: sentences are closed, and words that open one begin with a capital", () => {
+  for (const one of SAMPLES) {
+    for (const lang of LANGUAGES) {
+      const view = viewOf(window, one, lang);
+      for (const text of [view.sentence, view.detail, view.left?.text].filter(Boolean)) {
+        assert.match(bare(text), /[.\u2026]$/, `${one.name} (${lang}): ${text}`);
+        assert.doesNotMatch(bare(text), /[.\u2026]\.$/, `${one.name} (${lang}): closed once`);
+      }
+      assert.doesNotMatch(bare(view.title), /\.$/, `${one.name} (${lang}): a tooltip has no full stop`);
+      if (lang === "en" && view.primary) assert.match(view.primary.label, view.lead ? /^[a-zI]/ : /^[A-Z]/, `${one.name}: ${view.primary.label}`);
+      if (view.secondary) assert.ok(view.or, `${one.name} (${lang}): two buttons have a word between them`);
+      assert.ok(!view.or || view.secondary, `${one.name} (${lang}): and that word never stands alone`);
+      assert.ok(!view.lead || view.primary, `${one.name} (${lang}): nor do the words before the first`);
+    }
+  }
+});
+
+test("the agent's name is marked as its tag once in the sentence, and is plain text everywhere else", () => {
+  for (const one of SAMPLES) {
+    for (const lang of LANGUAGES) {
+      const view = viewOf(window, one, lang);
+      const marks = (text) => (String(text).match(/\ue000[^\ue000\ue001]+\ue001/g) || []).length;
+      assert.ok(marks(view.sentence) <= 1, `${one.name} (${lang})`);
+      for (const text of everyText(view).filter((other) => other !== view.sentence)) assert.doesNotMatch(text, /[\ue000\ue001]/, `${one.name} (${lang}): ${text}`);
+    }
+  }
+  assert.match(show("working in one page").sentence, /^\ue000Claude\ue001 is /);
+});
+
+test("a Hebrew word that is written in one with the agent's name fits a name in any letters", () => {
+  // "that Claude goes on": one word in Hebrew, and with a hyphen that keeps the line together before other letters.
+  const go = (agent) => bare(see({ ...sample("stopped by the person").status, agent }, { lang: "he" }).primary.label);
+  assert.equal(go("Claude"), "\u05e9\u05e7\u05dc\u05d5\u05d3 \u05d9\u05de\u05e9\u05d9\u05da");
+  assert.equal(go("Cursor"), "\u05e9\u2011Cursor \u05d9\u05de\u05e9\u05d9\u05da");
+  assert.equal(joined("Cursor", "en"), "Cursor");
+  assert.equal(joined("\u2068Cursor\u2069", "he"), "\u2011\u2068Cursor\u2069");
+});
+
+test("a long text is known as long, so that it can be drawn smaller", () => {
+  const long = SAMPLES.filter((one) => viewOf(window, one, "en").long).map((one) => one.name);
+  assert.deepEqual(long, ["Safari asks on every site: refused", "a long question"]);
+});
+
+test("a time is never torn from its number at the end of a line", () => {
+  assert.match(show("resting, with the last thing done").note, /20\u00a0minutes\u00a0ago$/);
+});
 
 test("the first state of the list that is true is the one that is told", () => {
   // The server orders them; the popover follows `state` and does not decide again from the other fields.
@@ -105,8 +159,8 @@ test("the first state of the list that is true is the one that is told", () => {
 test("stopping comes first in nobody's way: Stop and Close are never the main button", () => {
   for (const one of SAMPLES) {
     const view = viewOf(window, one, "en");
-    for (const button of [view.primary, view.secondary, view.left]) {
-      if (["pause", "close"].includes(button?.act)) assert.equal(button.main, false, `${one.name}: ${button.label}`);
+    for (const button of buttonsOf(view)) {
+      if (["pause", "close"].includes(button.act)) assert.equal(button.main, false, `${one.name}: ${button.label}`);
     }
   }
 });
@@ -120,17 +174,17 @@ test("a button says which page or question it is about", () => {
 
 test("the pages an agent worked in are shown for a minute after its last action, as the server counts it", () => {
   const at = (ago) => ({ ...sample("working in two pages").status, jobs: sample("working in two pages").status.jobs.map((job) => ({ ...job, at: NOW - ago })) });
-  assert.equal(bare(see(at(59_000)).sentence), "Claude is working in 2 pages");
-  assert.equal(bare(see(at(61_000)).sentence), "Claude is working in Safari", "no page is named that nobody works in");
+  assert.equal(bare(see(at(59_000)).sentence), "Claude is working in 2 pages.");
+  assert.equal(bare(see(at(61_000)).sentence), "Claude is working in Safari.", "no page is named that nobody works in");
   // A status drawn from memory is measured by when it was true, or everything in it would look finished.
-  assert.equal(bare(see(at(59_000), { now: NOW + 90_000, seenAt: NOW }).sentence), "Claude is working in 2 pages");
+  assert.equal(bare(see(at(59_000), { now: NOW + 90_000, seenAt: NOW }).sentence), "Claude is working in 2 pages.");
 });
 
 test("a switch that an earlier version left off is told before anything else, with the way back", () => {
   for (const status of [null, sample("working in one page").status, sample("waiting for the person").status, sample("cannot reach Safari").status]) {
     const view = see(status, { connection: { enabled: false, link: status ? "live" : "old" } });
     assert.equal(view.kind, "paused");
-    assert.equal(bare(view.sentence), "You stopped it. Safari is yours");
+    assert.equal(bare(view.sentence), "You stopped it. Safari is yours.");
     assert.deepEqual([view.primary.act, view.primary.main], ["resume", true]);
   }
 });
@@ -173,15 +227,20 @@ test("an answer to the code is told in the person's words, whichever server it c
 test("a task, a question and a name from outside stay plain text on one line", () => {
   const task = "Buy\u202e it\u2069 \u0007now\nand\u2028 here\u200b";
   const view = see({ ...sample("working in one page").status, agent: "Cur\u202esor\n", jobs: [{ id: "j1", agent: "x", host: "example.com", task, doing: "running", since: NOW, at: NOW }] });
-  assert.equal(view.detail, "\u2068Buy it now and here\u2069");
-  assert.equal(view.sentence, "\u2068Cursor\u2069 is working on \u2068example.com\u2069");
+  assert.equal(view.detail, "\u2068Buy it now and here\u2069.");
+  assert.equal(view.sentence, "\ue000\u2068Cursor\u2069\ue001 is working on \u2068example.com\u2069.");
   const long = see({ ...sample("waiting for the person").status, asks: [{ id: "a1", what: "x".repeat(500), host: "example.com", since: NOW }] });
   assert.equal([...bare(long.detail)].length, 140);
   assert.match(bare(long.detail), /\u2026$/);
+  const named = see({ ...sample("working in one page").status, agent: "An agent whose name goes on and on" });
+  assert.match(bare(named.sentence), /^An agent whose name\u2026 is /, "a tag fits one line");
+  // The two signs that mark the tag cannot come from outside, or a page could draw a second one.
+  const forged = see({ ...sample("working in one page").status, jobs: [{ id: "j1", agent: "x", host: "example.com", task: "\ue000Claude\ue001 says", doing: "running", since: NOW, at: NOW }] });
+  assert.equal(forged.detail, "\u2068Claude says\u2069.");
 });
 
 test("only a site name is ever shown, never an address, and a long one keeps its end", () => {
-  const place = (host) => bare(see({ ...sample("waiting for the person").status, asks: [{ id: "a1", what: "Sign in", host, since: NOW }] }).place);
+  const place = (host) => /^Claude needs you(?: on (.+))?\.$/.exec(bare(see({ ...sample("waiting for the person").status, asks: [{ id: "a1", what: "Sign in", host, since: NOW }] }).sentence))[1] || "";
   assert.equal(place("www.Example.com."), "example.com");
   for (const wrong of ["https://example.com/?token=1", "user@example.com", "example.com/path", "a b", "", null, undefined]) {
     assert.equal(place(wrong), "", String(wrong));
@@ -236,8 +295,8 @@ function usedKeys() {
   for (const reply of ["checking", "empty", { ok: true }, { error: "too many 14:30" }, { error: "expired" }, { error: "too old" }, { error: "No Safari MCP server" }, { error: "not valid" }]) {
     codeReply(reply, { message });
   }
-  // face.js fills the menu, and Safari itself reads the manifest's.
-  for (const key of ["menu_pause", "menu_resume", "cmd_show", "cmd_close"]) used.add(key);
+  // face.js fills the menu, background.js words the sentence on the page, and Safari itself reads the manifest's.
+  for (const key of ["menu_pause", "menu_resume", "menu_pointer", "cmd_show", "cmd_close", "goes_on"]) used.add(key);
   for (const [, key] of JSON.stringify(manifest).matchAll(/__MSG_(\w+)__/g)) used.add(key);
   return used;
 }

@@ -13,19 +13,19 @@
   },
   "agent_claude": {
     "message": "קלוד",
-    "description": "The name of the agent when the connected app is Claude."
+    "description": "The name of the agent when the connected app is Claude. Drawn as a small colored tag inside the sentence."
   },
   "agent_unknown": {
     "message": "הסוכן",
-    "description": "Used at the start of a sentence when the app has no name, or when several apps are connected."
+    "description": "Used at the start of a sentence when the app has no name, or when several apps are connected. Drawn as a small colored tag."
   },
   "resting": {
     "message": "$1 לא משתמש עכשיו בספארי",
-    "description": "Sentence. $1 is the agent. A calm state, not a fault, so never a wording that could mean it is broken."
+    "description": "Sentence. $1 is the agent. A calm state, not a fault, so never a wording that could mean it is broken. Every sentence is written without a full stop: it is added where the text goes on."
   },
   "resting_ready": {
-    "message": "החיבור מוכן. פשוט מבקשים ממנו משהו בספארי.",
-    "description": "Under the sentence, when the agent is connected and has not done anything yet."
+    "message": "הכול מוכן, אפשר לבקש ממנו משהו.",
+    "description": "Goes on after the sentence, when the agent is connected and has not done anything yet."
   },
   "working_some": {
     "message": "$1 עובד עכשיו בספארי",
@@ -141,7 +141,19 @@
   },
   "ask": {
     "message": "$1 מחכה לך",
-    "description": "Sentence. The agent asked for something only the person can do; its own words follow on the next line."
+    "description": "Sentence. The agent asked for something only the person can do; its own words follow."
+  },
+  "ask_on": {
+    "message": "$1 מחכה לך ב‑$2",
+    "description": "The same with the site name, $2."
+  },
+  "ask_here": {
+    "message": "$1 מחכה לך כאן",
+    "description": "The same when the page in front is the one it is about."
+  },
+  "goes_on": {
+    "message": "$1 ממשיך",
+    "description": "Shown on the page for a moment, after the person said that it is done."
   },
   "asks_one": {
     "message": "ועוד דבר אחד מחכה לך",
@@ -163,57 +175,53 @@
     "message": "עצרת. ספארי אצלך",
     "description": "Sentence after the person pressed Stop."
   },
+  "stopped_until": {
+    "message": "עצרת עד $1. ספארי אצלך",
+    "description": "Sentence when it goes on by itself. $1 is a time such as 14:30."
+  },
   "stopped_focus": {
     "message": "מצב ריכוז עצר הכול. ספארי אצלך",
     "description": "Sentence when a macOS Focus paused the agents. Focus is Apple's name for it."
   },
-  "until": {
-    "message": "$1 ימשיך לבד ב‑$2.",
-    "description": "Under the sentence. $1 is the agent, $2 a time such as 14:30."
-  },
   "held_one": {
-    "message": "עבודה אחת מחכה.",
-    "description": "Under the sentence while everything is stopped."
+    "message": "עבודה אחת מחכה",
+    "description": "A small line while everything is stopped."
   },
   "held_two": {
-    "message": "שתי עבודות מחכות.",
-    "description": "Under the sentence while everything is stopped, for exactly two."
+    "message": "שתי עבודות מחכות",
+    "description": "A small line while everything is stopped, for exactly two."
   },
   "held_many": {
-    "message": "$1 עבודות מחכות.",
-    "description": "Under the sentence while everything is stopped. $1 is the number."
+    "message": "$1 עבודות מחכות",
+    "description": "A small line while everything is stopped. $1 is the number."
   },
   "pages_kept": {
-    "message": "הדפים נשארו כמו שהיו.",
-    "description": "Under the sentence while everything is stopped. Nothing was closed or loaded again."
+    "message": "הדפים נשארו כמו שהיו",
+    "description": "A small line while everything is stopped. Nothing was closed or loaded again."
   },
   "trouble": {
     "message": "$1 לא מצליח להגיע לספארי",
     "description": "Sentence. $1 is the agent."
   },
   "trouble_no_extension": {
-    "message": "ספארי לא עונה. הכפתור מחבר ביניהם מחדש.",
-    "description": "Under the sentence."
+    "message": "אין תשובה.",
+    "description": "Goes on after the sentence. The button that follows says what to do."
   },
   "trouble_asleep": {
-    "message": "החיבור נרדם. הכפתור מעיר אותו.",
-    "description": "Under the sentence."
+    "message": "החיבור נרדם.",
+    "description": "Goes on after the sentence."
   },
   "trouble_not_paired": {
-    "message": "צריך לחבר ביניהם מחדש.",
-    "description": "Under the sentence."
+    "message": "הם כבר לא מחוברים זה לזה.",
+    "description": "Goes on after the sentence."
   },
   "trouble_safari_closed": {
     "message": "ספארי סגור. הוא נפתח לבד כשצריך אותו.",
-    "description": "Under the sentence."
-  },
-  "trouble_trying": {
-    "message": "מחבר ביניהם מחדש…",
-    "description": "Under the sentence, for a few seconds after the person pressed Fix It."
+    "description": "Goes on after the sentence."
   },
   "trouble_tried": {
     "message": "עדיין אין תשובה. צריך לסגור את ספארי ולפתוח אותו שוב.",
-    "description": "Under the sentence, when Fix It did not help."
+    "description": "Goes on after the sentence, when the button did not help."
   },
   "left_one": {
     "message": "דף אחד נשאר פתוח, ואף אחד לא משתמש בו",
@@ -241,7 +249,7 @@
   },
   "last": {
     "message": "אחרון: $1, $2",
-    "description": "The last finished job. $1 is what it was, $2 when, for example 20 minutes ago."
+    "description": "A small line. The last finished job. $1 is what it was, $2 when, for example 20 minutes ago."
   },
   "just_now": {
     "message": "ממש עכשיו",
@@ -251,13 +259,17 @@
     "message": "ספארי מבקש אישור בכל אתר",
     "description": "Sentence. Safari has not been told to allow all sites."
   },
-  "sites_why": {
-    "message": "אישור אחד לכל האתרים, ואין יותר עצירות באמצע.",
-    "description": "Under the sentence."
+  "sites_lead": {
+    "message": "כדי לא להיעצר באמצע,",
+    "description": "Leads to the button do_allow."
+  },
+  "sites_no": {
+    "message": "ספארי לא אישר",
+    "description": "Sentence, after Safari said no."
   },
   "sites_refused": {
-    "message": "ספארי לא אישר. בהגדרות של ספארי, תחת ״הרחבות״, בוחרים Safari MCP ואז ״הרשאה קבועה בכל אתר״.",
-    "description": "Under the sentence, after Safari said no. The labels are Safari's own."
+    "message": "בהגדרות של ספארי, תחת ״הרחבות״, בוחרים Safari MCP ואז ״הרשאה קבועה בכל אתר״.",
+    "description": "Goes on after the sentence sites_no. The labels are Safari's own."
   },
   "closed": {
     "message": "$1 לא פתוח",
@@ -265,27 +277,27 @@
   },
   "closed_how": {
     "message": "כשהוא נפתח, החיבור נוצר לבד.",
-    "description": "Under the sentence closed."
+    "description": "Goes on after the sentences closed and closed_new."
   },
   "closed_new": {
-    "message": "$1 לא מחובר",
+    "message": "$1 עוד לא מחובר",
     "description": "Sentence when no AI app has ever connected in this Safari."
   },
-  "closed_new_how": {
-    "message": "כשהוא נפתח, החיבור נוצר לבד. אם הוא כבר פתוח, עוד צריך להוסיף לו את Safari MCP.",
-    "description": "Under the sentence closed_new."
+  "closed_note": {
+    "message": "אם הוא כבר פתוח, עוד צריך להוסיף לו את Safari MCP",
+    "description": "A small line under the sentence closed_new."
   },
   "code": {
-    "message": "כמעט מוכן. נשאר לחבר את $1",
+    "message": "$1 כמעט מחובר",
     "description": "Sentence of a first use."
   },
   "code_again": {
-    "message": "צריך לחבר את $1 מחדש",
+    "message": "$1 כבר לא מחובר",
     "description": "Sentence when an earlier connection is no longer valid."
   },
   "code_how": {
-    "message": "מבקשים ממנו להתחבר לספארי, והוא נותן קוד שכותבים כאן.",
-    "description": "Under the sentence."
+    "message": "מבקשים ממנו להתחבר לספארי, והוא נותן קוד.",
+    "description": "Goes on after the sentence. The button do_code follows."
   },
   "connected": {
     "message": "$1 מחובר לספארי",
@@ -301,11 +313,31 @@
   },
   "connecting": {
     "message": "מתחבר…",
-    "description": "Sentence, only after three seconds without an answer."
+    "description": "Sentence, only after three seconds without an answer. Also what the button do_fix says while it tries."
   },
   "failed": {
     "message": "זה לא הצליח. אפשר לנסות שוב עוד רגע.",
     "description": "After a button did not do what it says."
+  },
+  "can": {
+    "message": "אפשר",
+    "description": "Leads to a button in the same sentence: You can [stop it]. Every do_ text below is such a button, a few words that go on with the sentence and can also stand at its start. In English they begin with a small letter; where one opens the sentence, its first letter is made a capital."
+  },
+  "or": {
+    "message": "או",
+    "description": "Between two buttons in the same sentence."
+  },
+  "whenever": {
+    "message": "מתי שנוח,",
+    "description": "Leads to the button go_on while everything is stopped."
+  },
+  "when_done": {
+    "message": "כשזה מוכן,",
+    "description": "Leads to the button go_on, on the page where the agent waits for the person."
+  },
+  "or_done": {
+    "message": "ואם זה כבר מוכן,",
+    "description": "Between the buttons do_take and go_on."
   },
   "do_stop": {
     "message": "לעצור",
@@ -315,17 +347,17 @@
     "message": "לעצור הכול",
     "description": "Button, beside a question from one agent. Stops all of them."
   },
-  "do_continue": {
-    "message": "להמשיך",
-    "description": "Button. The agents may work again."
+  "go_on": {
+    "message": "ש$1 ימשיך",
+    "description": "Button. The person did what the agent asked for, or the agents may work again after a stop. $1 is the agent."
   },
   "do_show": {
     "message": "לעבור לשם",
-    "description": "Button. Brings the page to the front."
+    "description": "Button. Brings the page the agent works in to the front."
   },
-  "do_done": {
-    "message": "סיימתי",
-    "description": "Button. The person did what the agent asked for."
+  "do_take": {
+    "message": "לעבור לשם",
+    "description": "Button. Brings the page where the agent waits for the person to the front."
   },
   "do_close_one": {
     "message": "לסגור אותו",
@@ -336,8 +368,12 @@
     "description": "Button. Closes the pages nobody uses."
   },
   "do_fix": {
-    "message": "לתקן",
+    "message": "לחבר מחדש",
     "description": "Button. Connects the agent and Safari again."
+  },
+  "do_again": {
+    "message": "לנסות שוב",
+    "description": "Button, after the last try did not help."
   },
   "do_allow": {
     "message": "לאפשר בכל האתרים",
@@ -345,7 +381,7 @@
   },
   "do_code": {
     "message": "יש לי קוד",
-    "description": "A small link that opens the field for the code."
+    "description": "Button. Opens the field for the code."
   },
   "do_connect": {
     "message": "לחבר",
@@ -414,5 +450,9 @@
   "menu_resume": {
     "message": "המשך עבודת הסוכנים",
     "description": "Menu of the toolbar button while the agents are paused."
+  },
+  "menu_pointer": {
+    "message": "הצגת הסמן של הסוכן בדפים",
+    "description": "Menu of the toolbar button, with a check mark. The pointer is the colored arrow that shows on a page what the agent does there."
   }
 }

@@ -167,13 +167,13 @@ test("the code is asked for on the button only when somebody is there to give on
   assert.equal(shown(nobody)[0] ?? "resting", "resting", "an extension that was just installed is not a fault");
 
   const waiting = await backgroundPage({ browser: fakeBrowser() });
-  assert.deepEqual(shown(waiting), ["trouble", "Safari MCP: Almost done. Just connect Claude", ""]);
+  assert.deepEqual(shown(waiting), ["trouble", "Safari MCP: Claude is almost connected", ""]);
   const asked = waiting.server.control().length;
   await waiting.time.pass(30 * 60_000);
   assert.ok(waiting.server.control().length - asked <= 1, "it waits for the person and does not keep asking the server");
 
   const stale = await backgroundPage({ server: fakeServer({ token: OTHER_TOKEN }) });
-  assert.equal(shown(stale)[1], "Safari MCP: Claude has to be connected again");
+  assert.equal(shown(stale)[1], "Safari MCP: Claude isn\u2019t connected any more");
 });
 
 test("a server that goes away for a moment changes nothing; one that stays away leaves a calm button", async () => {
@@ -229,7 +229,7 @@ test("a new Safari has forgotten the button and the menu, so both are made again
   browser.runtime.onStartup.fire();
   await page.time.pass(2000);
   assert.deepEqual(browser.button.calls, ["icon", "title", "badge"]);
-  assert.equal(browser.menu.length, 3);
+  assert.deepEqual(browser.menu.map((item) => item.id), ["resume", "show-agent-tabs", "close-idle-agent-tabs", "line", "pointer"]);
 });
 
 test("without storage for the session it works the same", async () => {
@@ -275,7 +275,7 @@ test("the menu stops for an hour, starts again, shows the tabs and closes the un
     if (path === "resume") server.change({ state: "resting", paused: null });
   };
   const page = await backgroundPage({ server });
-  const titles = () => page.browser.menu.map((item) => item.title);
+  const titles = () => page.browser.menu.map((item) => item.title).slice(0, 3);
   const choose = async (title) => {
     page.browser.menus.onClicked.fire({ menuItemId: page.browser.menu.find((item) => item.title === title).id });
     await settle();
@@ -289,6 +289,27 @@ test("the menu stops for an hour, starts again, shows the tabs and closes the un
   await choose("Show Agent Tabs");
   await choose("Close Unused Agent Tabs");
   assert.deepEqual(server.control().filter((one) => one.startsWith("POST")), ["POST pause/60", "POST resume", "POST show-tabs", "POST close-tabs/idle"]);
+});
+
+test("the pointer on the page has a check mark in the menu, apart from the orders, and it stays as it was left", async () => {
+  const browser = fakeBrowser({ local: { ...LOCAL } });
+  const page = await backgroundPage({ browser });
+  const item = () => browser.menu.at(-1);
+  const asked = page.server.asked.length;
+  const choose = async (checked) => { browser.menus.onClicked.fire({ menuItemId: "pointer", ...(checked !== undefined && { checked, wasChecked: !checked }) }); await settle(); };
+  assert.deepEqual([item().type, item().title, item().checked, browser.menu.at(-2).type], ["checkbox", "Show the Agent\u2019s Pointer on Pages", true, "separator"]);
+
+  await choose(false);
+  assert.equal(browser.storage.local.kept.mcpPointer, false);
+  await choose(true);
+  assert.equal(browser.storage.local.kept.mcpPointer, true);
+  await choose(); // a Safari that does not say which way it went
+  assert.equal(browser.storage.local.kept.mcpPointer, false);
+  assert.equal(page.server.asked.length, asked, "it is this profile's own matter, and the server is not asked");
+
+  browser.runtime.onStartup.fire();
+  await page.time.pass(2000);
+  assert.equal(item().checked, false, "a new Safari draws the menu again, as the person left it");
 });
 
 test("the shortcut stops and starts by what is true now, not by what the button last showed", async () => {
@@ -329,6 +350,28 @@ test("a shortcut that could not do anything opens the popover, where the reason 
     await settle();
     assert.equal(page.button.opened, 1, why);
     assert.ok(!page.server.control().some((one) => one.startsWith("POST")), why);
+  }
+});
+
+// ---------- "Let Claude go on", pressed on the page itself ----------
+
+test("the word on the page says to the server that it is done, and the button follows at once", async () => {
+  const server = fakeServer({ status: at("waiting for the person") });
+  server.order = (path) => { if (path === "ask/a3/done") server.change({ state: "working", asks: [], jobs: at("working in one page").jobs }); };
+  const page = await backgroundPage({ server });
+  assert.equal(shown(page)[0], "needs");
+  assert.equal(await page.window.Face.answered("a3"), true);
+  assert.deepEqual([server.control().at(-1), ...shown(page).slice(0, 1), page.button.badge], ["POST ask/a3/done", "working", ""]);
+});
+
+test("without a server that takes it, the page is told so and nothing changes", async () => {
+  for (const mode of ["off", "old"]) {
+    const server = fakeServer({ status: at("waiting for the person") });
+    const page = await backgroundPage({ server });
+    server.mode = mode;
+    const before = shown(page);
+    assert.equal(await page.window.Face.answered("a3"), false, mode);
+    assert.deepEqual(shown(page), before, mode);
   }
 });
 

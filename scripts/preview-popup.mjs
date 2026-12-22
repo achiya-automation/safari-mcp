@@ -11,7 +11,6 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { JSDOM } from "jsdom";
-import { icons } from "./toolbar-icons.mjs";
 
 const read = (path) => readFileSync(new URL(`../extension/${path}`, import.meta.url), "utf8");
 
@@ -66,6 +65,7 @@ export const SAMPLES = [
   { name: "waiting, after the page was shown", status: live({ state: "waiting", asks: [linkedin], jobs: [job("linkedin.com", "waiting"), job("github.com", "reading")] }), connection: { shown: ["a3"] } },
   { name: "waiting with three things", status: live({ state: "waiting", asks: [linkedin, ask("a4", "Enter the code from the text message", "example.com"), ask("a5", "Choose a seat", "example.org")] }) },
   { name: "stopped by the person", status: paused({ held: 3 }) },
+  { name: "stopped, with nothing waiting", status: paused({}) },
   { name: "stopped for a while", status: paused({ held: 1, paused: { by: "user", until: NOW + 55 * MINUTE, since: NOW } }) },
   { name: "stopped by Focus", status: paused({ held: 2, paused: { by: "focus", until: null, since: NOW } }) },
   { name: "cannot reach Safari", status: wrong("no_extension") },
@@ -110,17 +110,22 @@ export function view(window, sample, lang, message = messages(lang)) {
   });
 }
 
-function page() {
+// Side by side, a look is a class on the box around the popover and not a setting of this Mac.
+const themed = (css) => css
+  .replaceAll("@media (prefers-contrast: more) and (prefers-color-scheme: light)", ".more.light")
+  .replaceAll("@media (prefers-contrast: more)", ".more")
+  .replaceAll("@media (prefers-color-scheme: dark)", ".dark");
+
+/** One page with a row for every sample and a column for every language and look: "light", "dark", "more light", "more dark". */
+export function sheet({ samples = SAMPLES, languages = LANGUAGES, looks = ["light", "dark"] } = {}) {
   const { window } = load(new JSDOM("<!doctype html><title></title>", { runScripts: "outside-only" }).window);
   const { document } = window;
-  const css = read("popup/popup.css").replace(/url\("\.\.\/images\/toolbar\/(\w+)\.svg"\)/g,
-    (_, state) => `url("data:image/svg+xml,${encodeURIComponent(icons[state].trim())}")`);
-  const rows = SAMPLES.map((sample) => {
-    const cells = LANGUAGES.flatMap((lang) => ["light", "dark"].map((scheme) => {
+  const rows = samples.map((sample) => {
+    const cells = languages.flatMap((lang) => looks.map((look) => {
       const box = document.createElement("div");
-      box.className = `box ${scheme}`;
+      box.className = `box ${look}`;
       const at = window.FaceRender.render(view(window, sample, lang), box);
-      if (at.open.hidden === false && scheme === "dark") at.code.hidden = false; // shows the open form once
+      if (view(window, sample, lang).code && look.endsWith("dark")) window.FaceRender.typing(at, true); // shows the open form once
       return `<td>${box.outerHTML}</td>`;
     }));
     return `<tr><th>${sample.name}</th>${cells.join("")}</tr>`;
@@ -130,12 +135,12 @@ function page() {
 <meta charset="utf-8">
 <title>Safari MCP popover, every state</title>
 <style>
-${css}
+${themed(read("popup/popup.css"))}
 body { padding: 20px; background: #7d889b; font: 12px -apple-system, system-ui; }
 table { border-spacing: 10px; }
 th { max-inline-size: 110px; font-weight: 500; text-align: start; vertical-align: top; padding-block-start: 14px; color: #fff; }
 td { padding: 0; vertical-align: top; }
-.box { inline-size: 320px; border-radius: 12px; }
+.box { inline-size: 340px; border-radius: 12px; }
 .light { color-scheme: light; background: #f4f4f4; }
 .dark { color-scheme: dark; background: #1e1e1e; }
 </style>
@@ -148,6 +153,6 @@ ${rows.join("\n")}
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const file = resolve(process.argv[2] || join(tmpdir(), "safari-mcp-popover.html"));
-  writeFileSync(file, page());
+  writeFileSync(file, sheet());
   console.log(`${SAMPLES.length} states written to ${file}`);
 }

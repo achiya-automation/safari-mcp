@@ -238,15 +238,15 @@ function openPopup({ status, pair = async () => ({ ok: true }) }) {
 
 test("the popup asks for a code only when the extension is unpaired or rejected", async () => {
   for (const [status, text, form] of [
-    [{ connected: false, enabled: true, auth: "unpaired" }, "Almost done. Just connect Claude", true],
-    [{ connected: false, enabled: true, auth: "rejected" }, "Claude has to be connected again", true],
-    [{ connected: true, enabled: true, auth: "" }, "Claude is connected to Safari", false],
-    [{ connected: false, enabled: false, auth: "" }, "You stopped it. Safari is yours", false],
+    [{ connected: false, enabled: true, auth: "unpaired" }, "Claude is almost connected.", true],
+    [{ connected: false, enabled: true, auth: "rejected" }, "Claude isn\u2019t connected any more.", true],
+    [{ connected: true, enabled: true, auth: "" }, "Claude is connected to Safari.", false],
+    [{ connected: false, enabled: false, auth: "" }, "You stopped it. Safari is yours.", false],
   ]) {
     const popup = openPopup({ status });
     await popup.settle();
     assert.equal(popup.page.sentence().replace(/\u2060/g, ""), text);
-    assert.equal(popup.page.buttons().includes("I Have a Code"), form, `form for ${text}`);
+    assert.equal(popup.page.buttons().includes("I have a code"), form, `form for ${text}`);
   }
 });
 
@@ -254,7 +254,7 @@ test("the popup formats the code, pairs through the worker, and shows its answer
   let answer = { ok: false, error: "That pairing code has expired." };
   const popup = openPopup({ status: { connected: false, enabled: true, auth: "unpaired" }, pair: async () => answer });
   await popup.settle();
-  await popup.page.press("I Have a Code");
+  await popup.page.press("I have a code");
   const input = popup.$("pairCode");
   input.value = " k7qf 3mzd ";
   input.dispatchEvent(new popup.dom.window.Event("input"));

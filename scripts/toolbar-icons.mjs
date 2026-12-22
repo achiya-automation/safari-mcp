@@ -1,37 +1,44 @@
 #!/usr/bin/env node
-// Draws the toolbar button: one set of shapes, five states. Run it to write extension/images/toolbar/*.svg.
+// Draws the toolbar button: the agent's pointer, in five states. Run it to write extension/images/toolbar/*.svg.
+//
+// It is the pointer a person sees at work on the page, with the tag that carries its name. Filled means that something
+// goes on, an outline that nothing does.
 //
 // Safari paints a one-color picture with transparency in the color of its own toolbar, trims the empty border and lays
 // its red badge over the lower corner. So a state is a shape and never a color, every picture fills the same 38 x 34
-// box, and "needs", the one that carries a number, still reads as a window and a pointer when that corner is covered.
+// box, and "needs", the one that carries a number, still reads as a pointer when that corner is covered.
 //
 // A developer tool: not in the npm package. test/face-icon.test.mjs fails when the files and this drawing differ.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-const line = (d, width, extra = "") => `<path d="${d}" fill="none" stroke="#000" stroke-width="${width}"${extra}/>`;
-const solid = (d, extra = "") => `<path${extra} d="${d}" fill="#000"/>`;
+const solid = (d) => `<path d="${d}" fill="#000"/>`;
+const line = (d, width) => `<path d="${d}" fill="none" stroke="#000" stroke-width="${width}" stroke-linejoin="round"/>`;
 
-// A browser window, left open at the corner where the sign sits.
-const window = (right, bottom) =>
-  line(`M30.8 ${right}V6.6A5.4 5.4 0 0 0 25.4 1.2H6.6A5.4 5.4 0 0 0 1.2 6.6V19.4A5.4 5.4 0 0 0 6.6 24.8H${bottom}`, 2.4) +
-  line("M1.2 8.6H30.8", 2);
-const fullWindow = solid(
-  "M0 7.7V6.6A6.6 6.6 0 0 1 6.6 0H25.4A6.6 6.6 0 0 1 32 6.6V7.7ZM0 9.6H32V15.33L19.5 10.89A3.3 3.3 0 0 0 15.28 15.08L19.08 26H6.6A6.6 6.6 0 0 1 0 19.4Z");
-const POINTER = "M18.4 14L36.7 20.5L28.4 24.2L24.9 32.7Z";
-const pointer = `<path d="${POINTER}" fill="#000" stroke="#000" stroke-width="2.6" stroke-linejoin="round"/>`;
-const hollowPointer = line(POINTER, 2.2, ' stroke-linejoin="round" transform="translate(-.1 -.1)"');
-// A disc with the sign cut out of it.
-const disc = (sign) => solid(`M19.2 24.6a9.4 9.4 0 1 0 18.8 0a9.4 9.4 0 1 0-18.8 0z${sign}`, ' fill-rule="evenodd"');
-const bar = (x) => `M${x} 20.4h0.9a0.8 0.8 0 0 1 0.8 0.8v6.8a0.8 0.8 0 0 1-0.8 0.8h-0.9a0.8 0.8 0 0 1-0.8-0.8v-6.8a0.8 0.8 0 0 1 0.8-0.8z`;
-const mark = "M28.5 19.4h0.2a1.2 1.2 0 0 1 1.2 1.2v4.2a1.2 1.2 0 0 1-1.2 1.2h-0.2a1.2 1.2 0 0 1-1.2-1.2v-4.2a1.2 1.2 0 0 1 1.2-1.2zM27.1 28.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0z";
+// The same outline as extension/presence.js draws on a page, 1.5 times as large. A stroke rounds its corners.
+const POINTER = "M1.2 1.2v24.6l5.7-5.4 3.9 9.2 4.5-2-3.9-8.9h8.4z";
+const filled = `<path d="${POINTER}" fill="#000" stroke="#000" stroke-width="2.4" stroke-linejoin="round"/>`;
+const hollow = line(POINTER, 2.4);
+
+// The tag hangs at the lower right. Its small corner is the one at the pointer.
+const tag = (inset) => {
+  const [left, top, right, bottom, small, round] = [19 + inset, 21.4 + inset, 38 - inset, 34 - inset, 1.6, 5.4 - inset];
+  return `M${left + small} ${top}H${right - round}a${round} ${round} 0 0 1 ${round} ${round}V${bottom - round}a${round} ${round} 0 0 1-${round} ${round}`
+    + `H${left + round}a${round} ${round} 0 0 1-${round}-${round}V${top + small}a${small} ${small} 0 0 1 ${small}-${small}z`;
+};
+const filledTag = solid(tag(0));
+const hollowTag = line(tag(1.2), 2.4);
+
+const bar = (x) => `M${x} 19.5h2.2a1.3 1.3 0 0 1 1.3 1.3v11.9a1.3 1.3 0 0 1-1.3 1.3h-2.2a1.3 1.3 0 0 1-1.3-1.3v-11.9a1.3 1.3 0 0 1 1.3-1.3z`;
+const bars = solid(bar(24.7) + bar(34.5));
+const mark = solid("M33.3 12.5h1.9a2.7 2.7 0 0 1 2.7 3l-1 9.2a2.2 2.2 0 0 1-2.2 2h-.9a2.2 2.2 0 0 1-2.2-2l-1-9.2a2.7 2.7 0 0 1 2.7-3zM31 30.75a3.25 3.25 0 1 0 6.5 0a3.25 3.25 0 1 0-6.5 0z");
 
 const STATES = {
-  resting: window(14.9, 18.66) + pointer,
-  working: fullWindow + pointer,
-  needs: window(14.9, 18.66) + hollowPointer,
-  paused: window(13.41, 17.2) + disc(bar(25.7) + bar(30.6)),
-  trouble: window(13.41, 17.2) + disc(mark),
+  resting: hollow + hollowTag,
+  working: filled + filledTag,
+  needs: filled + hollowTag,
+  paused: hollow + bars,
+  trouble: hollow + mark,
 };
 
 export const icons = Object.fromEntries(Object.entries(STATES).map(([state, shapes]) =>

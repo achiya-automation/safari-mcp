@@ -274,9 +274,10 @@
         at.field.value = tidy(at.field.value);
       }
     } else if (event.key === "Enter" && !event.target?.closest?.("button") && at?.primary.view?.main) {
-      // Return presses the main button, as in any Mac window.
+      // Return presses the main button, as in any Mac window. With the field for the code open, it leads there.
       event.preventDefault();
-      at.primary.click();
+      if (at.code.hidden) at.primary.click();
+      else at.field.focus();
     }
     if (event.key === "Escape") {
       event.preventDefault();

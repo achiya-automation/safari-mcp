@@ -1,8 +1,9 @@
 // Turns a view (state.js) into elements. This file and popup.css are the whole look: another look means another pair of
 // these two, and nothing else changes.
 //
-// The elements are made once and then only filled in, so the keyboard focus stays where it is when the words change
-// and VoiceOver hears the new sentence instead of a new page.
+// It is one paragraph that a person reads, with the words they can press inside it. The elements are made once and then
+// only filled in, so the keyboard focus stays where it is when the words change and VoiceOver hears the new sentence
+// instead of a new page.
 //
 // A plain script that leaves one name behind (see state.js for why). Only ASCII outside comments.
 (function (root) {
@@ -18,77 +19,106 @@
     return element;
   }
 
-  // A part between U+2068 and U+2069 is a name from outside: a site, a task, an agent. It gets an element of its own,
-  // so that it keeps its own reading direction, and is not cut in two at the end of a line where a whole line can hold it.
+  // A name from outside: a site, a task, an agent. It gets an element of its own, so that it keeps its own reading
+  // direction. A site's name stays in one piece where a line can hold it, and otherwise breaks after a dot.
+  function foreign(text) {
+    const name = make("bdi", !/\s/.test(text) && text.length <= 22 ? "whole" : "");
+    if (name.className || /\s/.test(text)) name.textContent = text;
+    else text.split(".").forEach((part, index) => name.append(...(index ? [".", make("wbr")] : []), part));
+    return name;
+  }
+
+  // state.js marks the two kinds of names: U+2068 ... U+2069 around any of them, and U+E000 ... U+E001 around the
+  // agent's own where it is drawn as the tag the agent carries on the page.
   function fill(element, text) {
     if (filled.get(element) === text) return;
     filled.set(element, text);
-    element.replaceChildren(...String(text).split(/(\u2068[^\u2069]*\u2069)/).filter(Boolean).map((part) => {
-      if (!part.startsWith("\u2068")) return root.document.createTextNode(part);
-      const name = make("bdi", /\s/.test(part) ? "" : part.length <= 28 ? "whole" : "long");
-      name.textContent = part.slice(1, -1);
-      return name;
+    element.replaceChildren(...String(text).split(/(\uE000[^\uE001]*\uE001|\u2068[^\u2069]*\u2069)/).filter(Boolean).map((part) => {
+      if (part.startsWith("\u2068")) return foreign(part.slice(1, -1));
+      if (!part.startsWith("\uE000")) return root.document.createTextNode(part);
+      const tag = make("span", "agent");
+      const name = make("bdi");
+      name.textContent = part.replace(/[\uE000\uE001\u2068\u2069]/g, "");
+      tag.append(name);
+      return tag;
     }));
     element.hidden = !text;
   }
+
+  // Words with a space between them, as in any sentence.
+  const spaced = (element, ...parts) => {
+    element.append(...parts.flatMap((part, index) => (index ? [" ", part] : [part])));
+    return element;
+  };
+  const word = (type = "button") => make("button", "word", { type });
 
   function build(container, act) {
     const at = {};
     at.face = make("div", "face");
 
-    const top = make("div", "top");
-    const words = make("div", "words");
-    // Read aloud as one piece when it changes, and only then.
-    const live = make("div", "", { role: "status", "aria-live": "polite", "aria-atomic": "true" });
-    live.append(at.sentence = make("p", "sentence"), at.detail = make("p", "detail"));
-    words.append(live, at.place = make("p", "place"), at.here = make("p", "here"));
-    top.append(make("i", "mark", { "aria-hidden": "true" }), words);
+    // Read aloud as one piece when it changes, and only then. The words to press come after it, not in it.
+    const news = make("span", "", { role: "status", "aria-live": "polite", "aria-atomic": "true" });
+    spaced(news, at.sentence = make("span", "sentence"), at.detail = make("span", "detail"));
+    // A few words and the button they lead to stay together at the end of a line.
+    at.first = spaced(make("span", "then"), at.lead = make("span"), at.primary = word());
+    at.second = spaced(make("span", "then"), at.or = make("span"), at.secondary = word());
+    at.say = spaced(make("p", "say"), news, at.first, at.second);
 
-    // A real form: its submit button is the one Safari paints as the default button.
-    at.actions = make("form", "actions");
-    at.actions.append(at.secondary = make("button", "", { type: "button" }), at.primary = make("button", "", { type: "button" }));
     at.failed = make("p", "failed", { role: "status", "aria-live": "polite" });
 
-    at.jobs = make("ul", "jobs", { role: "list" });
-    at.more = make("p", "more");
-    at.left = make("div", "left");
-    at.left.append(at.leftText = make("p"), at.leftButton = make("button", "", { type: "button" }));
-    at.last = make("p", "last");
-
-    at.open = make("button", "link", { type: "button", "aria-expanded": "false" });
     at.code = make("form", "code", { novalidate: "" });
     at.label = make("label", "", { for: "code" });
     at.field = make("input", "", {
       id: "code", type: "text", dir: "ltr", inputmode: "numeric", autocomplete: "off", autocapitalize: "characters",
       spellcheck: "false", maxlength: "9", "aria-describedby": "code-answer",
     });
-    at.submit = make("button", "", { type: "submit" });
+    at.submit = word("submit");
+    at.submit.classList.add("main");
     at.answer = make("p", "answer", { id: "code-answer", role: "status", "aria-live": "polite" });
     const row = make("div", "row");
     row.append(at.field, at.submit);
     at.code.append(at.label, row, at.answer);
     at.code.hidden = true;
 
-    at.face.append(top, at.actions, at.failed, at.jobs, at.more, at.left, at.last, at.open, at.code);
+    at.jobs = make("ul", "jobs", { role: "list" });
+    at.more = make("p", "more");
+    at.here = make("p", "here");
+    at.left = spaced(make("p", "left"), at.leftText = make("span"),
+      spaced(make("span", "then"), at.leftLead = make("span"), at.leftButton = word()));
+    at.note = make("p", "note");
+
+    at.face.append(at.say, at.failed, at.code, at.jobs, at.more, at.here, at.left, at.note);
     container.replaceChildren(at.face);
 
-    const press = (button) => () => { if (button.view) act(button.view); };
-    for (const button of [at.primary, at.secondary, at.leftButton]) button.addEventListener("click", press(button));
-    at.actions.addEventListener("submit", (event) => event.preventDefault());
-    at.open.addEventListener("click", () => typing(at, at.code.hidden));
+    at.press = (button) => () => {
+      if (button.view?.act === "type") typing(at, at.code.hidden);
+      else if (button.view) act(button.view);
+    };
+    for (const button of [at.primary, at.secondary, at.leftButton]) button.addEventListener("click", at.press(button));
     at.code.addEventListener("submit", (event) => {
       event.preventDefault();
       act({ act: "code", code: at.field.value, say: (text) => fill(at.answer, text) });
     });
-    at.press = press;
     return at;
   }
 
+  // The field for the code opens below the word that asks for it, and that word says whether it is open.
+  function tellOpen(at) {
+    let opener = null;
+    for (const button of [at.primary, at.secondary]) {
+      if (button.view?.act !== "type") button.removeAttribute("aria-expanded");
+      else (opener = button).setAttribute("aria-expanded", String(!at.code.hidden));
+    }
+    return opener;
+  }
+
   function typing(at, open) {
+    const leaves = !open && at.code.contains(root.document.activeElement);
     at.code.hidden = !open;
-    at.open.setAttribute("aria-expanded", String(open));
-    if (open) at.field.focus();
-    else fill(at.answer, "");
+    const opener = tellOpen(at);
+    if (open) return at.field.focus();
+    fill(at.answer, "");
+    if (leaves) opener?.focus();
   }
 
   function dress(element, button) {
@@ -96,7 +126,7 @@
     element.hidden = !button;
     if (!button) return;
     fill(element, button.label);
-    element.type = button.main ? "submit" : "button";
+    element.classList.toggle("main", button.main);
   }
 
   /**
@@ -109,16 +139,18 @@
     let at = faces.get(container);
     if (!at) faces.set(container, at = build(container, act));
 
-    // The style sheet fades the words in once when this changes. The first drawing is not a change.
+    // The style sheet answers a change once. The first drawing is not a change.
     if (at.face.dataset.kind && at.face.dataset.kind !== view.kind) at.face.dataset.turn = at.face.dataset.turn === "a" ? "b" : "a";
-    Object.assign(at.face.dataset, { kind: view.kind, icon: view.icon });
+    at.face.dataset.kind = view.kind;
+    at.face.toggleAttribute("data-long", view.long);
     at.face.lang = view.lang;
     at.face.dir = view.dir;
 
-    for (const slot of ["sentence", "detail", "place", "here", "failed", "more", "last"]) fill(at[slot], view[slot]);
+    for (const slot of ["sentence", "detail", "lead", "or", "failed", "more", "here", "note"]) fill(at[slot], view[slot]);
     dress(at.primary, view.primary);
     dress(at.secondary, view.secondary);
-    at.actions.hidden = !view.primary && !view.secondary;
+    at.first.hidden = !view.primary;
+    at.second.hidden = !view.secondary;
 
     while (at.jobs.children.length > view.jobs.length) at.jobs.lastElementChild.remove();
     view.jobs.forEach((job, index) => {
@@ -139,16 +171,16 @@
 
     at.left.hidden = !view.left;
     fill(at.leftText, view.left?.text || "");
+    fill(at.leftLead, view.left?.lead || "");
     dress(at.leftButton, view.left);
 
-    at.open.hidden = !view.code;
     if (view.code) {
-      fill(at.open, view.code.open);
       fill(at.label, view.code.label);
       fill(at.submit, view.code.submit);
     } else if (!at.code.hidden) {
       typing(at, false);
     }
+    tellOpen(at);
     return at;
   }
 
