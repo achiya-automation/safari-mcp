@@ -32,6 +32,7 @@
  *
  * Run:  node --test test/fresh-session-tab-guard.test.mjs
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import assert from "node:assert/strict";
 import { test, beforeEach, after } from "node:test";
 import { readFileSync, mkdtempSync, rmSync } from "node:fs";
@@ -216,7 +217,7 @@ const tableNames = [...new Set([
 
 function loadSafari(window) {
   const safari = new Function(
-    "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
+    "AsyncLocalStorage", "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
     "refreshTargetWindow", "console", "SAFARI_PROFILE", "escAppleScriptString", "escJsSingleQuote",
     "_HELPERS_ESCAPED", "fakeWindow", "setTimeout", ...tableNames,
     `${safariParts.replace(/^export /gm, "")}
@@ -229,7 +230,7 @@ function loadSafari(window) {
     return { _st, runJS, click, fill, selectOption, nativeClick, nativeHover, nativeKeyboard, nativeType, listTabs,
       ${safariExports.join(", ")} };`
   )(
-    () => sid, () => "sess0001-0000-4000-8000-000000000000", window.run, window.run,
+    AsyncLocalStorage, () => sid, () => "sess0001-0000-4000-8000-000000000000", window.run, window.run,
     () => "front window", async () => {}, { error() {} }, null, escAppleScriptString, escJsSingleQuote,
     // The fake page has always finished loading, so the page-load polls need not wait.
     "/*mcp helpers*/", window, (fn) => setImmediate(fn)

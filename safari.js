@@ -12,6 +12,7 @@ import { existsSync, readFileSync, realpathSync, statSync, openSync, readSync, c
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { randomUUID, randomBytes } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { VIEWPORT_SCRIPT, SAFE_AREA_SCRIPT, PWA_SCRIPT, WEBKIT_COMPAT_SCRIPT, ALL_SHEETS_FN } from "./injected-validators.js";
 import { escJsSingleQuote, escAppleScriptString, profileWindowTest } from "./injected-escape.js";
 import { PAGE_FIELD_JS, redactMarkupFieldValues } from "./sensitive-fields.js";
@@ -545,6 +546,8 @@ function _assertNotFallingBackToUserTab(opName) {
 // a parallel call of the same session can change that one. No fingerprint yet: the step's first
 // script proves the tab by its marker, and `since` is set just before the step starts its load.
 async function _sessionTab(opName) {
+  // On a page route the extension names the tab by its id in every script: nothing to prove here.
+  if (_pageRoute.getStore()) return { idx: null, win: null, marker: null, fp: null, since: 0, op: opName, routed: true };
   const { idx, win, marker } = await _resolveSessionTab();
   _assertNotFallingBackToUserTab(opName);
   return { idx: idx || null, win, marker: idx && win ? marker || null : null, fp: null, since: 0, op: opName };
@@ -714,6 +717,7 @@ function _tabUnprovenError(op) {
 // never owned a tab has no marker: its step runs as before, in the tab it tracks or the front
 // document.
 async function _inTab(tab, js, { markerOnly = false, stamp = false, then = null, timeout = 5000, subprocess = false } = {}) {
+  if (tab.routed) return runJS(js, { timeout });
   const run = subprocess ? osascript : osascriptFast;
   if (!tab.idx || !tab.win || !tab.marker) {
     // A session that owns a tab gets all three from the scan that proved it; missing one, nothing
@@ -971,6 +975,9 @@ export function setFocusGuard(active) { _focusGuardActive = active; }
 export function getActiveTabIndex() { return _st().activeTabIndex; }
 // Whether this session has opened or claimed a tab of its own (index.js asks before a write).
 export function hasOwnedTab() { return _st().hasOwnedTab; }
+// Whether the extension opened or picked that tab, and so knows it by its id (index.js asks before it
+// sends a page tool's scripts there).
+export function isTabFromExtension() { return Boolean(_st().tabFromExtension); }
 export function setActiveTabIndex(idx) { _st().activeTabIndex = idx; }
 export function getActiveTabURL() { return _st().activeTabURL; }
 export function setActiveTabURL(url) { _st().activeTabURL = url; _st().lastResolveTime = Date.now(); }
@@ -1958,12 +1965,46 @@ function _foreignTabError(where, cause) {
   );
 }
 
+// ========== PAGE ROUTE ==========
+// AppleScript's `do JavaScript` works only while Safari's "Allow JavaScript from Apple Events" is
+// on: a switch inside the hidden Developer settings, off on every new Mac. The tools of this file
+// that read or change a page all ran through it, so for a user who installed the extension and
+// nothing else 38 of them failed, with "Tab tracking lost". The extension runs the same scripts in
+// a tab it knows by its id and needs no such switch. index.js therefore runs such a tool inside
+// withPageRoute({ run }, tool): while it runs, runJS() and runJSLarge() hand every page script to
+// `run(script, viaAppleScript)`, which sends it to the extension and calls `viaAppleScript` only
+// when AppleScript is the right way (and the script surely did not run yet). The route belongs to
+// the one call: calls of other sessions, and the AppleScript way itself, run outside it.
+const _pageRoute = new AsyncLocalStorage();
+export function withPageRoute(route, tool) { return _pageRoute.run(route, tool); }
+// Run `fn` as if no route were set: the AppleScript way out of a route.
+function _offRoute(fn) { return _pageRoute.run(null, fn); }
+
+// Whether Safari lets AppleScript run page JavaScript at all. The answer is read from a script that
+// does nothing, by the error's number (8): its text is translated. Kept for a minute, so a user
+// who turns the setting on is believed on the next try. With no window open there is no answer.
+let _appleScriptJS = { allowed: null, at: 0 };
+export async function appleScriptJSAllowed({ fresh = false } = {}) {
+  if (!fresh && _appleScriptJS.allowed !== null && Date.now() - _appleScriptJS.at < 60000) return _appleScriptJS.allowed;
+  let allowed = null;
+  try {
+    await execFileAsync("osascript", ["-e", 'tell application "Safari" to do JavaScript "1" in document 1'], { timeout: 8000 });
+    allowed = true;
+  } catch (err) {
+    if (/\(8\)\s*$/.test(String(err?.stderr || err?.message || "").trim())) allowed = false;
+  }
+  _appleScriptJS = { allowed, at: Date.now() };
+  return allowed;
+}
+
 // Run JavaScript in Safari — fastest path, no focus stealing
 // Uses osascriptFast (persistent process, ~5ms) for short scripts,
 // falls back to osascript (~80ms) for long scripts that exceed stdin limits
 // An explicit `tabIndex` names a tab of `win` (`window id N`) when the caller proved it there,
 // else of the target window. `elsewhere`: see _resolveSessionTab.
 async function runJS(js, { tabIndex, win, timeout = 15000, elsewhere = null } = {}) {
+  const route = tabIndex ? null : _pageRoute.getStore();
+  if (route) return route.run(js, () => _offRoute(() => runJS(js, { timeout, elsewhere })));
   await refreshTargetWindow();
   const escaped = js
     .replace(/^\s*\/\/[^\n]*$/gm, '')  // Strip // comment-only lines before flattening
@@ -2077,6 +2118,8 @@ async function runJS(js, { tabIndex, win, timeout = 15000, elsewhere = null } = 
 // Run large JavaScript via temp file — bypasses osascript arg length limit (~260KB)
 // Used for operations that embed file data (upload, paste image)
 async function runJSLarge(js, { tabIndex, timeout = 30000, elsewhere = null } = {}) {
+  const route = tabIndex ? null : _pageRoute.getStore();
+  if (route) return route.run(js, () => _offRoute(() => runJSLarge(js, { timeout, elsewhere })));
   await refreshTargetWindow();
   // Resolve tab the same way runJS does — verify cached index via URL
   let idx = tabIndex;
@@ -2515,6 +2558,8 @@ const _HELPERS_ESCAPED = INJECT_MCP_HELPERS
 // Fast helper injection — uses precomputed escaped string + daemon directly
 // Skips runJS overhead (escaping, tab resolution) since we already have the escaped string
 async function _injectHelpersfast() {
+  const route = _pageRoute.getStore();
+  if (route) return route.run(INJECT_MCP_HELPERS, () => _offRoute(_injectHelpersfast));
   await refreshTargetWindow();
   let idx = _st().activeTabIndex;
   let win = null;
@@ -2546,16 +2591,18 @@ let _helpersInjectedAt = 0;
 const HELPERS_CACHE_MS = 10000; // Re-verify every 10s max
 
 async function ensureHelpers() {
-  // Skip check if we recently verified helpers on the same URL
+  // Skip check if we recently verified helpers on the same URL. Not on a page route: the cache says
+  // that AppleScript put them in the page, and the extension may run its scripts in a world of its
+  // own, where a page's globals are not seen. There the check itself is the cheap part.
+  const routed = Boolean(_pageRoute.getStore());
   const now = Date.now();
-  if (_st().activeTabURL && _helpersInjectedForUrl === _st().activeTabURL && (now - _helpersInjectedAt) < HELPERS_CACHE_MS) return;
+  if (!routed && _st().activeTabURL && _helpersInjectedForUrl === _st().activeTabURL && (now - _helpersInjectedAt) < HELPERS_CACHE_MS) return;
 
   // Check that helpers are present and current: functions alone would keep an older copy
   // (for example the one that clicked twice, #208) alive in a tab opened before an upgrade.
   const check = await runJS(`(window.__mcpVersion===${MCP_HELPERS_VERSION}&&typeof mcpClickWithReact==='function'&&typeof mcpFindText==='function'&&typeof mcpReactSelectSet==='function')?'ok':'missing'`).catch(() => 'missing');
   if (check === 'ok') {
-    _helpersInjectedForUrl = _st().activeTabURL;
-    _helpersInjectedAt = now;
+    if (!routed) { _helpersInjectedForUrl = _st().activeTabURL; _helpersInjectedAt = now; }
     return;
   }
   // Reset version to force re-injection
@@ -2565,8 +2612,7 @@ async function ensureHelpers() {
   if (typeof result === 'string' && result.startsWith('INJECT_ERR:')) {
     throw new Error('ensureHelpers failed: ' + result);
   }
-  _helpersInjectedForUrl = _st().activeTabURL;
-  _helpersInjectedAt = now;
+  if (!routed) { _helpersInjectedForUrl = _st().activeTabURL; _helpersInjectedAt = now; }
 }
 
 // Try tiny click first (~200B). If helpers missing, inject once and retry.
@@ -5281,6 +5327,9 @@ function _settleIntoSlot(slot, valueJs) {
 }
 
 async function _evaluateAsync(expr) {
+  // The extension awaits a promise by itself, so its one script is the whole job.
+  const route = _pageRoute.getStore();
+  if (route) return (await route.run(expr, () => _offRoute(() => _evaluateAsync(expr)))) || '(no return value)';
   const slot = _newEvalSlot();
   // A SYNC outer function installs the globals, starts the async work (NOT awaited
   // here — `do JavaScript` would not await it anyway) and returns immediately.
@@ -5389,16 +5438,16 @@ export async function handleDialog({ action = "accept", text }) {
   if (text !== undefined) {
     const safeText = escJsSingleQuote(text);
     await runJS(
-      `window.__mcp_dialog_response='${safeText}';window.__origPrompt=window.prompt;window.prompt=function(){var r=window.__mcp_dialog_response;window.prompt=window.__origPrompt;return r;}`
+      `(function(){window.__mcp_dialog_response='${safeText}';window.__origPrompt=window.prompt;window.prompt=function(){var r=window.__mcp_dialog_response;window.prompt=window.__origPrompt;return r;}})()`
     );
   }
   if (action === "accept") {
     await runJS(
-      "window.__origConfirm=window.__origConfirm||window.confirm;window.confirm=function(){window.confirm=window.__origConfirm;return true;};window.__origAlert=window.__origAlert||window.alert;window.alert=function(){window.alert=window.__origAlert;};"
+      "(function(){window.__origConfirm=window.__origConfirm||window.confirm;window.confirm=function(){window.confirm=window.__origConfirm;return true;};window.__origAlert=window.__origAlert||window.alert;window.alert=function(){window.alert=window.__origAlert;};})()"
     );
   } else {
     await runJS(
-      "window.__origConfirm=window.__origConfirm||window.confirm;window.confirm=function(){window.confirm=window.__origConfirm;return false;};"
+      "(function(){window.__origConfirm=window.__origConfirm||window.confirm;window.confirm=function(){window.confirm=window.__origConfirm;return false;};})()"
     );
   }
   return `Dialog handler set: ${action}${text ? ' with "' + text + '"' : ""}`;
@@ -5422,10 +5471,13 @@ export async function resizeWindow({ width, height }) {
 // safari_evaluate, list_tabs and run_script kept answering through the extension
 // (geo-audit, 2026-09-20). index.js points this hook at the same extension-first
 // ladder safari_evaluate uses; the fallback it hands back is the original runJS.
-// Without a runner (tests, direct imports) pageJS is runJS.
+// Without a runner (tests, direct imports) pageJS is runJS. A page route comes first: it knows
+// which tab the call named and which tool it serves.
 let _pageJSRunner = null;
 export function setPageJSRunner(fn) { _pageJSRunner = typeof fn === "function" ? fn : null; }
 function pageJS(js, fallback = () => runJS(js)) {
+  const route = _pageRoute.getStore();
+  if (route) return route.run(js, () => _offRoute(fallback));
   return _pageJSRunner ? _pageJSRunner(js, fallback) : fallback();
 }
 
@@ -5600,8 +5652,10 @@ export async function uploadFile({ selector, filePath, forceNative = false, veri
   // Read file in Node.js, send as base64 to Safari JS, create File + DataTransfer
   // NO file dialog, NO System Events, NO focus stealing
 
-  // Safety: close any open file dialog first (in case Claude clicked the input before calling this)
-  await osascript(
+  // Safety: close any open file dialog first (in case Claude clicked the input before calling this).
+  // Not on the extension's route: it needs System Events, for which macOS asks the user's permission,
+  // and an open dialog does not stand in the way of the page script below.
+  if (!_pageRoute.getStore()) await osascript(
     `tell application "System Events"
       tell process "Safari"
         repeat with w in every window
@@ -6084,7 +6138,7 @@ export async function resetEmulation() {
 
 export async function startConsoleCapture() {
   await runJS(
-    "if(!window.__mcp_console){window.__mcp_console=[];var orig={log:console.log,warn:console.warn,error:console.error,info:console.info};['log','warn','error','info'].forEach(function(level){console[level]=function(){window.__mcp_console.push({level:level,message:[].slice.call(arguments).map(String).join(' '),time:Date.now()});if(window.__mcp_console.length>2000)window.__mcp_console.shift();orig[level].apply(console,arguments);};});window.addEventListener('error',function(e){window.__mcp_console.push({level:'error',message:e.message,time:Date.now()});if(window.__mcp_console.length>2000)window.__mcp_console.shift();});}"
+    "(function(){if(!window.__mcp_console){window.__mcp_console=[];var orig={log:console.log,warn:console.warn,error:console.error,info:console.info};['log','warn','error','info'].forEach(function(level){console[level]=function(){window.__mcp_console.push({level:level,message:[].slice.call(arguments).map(String).join(' '),time:Date.now()});if(window.__mcp_console.length>2000)window.__mcp_console.shift();orig[level].apply(console,arguments);};});window.addEventListener('error',function(e){window.__mcp_console.push({level:'error',message:e.message,time:Date.now()});if(window.__mcp_console.length>2000)window.__mcp_console.shift();});}})()"
   );
   return "Console capture started";
 }
@@ -6094,7 +6148,7 @@ export async function getConsoleMessages() {
 }
 
 export async function clearConsoleCapture() {
-  return runJS("window.__mcp_console=[]; 'Console cleared'");
+  return runJS("(window.__mcp_console=[],'Console cleared')");
 }
 
 // ========== PDF SAVE ==========
@@ -6492,7 +6546,7 @@ export async function setCookie({ name, value, domain, path: cookiePath, expires
   if (expires) cookie += `; expires=${escJsSingleQuote(expires)}`;
   if (secure) cookie += '; secure';
   if (sameSite) cookie += `; samesite=${escJsSingleQuote(sameSite)}`;
-  return pageJS(`document.cookie='${cookie}'; 'Cookie set: ${safeName}'`);
+  return pageJS(`(document.cookie='${cookie}','Cookie set: ${safeName}')`);
 }
 
 export async function deleteCookies({ name, all }) {
@@ -6504,7 +6558,7 @@ export async function deleteCookies({ name, all }) {
   if (name) {
     const safeName = escJsSingleQuote(name);
     return pageJS(
-      `document.cookie='${safeName}=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/'; 'Deleted cookie: ${safeName}'`
+      `(document.cookie='${safeName}=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/','Deleted cookie: ${safeName}')`
     );
   }
   throw new Error("deleteCookies requires name or all:true");
@@ -6525,29 +6579,29 @@ export async function getSessionStorage({ key }) {
 export async function setSessionStorage({ key, value }) {
   const safeKey = escJsSingleQuote(key);
   const safeValue = escJsSingleQuote(value);
-  return pageJS(`sessionStorage.setItem('${safeKey}','${safeValue}'); 'Set sessionStorage: ${safeKey}'`);
+  return pageJS(`(sessionStorage.setItem('${safeKey}','${safeValue}'),'Set sessionStorage: ${safeKey}')`);
 }
 
 export async function setLocalStorage({ key, value }) {
   const safeKey = escJsSingleQuote(key);
   const safeValue = escJsSingleQuote(value);
-  return pageJS(`localStorage.setItem('${safeKey}','${safeValue}'); 'Set localStorage: ${safeKey}'`);
+  return pageJS(`(localStorage.setItem('${safeKey}','${safeValue}'),'Set localStorage: ${safeKey}')`);
 }
 
 export async function deleteLocalStorage({ key }) {
   if (key) {
     const safeKey = escJsSingleQuote(key);
-    return pageJS(`localStorage.removeItem('${safeKey}'); 'Deleted localStorage: ${safeKey}'`);
+    return pageJS(`(localStorage.removeItem('${safeKey}'),'Deleted localStorage: ${safeKey}')`);
   }
-  return pageJS("var n=localStorage.length; localStorage.clear(); 'Cleared localStorage: '+n+' items'");
+  return pageJS("(function(){var n=localStorage.length;localStorage.clear();return 'Cleared localStorage: '+n+' items'})()");
 }
 
 export async function deleteSessionStorage({ key }) {
   if (key) {
     const safeKey = escJsSingleQuote(key);
-    return pageJS(`sessionStorage.removeItem('${safeKey}'); 'Deleted sessionStorage: ${safeKey}'`);
+    return pageJS(`(sessionStorage.removeItem('${safeKey}'),'Deleted sessionStorage: ${safeKey}')`);
   }
-  return pageJS("var n=sessionStorage.length; sessionStorage.clear(); 'Cleared sessionStorage: '+n+' items'");
+  return pageJS("(function(){var n=sessionStorage.length;sessionStorage.clear();return 'Cleared sessionStorage: '+n+' items'})()");
 }
 
 // Export all storage state (cookies + localStorage + sessionStorage) as JSON
@@ -6585,7 +6639,7 @@ export async function importStorageState({ state }) {
     }
   }
   // Use runJSLarge for large sessions (many cookies/localStorage keys can exceed 260KB limit of runJS)
-  const script = cmds.join(";") + "; 'Imported ' + " + cmds.length + " + ' items'";
+  const script = `(function(){${cmds.join(";")};return 'Imported ${cmds.length} items'})()`;
   return pageJS(script, () => (script.length > 200000 ? runJSLarge(script, { timeout: 30000 }) : runJS(script)));
 }
 
@@ -6721,7 +6775,7 @@ export async function mockNetworkRoute({ urlPattern, response }) {
 // Remove all network mocks
 export async function clearNetworkMocks() {
   return runJS(
-    "window.__mcp_mocks=[]; 'All network mocks cleared'"
+    "(window.__mcp_mocks=[],'All network mocks cleared')"
   );
 }
 
@@ -6737,7 +6791,7 @@ export async function waitForTime({ ms }) {
 
 export async function startNetworkCapture() {
   await runJS(
-    `if(!window.__mcp_network){window.__mcp_network=[];
+    `(function(){if(!window.__mcp_network){window.__mcp_network=[];
     var origFetch=window.fetch;
     window.fetch=function(){var url=arguments[0];var opts=arguments[1]||{};var start=Date.now();
       return origFetch.apply(this,arguments).then(function(resp){
@@ -6760,13 +6814,13 @@ export async function startNetworkCapture() {
         window.__mcp_network.push({url:this.__mcp_url,method:this.__mcp_method,error:'Network error',type:'xhr',time:new Date().toISOString()});if(window.__mcp_network.length>5000)window.__mcp_network.shift();
       });
       return origXHR.apply(this,arguments);
-    };}`
+    };}})()`
   );
   return "Network capture started (fetch + XHR interception)";
 }
 
 export async function clearNetworkCapture() {
-  return runJS("window.__mcp_network=[]; 'Network capture cleared'");
+  return runJS("(window.__mcp_network=[],'Network capture cleared')");
 }
 
 export async function getNetworkDetails({ limit = 50, filter } = {}) {
@@ -6847,30 +6901,30 @@ export async function throttleNetwork({ profile, latency, downloadKbps, uploadKb
 
   if (profile === "offline") {
     await runJS(
-      `window.__mcp_throttle={active:true,profile:'offline'};
+      `(function(){window.__mcp_throttle={active:true,profile:'offline'};
       var origFetch=window.__mcp_origFetch||window.fetch;
       window.__mcp_origFetch=origFetch;
-      window.fetch=function(){return Promise.reject(new TypeError('Network request failed (simulated offline)'));};`
+      window.fetch=function(){return Promise.reject(new TypeError('Network request failed (simulated offline)'));};})()`
     );
     return "Network throttled: offline";
   }
 
   if (lat > 0) {
     await runJS(
-      `window.__mcp_throttle={active:true,profile:'${escJsSingleQuote(profile || "custom")}',latency:${lat},downloadKbps:${dl}};
+      `(function(){window.__mcp_throttle={active:true,profile:'${escJsSingleQuote(profile || "custom")}',latency:${lat},downloadKbps:${dl}};
       var origFetch=window.__mcp_origFetch||window.fetch;
       window.__mcp_origFetch=origFetch;
       window.fetch=function(){var args=arguments;return new Promise(function(resolve){
         setTimeout(function(){resolve(origFetch.apply(window,args));},${lat});
-      });};`
+      });};})()`
     );
     return JSON.stringify({ profile: profile || "custom", latency: lat, downloadKbps: dl });
   }
 
   // Reset
   await runJS(
-    `if(window.__mcp_origFetch){window.fetch=window.__mcp_origFetch;delete window.__mcp_origFetch;}
-    delete window.__mcp_throttle; 'Throttle removed'`
+    `(function(){if(window.__mcp_origFetch){window.fetch=window.__mcp_origFetch;delete window.__mcp_origFetch;}
+    delete window.__mcp_throttle;})()`
   );
   return "Network throttle removed";
 }
@@ -6970,14 +7024,14 @@ export async function extractLinks({ limit = 100, filter }) {
 
 export async function overrideGeolocation({ latitude, longitude, accuracy = 100 }) {
   return runJS(
-    `navigator.geolocation.getCurrentPosition = function(success) {
+    `(function(){navigator.geolocation.getCurrentPosition = function(success) {
       success({ coords: { latitude: ${Number(latitude)}, longitude: ${Number(longitude)}, accuracy: ${Number(accuracy)}, altitude: null, altitudeAccuracy: null, heading: null, speed: null }, timestamp: Date.now() });
     };
     navigator.geolocation.watchPosition = function(success) {
       success({ coords: { latitude: ${Number(latitude)}, longitude: ${Number(longitude)}, accuracy: ${Number(accuracy)}, altitude: null, altitudeAccuracy: null, heading: null, speed: null }, timestamp: Date.now() });
       return 1;
     };
-    'Geolocation set to: ${Number(latitude)}, ${Number(longitude)}'`
+    return 'Geolocation set to: ${Number(latitude)}, ${Number(longitude)}';})()`
   );
 }
 

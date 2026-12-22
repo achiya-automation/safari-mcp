@@ -13,6 +13,7 @@
  *
  * Run:  node --test test/argument-injection.test.mjs
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
@@ -105,7 +106,7 @@ const world = {
   readFile: async () => Buffer.from("x"), writeFile: async () => {}, unlink: async () => {}, appendFile: async () => {}, mkdir: async () => {},
   existsSync: () => true, readFileSync, realpathSync: (p) => p, statSync: () => ({ size: 1, isFile: () => true, isDirectory: () => false }),
   openSync: () => 0, readSync: () => 0, closeSync() {},
-  tmpdir, homedir, join, dirname, basename, resolvePath: resolve, fileURLToPath, createRequire, randomBytes, randomUUID,
+  tmpdir, homedir, join, dirname, basename, resolvePath: resolve, fileURLToPath, createRequire, randomBytes, randomUUID, AsyncLocalStorage,
   currentSessionId: () => "test", allowUserTabs: () => false,
   process: { env: {}, on() {}, pid: 1, ppid: 1, platform: "darwin", argv: [], execPath: process.execPath, versions: process.versions },
   console: { log() {}, warn() {}, error() {} },

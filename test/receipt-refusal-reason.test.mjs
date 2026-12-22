@@ -105,9 +105,8 @@ test("each refusal names the check that failed", async () => {
 });
 
 test("the server's getReceipt advice lands only on the origin refusal", async () => {
-  const hint = index.indexOf("Likely cause: the tab moved to another origin");
-  assert.ok(hint > 0, "the origin advice should still exist in index.js");
-  const guard = index.slice(index.lastIndexOf("if (/", hint), hint).match(/if \(\/(.+?)\/\.test\(err\.message\)\)/);
+  assert.match(index, /Likely cause: the tab moved to another origin/, "the origin advice should still exist in index.js");
+  const guard = index.match(/throw \/(.+?)\/\.test\(err\.message\) \? _withRotationAdvice\(err\) : err;/);
   assert.ok(guard, "the advice should be guarded by a message test");
   const decorates = new RegExp(guard[1]);
 

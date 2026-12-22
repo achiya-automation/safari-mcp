@@ -38,6 +38,7 @@
  *
  * Run:  node --test test/fallback-tab-proof.test.mjs
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import assert from "node:assert/strict";
 import { test, beforeEach, after } from "node:test";
 import { readFileSync, mkdtempSync, rmSync } from "node:fs";
@@ -212,11 +213,11 @@ const tableNames = [...new Set([
 // `id` is the session's marker id: another one is another MCP session in the same process.
 function loadSafari(window, id = "sess0001") {
   const safari = new Function(
-    "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
+    "AsyncLocalStorage", "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
     "refreshTargetWindow", "console", "SAFARI_PROFILE", "raiseWindowForShow", "_injectHelpersfast", ...tableNames,
     `${safariParts.replace(/^export /gm, "")}\nreturn { _st, resolveActiveTab, ${safariExports.join(", ")} };`
   )(
-    () => "s1", () => `${id}-0000-4000-8000-000000000000`, window.run, window.run,
+    AsyncLocalStorage, () => "s1", () => `${id}-0000-4000-8000-000000000000`, window.run, window.run,
     () => "front window", async () => {},
     { error() {} }, null, async () => {}, async () => {}
   );

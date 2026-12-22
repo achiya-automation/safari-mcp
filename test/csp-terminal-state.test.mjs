@@ -30,7 +30,7 @@ test("the extension still emits the terminal CSP marker the server matches on", 
 
 test("the terminal CSP marker triggers the AppleScript fallback its own text promises", () => {
   const source = fallbackFn();
-  assert.match(source, /hardCspBlock = extensionType === "evaluate" && typeof result === 'string' && result\.startsWith\('Error: CSP blocked all strategies'\)/);
+  assert.match(source, /hardCspBlock = extensionType === "evaluate" && _pageRefusedScripts\(result\)/);
   // It must feed the fallback branch, or the marker becomes the tool's return value again.
   assert.match(source, /\} else if \(hardCspBlock\) \{/);
 });

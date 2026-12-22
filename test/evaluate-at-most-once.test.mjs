@@ -303,7 +303,7 @@ describe("an evaluate starts its script at most once", { concurrency: true }, ()
 
 test("safari_eval_file takes a receipt and hands it on, like safari_evaluate", () => {
   const tool = index.slice(index.indexOf('"safari_eval_file"'), index.indexOf("// ========== ELEMENT INFO =========="));
-  assert.match(tool, /receipt: z\.string\(\)\.optional\(\)/);
+  assert.match(tool, /receipt: (?:z\.string\(\)\.optional\(\)|_RECEIPT_PARAM)/);
   assert.match(tool, /\{ script, \.\.\._explicitReceipt\(args\) \}/);
 });
 
@@ -317,7 +317,7 @@ test("AppleScript never re-runs an evaluate the extension may have started", () 
   // A result that merely mentions CSP is the script's own error once it ran; only the
   // extension's own "nothing ran" marker, as the reply's opening words, may send an
   // evaluate on to AppleScript.
-  assert.match(fallback, /hardCspBlock = extensionType === "evaluate" && typeof result === 'string' && result\.startsWith\('Error: CSP blocked all strategies'\)/);
+  assert.match(fallback, /hardCspBlock = extensionType === "evaluate" && _pageRefusedScripts\(result\)/);
   assert.match(fallback, /\} else if \(hardCspBlock\) \{/);
   assert.match(background, /CSP blocked all strategies - the script did not run/);
   // Only a command that never left the queue, or never had an extension to go to, is safe

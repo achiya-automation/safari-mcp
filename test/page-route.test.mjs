@@ -1,0 +1,269 @@
+#!/usr/bin/env node
+/**
+ * The page tools (cookies, storage, console, network, metadata, uploads and the rest of
+ * _PAGE_TOOLS in index.js) run their page scripts through the Safari extension.
+ *
+ * They used to go through AppleScript only, which needs "Allow JavaScript from Apple Events": a
+ * switch in Safari's hidden Developer settings, off on every new Mac. There all of them failed with
+ * "Tab tracking lost during runJS", on any page, for a user who had done everything the README asks
+ * for except that switch (22.12.26).
+ *
+ * Part 1 runs every page tool of the real safari.js inside a route and checks that each of its
+ * scripts reaches the route, that none goes to osascript, and that each is an expression: the
+ * extension runs it through eval, or, where a page refuses eval, as `return (<script>)`.
+ * Part 2 runs the real routing code of index.js against a fake extension.
+ *
+ * Run:  node --test test/page-route.test.mjs
+ */
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import vm from "node:vm";
+
+// A stand-in osascript that records that it was called, and answers as Safari does while the
+// switch is off. In place before safari.js loads.
+const dir = mkdtempSync(join(tmpdir(), "safari-mcp-page-route-"));
+const osascriptCalls = join(dir, "calls");
+writeFileSync(join(dir, "osascript"), `#!/bin/sh\nprintf "%s\n" "$2" >> "${osascriptCalls}"\necho "execution error: Safari got an error (8)" >&2\nexit 1\n`, { mode: 0o755 });
+process.env.PATH = `${dir}:${process.env.PATH}`;
+after(() => rmSync(dir, { recursive: true, force: true }));
+const picture = join(dir, "dot.png");
+writeFileSync(picture, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"));
+
+const safari = await import("../safari.js");
+const INDEX = readFileSync(new URL("../index.js", import.meta.url), "utf8");
+const cut = (start, end) => {
+  const from = INDEX.indexOf(start);
+  const to = INDEX.indexOf(end, from + start.length);
+  assert.ok(from >= 0 && to > from, `index.js has no ${start}`);
+  return INDEX.slice(from, to);
+};
+const PAGE_TOOLS = vm.runInNewContext(`${cut("const _PAGE_TOOLS = new Map(", "\n}));")}\n}));_PAGE_TOOLS`, {});
+
+// ---------- 1. what the tools of safari.js send ----------
+
+const CALLS = {
+  handle_dialog: () => safari.handleDialog({ action: "accept" }),
+  start_console: () => safari.startConsoleCapture(),
+  get_console: () => safari.getConsoleMessages(),
+  clear_console: () => safari.clearConsoleCapture(),
+  console_filter: () => safari.getConsoleByLevel({ level: "error" }),
+  mock_route: () => safari.mockNetworkRoute({ urlPattern: "/api/it's", response: { status: 200, body: "{\"a\":\"b\\n\"}" } }),
+  clear_mocks: () => safari.clearNetworkMocks(),
+  start_network_capture: () => safari.startNetworkCapture(),
+  network_details: () => safari.getNetworkDetails({ limit: 5 }),
+  clear_network: () => safari.clearNetworkCapture(),
+  throttle_network: () => safari.throttleNetwork({ profile: "slow-3g" }),
+  override_geolocation: () => safari.overrideGeolocation({ latitude: 32.08, longitude: 34.78 }),
+  verify_state: () => safari.verifyState({ selector: "#a'b", expected: "x\"y" }),
+  react_select_set: () => safari.reactSelectSet({ selector: "#s", value: "A" }),
+  react_select_list_options: () => safari.reactSelectListOptions({ selector: "#s" }),
+  network: () => safari.getNetworkRequests({ limit: 5 }),
+  performance_metrics: () => safari.getPerformanceMetrics(),
+  css_coverage: () => safari.getCSSCoverage(),
+  webkit_compat: () => safari.checkWebKitCompat(),
+  inspect_viewport: () => safari.inspectViewport(),
+  safe_area_insets: () => safari.getSafeAreaInsets(),
+  check_pwa: () => safari.checkPWA(),
+  accessibility_snapshot: () => safari.getAccessibilityTree({}),
+  analyze_page: () => safari.analyzePage(),
+  detect_forms: () => safari.detectForms(),
+  get_computed_style: () => safari.getComputedStyles({ selector: "h1", properties: ["color"] }),
+  extract_tables: () => safari.extractTables({ limit: 2 }),
+  extract_meta: () => safari.extractMeta(),
+  extract_images: () => safari.extractImages({ limit: 3 }),
+  list_indexed_dbs: () => safari.listIndexedDBs(),
+  get_indexed_db: () => safari.getIndexedDB({ dbName: "d", storeName: "s" }),
+  drag: () => safari.drag({ sourceSelector: "#a", targetSelector: "#b" }),
+  select_option: () => safari.selectOption({ selector: "select", value: "x'y" }),
+  upload_file: () => safari.uploadFile({ selector: "input[type=file]", filePath: picture }),
+  paste_image: () => safari.pasteImageFromFile({ filePath: picture }),
+  click_and_wait: () => safari.clickAndWait({ selector: "#go", timeout: 50 }),
+  fill_and_submit: () => safari.fillAndSubmit({ fields: [{ selector: "#q", value: "it's \"x\"" }], submitSelector: "#go" }),
+  get_cookies: () => safari.getCookies(),
+  local_storage: () => safari.getLocalStorage({ key: "k'1" }),
+  session_storage: () => safari.getSessionStorage({}),
+  export_storage: () => safari.exportStorageState(),
+  set_cookie: () => safari.setCookie({ name: "a", value: "b;c'" }),
+  delete_cookies: () => safari.deleteCookies({ name: "a" }),
+  import_storage: () => safari.importStorageState({ state: JSON.stringify({ cookies: "", localStorage: { a: "'\"\\" }, sessionStorage: {} }) }),
+  set_local_storage: () => safari.setLocalStorage({ key: "k", value: "line\nbreak" }),
+  delete_local_storage: () => safari.deleteLocalStorage({}),
+  set_session_storage: () => safari.setSessionStorage({ key: "k", value: "v" }),
+  delete_session_storage: () => safari.deleteSessionStorage({ key: "k" }),
+};
+
+test("every page tool is called below, and nothing else is", () => {
+  assert.deepEqual(Object.keys(CALLS).sort(), [...PAGE_TOOLS.keys()].sort());
+});
+
+for (const [op, call] of Object.entries(CALLS)) {
+  test(`safari_${op} sends its page scripts to the route, each one an expression`, async () => {
+    rmSync(osascriptCalls, { force: true });
+    const scripts = [];
+    let failure = null;
+    const run = async (script) => { scripts.push(script); return "{}"; };
+    // What a tool makes of the reply "{}" is not the question here, so its own error is kept aside.
+    await Promise.race([
+      safari.withPageRoute({ run }, call).catch((err) => { failure = err; }),
+      new Promise((resolve) => setTimeout(resolve, 1500).unref()),
+    ]);
+    assert.ok(scripts.length > 0, `no script reached the route (${failure?.message || "no error"})`);
+    assert.doesNotMatch(String(failure?.message || ""), /Tab tracking lost|osascript|Apple Events/);
+    for (const script of scripts) {
+      assert.doesNotThrow(() => new vm.Script(script), "it does not parse as eval runs it");
+      // The helpers other scripts call: loaded before them, and their reply is dropped.
+      if (script.trimStart().startsWith("// MCP Click/Interaction Helpers")) continue;
+      assert.doesNotThrow(() => new vm.Script(`(function(){return (${script.replace(/[\s;]+$/, "")}\n);})`),
+        `not an expression, so a page that refuses eval would give no reply: ${script.slice(0, 120)}`);
+    }
+    assert.equal(existsSync(osascriptCalls) ? readFileSync(osascriptCalls, "utf8") : "", "", "it went to osascript");
+  });
+}
+
+test("AppleScript itself runs outside the route, and so does a call beside the routed one", async () => {
+  const seen = [];
+  const outside = [];
+  const reply = await safari.withPageRoute({
+    run: async (script, viaAppleScript) => {
+      seen.push(script);
+      // The way out hands the same script to runJS again: inside the route that would never end.
+      if (seen.length === 1) return viaAppleScript().catch((err) => { outside.push(String(err.message)); return "{}"; });
+      return "again";
+    },
+  }, () => safari.getCookies());
+  assert.equal(reply, "{}");
+  assert.equal(seen.length, 1, "the AppleScript way came back into the route");
+  assert.equal(outside.length, 1);
+  rmSync(osascriptCalls, { force: true });
+});
+
+test("whether Safari lets AppleScript run page scripts is read from the error's number", async () => {
+  assert.equal(await safari.appleScriptJSAllowed({ fresh: true }), false);
+  const calls = readFileSync(osascriptCalls, "utf8").trim().split("\n").length;
+  assert.equal(await safari.appleScriptJSAllowed(), false);
+  assert.equal(readFileSync(osascriptCalls, "utf8").trim().split("\n").length, calls, "asked again within the minute");
+  rmSync(osascriptCalls, { force: true });
+});
+
+// ---------- 2. what index.js does with them ----------
+
+const ROUTING = `${cut("function _pageRefusedScripts(", "\n// The cookie / localStorage / sessionStorage tools")}
+${cut("const _PAGE_TOOLS = new Map(", "\n// SAFARI_MCP_TOOLS (idea from PR #204")}
+return { _asPageTool, _pageTool, _PAGE_TOOLS };`;
+const CSP = "Error: CSP blocked all strategies - the script did not run. Falling back to AppleScript.";
+
+function routing({ replies, allowed = false, connected = true, profile = true, owned = true, receipt = "active", rotated = null } = {}) {
+  const sent = [];
+  const state = { active: receipt, aliases: [] };
+  const answers = [...(replies || [])];
+  const env = {
+    _RECEIPT_PARAM: "receipt schema",
+    _explicitReceipt: (args) => (args?.receipt ? { receipt: args.receipt } : {}),
+    _refuseUnnamedTab() {},
+    _assertTabOwnership() {},
+    _getActiveReceipt: () => state.active,
+    _setActiveReceipt: (value) => { state.active = value; },
+    _aliasReceipt: (from, to) => { state.aliases.push([from, to]); },
+    _receiptToken: (value) => value,
+    _sanitizeTabResult: (value) => value,
+    _withRotationAdvice: (err) => Object.assign(err, { advised: true }),
+    _waitForVerifiedProfileExtension: async () => {},
+    _preferAppleScript: profile,
+    _extensionConnected: connected,
+    _profileExtensionVerified: connected,
+    _commandTimeouts: { evaluate: 30000 },
+    _noOwnershipCheck: new Set(["extract_meta"]),
+    SESSION_ID: "S",
+    currentSessionId: () => "c",
+    safari: {
+      withPageRoute: (route, tool) => tool(route.run),
+      hasOwnedTab: () => owned,
+      isTabFromExtension: () => true,
+      appleScriptJSAllowed: async () => allowed,
+    },
+    sendToExtension: async (type, payload) => {
+      sent.push({ type, ...payload });
+      const answer = answers.shift();
+      if (answer instanceof Error) throw answer;
+      return answer;
+    },
+    extensionOrFallback: async () => rotated,
+    console: { error() {} },
+  };
+  const { _pageTool, _PAGE_TOOLS, _asPageTool } = new Function(...Object.keys(env), ROUTING)(...Object.values(env));
+  const call = (op, scripts = ["document.title"], args = {}) => _pageTool(op, args, async (run) => {
+    if (!run) return { content: [{ type: "text", text: "no route" }] };
+    let last;
+    for (const script of scripts) last = await run(script, async () => `AppleScript ran ${script}`);
+    return { content: [{ type: "text", text: last }] };
+  }, _PAGE_TOOLS.get(op));
+  return { call, sent, state, _asPageTool };
+}
+
+test("a page script goes to the extension, in the tab the call names", async () => {
+  const h = routing({ replies: ["{}"] });
+  await h.call("extract_meta", ["(function(){})()"], { receipt: "mine" });
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.sent[0].type, "evaluate");
+  assert.equal(h.sent[0].receipt, "mine");
+  assert.equal(h.sent[0].sessionId, "S:c");
+  assert.equal(h.sent[0].script, "/*window*/(function(){})()", "the prefix keeps a refused script out of a Worker, which has no page");
+});
+
+test("where the page refuses scripts, a tool of the DOM runs beside the page and stays there", async () => {
+  const h = routing({ replies: [CSP, "one", "two"] });
+  const reply = await h.call("extract_meta", ["first", "second"]);
+  assert.equal(reply.content[0].text, "two");
+  assert.deepEqual(h.sent.map((c) => [c.script, c.frame]), [["/*window*/first", undefined], ["/*window*/first", 0], ["/*window*/second", 0]]);
+});
+
+test("where the page refuses scripts, a tool of the page's own JavaScript says that nothing was done", async () => {
+  const h = routing({ replies: [CSP] });
+  await assert.rejects(h.call("mock_route"), /safari_mock_route: this page's Content-Security-Policy refuses every script .* nothing was done/);
+  assert.equal(h.sent.length, 1);
+  const allowed = routing({ replies: [CSP], allowed: true });
+  assert.equal((await allowed.call("mock_route")).content[0].text, "AppleScript ran document.title", "with the Safari switch on, AppleScript can do it");
+});
+
+test("an error the script itself threw is an error of the call, unless the reply is the page's own data", async () => {
+  await assert.rejects(routing({ replies: ["Error: x is null"] }).call("extract_meta"), /^Error: safari_extract_meta: x is null$/);
+  const raw = await routing({ replies: ["Error: saved by the page"] }).call("local_storage");
+  assert.equal(raw.content[0].text, "Error: saved by the page");
+});
+
+test("a script that may have run is never run again; one that only reads may be", async () => {
+  const lost = () => Object.assign(new Error("Extension timeout"), { dispatched: true });
+  await assert.rejects(routing({ replies: [lost()], allowed: true }).call("set_cookie"), /safari_set_cookie: Extension timeout/);
+  assert.equal((await routing({ replies: [lost()], allowed: true }).call("extract_meta")).content[0].text, "AppleScript ran document.title");
+});
+
+test("a tool that sends the tab to another site returns the tab's new receipt", async () => {
+  const moved = new Error("Tab safety: receipt is not valid for this origin.");
+  const h = routing({ replies: ["clicked", moved, "{\"title\":\"B\"}"], rotated: { receipt: "fresh" } });
+  const reply = await h.call("click_and_wait", ["click", "read"], { receipt: "old" });
+  assert.deepEqual(JSON.parse(reply.content[0].text), { title: "B", receipt: "fresh" });
+  assert.deepEqual(h.sent.map((c) => c.receipt), ["old", "old", "fresh"]);
+  assert.deepEqual(h.state.aliases, [["old", "fresh"]]);
+});
+
+test("a tool that does not move the tab does not follow it: the caller hears that it moved", async () => {
+  const h = routing({ replies: [new Error("Tab safety: receipt is not valid for this origin.")], rotated: { receipt: "fresh" } });
+  await assert.rejects(h.call("set_cookie"), (err) => err.advised === true);
+  assert.equal(h.sent.length, 1);
+});
+
+test("a tab only AppleScript knows stays with AppleScript", async () => {
+  const h = routing({ replies: [], receipt: "", owned: false });
+  assert.equal((await h.call("extract_meta")).content[0].text, "no route");
+  assert.equal(h.sent.length, 0);
+});
+
+test("every page tool, and no other tool, gets the receipt parameter", () => {
+  const { _asPageTool } = routing();
+  assert.deepEqual(_asPageTool("safari_extract_meta", ["d", { a: 1 }, () => {}])[1], { a: 1, receipt: "receipt schema" });
+  const plain = ["d", { a: 1 }, () => {}];
+  assert.deepEqual(_asPageTool("safari_doctor", plain), plain);
+});

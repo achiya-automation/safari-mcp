@@ -147,7 +147,7 @@ test("commands without a drawing never ask whether the screen is locked", async 
     _getActiveReceipt: () => "", _UNTARGETED_COMMANDS: new Set(), _isExtensionHost: false,
     _prepareReloadHttpWorkerHandoff: () => null, _cancelReloadHttpWorkerHandoff() {},
     _receiptToken: () => "", SESSION_ID: "S", currentSessionId: () => "c", _commandTimeouts: {},
-    sendToExtension: async () => "OK", _nullMeansFailure: new Set(),
+    sendToExtension: async () => "OK", _nullMeansFailure: new Set(), _pageRefusedScripts: () => false,
   };
   const run = new Function(...Object.keys(env), `${SOURCE}\nreturn extensionOrFallback;`)(...Object.values(env));
   assert.equal(await quiet(() => run("evaluate", { script: "1" }, async () => "AS")), "OK");

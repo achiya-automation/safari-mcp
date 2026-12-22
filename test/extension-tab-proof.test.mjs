@@ -26,6 +26,7 @@
  *
  * Run:  node --test test/extension-tab-proof.test.mjs
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import assert from "node:assert/strict";
 import { test, beforeEach, after } from "node:test";
 import { readFileSync, mkdtempSync, rmSync } from "node:fs";
@@ -252,7 +253,7 @@ function loadSafari(browser) {
   // runJSLarge hands its AppleScript to osascript through a temp file.
   const files = new Map();
   const deps = {
-    currentSessionId, randomUUID: () => "sess0001-0000-4000-8000-000000000000",
+    AsyncLocalStorage, currentSessionId, randomUUID: () => "sess0001-0000-4000-8000-000000000000",
     osascript: browser.run, osascriptFast: browser.run, getTargetWindowRef: () => "front window",
     refreshTargetWindow: async () => {}, SAFARI_PROFILE: null, console: { error() {} },
     raiseWindowForShow: async () => {}, _injectHelpersfast: async () => {},

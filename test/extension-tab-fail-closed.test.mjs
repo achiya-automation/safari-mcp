@@ -23,6 +23,7 @@
  *
  * Run:  node --test test/extension-tab-fail-closed.test.mjs
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import assert from "node:assert/strict";
 import { test, beforeEach, after } from "node:test";
 import { readFileSync, mkdtempSync, rmSync } from "node:fs";
@@ -140,11 +141,11 @@ const safariExports = [...safariParts.matchAll(/^export (?:async )?function (\w+
 
 function loadSafari(window) {
   const safari = new Function(
-    "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
+    "AsyncLocalStorage", "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
     "refreshTargetWindow", "SAFARI_PROFILE", "console",
     `${safariParts.replace(/^export /gm, "")}\nreturn { _st, runJS, ${safariExports.join(", ")} };`
   )(
-    () => "s1", () => "sess0001-0000-4000-8000-000000000000", window.run, window.run,
+    AsyncLocalStorage, () => "s1", () => "sess0001-0000-4000-8000-000000000000", window.run, window.run,
     () => "front window", async () => {}, null, { error() {} }
   );
   // What else index.js calls on these paths: focus bookkeeping around each extension command,

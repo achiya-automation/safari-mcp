@@ -16,6 +16,7 @@
  *
  * Run:  node --test test/native-input-window-proof.test.mjs
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
@@ -146,7 +147,7 @@ function session(options = {}) {
     readFile: async () => Buffer.alloc(200, "x"), writeFile: async () => {}, unlink: async () => {}, appendFile: async () => {}, mkdir: async () => {},
     existsSync: () => true, readFileSync, realpathSync: (p) => p, statSync: () => ({ size: 1, isFile: () => true, isDirectory: () => false }),
     openSync: () => 0, readSync: () => 0, closeSync() {},
-    tmpdir, homedir, join, dirname, basename, resolvePath: resolve, fileURLToPath, createRequire, randomBytes, randomUUID,
+    tmpdir, homedir, join, dirname, basename, resolvePath: resolve, fileURLToPath, createRequire, randomBytes, randomUUID, AsyncLocalStorage,
     currentSessionId: () => "test", allowUserTabs: () => false,
     process: { env: options.profile ? { SAFARI_PROFILE: options.profile } : {}, on() {}, pid: 1, ppid: 1, platform: "darwin", argv: [], versions: {} },
     console: { log() {}, warn() {}, error() {} },

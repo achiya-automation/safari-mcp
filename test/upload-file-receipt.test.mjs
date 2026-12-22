@@ -39,7 +39,8 @@ function between(source, start, end) {
 for (const [tool, op] of [["safari_upload_file", "upload_file"], ["safari_paste_image", "paste_image"]]) {
   test(`${tool} takes a receipt, shows it to the ownership guard, and lets AppleScript ask the extension for the tab's window`, () => {
     const block = toolBlock(tool);
-    assert.match(block, /receipt: z\.string\(\)\.optional\(\)/, "no receipt in the schema");
+    // The page tools get their receipt parameter and their route in one place (_asPageTool).
+    assert.match(between(index, "const _PAGE_TOOLS = new Map(", "\n}));"), new RegExp(`\\b${op}: \\{`), "not a page tool, so no receipt in its schema");
     const guard = block.indexOf(`_assertTabOwnership("${op}", _explicitReceipt(`);
     assert.ok(guard >= 0, "the guard does not see the receipt");
     const call = block.indexOf("locate: _tabLocusFromExtension");

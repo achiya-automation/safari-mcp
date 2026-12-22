@@ -34,6 +34,6 @@ test("the extension lists links with the AppleScript path's fields, filter and l
 
 test("the tool takes a receipt and asks the extension before AppleScript", () => {
   const tool = index.slice(index.indexOf('"safari_extract_links",'), index.indexOf("// ========== GEOLOCATION OVERRIDE"));
-  assert.match(tool, /receipt: z\.string\(\)\.optional\(\)/);
+  assert.match(tool, /receipt: _RECEIPT_PARAM/);
   assert.match(tool, /extensionOrFallback\(\s*"extract_links", \{ limit: args\.limit, filter: args\.filter, \.\.\._explicitReceipt\(args\) \}/);
 });
