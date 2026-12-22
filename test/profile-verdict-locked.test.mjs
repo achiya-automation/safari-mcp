@@ -7,7 +7,9 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fakeExtension, fakeMac, freePort, startServer } from "./server-lab.mjs";
 
 const INDEX = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const BACKGROUND = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
@@ -43,4 +45,23 @@ test("the doctor's mirror of the worker's rule drops \"Safari\" too", async () =
   const { canonicalProfileName } = await import("../worker-ledger.js");
   assert.equal(canonicalProfileName("wrong:Safari"), "");
   assert.equal(canonicalProfileName("מחקר אנונימי — Google"), "מחקר אנונימי");
+});
+
+test("a Mac too busy to say in time whether Safari runs still proves the profile", { timeout: 60_000 }, async (t) => {
+  const mac = fakeMac(t);
+  const answers = (name, how) => writeFileSync(join(mac.bin, name), `#!/bin/sh\n${how}\n`);
+  answers("pgrep", "exec sleep 20");
+  answers("osascript", "echo match");
+  const port = await freePort();
+  await startServer(t, mac, { port, env: { SAFARI_PROFILE: "Work" } });
+  const extension = fakeExtension({ port, key: mac.secret(".safari-mcp-bridge-token") });
+  t.after(() => extension.stop());
+  await extension.connect();
+  const verdict = async () =>
+    (await extension.request("POST", "/verify-profile", { nonce: "123456789", expectedProfile: "Work" })).json();
+  assert.deepEqual(await verdict(), { match: true });
+
+  // pgrep ends with 1 when there is no Safari, and asking for its windows would open it.
+  answers("pgrep", "exit 1");
+  assert.deepEqual(await verdict(), { match: false, error: "Safari is not running" });
 });

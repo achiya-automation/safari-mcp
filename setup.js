@@ -347,8 +347,10 @@ async function safariVersion(run) {
   } catch { return ""; }
 }
 
+// pgrep ends with 1 when there is no Safari. A Mac too busy to answer says nothing about it, and nobody
+// is asked to open a Safari that may well be open.
 async function safariIsRunning(run) {
-  try { return (await run("pgrep", ["-x", "Safari"])).trim() !== ""; } catch { return false; }
+  try { return (await run("pgrep", ["-x", "Safari"])).trim() !== ""; } catch (error) { return error?.code !== 1; }
 }
 
 // ── safari_setup ────────────────────────────────────────────────────────────

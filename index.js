@@ -1974,10 +1974,14 @@ try {
           // Don't launch Safari if it's not running
           try {
             await execFileAsync("pgrep", ["-x", "Safari"], { timeout: 1000 });
-          } catch {
-            res.writeHead(200, { "Content-Type": "application/json" });
-            res.end(JSON.stringify({ match: false, error: "Safari is not running" }));
-            return;
+          } catch (err) {
+            // It ends with 1 when there is no Safari. On a Mac too busy to answer in time there is one:
+            // its extension asks this.
+            if (err.code === 1) {
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ match: false, error: "Safari is not running" }));
+              return;
+            }
           }
           // On a locked screen no window says its name. The one that proved this profile before is
           // still its window, and is known by its id.

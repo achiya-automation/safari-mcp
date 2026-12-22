@@ -130,6 +130,18 @@ test("a Mac too busy to answer does not make a running Safari look closed", () =
   assert.equal(mac.current(), "", "and once the process is gone, it is gone");
 });
 
+test("and no tool takes that Mac for one whose Safari is closed", async () => {
+  const safari = readFileSync(new URL("../safari.js", import.meta.url), "utf8");
+  const source = safari.slice(safari.indexOf("let _safariRunningUntil = 0;"), safari.indexOf("\nfunction safariNotRunningError()"));
+  const isSafariRunning = (pgrep, hint) =>
+    new Function("execFileAsync", "safariSessionHint", `${source}\nreturn isSafariRunning();`)(pgrep, () => hint);
+  const ends = (code) => async () => { throw Object.assign(new Error("Command failed: pgrep -x Safari"), { code }); };
+  assert.equal(await isSafariRunning(async () => ({ stdout: "10\n" }), ""), true);
+  assert.equal(await isSafariRunning(ends(1), FIRST), false, "pgrep ends with 1 when there is no Safari");
+  assert.equal(await isSafariRunning(ends(null), FIRST), true, "it ran out of time, and the Safari of the last look is still there");
+  assert.equal(await isSafariRunning(ends(null), ""), false, "nothing is known, and AppleScript would start a Safari that is closed");
+});
+
 test("a process that cannot be asked about is looked up as before, once a second", () => {
   const mac = reader({ alive: [] });
   assert.equal(mac.current(), FIRST);

@@ -218,14 +218,17 @@ process.on("unhandledRejection", (reason) => {
 let _safariRunningUntil = 0;
 async function isSafariRunning() {
   if (Date.now() < _safariRunningUntil) return true;
+  let running;
   try {
     const { stdout } = await execFileAsync("pgrep", ["-x", "Safari"], { timeout: 2000 });
-    const running = stdout.trim().length > 0;
-    if (running) _safariRunningUntil = Date.now() + 1000;
-    return running;
-  } catch {
-    return false; // pgrep exits 1 when no match
+    running = stdout.trim().length > 0;
+  } catch (err) {
+    // pgrep ends with 1 when there is no Safari. A Mac too busy to answer in time says nothing about it,
+    // so then the Safari of the last look is asked for (safari-session-hint.js).
+    running = err?.code !== 1 && safariSessionHint() !== "";
   }
+  if (running) _safariRunningUntil = Date.now() + 1000;
+  return running;
 }
 
 function safariNotRunningError() {
@@ -7410,7 +7413,7 @@ export async function doctor({ extension = null, provesProfile = false, pause = 
   const quiet = (value) => value.catch(() => null);
   const staleNode = staleNodeNote();
   const connected = extension?.connected === true;
-  const running = quiet(execFileAsync("pgrep", ["-x", "Safari"], { timeout: 2000 })).then((found) => Boolean(found?.stdout.trim()));
+  const running = isSafariRunning();
   const [safariOpen, automation, helper, macos, locked] = await Promise.all([
     running.then((found) => connected || found),
     EXTENSION_ONLY ? null : _automation({ needed: provesProfile, running }),

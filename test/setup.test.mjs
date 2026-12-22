@@ -77,7 +77,8 @@ function aMac(t, options = {}) {
           : "  (no matches)\n";
       }
       if (file === "pgrep") {
-        if (!mac.running) throw new Error("Command failed: pgrep -x Safari");
+        if (mac.running === null) throw Object.assign(new Error("Command failed: pgrep -x Safari"), { code: null, killed: true });
+        if (!mac.running) throw Object.assign(new Error("Command failed: pgrep -x Safari"), { code: 1 });
         return "501\n";
       }
       if (file === "plutil") return `${mac.safari}\n`;
@@ -449,6 +450,12 @@ test("Safari is closed", async (t) => {
   await mac.ask({ open: true });
   assert.deepEqual(mac.opened, [["-g", "-a", "Safari"]], "it opens behind the person's work");
   mac.after(2, () => { mac.running = true; });
+  assert.match((await mac.ask()).say, /^Open the Safari MCP app/);
+});
+
+test("a Mac too busy to say whether Safari runs does not send anybody to open it", async (t) => {
+  const mac = aMac(t, { running: null });
+  mac.installApp();
   assert.match((await mac.ask()).say, /^Open the Safari MCP app/);
 });
 
