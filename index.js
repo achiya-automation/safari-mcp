@@ -4577,7 +4577,7 @@ server.tool(
 
 server.tool(
   "safari_wait_for_new_tab",
-  "Wait for the tab that a click opens (a popup, a sign-in window), and work in it from then on. Returns its title and address.",
+  "Wait for a tab that opens from now on, and return its title and address. Without the Safari extension it becomes this session's current tab; with it, only a tab that this session opened does, and its receipt is returned. To click what opens a window and work in it, take safari_run_script's step click_and_open_popup.",
   {
     timeout: z.coerce.number().optional().describe("Timeout in ms (default: 10000)"),
     urlContains: z.string().optional().describe("Only match new tabs whose URL contains this string"),
@@ -4620,6 +4620,11 @@ server.tool(
       } else {
         const raw = await extensionOrFallback("switch_tab", { index: t.index }, () => {
           throw new Error("Tab safety: a new tab opened, but the Safari extension could not switch to it and AppleScript cannot tell which tab of its own window that is, so this session did not claim it. The tab stays open, and another safari_wait_for_new_tab will not report it: that call starts from a listing that already has it. Check the extension with safari_doctor.");
+        }).catch((err) => {
+          // The extension takes over only what it opened for this session: of any other tab it cannot tell whether the
+          // page opened it or the user did.
+          if (!/not opened by this MCP session/.test(err?.message)) throw err;
+          throw new Error(`Tab safety: a tab opened, ${t.title || "untitled"} (${_safeUrlForOutput(urlOf(t))}), but this session did not open it (a page or the user did), so it was left alone and your current tab is the same as before. Open that address with safari_new_tab. A window that has to talk to the page that opened it, such as a sign-in, needs safari_run_script's step {do:"click_and_open_popup", selector} in place of the click, in a session with a Safari profile.`);
         });
         switched = _sanitizeTabResult(raw);
         // The extension switches to whatever tab sits at the index when it runs the command, and
@@ -4641,7 +4646,8 @@ server.tool(
         _trackTab(t.index, t.url, `${SESSION_ID}:${currentSessionId()}`, viaAppleScript ? safari.getActiveTabMarker() : "", switched?.receipt);
       }
       _setActiveReceipt(switched?.receipt);
-      return { content: [{ type: "text", text: `Found new tab: ${t.title} (${_safeUrlForOutput(urlOf(t))})` }] };
+      const named = switched?.receipt ? `. Its receipt: ${switched.receipt}` : "";
+      return { content: [{ type: "text", text: `Found new tab: ${t.title} (${_safeUrlForOutput(urlOf(t))})${named}` }] };
     };
     // Whether every tab of `was` is still there on its URL, in order, in `is`: only then can a tab
     // `is` added be told from the old ones. The first `index:url` pair not seen before was often a

@@ -776,7 +776,8 @@ test("the extension's refusal of a popup the page opened ends the wait, with no 
     }
     throw new Error(`Timeout waiting for the extension (${type})`);
   };
-  await assert.rejects(loadServer(s, extension).safari_wait_for_new_tab({ timeout: 3000 }), /not opened by this MCP session/);
+  await assert.rejects(loadServer(s, extension).safari_wait_for_new_tab({ timeout: 3000 }),
+    /a tab opened, untitled \(https:\/\/sso\.example\.net\/authorize\), but this session did not open it/);
   assert.deepEqual(asked, [3]);
   assert.equal(app.pages, 0, "AppleScript ran a claim");
   assert.deepEqual(openedURLs(), []);

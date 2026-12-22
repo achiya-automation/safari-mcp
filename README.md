@@ -494,7 +494,7 @@ All three work on a locked Mac: the page draws itself with html2canvas-pro inste
 | `safari_new_tab` | Open new tab (background, no focus steal) |
 | `safari_close_tab` | Close tab |
 | `safari_switch_tab` | Switch to tab by index |
-| `safari_wait_for_new_tab` | Wait for a new tab (e.g. OAuth popup) and auto-switch to it |
+| `safari_wait_for_new_tab` | Wait for a tab that opens from now on, and say which one it is |
 
 ### Wait (2)
 | Tool | Description |
