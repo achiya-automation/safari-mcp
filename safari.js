@@ -5312,8 +5312,8 @@ export async function switchTab(index, { adopt = false, claim = false, win, expe
     throw Object.assign(new Error(
       `Tab safety: refusing to switch to tab ${idx} — it carries no marker of this session, and AppleScript has ` +
       `no other proof that this session opened it (a URL is none: the same page can be open in one of your tabs). ` +
-      `Open a tab with safari_new_tab, switch to a tab the Safari extension opened once safari_doctor shows the ` +
-      `extension connected, or set SAFARI_MCP_ALLOW_USER_TABS=1 so that safari_switch_tab adopts a tab you already had open.`
+      `Open the page with safari_new_tab, or ask the person for what you need from it. A tab the Safari extension ` +
+      `opened for you can be switched to once safari_doctor shows the extension connected.`
     ), { unproven: true });
   }
   let page;

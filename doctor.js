@@ -108,10 +108,14 @@ export function doctorReport({
 
   // Neither passes nor fails, but "why did it touch my tab" and "why did a real click become a page
   // event" have to have an answer here, and not in the settings of the app that started the server.
+  // The first one acts only where AppleScript does the switching (ownership-state.js, allowUserTabs).
+  const adopts = !extension?.connected && !profile && !extensionOnly;
   lines.push("",
-    userTabs
-      ? "ℹ️ Tab adoption (SAFARI_MCP_ALLOW_USER_TABS): ON — safari_switch_tab may adopt a tab you already had open. safari_close_tab still refuses an adopted tab."
-      : "ℹ️ Tab adoption (SAFARI_MCP_ALLOW_USER_TABS): off (default) — the session acts only on tabs it opened itself.",
+    `ℹ️ Tab adoption (SAFARI_MCP_ALLOW_USER_TABS): ${!userTabs
+      ? "off (default) — the session acts only on tabs it opened itself."
+      : adopts
+        ? "ON — while the extension is not connected, safari_switch_tab may take over a tab you already had open. safari_close_tab still refuses that tab."
+        : "ON, but it changes nothing here — with the extension, or in a profile, safari_switch_tab goes only to tabs that Safari MCP opened."}`,
     extensionOnly
       ? `${locked ? "🔒 Screen: locked" : "🔓 Screen: unlocked"} — the tools work the same either way.`
       : locked

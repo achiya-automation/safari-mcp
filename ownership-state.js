@@ -161,6 +161,10 @@ export function _markBlankTabOpened() {
 // the guards were built against. Read from the environment on each call so a host can flip
 // it without a restart and so tests need no module reload.
 //
+// It does this only where AppleScript does the switching: the extension is not connected, and no
+// profile is set. The extension goes only to tabs that it opened, whatever this says, and with a
+// profile there is no AppleScript to fall back to. So no refusal recommends the setting.
+//
 // Nothing here records an adoption. A URL cannot tell the adopted tab from another tab on
 // the same page, and the adopted tab can navigate to a URL the session owns. safari.js marks
 // the tab itself instead, with the session's adoption marker (isActiveTabAdopted()), in the

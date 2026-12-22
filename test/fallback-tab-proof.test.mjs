@@ -509,6 +509,17 @@ for (const path of SWITCH_BY_INDEX) {
   });
 }
 
+test("a refused switch says what works, and does not name a setting that the extension ignores", async () => {
+  // The first tab is refused by its address, before the switch; the second shows the session's own address, so only the
+  // missing marker gives it away. An agent cannot change a setting, and with the extension this one does nothing.
+  for (const s of [session(), sameUrlSession()]) {
+    const said = await outcome(() => s.server.safari_switch_tab({ index: 1 }));
+    assert.match(said, REFUSED);
+    assert.match(said, /Open the page with safari_new_tab, or ask the person for what you need from it\./);
+    assert.doesNotMatch(said, /SAFARI_MCP_/);
+  }
+});
+
 test("run_script switchTab does not claim a tab the extension opened and never marked", async () => {
   const s = session();
   // B is the session's, but only the extension can tell: its receipt names it, and it carries no marker.

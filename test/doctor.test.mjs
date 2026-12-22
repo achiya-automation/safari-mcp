@@ -104,8 +104,13 @@ test("a pause stands right under the checks, because it stops every tool", () =>
 test("whether the Mac is locked, and whether a tab of the person's may be used", () => {
   assert.match(report({ locked: true }), /^🔒 Screen: locked — page tools keep working, .*safari_native_\* fall back to page events/m);
   assert.match(report({ locked: false }), /^🔓 Screen: unlocked/m);
-  assert.match(report({ userTabs: true }), /^ℹ️ Tab adoption \(SAFARI_MCP_ALLOW_USER_TABS\): ON/m);
-  assert.match(report({ userTabs: false }), /^ℹ️ Tab adoption \(SAFARI_MCP_ALLOW_USER_TABS\): off \(default\)/m);
+  // The setting acts only where AppleScript switches. The line promised a tab that the extension never gives.
+  const adoption = (facts) => report(facts).split("\n").find((line) => line.startsWith("ℹ️ Tab adoption (SAFARI_MCP_ALLOW_USER_TABS): "));
+  assert.match(adoption({ userTabs: true, extension: missing }), /: ON — while the extension is not connected, safari_switch_tab may take over a tab you already had open\./);
+  for (const facts of [{}, { extension: missing, profile: "Work" }, { extension: missing, extensionOnly: true }]) {
+    assert.match(adoption({ userTabs: true, ...facts }), /: ON, but it changes nothing here — /, JSON.stringify(facts));
+  }
+  assert.match(adoption({ userTabs: false }), /: off \(default\) — the session acts only on tabs it opened itself\.$/);
 });
 
 test("a Safari that macOS slows down is told apart from one that does not work", () => {
