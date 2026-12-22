@@ -1797,6 +1797,24 @@ function _helperGetFrontApp(timeout = 2000) {
   }));
 }
 
+// A window's bounds and id: [left, top, right, bottom, id].
+// Get them via the helper daemon. The daemon is TCC-granted
+// under safari-helper's STABLE path, so this never falls back to osascript-under-claude
+// — which re-prompts for Apple Events on every claude version bump (the binary lives in
+// a version-numbered folder). The script returns a plain comma-joined string (not a list),
+// which the daemon's stringValue handles fine. osascriptFast itself falls back to a fresh
+// osascript subprocess only if the daemon is dead — a rare hiccup, not the steady state.
+async function _windowBox(windowRef) {
+  const boundsResult = await osascriptFast(
+    `tell application "Safari"\n  set b to bounds of ${windowRef}\n  set wid to id of ${windowRef}\n  return (item 1 of b as text) & "," & (item 2 of b as text) & "," & (item 3 of b as text) & "," & (item 4 of b as text) & "," & (wid as text)\nend tell`
+  );
+  const parts = boundsResult.split(",").map(s => Number(s.trim()));
+  if (parts.length !== 5 || parts.some(isNaN)) {
+    throw new Error("Failed to parse Safari window geometry: " + boundsResult);
+  }
+  return parts;
+}
+
 // Get Safari window bounds, toolbar height, and window ID for coordinate calculation
 async function _getSafariWindowGeometry() {
   // A fronted section measures the window the session's tab is on show in — not the first window
@@ -1807,20 +1825,7 @@ async function _getSafariWindowGeometry() {
     await refreshTargetWindow();
     windowRef = getTargetWindowRef();
   }
-  // Get window bounds + window ID via the helper daemon. The daemon is TCC-granted
-  // under safari-helper's STABLE path, so this never falls back to osascript-under-claude
-  // — which re-prompts for Apple Events on every claude version bump (the binary lives in
-  // a version-numbered folder). The script returns a plain comma-joined string (not a list),
-  // which the daemon's stringValue handles fine. osascriptFast itself falls back to a fresh
-  // osascript subprocess only if the daemon is dead — a rare hiccup, not the steady state.
-  const boundsResult = await osascriptFast(
-    `tell application "Safari"\n  set b to bounds of ${windowRef}\n  set wid to id of ${windowRef}\n  return (item 1 of b as text) & "," & (item 2 of b as text) & "," & (item 3 of b as text) & "," & (item 4 of b as text) & "," & (wid as text)\nend tell`
-  );
-  // boundsResult = "x1, y1, x2, y2, windowId"
-  const parts = boundsResult.split(",").map(s => Number(s.trim()));
-  if (parts.length !== 5 || parts.some(isNaN)) {
-    throw new Error("Failed to parse Safari window geometry: " + boundsResult);
-  }
+  const parts = await _windowBox(windowRef);
   // Dynamic toolbar height: outerHeight - innerHeight gives total chrome above content
   // (title bar + URL bar + tab strip + optional bookmarks bar). Hardcoded 74 was wrong
   // for modern Safari (Sequoia+) where chrome is ~90px. Fall back to 74 if JS unreachable.
@@ -1890,15 +1895,15 @@ async function _withTargetTabFronted(fn, { prepare = async () => {} } = {}) {
 // Two ways prove which window and tab are this session's. On a page route the extension names them
 // (native-window.js), which needs no Safari setting. The marker is the other one: it works where
 // Safari lets AppleScript read it, without the extension too.
+const _windows = safariWindows({ apple: osascriptFast, profile: SAFARI_PROFILE || "", settleMs: NATIVE_TAB_SETTLE_MS });
 async function _showSessionTab(prepare) {
   const { locate } = _pageRoute.getStore() || {};
   if (!locate) return _showMarkedTab(prepare);
-  const windows = safariWindows({ apple: osascriptFast, profile: SAFARI_PROFILE || "", settleMs: NATIVE_TAB_SETTLE_MS });
   try {
-    const shown = await windows.show(locate, { prepare });
+    const shown = await _windows.show(locate, { prepare });
     return {
-      winRef: windows.ref(shown.id), winId: shown.id,
-      notOnShow: (how) => windows.notOnShow(shown, locate, how), giveBack: shown.giveBack,
+      winRef: _windows.ref(shown.id), winId: shown.id,
+      notOnShow: (how) => _windows.notOnShow(shown, locate, how), giveBack: shown.giveBack,
     };
   } catch (err) {
     if (!err.unproven || await appleScriptJSAllowed() === false) throw err;
@@ -1947,6 +1952,24 @@ async function _showMarkedTab(prepare) {
 // profile's target window is only the first of its windows.
 function _frontedWindowRef() {
   return _fronted.getStore()?.winRef || getTargetWindowRef();
+}
+
+// The window this session's tab is in, for what needs no tab on show: its size. Proven in the same
+// two ways. A session that AppleScript alone serves has the target window, as it always had.
+async function _sessionWindowRef() {
+  const { locate } = _pageRoute.getStore() || {};
+  if (!locate) {
+    await refreshTargetWindow();
+    return getTargetWindowRef();
+  }
+  try {
+    return _windows.ref((await _windows.find(locate)).window.id);
+  } catch (err) {
+    if (!err.unproven || await appleScriptJSAllowed() === false) throw err;
+    const { win } = _st().hasOwnedTab ? await _resolveSessionTab() : {};
+    if (!win) throw err;
+    return win;
+  }
 }
 
 function _notSent(why) {
@@ -5467,11 +5490,12 @@ export async function handleDialog({ action = "accept", text }) {
 // ========== WINDOW ==========
 
 export async function resizeWindow({ width, height }) {
-  await refreshTargetWindow();
-  await osascript(
-    `tell application "Safari" to set bounds of ${getTargetWindowRef()} to {0, 0, ${Number(width)}, ${Number(height)}}`
-  );
-  return `Resized to ${width}x${height}`;
+  return _saying("The window was not resized", async () => {
+    await osascriptFast(
+      `tell application "Safari" to set bounds of ${await _sessionWindowRef()} to {0, 0, ${Number(width)}, ${Number(height)}}`
+    );
+    return `Resized to ${width}x${height}`;
+  });
 }
 
 // ========== COOKIES & STORAGE ==========
@@ -6104,61 +6128,76 @@ export function buildNavigatorOverrideJS({ ua, platform, touchPoints } = {}) {
 export const RESET_NAVIGATOR_JS = "(function(){['userAgent','platform','maxTouchPoints'].forEach(function(k){var d=Object.getOwnPropertyDescriptor(navigator,k);if(d&&d.get&&d.get.__mcpEmulated)delete navigator[k]});return navigator.userAgent})()";
 
 export async function emulate(args) {
-  const target = resolveEmulation(args);
-  await refreshTargetWindow();
-  const winRef = getTargetWindowRef();
-  const st = _st();
-  // Remember the user's window once, so reset_emulation puts it back instead of forcing 1440×900.
-  // Comma-joined explicitly: the helper daemon returns "" for an AppleScript list.
-  if (!st.preEmulationBounds) {
-    const b = String(await osascriptFast(
-      `tell application "Safari"\n  set b to bounds of ${winRef}\n  return (item 1 of b as text) & "," & (item 2 of b as text) & "," & (item 3 of b as text) & "," & (item 4 of b as text)\nend tell`
-    ).catch(() => "")).trim();
-    if (/^-?\d+,-?\d+,-?\d+,-?\d+$/.test(b)) st.preEmulationBounds = b;
-  }
-  // Size from the measured browser chrome, so the page viewport — not the window — matches.
-  let chrome = 90;
-  try {
-    const c = Number(await runJS("(window.outerHeight - window.innerHeight) + ''"));
-    if (Number.isFinite(c) && c >= 50 && c <= 200) chrome = c;
-  } catch (_e) { /* keep the Safari 26/27 default */ }
-  await osascriptFast(`tell application "Safari" to set bounds of ${winRef} to {0, 0, ${target.width}, ${target.height + chrome}}`);
+  return _saying("The window was not resized", () => _emulate(resolveEmulation(args)));
+}
 
+async function _emulate(target) {
+  const box = await _windowBox(await _sessionWindowRef());
+  const [id, bounds] = [box.pop(), box.join(",")];
+  // Size from the measured browser chrome, so the page viewport — not the window — matches.
+  const { oh, ih } = await _pageFrame().catch(() => ({}));
+  const chrome = oh - ih >= 50 && oh - ih <= 200 ? oh - ih : 90; // the Safari 26/27 default
+
+  // The page before the window: one that refuses the script refuses the call while nothing has changed.
   // No reload after this: a reload gives the page a fresh navigator and silently drops the
   // override — which is what the old reload-to-apply step did to every emulation.
   const overrideJS = buildNavigatorOverrideJS(target);
   if (overrideJS) await runJS(overrideJS);
 
+  // Remember the user's window once, so reset_emulation puts it back instead of forcing 1440×900.
+  const st = _st();
+  st.emulatedWindows ??= new Map();
+  if (!st.emulatedWindows.has(id)) st.emulatedWindows.set(id, bounds);
+  await _setBounds(id, `0,0,${target.width},${target.height + chrome}`);
+
   const actual = await _relayoutAndMeasure();
   const notes = [];
   if (overrideJS) notes.push("navigator.userAgent/platform/maxTouchPoints are overridden for this page's JavaScript only: the HTTP User-Agent header is unchanged, and a reload or navigation clears the override — call safari_emulate again after navigating.");
+  if (!actual) notes.push("The page could not be shown and measured. A tab in the background takes the new size when it is on show again.");
   if (actual && actual[0] > target.width) notes.push(`Safari kept the window wider than ${target.width}px (page viewport ${actual[0]}px).`);
   if (actual && actual[1] < target.height) notes.push(`The screen is too short for a ${target.height}px viewport — the page gets ${actual[1]}px.`);
   return JSON.stringify({ device: target.name, viewport: { requested: [target.width, target.height], actual }, userAgent: target.ua || "(unchanged)", notes });
 }
 
+const _setBounds = (id, bounds) => osascriptFast(`tell application "Safari" to set bounds of ${_windows.ref(id)} to {${bounds}}`);
+
+// The page's viewport (iw, ih) and the height of its window (oh). The extension reads them with
+// the tab's place, also on a page that refuses scripts.
+async function _pageFrame() {
+  const { locate } = _pageRoute.getStore() || {};
+  const at = locate && await locate(5000).catch(() => null);
+  return at?.screenGeom || JSON.parse(await runJS("JSON.stringify({oh:window.outerHeight,iw:window.innerWidth,ih:window.innerHeight})"));
+}
+
 // A background tab keeps its old layout — innerWidth, media queries, even outerWidth — until
 // it is shown (seen on Safari 27: 1512px after a resize to 402 until the tab was fronted). Show
-// ours for a moment (selection restored, Safari never activated) so the new size sticks.
+// ours for a moment (selection restored, Safari never activated) so the new size sticks. The window
+// has its size by now, so a tab that cannot be shown or measured is no error: the answer is null.
 async function _relayoutAndMeasure() {
-  let size = null;
-  await _withTargetTabFronted(async () => {
+  return _withTargetTabFronted(async () => {
     await new Promise((r) => setTimeout(r, 250));
-    try { size = JSON.parse(await runJS("JSON.stringify([window.innerWidth, window.innerHeight])")); } catch (_e) { /* reported as null */ }
-  });
-  return size;
+    const { iw, ih } = await _pageFrame();
+    return [iw, ih];
+  }).catch(() => null);
 }
 
 export async function resetEmulation() {
-  await refreshTargetWindow();
-  const st = _st();
-  const bounds = st.preEmulationBounds || "0,0,1440,900";
-  st.preEmulationBounds = null;
-  await osascriptFast(`tell application "Safari" to set bounds of ${getTargetWindowRef()} to {${bounds}}`);
-  // Deleting the marked getters restores Navigator.prototype's — no reload, so page state survives.
-  await runJS(RESET_NAVIGATOR_JS);
-  const viewport = await _relayoutAndMeasure();
-  return `Emulation reset: window bounds {${bounds}}, viewport ${viewport ? viewport.join("×") : "unknown"}, navigator overrides removed`;
+  return _saying("The window did not get its size back", async () => {
+    // Each window that was resized gets its size back, also when the tab has moved to another one
+    // since. When nothing is remembered (this server started after the emulation), the session's
+    // window gets a common size.
+    const st = _st();
+    const sizes = st.emulatedWindows?.size ? st.emulatedWindows : new Map([[(await _windowBox(await _sessionWindowRef()))[4], "0,0,1440,900"]]);
+    for (const [id, bounds] of sizes) {
+      await _setBounds(id, bounds).catch((err) => { if (!/-17(19|28)\b/.test(err.message)) throw err; }); // it is closed
+    }
+    st.emulatedWindows = null;
+    // Deleting the marked getters restores Navigator.prototype's — no reload, so page state survives.
+    const overrides = await runJS(RESET_NAVIGATOR_JS).then(() => "navigator overrides removed",
+      (err) => `the navigator overrides are still there, a reload clears them (${err.message})`);
+    const viewport = await _relayoutAndMeasure();
+    return `Emulation reset: window bounds {${[...sizes.values()].join("} and {")}}, viewport ${viewport ? viewport.join("×") : "unknown"}, ${overrides}`;
+  });
 }
 
 // ========== CONSOLE CAPTURE ==========

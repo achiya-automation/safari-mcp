@@ -3159,11 +3159,13 @@ const _PAGE_TOOLS = new Map(Object.entries({
   set_local_storage: {}, delete_local_storage: {}, set_session_storage: {}, delete_session_storage: {},
 }));
 
-// The tools that also need the tab on show in its window: real input. They read and prepare the page
-// the same way, and the extension says where the tab stands (_locateTab), so that safari.js can bring
-// it on show, prove it, and give the user's tab back (native-window.js).
+// The tools that also need the tab's window: real input goes to the tab on show in it, and an
+// emulated device is a size of it. They read and prepare the page the same way, and the extension
+// says where the tab stands (_locateTab), so that safari.js can find that window, bring the tab on
+// show, prove it, and give the user's tab back (native-window.js).
 const _WINDOW_TOOLS = new Map(Object.entries({
   native_click: {}, native_hover: {}, native_keyboard: {}, native_type: {},
+  resize: {}, emulate: { main: true }, reset_emulation: { main: true },
 }));
 
 // buildServer registers every tool through here: a page tool gets the receipt parameter, the
@@ -4672,7 +4674,7 @@ server.tool(
     height: z.coerce.number().describe("Window height"),
   },
   async (args) => {
-    _assertTabOwnership("resize");
+    _assertTabOwnership("resize", _explicitReceipt(args));
     const result = await safari.resizeWindow(args);
     return textResult(result);
   }
@@ -4749,7 +4751,7 @@ server.tool(
     userAgent: z.string().optional().describe("Custom user agent string"),
   },
   async (args) => {
-    _assertTabOwnership("emulate");
+    _assertTabOwnership("emulate", _explicitReceipt(args));
     const result = await safari.emulate(args);
     return textResult(result);
   }
@@ -4759,8 +4761,8 @@ server.tool(
   "safari_reset_emulation",
   "Reset device emulation: restores the window size from before safari_emulate and removes its navigator overrides (no reload)",
   {},
-  async () => {
-    _assertTabOwnership("reset_emulation");
+  async (args) => {
+    _assertTabOwnership("reset_emulation", _explicitReceipt(args));
     const result = await safari.resetEmulation();
     return textResult(result);
   }
