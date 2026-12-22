@@ -52,11 +52,11 @@ function tools(app) {
     _preferAppleScript: app.inProfile, _extensionConnected: app.extension !== "off", _primaryHasExtension: false, _profileExtensionVerified: true,
     _waitForVerifiedProfileExtension: async () => app.extension !== "off", _isExtensionHost: false, _UNTARGETED_COMMANDS: new Set(),
     _getActiveReceipt: () => "R1", _receiptToken: (value) => value || "", _explicitReceipt: ({ receipt }) => (receipt ? { receipt } : {}),
-    _commandTimeouts: {}, SESSION_ID: "S", currentSessionId: () => "c", console: { error() {} },
+    _withRotationAdvice: (err) => err, _commandTimeouts: {}, SESSION_ID: "S", currentSessionId: () => "c", console: { error() {} },
     sendToExtension: (type, payload) => { sent.push({ type, ...payload }); return extension(type, payload); },
     safari: app.safari, imageResult, textResult, _downscaleJpeg: async (data) => data, _SCREENSHOT_MAX_WIDTH: 0,
   };
-  new Function(...Object.keys(env), `${cut("function _withRotationAdvice(", "\n// The cookie / localStorage / sessionStorage tools")}
+  new Function(...Object.keys(env), `${cut("async function extensionOrFallback(", "\n// The cookie / localStorage / sessionStorage tools")}
     ${cut("const _PAGE_TOOLS = new Map(", "\n// SAFARI_MCP_TOOLS (idea from PR #204")}
     const server = { tool: (name, ...rest) => { registered[name] = _asPageTool(name, rest)[2]; } };
     ${cut("// ========== SCREENSHOT ==========", "\n// ========== SCROLL ==========")}
