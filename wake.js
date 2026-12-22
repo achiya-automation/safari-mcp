@@ -48,9 +48,14 @@ const TAB_AGAIN_MS = 15_000;
 const TAB_AGAIN_MAX_MS = 120_000;
 // The longest wake with the bell measured 83 ms. After this long without a sign, the tab is tried.
 const BELL_ANSWER_MS = 2000;
+// A ring is lost when Safari is unloading the background at that very moment, so it is repeated.
+const RING_AGAIN_MS = 1000;
 // A worker that has connected may still have to prove its profile (two AppleScript questions).
 const HANDSHAKE_MS = 4000;
-// A worker reports every 5 seconds while it runs a command. After this long it is gone, or unloaded.
+// A worker reports every 5 seconds while it runs a command. One that has missed a report is rung, which
+// changes nothing for a worker that is there, and brings a new one when Safari has unloaded it.
+const MISSED_MS = 7000;
+// After this long it counts as gone, and the tab may be tried too.
 const SILENT_MS = 15_000;
 const KEEPER_MS = 5000;
 // How long a wake may take before the extension counts as lost. Without a profile AppleScript can do
@@ -70,6 +75,9 @@ const FIRST_COMMAND_MS = 10_000;
 // Without a profile, an extension that did not answer this many wakes in a row counts as switched off
 // until it comes by itself. AppleScript does the work, and no call waits for it.
 const SWITCHED_OFF_AFTER = 3;
+
+// How a wake went, for the log and for safari_doctor.
+const BY_BELL = "with the bell";
 
 // Why the local page found no place, as openTab answers it.
 const NO_PAGE = {
@@ -228,7 +236,7 @@ function ago(ms) {
  * }} deps
  *   line: the bridge as it is now. listening: a request for the next command is open. waiting: a command
  *   nobody has taken. running: one the extension has taken and not answered. lifeAt: its last sign of
- *   life. connected: a worker leads. met: the extension has been here before.
+ *   life, taking a command included. connected: a worker leads. met: the extension has been here before.
  *   safariGone: Safari is closed, so what was under way there is settled before it is opened again.
  *   openTab: "opened", or why not (a key of NO_PAGE). closeTab: how many it closed.
  *   lost: the extension did not come back, so it no longer counts as connected.
@@ -243,7 +251,6 @@ export function createWaker({
   let attempt = null; // the wake under way
   let wantedUntil = -Infinity; // somebody waits for the extension itself, with no command queued yet
   let keeper = null; // runs only while a command waits or runs
-  let runningSince = 0;
   let rungAt = -Infinity;
   let pingedAt = -Infinity;
   let contactAt = -Infinity;
@@ -320,18 +327,11 @@ export function createWaker({
 
   // ---- one wake, from the first call to the first request for a command ----
 
-  function look() {
-    const state = line();
-    if (!state.running) runningSince = 0;
-    else if (!runningSince) runningSince = clock.now();
-    return state;
-  }
-
   // Whether somebody waits for an extension that sleeps.
   function needed(now, state) {
     if (state.listening) return false;
     // It is at work, unless Safari itself has gone.
-    if (state.running && now - Math.max(state.lifeAt, runningSince) < SILENT_MS) return !safariRunning();
+    if (state.running && now - state.lifeAt < SILENT_MS) return !safariRunning();
     if (!state.waiting && !state.running && now >= wantedUntil) return false;
     // Without a profile AppleScript works too, and the extension may not be installed at all. A
     // Safari that is closed serves neither.
@@ -343,19 +343,21 @@ export function createWaker({
   }
   function tick() {
     keeper = null;
-    const state = look();
+    const now = clock.now();
+    const state = line();
     if (!state.waiting && !state.running) return;
     keep();
-    if (state.running && clock.now() - rungAt >= BELL_AGAIN_MS) ring(); // or Safari unloads it halfway
+    const missed = !state.listening && now - state.lifeAt >= MISSED_MS;
+    if (state.running && (missed || now - rungAt >= BELL_AGAIN_MS)) ring(); // or Safari unloads it halfway
     begin();
   }
 
   function begin() {
     const now = clock.now();
-    if (attempt || !needed(now, look())) return;
+    if (attempt || !needed(now, line())) return;
     attempt = {
       startedAt: now, safariSince: now, safariMissing: false, timer: null, pinged: pingPages(),
-      rungAt: -Infinity, connectedAt: 0, did: [], trouble: "", lost: false, overdue: false,
+      rungAt: 0, ringAt: now, connectedAt: 0, did: [], trouble: "", lost: false, overdue: false,
     };
     step();
   }
@@ -365,7 +367,7 @@ export function createWaker({
     if (!wake) return;
     clock.cancel(wake.timer);
     const now = clock.now();
-    const state = look();
+    const state = line();
     if (!needed(now, state)) {
       // The command's own time was up first. An extension that slept through all of it is not there.
       if (!state.listening && now - wake.startedAt >= LOST_MS) return void giveUp(wake, "it did not answer");
@@ -378,7 +380,7 @@ export function createWaker({
       if (!wake.safariMissing) {
         wake.safariMissing = true;
         safariGone();
-        if (!needed(now, look())) return stop(wake);
+        if (!needed(now, line())) return stop(wake);
       }
       if (openClosedSafari()) wake.did.push({ what: "by opening Safari", at: now });
       if (now - wake.startedAt >= lostAfter && !giveUp(wake, "Safari is closed")) return;
@@ -394,10 +396,13 @@ export function createWaker({
     // It answered a moment ago and is about to ask for its next command.
     if (now - contactAt < 100 && !wake.did.length) return again(60);
 
-    if (now - wake.rungAt >= TAB_AGAIN_MS && ring()) {
-      wake.rungAt = now;
-      wake.did.push({ what: "with the bell", at: now });
-      return again(BELL_ANSWER_MS);
+    if (now >= wake.ringAt && ring()) {
+      wake.ringAt = now + RING_AGAIN_MS;
+      if (wake.did.at(-1)?.what !== BY_BELL) wake.did.push({ what: BY_BELL, at: now });
+      if (!wake.rungAt) {
+        wake.rungAt = now;
+        return again(RING_AGAIN_MS);
+      }
     }
 
     // An extension that is awake is between two requests: it asks again before this.
@@ -446,7 +451,7 @@ export function createWaker({
       log(`the extension did not wake (${tried}): ${reason}. Its own alarm may still bring it back`);
       lost(why);
     }
-    if (needed(clock.now(), look())) return true;
+    if (needed(clock.now(), line())) return true;
     stop(wake);
     return false;
   }
@@ -475,7 +480,7 @@ export function createWaker({
         pingPages();
         return;
       }
-      const state = look();
+      const state = line();
       if (state.waiting || state.running) keep();
       else wantedUntil = now + WANTED_MS;
       if (state.running && now - rungAt >= BELL_AGAIN_MS) ring();

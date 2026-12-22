@@ -232,11 +232,25 @@ test("pages that can wake it are asked first, and get a second", async () => {
   assert.deepEqual(w.seen, ["0 ping pages", "1000 open tab"]);
 });
 
+test("a ring can meet the background just as Safari unloads it, so it is repeated after a second", async () => {
+  const w = world({ bell: true });
+  w.command();
+  await w.clock.pass(1050);
+  assert.deepEqual(w.seen, ["0 ring", "1000 ring"]);
+  await w.comes();
+  w.answers();
+  assert.deepEqual(w.seen, ["0 ring", "1000 ring"], "and no page is opened");
+  assert.match(w.logs.join(), /woke with the bell in 1070 ms/);
+});
+
 test("a bell that brings nobody is followed by the page after two seconds", async () => {
   const w = world({ bell: true });
   w.command();
   await w.clock.pass(2000);
-  assert.deepEqual(w.seen, ["0 ring", "2000 open tab"]);
+  assert.deepEqual(w.seen, ["0 ring", "1000 ring", "2000 ring", "2000 open tab"]);
+  await w.clock.pass(28_000);
+  assert.ok(w.seen.filter((line) => line.endsWith("ring")).length <= 10, "after that it is rung now and then");
+  assert.match(w.logs.join(), /did not wake \(with the bell, then with a local page, then with the bell\)/);
 });
 
 test("a page that wakes nobody closes after 20 s, and the next tries come further and further apart", async () => {
@@ -287,15 +301,24 @@ test("a long command keeps the bell ringing every 20 s, and it stops with the co
   assert.equal(w.clock.pending(), 0, "nothing is left running");
 });
 
-test("a worker that went silent in the middle of a command is woken, so that its command gets an answer", async () => {
+test("a worker that went silent in the middle of a command is rung after its first missed report", async () => {
   const w = world({ bell: true });
   w.command();
   await w.comes();
-  w.seen.length = 0;
+  await w.clock.pass(9000);
+  assert.deepEqual(w.seen, ["0 ring"], "it reports every five seconds");
+  await w.clock.pass(1000);
+  assert.deepEqual(w.seen, ["0 ring", "10000 ring"]);
+});
+
+test("without a bell a silent worker gets fifteen seconds before a page is opened", async () => {
+  const w = world();
+  w.command();
+  await w.comes();
   await w.clock.pass(14_000);
-  const before = w.seen.length;
-  await w.clock.pass(8000);
-  assert.ok(w.seen.length > before, "rung again once it has been silent for 15 s");
+  assert.deepEqual(w.seen, []);
+  await w.clock.pass(7000);
+  assert.deepEqual(w.seen, ["20250 open tab"]);
 });
 
 test("Safari closed: what was under way there is settled, and it is opened in the background once", async () => {
