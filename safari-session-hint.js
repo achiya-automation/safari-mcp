@@ -45,24 +45,41 @@ export function readSafariSessionHintSync(run = /** @type {any} */ (execFileSync
   }
 }
 
+/** Whether a process with this id exists. Signal 0 only asks; nothing is delivered or started. */
+export function processExists(pid) {
+  try {
+    process.kill(Number(pid), 0);
+    return true;
+  } catch (err) {
+    return /** @type {any} */ (err)?.code === "EPERM"; // it exists, under another user
+  }
+}
+
 /**
- * A reader that re-asks at most once per `ttlMs`. Polls from many workers arrive every few
- * seconds; the process table is read once a second at most, synchronously, so that the
- * first response after Safari relaunches already carries the new identity.
+ * The identity, without starting a process for every answer. Every bridge reply asks for it, and
+ * pgrep with ps stops the whole event loop for about 50 ms each time, so the known process is
+ * only asked whether it still exists. pgrep and ps run when it does not, so the first reply
+ * after Safari relaunches already carries the new identity, and once in `refreshMs` in case its
+ * id was handed to another program. With no process to check (Safari is closed, or the id cannot
+ * be asked about) they run at most once in `ttlMs`.
  */
 export function createSafariSessionHintReader({
   ttlMs = 1000,
+  refreshMs = 60_000,
   read = readSafariSessionHintSync,
+  exists = processExists,
   now = Date.now,
 } = {}) {
   let value = "";
   let at = -Infinity;
+  let checkable = false; // the process of `value` answered when it was read
+  const running = () => value !== "" && exists(value.split(":")[0]);
   return function currentSafariSessionHint() {
     const t = now();
-    if (t - at >= ttlMs) {
-      value = read();
-      at = t;
-    }
+    if (checkable ? t - at < refreshMs && running() : t - at < ttlMs) return value;
+    value = read();
+    at = t;
+    checkable = running();
     return value;
   };
 }

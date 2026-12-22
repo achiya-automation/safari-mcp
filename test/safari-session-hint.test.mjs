@@ -14,10 +14,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import {
   formatSafariSessionHint,
   readSafariSessionHintSync,
   createSafariSessionHintReader,
+  processExists,
 } from "../safari-session-hint.js";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
@@ -49,23 +51,89 @@ test("Safari not running is no hint, not an error", () => {
   assert.equal(readSafariSessionHintSync(() => ""), "", "an empty pgrep answer is no pid");
 });
 
-test("the reader asks at most once per ttl and notices a relaunched Safari", () => {
-  let t = 1_000_000;
-  const answers = ["10:Mon Oct 12 07:51:21 2026", "10:Mon Oct 12 07:51:21 2026", "77:Tue Oct 13 09:00:00 2026"];
-  let reads = 0;
-  const current = createSafariSessionHintReader({ ttlMs: 1000, now: () => t, read: () => answers[reads++] });
+const FIRST = "10:Mon Oct 12 07:51:21 2026";
+const SECOND = "77:Tue Oct 13 09:00:00 2026";
 
-  assert.equal(current(), answers[0]);
-  assert.equal(current(), answers[0]);
-  t += 999;
-  assert.equal(current(), answers[0]);
-  assert.equal(reads, 1, "polls from many workers inside one second share one process-table read");
+// A reader over a scripted Mac: which Safari pgrep and ps would name, and which ids exist.
+function reader({ safari = FIRST, alive = [10] } = {}) {
+  const mac = { safari, alive: new Set(alive), t: 1_000_000, reads: 0, checked: [] };
+  mac.current = createSafariSessionHintReader({
+    now: () => mac.t,
+    read: () => { mac.reads += 1; return mac.safari; },
+    exists: (pid) => { mac.checked.push(pid); return mac.alive.has(Number(pid)); },
+  });
+  return mac;
+}
 
-  t += 1;
-  assert.equal(current(), answers[1]);
-  t += 5000;
-  assert.equal(current(), answers[2], "a new process is a new hint on the first response after the ttl");
-  assert.equal(reads, 3);
+test("while the known Safari is running, no process is started to answer, except once a minute", () => {
+  const mac = reader();
+  assert.equal(mac.current(), FIRST);
+  for (let second = 0; second < 59; second += 1) {
+    mac.t += 1000;
+    assert.equal(mac.current(), FIRST);
+  }
+  assert.equal(mac.reads, 1, "59 seconds of replies share the first look at the process table");
+  assert.deepEqual([...new Set(mac.checked)], ["10"], "only the known process is asked about");
+  mac.t += 1000;
+  assert.equal(mac.current(), FIRST);
+  assert.equal(mac.reads, 2, "a minute later the start time is read again, in case the id was reused");
+});
+
+test("a relaunched Safari is named by the very next answer", () => {
+  const mac = reader();
+  mac.current();
+  mac.t += 5; // well inside the second that used to be answered from memory
+  mac.safari = SECOND;
+  mac.alive = new Set([77]);
+  assert.equal(mac.current(), SECOND);
+  assert.equal(mac.reads, 2);
+});
+
+test("an id that was handed to another program is caught within the minute", () => {
+  const mac = reader();
+  mac.current();
+  mac.safari = SECOND; // Safari restarted as 77, and something else runs as 10
+  mac.alive = new Set([10, 77]);
+  mac.t += 59_999;
+  assert.equal(mac.current(), FIRST);
+  mac.t += 1;
+  assert.equal(mac.current(), SECOND);
+});
+
+test("while Safari is closed the process table is read at most once a second", () => {
+  const mac = reader();
+  mac.current();
+  mac.safari = "";
+  mac.alive = new Set();
+  assert.equal(mac.current(), "", "the process is gone, so the answer changes at once");
+  assert.equal(mac.reads, 2);
+  mac.t += 999;
+  assert.equal(mac.current(), "");
+  assert.equal(mac.reads, 2);
+  mac.safari = SECOND;
+  mac.alive = new Set([77]);
+  mac.t += 1;
+  assert.equal(mac.current(), SECOND);
+  assert.equal(mac.reads, 3);
+});
+
+test("a process that cannot be asked about is looked up as before, once a second", () => {
+  const mac = reader({ alive: [] });
+  assert.equal(mac.current(), FIRST);
+  mac.t += 999;
+  assert.equal(mac.current(), FIRST);
+  assert.equal(mac.reads, 1);
+  mac.t += 1;
+  assert.equal(mac.current(), FIRST);
+  assert.equal(mac.reads, 2);
+});
+
+test("asking whether a process exists starts nothing and tells a finished one from a running one", () => {
+  assert.equal(processExists(process.pid), true);
+  assert.equal(processExists(1), true, "launchd belongs to another user, and exists");
+  const finished = spawnSync(process.execPath, ["-e", ""]).pid;
+  assert.equal(processExists(finished), false);
+  assert.equal(processExists("not a number"), false);
 });
 
 test("only an authenticated bridge response carries the hint, and the extension may read it", () => {
