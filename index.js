@@ -2998,6 +2998,13 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
           }
           throw err;
         }
+        // The extension sent the action and could not learn its outcome: a busy page still has it
+        // in line and runs it when it frees up. AppleScript waits in that same line, so it would
+        // act a second time.
+        if (/\(the page is not answering\)|refusing automatic retry/.test(err.message) &&
+            /^(?:(?:double_|right_)?click|fill|fill_form|press_key|type_text|clear_field|select_option|replace_editor)$/.test(extensionType)) {
+          throw err;
+        }
         // The page could not draw itself. The extension did answer, so its reason is the one to
         // give; without a profile, AppleScript below draws the locked page in its own way.
         if (lockedDraw && _preferAppleScript) throw err;

@@ -90,7 +90,7 @@ const routing = [
 const RECEIPT = "r".repeat(36);
 const MARKER = "Error: CSP blocked all strategies - the script did not run. Falling back to AppleScript.";
 
-/** extensionOrFallback with a bridge that answers `reply`; `appleScript` counts fallback runs. */
+/** extensionOrFallback with a bridge that answers `reply` (an Error is thrown); `appleScript` counts fallback runs. */
 function route({ profile, reply, fallbackValue = "via AppleScript" }) {
   const appleScript = { calls: 0 };
   const safari = new Proxy(
@@ -100,7 +100,7 @@ function route({ profile, reply, fallbackValue = "via AppleScript" }) {
   const deps = {
     safari, SESSION_ID: "daemon", currentSessionId: () => "agent",
     process: { env: profile ? { SAFARI_PROFILE: profile } : {} }, console: { error() {}, warn() {} },
-    sendToExtension: async () => reply,
+    sendToExtension: async () => { if (reply instanceof Error) throw reply; return reply; },
     _trackTab: own._trackTab, _untrackTab: own._untrackTab, _openedTabs: own._openedTabs,
     _ownedTabURLs: own._ownedTabURLs, _addOwnedURL: own._addOwnedURL, _markBlankTabOpened: own._markBlankTabOpened,
     _isURLOwned: own._isURLOwned, _sessionTabs: own._sessionTabs, BLANK_TAB_SENTINEL: own.BLANK_TAB_SENTINEL,
@@ -145,6 +145,29 @@ test("in a named profile, an evaluate the page's CSP refused names the CSP, not 
     return true;
   });
   assert.equal(appleScript.calls, 0, "a profile session must never fall back to AppleScript");
+});
+
+for (const mode of MODES) {
+  test(`${mode.name}: an action the page may still run is not sent again`, async () => {
+    // The page keeps the key in line and runs it when it frees up; AppleScript would add another.
+    for (const outcome of ["the page is not answering", "refusing automatic retry"]) {
+      assert.ok(background.includes(outcome), `the extension should still say "${outcome}"`);
+      for (const type of ["click", "double_click", "right_click", "fill", "fill_form", "press_key", "type_text",
+        "clear_field", "select_option", "replace_editor"]) {
+        const { call, appleScript } = route({ profile: mode.profile, reply: new Error(`execInTab failed: (${outcome})`) });
+        await assert.rejects(call(type), { message: `execInTab failed: (${outcome})` });
+        assert.equal(appleScript.calls, 0, `${type} ran again through AppleScript after "${outcome}"`);
+      }
+    }
+  });
+}
+
+test("without SAFARI_PROFILE, a read of a page that is not answering, and an action that failed, still go to AppleScript", async () => {
+  for (const [type, message] of [["read_page", "(the page is not answering)"], ["press_key", "Extension not connected"]]) {
+    const { call, appleScript } = route({ profile: "", reply: new Error(message) });
+    assert.equal(await call(type), "via AppleScript");
+    assert.equal(appleScript.calls, 1);
+  }
 });
 
 test("without SAFARI_PROFILE, the CSP marker still hands the evaluate to AppleScript once", async () => {

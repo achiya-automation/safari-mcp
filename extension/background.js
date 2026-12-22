@@ -4355,9 +4355,9 @@ async function sendContentCommand(tabId, type, payload, timeoutMs = 1500) {
 }
 
 // Every probe must fit inside the server's 30s command timeout with room to spare:
-// helpers 3 + MAIN 3 + ISOLATED 3 ≈ 9s. Earlier values (8s each) added up to ~29s and
-// the caller gave up first. evaluate waits this long for its injection to answer before
-// bringing in the content bridge, within its own EVAL_BUDGET_MS.
+// helpers 3 + MAIN 3 + busy check 3 + ISOLATED 3 ≈ 12s. Earlier values (8s each) added
+// up to ~29s and the caller gave up first. evaluate waits this long for its injection to
+// answer before bringing in the content bridge, within its own EVAL_BUDGET_MS.
 const MAIN_WORLD_INJECT_MS = 3000;
 // Tabs where the injected evaluate never answered and the content bridge did. Only the
 // first evaluate on such a page pays that wait; afterwards we go straight to the bridge,
@@ -4415,20 +4415,32 @@ async function execInTab(func, args = [], tabId = null) {
     // ponytail: page globals are not visible from ISOLATED; DOM reads (the vast
     // majority of evaluate calls) behave identically. A wrong-world answer beats none.
     let results;
+    const main = browser.scripting.executeScript({ target: { tabId: id }, world: "MAIN", func, args: _scriptArgs(args) });
     try {
-      results = await _withInjectionDeadline(
-        browser.scripting.executeScript({ target: { tabId: id }, world: "MAIN", func, args: _scriptArgs(args) })
-      );
+      results = await _withInjectionDeadline(main);
     } catch (mainErr) {
       if (!/injection stalled/.test(mainErr?.message || "")) throw mainErr;
-      console.warn("Safari MCP: MAIN world stalled, retrying ISOLATED on tabId=" + id);
+      // Blocked, or only busy? A busy page still has func in line and runs it when it frees up:
+      // with func sent to ISOLATED as well, one Enter submitted a form twice. An empty injection
+      // behind it in that line tells the two apart, since a busy page answers MAIN first.
+      const behind = browser.scripting.executeScript({ target: { tabId: id }, world: "ISOLATED", func: () => true })
+        .then(() => sleep(250)); // room for MAIN's own answer to come through
       results = await _withInjectionDeadline(
-        browser.scripting.executeScript({ target: { tabId: id }, world: "ISOLATED", func, args: _scriptArgs(args) }),
+        Promise.race([main, behind]),
         MAIN_WORLD_INJECT_MS,
         // Both worlds wait on the page's main thread, so this names a page that answers no
         // injection at all (a saturated web process), not just a MAIN-world problem.
-        "injection stalled in both MAIN and ISOLATED worlds (the page is not answering)"
+        "injection stalled in both MAIN and ISOLATED worlds (the page is not answering). What was sent " +
+          "waits in the page and may still run, so check the page before repeating it"
       );
+      if (!results) {
+        console.warn("Safari MCP: MAIN world stalled, retrying ISOLATED on tabId=" + id);
+        results = await _withInjectionDeadline(
+          browser.scripting.executeScript({ target: { tabId: id }, world: "ISOLATED", func, args: _scriptArgs(args) }),
+          MAIN_WORLD_INJECT_MS,
+          "injection stalled in both MAIN and ISOLATED worlds"
+        );
+      }
       // If ISOLATED stalls too the page blocks injection outright, and there is nothing
       // generic left to try — execInTab relays a FUNCTION, which the content bridge
       // cannot accept. evaluate handles that case itself (Strategy 0) with raw source.
