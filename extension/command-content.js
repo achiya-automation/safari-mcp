@@ -618,20 +618,13 @@ function handleFill(payload) {
     if (!el) return { ok: false, result: "Element not found" };
     // The background chooses from a list (chooseInTab), one way for every tool.
     if (el.tagName === "SELECT") return { ok: false, list: true };
+    const disabled = el.disabled || el.getAttribute("aria-disabled") === "true";
+    // It also writes into an editor (fillEditorInTab), which takes more than one step and some time.
+    if (el.isContentEditable && !disabled) return { ok: false, editor: true };
     if (!claimCommand(payload.commandId)) return { ok: false, result: "Already done by the fallback" };
-    if (el.disabled || el.getAttribute("aria-disabled") === "true") {
-      return { ok: false, result: "Element is DISABLED \u2014 cannot fill" };
-    }
+    if (disabled) return { ok: false, result: "Element is DISABLED \u2014 cannot fill" };
     const value = String(payload.value ?? "");
     el.focus();
-    if (el.isContentEditable) {
-      el.textContent = value;
-      safeDispatch(el, new InputEvent("input", {
-        bubbles: true, composed: true, inputType: "insertText", data: value,
-      }));
-      return { ok: true, result: "Filled contenteditable: " + value.length + " chars" };
-    }
-
     if (!("value" in el)) return { ok: false, result: "Element is not fillable" };
     const prototype = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     const setter = Object.getOwnPropertyDescriptor(prototype, "value")?.set;

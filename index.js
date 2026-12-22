@@ -4707,7 +4707,7 @@ server.tool(
 
 server.tool(
   "safari_fill",
-  "Set the value of an input, a textarea, a select or a rich-text editor (contenteditable), in place of what it holds. React inputs, ProseMirror, Draft.js and Google Closure editors take it in. Code editors need safari_replace_editor; a field that reacts to every key, such as a search box, safari_type_text.",
+  "Set the value of an input, a textarea, a select or a rich-text editor (contenteditable), in place of what it holds. Quill, ProseMirror, Lexical, Draft.js, Slate and CKEditor take it in, as plain text. Code editors need safari_replace_editor; a field that reacts to every key, such as a search box, safari_type_text.",
   {
     receipt: _RECEIPT_PARAM,
     ref: z.string().optional().describe("Ref from the latest safari_snapshot"),
@@ -4727,8 +4727,8 @@ server.tool(
 
 server.tool(
   "safari_clear_field",
-  "Clear an input field",
-  { selector: z.string().describe("CSS selector of the input"), receipt: _RECEIPT_PARAM, },
+  "Empty a field or a rich-text editor",
+  { selector: z.string().describe("CSS selector of the field"), receipt: _RECEIPT_PARAM, },
   async (args) => {
     const result = await extensionOrFallback(
       "clear_field", { selector: args.selector, ..._explicitReceipt(args) },
@@ -4837,7 +4837,7 @@ server.tool(
 
 server.tool(
   "safari_type_text",
-  "Type text one character at a time, each with its key events: for search boxes with suggestions, chat inputs and other fields that react to every key. Rich-text editors take safari_fill, code editors safari_replace_editor.",
+  "Add text at the caret, beside what is there. A field gets up to 200 characters one by one, each with its key events: for search boxes with suggestions and others that react to every key. To replace a text use safari_fill, in a code editor safari_replace_editor.",
   {
     receipt: _RECEIPT_PARAM,
     text: z.string().describe("Text to type"),

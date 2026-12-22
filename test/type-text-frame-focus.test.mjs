@@ -31,7 +31,11 @@ function frameMatchFunction() {
 function page(body, execResult) {
   const dom = new JSDOM(`<body>${body}</body>`, { url: "https://example.com/", runScripts: "outside-only" });
   const calls = [];
-  dom.window.document.execCommand = (...args) => { calls.push(args); return execResult; };
+  dom.window.document.execCommand = (...args) => {
+    calls.push(args);
+    if (execResult) dom.window.document.activeElement.value += args[2];
+    return execResult;
+  };
   return { window: dom.window, document: dom.window.document, calls };
 }
 
@@ -53,6 +57,27 @@ test("a focused input in the top document still types there", () => {
   const { window, document } = page(`<input id="q">`, true);
   document.getElementById("q").focus();
   assert.equal(window.eval(`(${mainFrameFunction()})("abc", null)`), "Typed 3 chars");
+  assert.equal(document.getElementById("q").value, "abc");
+});
+
+test("a search box hears every key, and a key that it keeps for itself writes nothing", () => {
+  const { window, document } = page(`<input id="q">`, true);
+  const field = document.getElementById("q"), heard = [];
+  for (const type of ["keydown", "keyup"]) field.addEventListener(type, (e) => heard.push(`${type} ${e.key} ${e.keyCode} ${e.code}`));
+  assert.equal(window.eval(`(${mainFrameFunction()})("a1.", "#q")`), "Typed 3 chars");
+  // "." is 46, which as a key is Delete: such a key has no number here rather than a wrong one.
+  assert.deepEqual(heard, ["keydown a 65 KeyA", "keyup a 65 KeyA", "keydown 1 49 Digit1", "keyup 1 49 Digit1", "keydown . 0 ", "keyup . 0 "]);
+  field.addEventListener("keydown", (e) => { if (!/\d/.test(e.key)) e.preventDefault(); });
+  assert.equal(window.eval(`(${mainFrameFunction()})("b2", "#q")`), "Typed 2 chars");
+  assert.equal(field.value, "a1.2");
+  assert.match(window.eval(`(${mainFrameFunction()})("bc", "#q")`), /^The field took nothing of the text/);
+});
+
+test("a long text goes in as one piece", () => {
+  const { window, document, calls } = page(`<textarea id="q"></textarea>`, true);
+  assert.equal(window.eval(`(${mainFrameFunction()})(${JSON.stringify("x".repeat(5000))}, "#q")`), "Typed 5000 chars");
+  assert.equal(calls.length, 1);
+  assert.equal(document.getElementById("q").value.length, 5000);
 });
 
 test("the frame probe skips a parent frame whose focus is only the nested <iframe>", () => {
