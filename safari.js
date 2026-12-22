@@ -6669,7 +6669,8 @@ export async function getAccessibilityTree({ selector, maxDepth = 5 }) {
         if (ariaHidden === 'true') node.hidden = true;
         if (tabIndex >= 0) node.focusable = true;
         if (el.tagName === 'A' && el.href) node.href = el.href;
-        if (el.tagName === 'IMG') { node.alt = el.alt || '(missing)'; node.src = el.src; }
+        // An empty alt is an answer too: the picture is decorative, and a screen reader passes over it.
+        if (el.tagName === 'IMG') { node.alt = el.hasAttribute('alt') ? el.alt : '(missing)'; node.src = el.src; }
         if (['INPUT','TEXTAREA','SELECT'].includes(el.tagName)) {
           node.type = el.type || el.tagName.toLowerCase();
           node.value = (__mcpValue(el, el.value) || '').substring(0, 100);
@@ -7189,7 +7190,7 @@ export async function extractImages({ limit = 50 }) {
     `JSON.stringify([...document.querySelectorAll('img')].slice(0,${Number(limit)}).map(function(img){
       var r = img.getBoundingClientRect();
       return {
-        src: img.src, alt: img.alt || '(missing)', width: img.naturalWidth, height: img.naturalHeight,
+        src: img.src, alt: img.hasAttribute('alt') ? img.alt : '(missing)', width: img.naturalWidth, height: img.naturalHeight,
         displayWidth: Math.round(r.width), displayHeight: Math.round(r.height),
         loading: img.loading || 'eager', srcset: img.srcset || '',
         inViewport: r.top < window.innerHeight && r.bottom > 0,
@@ -7709,7 +7710,7 @@ export async function analyzePage() {
         else result.links.external++;
         if(a.rel&&a.rel.includes('nofollow'))result.links.nofollow++;
       });
-      result.images = {total:document.querySelectorAll('img').length,withoutAlt:[...document.querySelectorAll('img:not([alt]),img[alt=""]')].length};
+      result.images = {total:document.querySelectorAll('img').length,withoutAlt:document.querySelectorAll('img:not([alt])').length,decorative:document.querySelectorAll('img[alt=""]').length};
       result.forms = document.querySelectorAll('form').length;
       result.text = document.body.innerText.substring(0,5000);
       return JSON.stringify(result);

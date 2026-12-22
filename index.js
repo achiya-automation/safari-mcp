@@ -6176,7 +6176,7 @@ server.tool(
 
 server.tool(
   "safari_extract_images",
-  "Extract all images with src, alt, dimensions, loading strategy, viewport visibility",
+  "Extract all images with src, alt (\"\" on a decorative one, \"(missing)\" where there is none), dimensions, loading strategy, viewport visibility",
   { limit: z.coerce.number().optional().describe("Max images (default: 50)") },
   async (args) => {
     const result = await safari.extractImages(args);

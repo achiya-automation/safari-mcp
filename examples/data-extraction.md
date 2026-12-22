@@ -95,7 +95,7 @@ Audit images on a page -- find missing alt text, oversized images, or lazy-loadi
 { "tool": "safari_extract_images", "arguments": {} }
 ```
 
-**Expected output:** Array of images with src, alt, dimensions, loading attribute, and whether the image is visible in the viewport.
+**Expected output:** Array of images with src, alt, dimensions, loading attribute, and whether the image is visible in the viewport. `alt` is `"(missing)"` where the page has none, and `""` where it marks the image as decorative.
 
 ## 5. Extract arbitrary data with JavaScript
 

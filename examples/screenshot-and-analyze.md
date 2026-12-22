@@ -65,7 +65,7 @@ Get a comprehensive audit: title, meta tags, heading structure, link stats, imag
 { "tool": "safari_analyze_page", "arguments": {} }
 ```
 
-**Expected output:** JSON with title, URL, meta description, OG tags, heading hierarchy (H1-H6 counts), total links (internal/external), images (with/without alt text), and detected forms.
+**Expected output:** JSON with title, URL, meta description, OG tags, heading hierarchy (H1-H6 counts), total links (internal/external), images (how many have no `alt`, and how many an empty one because they are decorative), and detected forms.
 
 ## 6. Export page as PDF
 
