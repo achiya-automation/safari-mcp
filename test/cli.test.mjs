@@ -7,9 +7,9 @@
  */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { copyFileSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -28,7 +28,10 @@ const PARTS = {
   "skill-install.js": `export async function skillCommand(...args) { ${says("skill")} }`,
   "blocked-hosts.js": `export function blockCommand(...args) { ${says("block")} }`,
 };
-for (const [file, code] of Object.entries(PARTS)) writeFileSync(join(root, file), code);
+for (const [file, code] of Object.entries(PARTS)) {
+  mkdirSync(dirname(join(root, file)), { recursive: true });
+  writeFileSync(join(root, file), code);
+}
 
 const run = (...args) => new Promise((done) => {
   execFile(process.execPath, [join(root, "cli.js"), ...args], (error, out, err) => done({ code: error ? error.code : 0, out: out.trim(), err: err.trim() }));
