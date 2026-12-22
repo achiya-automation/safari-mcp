@@ -5644,7 +5644,7 @@ server.tool(
 
 server.tool(
   "safari_network",
-  "What the page has loaded, with addresses and times; needs no preparation. For methods and status codes call safari_start_network_capture first, then safari_network_details.",
+  "What the page has loaded, with addresses and times, also before this call. For methods and status codes use safari_network_details.",
   { limit: z.coerce.number().optional().describe("Max requests to return (default: 50)") },
   async ({ limit }) => {
     const result = await safari.getNetworkRequests({ limit });
@@ -5836,7 +5836,7 @@ server.tool(
 
 server.tool(
   "safari_get_console",
-  "The console messages since safari_start_console",
+  "The page's console messages since recording began. The first call in a page starts it: call again after the page has done something.",
   {},
   async () => {
     const result = await safari.getConsoleMessages();
@@ -6087,7 +6087,7 @@ server.tool(
 
 server.tool(
   "safari_network_details",
-  "The requests recorded since safari_start_network_capture",
+  "The page's fetch and XHR requests since recording began, with method and status. The first call in a page starts it: call again after the page has done something.",
   {
     receipt: _RECEIPT_PARAM,
     limit: z.coerce.number().optional().describe("Max requests (default: 50)"),
@@ -6141,7 +6141,7 @@ server.tool(
 
 server.tool(
   "safari_console_filter",
-  "The console messages of one level since safari_start_console",
+  "The page's console messages of one level, recorded as for safari_get_console",
   { level: z.enum(["log", "warn", "error", "info"]).describe("Console level to filter") },
   async (args) => {
     const result = await safari.getConsoleByLevel(args);

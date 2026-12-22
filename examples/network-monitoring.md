@@ -24,21 +24,24 @@ See what resources the page has loaded (images, scripts, API calls) using the Pe
 
 ## 2. Detailed network capture (fetch + XHR)
 
-For full request/response inspection including headers, status codes, and POST bodies, start a capture session first.
+For methods, status codes and response headers, the page's fetch and XHR calls are recorded as they happen. The capture is part of the page: it ends when the page is left or reloaded, so start it in the page you want to watch and then act there.
 
 ```json
-// Step 1: Start capturing (intercepts fetch + XHR from this point forward)
-{ "tool": "safari_start_network_capture", "arguments": {} }
-
-// Step 2: Navigate or interact to trigger API calls
+// Step 1: Open the page
 { "tool": "safari_navigate", "arguments": { "url": "https://example.com/dashboard" } }
 
-// Step 3: Wait for the page to load and make its API calls
+// Step 2: Start capturing (intercepts fetch + XHR from this point forward)
+{ "tool": "safari_start_network_capture", "arguments": {} }
+
+// Step 3: Interact to trigger API calls
+{ "tool": "safari_click", "arguments": { "text": "Refresh" } }
 { "tool": "safari_wait", "arguments": { "ms": 3000 } }
 
 // Step 4: Get captured requests with full details
 { "tool": "safari_network_details", "arguments": {} }
 ```
+
+Step 2 can be left out: the first `safari_network_details` in a page starts the capture and says so. It then has nothing to show until the page makes its next call.
 
 **Expected output:** Array of captured requests with method, URL, status, headers, and timing:
 ```json
@@ -48,7 +51,7 @@ For full request/response inspection including headers, status codes, and POST b
     "url": "https://api.example.com/v1/user/profile",
     "status": 200,
     "type": "fetch",
-    "headers": { "authorization": "Bearer ..." },
+    "headers": { "content-type": "application/json" },
     "duration": 142
   },
   {
@@ -139,7 +142,7 @@ Intercept network requests and return custom responses. Useful for testing error
 Combine network monitoring with console capture to see errors and warnings.
 
 ```json
-// Start both captures
+// Start both captures (the first safari_network_details or safari_get_console in a page does the same)
 { "tool": "safari_start_network_capture", "arguments": {} }
 { "tool": "safari_start_console", "arguments": {} }
 

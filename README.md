@@ -597,7 +597,7 @@ None of the three takes away the tab you are looking at, and all of them work on
 |------|-------------|
 | `safari_network` | Quick network requests via Performance API |
 | `safari_start_network_capture` | Start detailed capture (fetch + XHR) |
-| `safari_network_details` | Get captured requests with headers/timing |
+| `safari_network_details` | Get captured requests with headers/timing. The first call in a page starts the capture |
 | `safari_clear_network` | Clear captured requests |
 | `safari_mock_route` | Mock network responses (intercept fetch/XHR) |
 | `safari_clear_mocks` | Remove all network mocks |
@@ -606,7 +606,7 @@ None of the three takes away the tab you are looking at, and all of them work on
 | Tool | Description |
 |------|-------------|
 | `safari_start_console` | Start capturing console messages |
-| `safari_get_console` | Get all captured messages |
+| `safari_get_console` | Get all captured messages. The first call in a page starts the capture |
 | `safari_clear_console` | Clear captured messages |
 | `safari_console_filter` | Filter by level (log/warn/error) |
 

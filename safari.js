@@ -6341,19 +6341,28 @@ export async function resetEmulation() {
 
 // ========== CONSOLE CAPTURE ==========
 
+// What a page says or asks for is recorded by a hook in the page, from the moment it is set until the page is left or
+// reloaded. Whoever asks a page without one for its record sets it, and is told so: an empty list would read as a page that
+// was silent, and an agent with the usual tools only (SAFARI_MCP_TOOLS=core) has no other tool that starts a recording.
+const NOT_RECORDED = "Nothing was recorded in this page yet. Recording starts now";
+const _whatWasRecorded = (list, record, pick = '') =>
+  runJS(`window.${list}?JSON.stringify(window.${list}${pick}):(${record},'${NOT_RECORDED}: call again after the page has done something.')`);
+const _forgetWhatWasRecorded = (list, record, done) => runJS(`window.${list}?(window.${list}=[],'${done}'):(${record},'${NOT_RECORDED}.')`);
+
+const RECORD_CONSOLE_JS =
+  "(function(){if(!window.__mcp_console){window.__mcp_console=[];var orig={log:console.log,warn:console.warn,error:console.error,info:console.info};['log','warn','error','info'].forEach(function(level){console[level]=function(){window.__mcp_console.push({level:level,message:[].slice.call(arguments).map(String).join(' '),time:Date.now()});if(window.__mcp_console.length>2000)window.__mcp_console.shift();orig[level].apply(console,arguments);};});window.addEventListener('error',function(e){window.__mcp_console.push({level:'error',message:e.message,time:Date.now()});if(window.__mcp_console.length>2000)window.__mcp_console.shift();});}})()";
+
 export async function startConsoleCapture() {
-  await runJS(
-    "(function(){if(!window.__mcp_console){window.__mcp_console=[];var orig={log:console.log,warn:console.warn,error:console.error,info:console.info};['log','warn','error','info'].forEach(function(level){console[level]=function(){window.__mcp_console.push({level:level,message:[].slice.call(arguments).map(String).join(' '),time:Date.now()});if(window.__mcp_console.length>2000)window.__mcp_console.shift();orig[level].apply(console,arguments);};});window.addEventListener('error',function(e){window.__mcp_console.push({level:'error',message:e.message,time:Date.now()});if(window.__mcp_console.length>2000)window.__mcp_console.shift();});}})()"
-  );
+  await runJS(RECORD_CONSOLE_JS);
   return "Console capture started";
 }
 
 export async function getConsoleMessages() {
-  return runJS("JSON.stringify(window.__mcp_console||[])");
+  return _whatWasRecorded("__mcp_console", RECORD_CONSOLE_JS);
 }
 
 export async function clearConsoleCapture() {
-  return runJS("(window.__mcp_console=[],'Console cleared')");
+  return _forgetWhatWasRecorded("__mcp_console", RECORD_CONSOLE_JS, "Console cleared");
 }
 
 // ========== PDF SAVE ==========
@@ -6974,9 +6983,7 @@ export async function waitForTime({ ms }) {
 
 // ========== NETWORK CAPTURE (Detailed) ==========
 
-export async function startNetworkCapture() {
-  await runJS(
-    `(function(){if(!window.__mcp_network){window.__mcp_network=[];
+const RECORD_NETWORK_JS = `(function(){if(!window.__mcp_network){window.__mcp_network=[];
     var origFetch=window.fetch;
     window.fetch=function(){var url=arguments[0];var opts=arguments[1]||{};var start=Date.now();
       return origFetch.apply(this,arguments).then(function(resp){
@@ -6999,20 +7006,20 @@ export async function startNetworkCapture() {
         window.__mcp_network.push({url:this.__mcp_url,method:this.__mcp_method,error:'Network error',type:'xhr',time:new Date().toISOString()});if(window.__mcp_network.length>5000)window.__mcp_network.shift();
       });
       return origXHR.apply(this,arguments);
-    };}})()`
-  );
+    };}})()`;
+
+export async function startNetworkCapture() {
+  await runJS(RECORD_NETWORK_JS);
   return "Network capture started (fetch + XHR interception)";
 }
 
 export async function clearNetworkCapture() {
-  return runJS("(window.__mcp_network=[],'Network capture cleared')");
+  return _forgetWhatWasRecorded("__mcp_network", RECORD_NETWORK_JS, "Network capture cleared");
 }
 
 export async function getNetworkDetails({ limit = 50, filter } = {}) {
   const filterStr = filter ? `.filter(function(r){return r.url.includes('${escJsSingleQuote(filter)}')})` : "";
-  return runJS(
-    `JSON.stringify((window.__mcp_network||[])${filterStr}.slice(-${Number(limit)}))`
-  );
+  return _whatWasRecorded("__mcp_network", RECORD_NETWORK_JS, `${filterStr}.slice(-${Number(limit)})`);
 }
 
 // ========== PERFORMANCE METRICS ==========
@@ -7118,9 +7125,7 @@ export async function throttleNetwork({ profile, latency, downloadKbps, uploadKb
 
 export async function getConsoleByLevel({ level }) {
   const safeLevel = escJsSingleQuote(level);
-  return runJS(
-    `JSON.stringify((window.__mcp_console||[]).filter(function(m){return m.level==='${safeLevel}'}))`
-  );
+  return _whatWasRecorded("__mcp_console", RECORD_CONSOLE_JS, `.filter(function(m){return m.level==='${safeLevel}'})`);
 }
 
 // ========== DATA EXTRACTION ==========
