@@ -58,6 +58,88 @@ test("a ring changes nothing while the background works", async (t) => {
   assert.equal(bridge.state.connects.length, 1);
 });
 
+// ---------- The last seconds before Safari unloads the background ----------
+// A command that is handed to an open poll at that moment is lost with it.
+
+const RESTS = { bridge: { holdMs: 40 }, tune: { _REST_AFTER_MS: 250 } };
+const asksFor = (bridge, path) => bridge.state.requests.filter((request) => request.path === path).length;
+const rests = (lab) => until(() => lab.extension.peek("Boolean(_resting)"), "the end of the polls");
+
+test("with a bell the background stops asking before Safari unloads it, and a ring starts it again", async (t) => {
+  const lab = await startLab(RESTS);
+  t.after(() => lab.stop());
+  const { safari, bridge } = lab;
+  await until(() => bridge.held() === 1, "the page's request");
+  for (let round = 1; round <= 2; round++) {
+    await rests(lab);
+    const asked = asksFor(bridge, "/poll");
+    await sleep(300);
+    assert.equal(asksFor(bridge, "/poll"), asked, "it still asks");
+    const ms = await works(bridge);
+    assert.ok(ms < 5000, `it took ${ms} ms`);
+    assert.ok(asksFor(bridge, "/poll") > asked + 1, "it asked only once more");
+  }
+  assert.equal(safari.seen.loaded, 1);
+  assert.equal(bridge.state.connects.length, 1, "it connected again for a ring");
+});
+
+test("a command that comes just as Safari unloads the background is not lost", async (t) => {
+  const lab = await startLab(RESTS);
+  t.after(() => lab.stop());
+  const { safari, bridge } = lab;
+  await until(() => bridge.held() === 1, "the page's request");
+  for (let round = 2; round <= 4; round++) {
+    await rests(lab);
+    safari.unload();
+    const ms = await Promise.race([works(bridge), sleep(8000)]);
+    assert.ok(ms, "nobody took the command");
+    assert.equal(safari.seen.loaded, round);
+  }
+});
+
+for (const [name, wake] of [["opens a page of its own to wake it", "tab"], ["is one from before the bell", null]]) {
+  test(`it asks for as long as it is loaded when the server ${name}`, async (t) => {
+    const lab = await startLab({ ...RESTS, bridge: { ...RESTS.bridge, wake } });
+    t.after(() => lab.stop());
+    await lab.connected();
+    await sleep(600);
+    const asked = asksFor(lab.bridge, "/poll");
+    await until(() => asksFor(lab.bridge, "/poll") > asked + 3, "more polls");
+  });
+}
+
+test("while a command runs it goes on asking, so another tab is served meanwhile", async (t) => {
+  const lab = await startLab(RESTS);
+  t.after(() => lab.stop());
+  const { safari, bridge } = lab;
+  await until(() => bridge.held() === 1, "the page's request");
+  const slow = await bridge.open("A", "https://a.example/");
+  const other = await bridge.open("B", "https://b.example/");
+  const tab = [...safari.tabs.values()].find(({ url }) => url === "https://a.example/");
+  let release;
+  safari.pages.get(tab.id).busy = new Promise((resolve) => { release = resolve; });
+  const waits = slow.send("evaluate", { script: "1" });
+  await until(() => lab.extension.peek("_running.size") === 1, "the start of the slow command");
+  await sleep(600);
+  const rung = bridge.state.bells.length;
+  assert.equal((await other.send("evaluate", { script: "2" })).error, null);
+  assert.equal(bridge.state.bells.length, rung, "it had to be rung for");
+  release();
+  assert.equal((await waits).error, null);
+  await rests(lab);
+});
+
+test("a ring that nobody heard is repeated", async (t) => {
+  const lab = await startLab();
+  t.after(() => lab.stop());
+  const { safari, bridge } = lab;
+  await until(() => bridge.held() === 1, "the page's request");
+  safari.unload();
+  safari.background.deaf = 1;
+  bridge.ring(); // no command waits, so the server has no reason to ring again
+  await until(() => safari.background.running, "the background, on the second message");
+});
+
 test("the page is told anew when the background finds another server", async (t) => {
   const safari = fakeSafari();
   const token = "ab".repeat(32);

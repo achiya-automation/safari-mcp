@@ -19,6 +19,14 @@
   const rest = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const tell = (message) => browser.runtime.sendMessage(message).catch(() => null);
 
+  // Safari may be unloading the background at this very moment, and then nobody hears it.
+  async function ring(n) {
+    for (const wait of [1000, 2000, 4000]) {
+      if ((await Promise.race([tell({ type: "mcpRing", n }), rest(wait)]))?.ok) return;
+      await rest(200);
+    }
+  }
+
   async function call({ url, ctx, cap, on }) {
     const reply = await fetch(`${url}/bell?ctx=${ctx}&cap=${cap}&on=${on}`, {
       cache: "no-store", signal: AbortSignal.timeout(HELD_MS),
@@ -45,7 +53,7 @@
         await tell({ type: "mcpBellRetire" }); // the background closes this page
         return;
       }
-      if (Number.isInteger(answer?.ring)) void tell({ type: "mcpRing", n: answer.ring });
+      if (Number.isInteger(answer?.ring)) void ring(answer.ring);
       quick = Date.now() - asked < 900 ? quick + 1 : 0;
       if (quick) await rest(PAUSES[Math.min(quick, PAUSES.length) - 1]);
     }

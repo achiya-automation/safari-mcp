@@ -720,11 +720,11 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     // A page pinging while this worker sits in reconnect backoff is the earliest sign that
     // the bridge is reachable again (the daemon releases wake polls while it has no verified
     // worker). Retry now instead of waiting out a backoff of up to a minute.
-    if (!isConnected && !_connecting) {
+    // A page of the server itself is open to say that it looks for this profile, whatever its role.
+    if (_isServerPage(sender.url || sender.tab.url)) _lookNow();
+    else if (!isConnected && !_connecting && _role !== "idle") {
       if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
-      // A page of the server itself is open to say that it looks for this profile, whatever its role.
-      if (_isServerPage(sender.url || sender.tab.url)) _lookNow();
-      else if (_role !== "idle") connect();
+      connect();
     }
     sendResponse({ ok: true });
     return false;
@@ -993,6 +993,7 @@ async function _knowsBells(url) {
 // started, or the server itself called.
 async function _lookNow() {
   await _startupReady.catch(() => {}); // a script that has just been loaded for this does not know its role yet
+  _askAgain(); // every caller of this function was given an event
   if (isConnected || _connecting || !_enabled) return;
   if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
   _reconnectDelay = 3000;
@@ -1028,9 +1029,10 @@ async function _statusForPopup() {
 
 // Safari counts the events it gives this script, not its requests, timers, answers or storage writes. With
 // a listener on storage.onChanged a write is an event.
+let _lastEventAt = Date.now(); // this script is loaded for an event
 let _hearsWrites = false;
 function _makeEvent() {
-  if (!_hearsWrites) browser.storage.onChanged?.addListener(() => {});
+  if (!_hearsWrites) browser.storage.onChanged?.addListener(() => { _lastEventAt = Date.now(); });
   _hearsWrites = true;
   browser.storage.local.set({ _heartbeat: Date.now() }).catch(() => {});
 }
@@ -1051,6 +1053,22 @@ function _holdAwake() {
   const timer = setInterval(hold, _HOLD_EVERY_MS);
   hold();
   return () => clearInterval(timer);
+}
+
+// A request for the next command that is open when Safari unloads this script ends with it, and a command
+// that the server hands out at that moment is lost. So where a bell can ring, the script stops asking
+// some seconds earlier. From then on the server rings for a command, whether the script is still loaded
+// or not. (Not every event is counted here. That only means that it stops a little early.)
+const _REST_AFTER_MS = 20000;
+let _resting = null; // the loop that has stopped: { pollGeneration, lanes }
+function _isTimeToRest() {
+  return _wake === "bell" && _bellPossible() && !_running.size && Date.now() - _lastEventAt > _REST_AFTER_MS;
+}
+function _askAgain() {
+  _lastEventAt = Date.now();
+  const loop = _resting;
+  _resting = null;
+  if (loop) pollForCommands(loop.pollGeneration, loop.lanes); // one of an earlier connection ends at once
 }
 
 // ---------- The bell ----------
@@ -1369,8 +1387,8 @@ async function pollForCommands(pollGeneration, lanes = 1) {
     try {
       controller = new AbortController();
       pollAbort = controller;
-      // Long-poll: server holds connection open until a command arrives or timeout
-      // This active fetch keeps the service worker alive in Safari
+      // Long-poll: the server holds the request until a command arrives, or for some seconds. To Safari
+      // that is no reason to keep this script loaded.
       // 90s safety timeout prevents stuck connections from blocking forever
       timeout = setTimeout(() => controller.abort(), 90000);
       const res = await _bridgeFetch(`${bridgeUrl}/poll`, {
@@ -1448,7 +1466,11 @@ async function pollForCommands(pollGeneration, lanes = 1) {
           releaseClaim();
         }
       }
-      // 204 = no command, loop immediately to keep connection active
+      // 204 = no command. Asked again at once, until shortly before Safari unloads this script.
+      if (res.status === 204 && _isTimeToRest()) {
+        _resting = { pollGeneration, lanes };
+        return;
+      }
     } catch (err) {
       if (pollGeneration !== _pollLoopGeneration) return;
       if (err.name === "AbortError") {

@@ -518,6 +518,7 @@ test("background accepts only a page-bound authority-free keepalive message", ()
     _connecting: false,
     _reconnectTimer: null,
     connect() { throw new Error("connected worker must not reconnect on a ping"); },
+    _isServerPage: () => false,
   };
   vm.runInNewContext(listenerSource, context);
 
