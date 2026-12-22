@@ -269,6 +269,27 @@ test("a question stays open while the agent reads on, in view or not, and ends w
   assert.equal(page.find(".line").hidden, true);
 });
 
+test("the agent asks again about once a minute, and nothing on the page moves; another question is another sentence", async () => {
+  const page = open();
+  const ask = (says = SAYS) => page.tell({ do: "here", state: "waiting", says });
+  await ask();
+  const [line, word] = [page.find(".line"), page.find("button")];
+  const parts = [...line.childNodes];
+  word.focus(); // with the keyboard, or VoiceOver
+  assert.equal(page.roots[0].root.activeElement, word);
+  await ask({ ...SAYS });
+  assert.deepEqual([...line.childNodes], parts, "a screen reader would read it all again");
+  assert.equal(page.roots[0].root.activeElement, word);
+  assert.equal(page.raised, 1, "it is on top already, and going there again takes the keyboard away");
+  await ask({ ...SAYS, ask: "d3e4f" });
+  assert.notEqual(page.find("button"), word);
+  // The same words after an answer are a new sentence.
+  page.trusted(page.find("button"), "click");
+  await until(() => text(line) === "Claude goes on.", "the answer");
+  await ask({ ...SAYS, ask: "d3e4f" });
+  assert.match(text(line), /^Claude is waiting for you\./);
+});
+
 test("words of an agent are words: no markup of theirs becomes part of the sentence", async () => {
   const page = open();
   await page.tell({ do: "here", name: "<b>x</b>", state: "waiting", says: { ...SAYS, what: "<img src=x onerror=alert(1)>" } });

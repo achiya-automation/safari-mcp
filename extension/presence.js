@@ -113,7 +113,7 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
       const line = make("div", "line", all);
       line.setAttribute("role", "status");
       line.hidden = true;
-      ui = { host, all, rings, x, y, me, wave, arrow: arrow(me, "arrow"), tag: make("b", "tag", me), line, boxes: {} };
+      ui = { host, root, all, rings, x, y, me, wave, arrow: arrow(me, "arrow"), tag: make("b", "tag", me), line, said: "", boxes: {} };
       addEventListener("mousemove", stepAside, { capture: true, passive: true });
       addEventListener("keydown", stepAsideForWords, { capture: true, passive: true });
       addEventListener("resize", settle, { passive: true });
@@ -122,8 +122,9 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     // The page may have thrown it out, or opened a dialog over it: what was opened last lies on top.
     if (!ui.host.isConnected) document.documentElement.append(ui.host);
     if (ui.host.showPopover) {
-      if (ui.host.matches(":popover-open")) ui.host.hidePopover();
-      ui.host.showPopover();
+      const open = () => ui.host.matches(":popover-open");
+      if (open() && !ui.root.activeElement) ui.host.hidePopover(); // not from under the person's keyboard
+      if (!open()) ui.host.showPopover();
     }
     ui.all.hidden = false;
     return ui;
@@ -345,6 +346,11 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
   // says: { lang, dir, needs, what, when, go, going, failed, ask }
   function say(says) {
     const { line } = ui;
+    // An agent that waits asks again about once a minute. Written again, the same words would be read out again, and the
+    // word to press would be another one under the person's hand.
+    const words = JSON.stringify(says);
+    if (!line.hidden && ui.said === words) return measure();
+    ui.said = words;
     line.lang = says.lang || "";
     line.dir = says.dir || "auto";
     const parts = [sentence(says.needs)];
@@ -384,6 +390,7 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
       return measure();
     }
     ui.line.replaceChildren(sentence(says.going));
+    ui.said = "";
     measure();
     state = "working";
     dim();
