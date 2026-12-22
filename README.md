@@ -75,6 +75,8 @@ Not solicited testimonials — quotes lifted from the public issue tracker, each
 
 ---
 
+<a name="connect-your-ai-app"></a>
+
 ## Quick Start
 
 ### Prerequisites

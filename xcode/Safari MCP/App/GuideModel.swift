@@ -156,7 +156,7 @@ final class GuideModel: ObservableObject {
         case .updateSafari: open("x-apple.systempreferences:com.apple.Software-Update-Settings.extension")
         case .connect: connectClaude()
         case .getClaude: open("https://claude.com/download")
-        case .otherApps: open(Self.help + "#quick-start")
+        case .otherApps: open(Self.help + "#connect-your-ai-app")
         case .tryIt:
             let question = String(localized: "Open Wikipedia in Safari and tell me in one sentence what today’s featured article is", comment: "The first question for Claude. It is written into Claude’s window, and the person sends it.")
             WindowPlace.stepAside()

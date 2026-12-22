@@ -133,6 +133,13 @@ test("the build puts every file of the extension folder into the extension", { s
   assert.deepEqual(files(resources), files(join(ROOT, "extension")));
 });
 
+test("a link from the window leads to a part of the README that is there", () => {
+  const [, part] = /open\(Self\.help \+ "#([\w-]+)"\)/.exec(text("xcode/Safari MCP/App/GuideModel.swift")), readme = text("README.md");
+  // GitHub makes the address of a heading out of its words.
+  const headings = [...readme.matchAll(/^#+ (.+)$/gm)].map(([, words]) => words.toLowerCase().replace(/[^\w\- ]/g, "").replaceAll(" ", "-"));
+  assert.ok(headings.includes(part) || readme.includes(`<a name="${part}"></a>`), `README.md has no part #${part}`);
+});
+
 test("the manifest names only files that exist", () => {
   const named = [
     ...Object.values(manifest.icons), ...manifest.background.scripts, ...manifest.content_scripts.flatMap((one) => one.js),
