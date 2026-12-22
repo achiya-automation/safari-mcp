@@ -2,7 +2,7 @@
 // without building the app. Building the app on a developer's Mac registers a second copy of the Safari
 // extension, and Safari may then switch to it.
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -68,4 +68,25 @@ export function typecheck(sources, { macos, flags = [] }) {
     "-sdk", compiler.sdk, "-target", `${arch}-apple-macos${macos}`, ...sources,
   ], { encoding: "utf8" });
   return { ok: status === 0, stderr };
+}
+
+/** The Swift files of one or more folders of the app. */
+export const sourcesIn = (...folders) => folders.flatMap((name) => readdirSync(join(APP, name)).filter((file) => file.endsWith(".swift")).map((file) => join(APP, name, file)));
+
+/**
+ * What a catalog of strings looks like after Xcode has compared it with the code: a new string is added without
+ * a translation, and one that no code uses any more is marked "stale".
+ */
+export function syncedCatalog(catalog, sources) {
+  const folder = temporaryFolder("words");
+  const extracted = spawnSync(compiler.swiftc, [
+    "-emit-module", "-module-name", "Words", "-o", join(folder, "Words.swiftmodule"), "-parse-as-library", "-swift-version", "6",
+    "-sdk", compiler.sdk, "-target", `${arch}-apple-macos13.0`, "-emit-localized-strings", "-emit-localized-strings-path", folder, ...sources,
+  ], { encoding: "utf8" });
+  if (extracted.status !== 0) throw new Error(`swiftc could not read the words:\n${extracted.stderr}`);
+  const copy = join(folder, "Localizable.xcstrings");
+  copyFileSync(join(APP, catalog), copy);
+  const found = readdirSync(folder).filter((file) => file.endsWith(".stringsdata")).map((file) => join(folder, file));
+  run("/usr/bin/xcrun", ["xcstringstool", "sync", copy, "--stringsdata", ...found]);
+  return JSON.parse(readFileSync(copy, "utf8"));
 }
