@@ -176,7 +176,7 @@ export function nextAmongLanes(queue, servedAt, runs, state) {
 export function createLine() {
   /** @type {Map<string, number>} */
   const servedAt = new Map(); // session -> its last turn, the session served longest ago first
-  /** @type {Map<string, { count: number, named: boolean }>} */
+  /** @type {Map<string, { count: number, named: boolean, rings: boolean }>} */
   const offers = new Map(); // worker -> what it was promised, when that is more than every worker gets
   /** @type {Map<string, Run>} */
   const runs = new Map(); // command id -> its run
@@ -324,6 +324,7 @@ export function noAnswer({ type, session = "", reads = false, dispatched, gone =
     : neverStarted({ session, waited, running, waiting, lanes, pollAgo, now });
 }
 
+/** @returns {Answer} */
 function taken({ type, reads, gone, waited }) {
   const aboutTabs = ABOUT_TABS.has(type);
   const what = type === "evaluate" ? "script" : plain(type);
@@ -345,6 +346,7 @@ function taken({ type, reads, gone, waited }) {
   return { code: "MAYBE_RAN", ran: "maybe", message: `${happened} It may have happened: ${next}` };
 }
 
+/** @returns {Answer} */
 function neverStarted({ session, waited, running, waiting, lanes, pollAgo, now }) {
   const others = waiting > 1 ? ` (${waiting} are waiting)` : "";
   if (running) {
