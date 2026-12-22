@@ -46,7 +46,7 @@ import {
 } from "./worker-ledger.js";
 import { Socket } from "node:net";
 import { ignoreTypeOfServiceEinval } from "./node-compat.js";
-import { consumePairingCode } from "./pairing.js";
+import { consumePairingCode, pairingReply } from "./pairing.js";
 import { CHALLENGE_PATH, createChallengeStore, issueChallenge, nonceIsCurrent, verifyRequest } from "./bridge-challenge.js";
 import { profileWindowTest } from "./injected-escape.js";
 import {
@@ -1301,8 +1301,8 @@ try {
       return;
     }
 
-    // POST /pair — `safari-mcp pair` printed a one-time code; the extension's popup trades
-    // it here for the bridge token, so a downloaded app needs none built in. Unlike the
+    // POST /pair — safari_setup or `safari-mcp pair` showed a one-time code; the extension's popup
+    // trades it here for the bridge token, so a downloaded app needs none built in. Unlike the
     // routes below, a missing Origin is refused too: only an extension page may ask, and a
     // web page cannot send an extension origin. The token goes only into this response body.
     if (req.method === "POST" && req.url === "/pair") {
@@ -1323,12 +1323,7 @@ try {
         let code = "";
         try { code = String(JSON.parse(body)?.code ?? ""); } catch {}
         const verdict = consumePairingCode(code);
-        const reply = {
-          ok: [200, { token: BRIDGE_TOKEN }],
-          invalid: [401, { error: "That pairing code is not valid. Check it, or run npx safari-mcp pair for a new one." }],
-          missing: [401, { error: "No pairing code is waiting. Run npx safari-mcp pair first." }],
-          expired: [410, { error: "That pairing code has expired. Run npx safari-mcp pair for a new one." }],
-        }[verdict];
+        const reply = pairingReply(verdict, BRIDGE_TOKEN);
         if (verdict === "ok") console.error("[Safari MCP] A Safari extension paired with this bridge.");
         res.writeHead(reply[0], { "Content-Type": "application/json", "Cache-Control": "no-store" });
         res.end(JSON.stringify(reply[1]));
