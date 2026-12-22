@@ -94,7 +94,7 @@ function missed(name, reply, text, host) {
   if (name === "safari_verify_state") {
     try { return JSON.parse(text).match === false; } catch { return false; }
   }
-  return asks(name) ? /^(?:Element not found|Tab not found|TIMEOUT)\b/.test(text) : host.missed(text);
+  return asks(name) ? /^(?:\{"error":")?(?:Element not found|Tab not found|TIMEOUT)\b/.test(text) : host.missed(text);
 }
 
 // ---------- time ----------

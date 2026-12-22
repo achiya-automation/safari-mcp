@@ -2477,7 +2477,7 @@ function _isBatchSemanticFailure(result) {
   if (Array.isArray(result)) return result.some(_isBatchSemanticFailure);
   if (result && typeof result === "object") return result.ok === false;
   if (typeof result !== "string") return false;
-  return /(?:^|\n)\s*(?:Element not found|Not found|Tab not found|TIMEOUT|No click target|Typed 0 chars)\b/i.test(result) ||
+  return /(?:^|\n)\s*(?:\{"error":")?(?:Element not found|Not found|Tab not found|TIMEOUT|No click target|Typed 0 chars)\b/i.test(result) ||
     /(?:^|\n)\s*Selected:\s*(?:\(index -1\))?\s*$/im.test(result);
 }
 
@@ -5699,7 +5699,7 @@ server.tool(
 
 server.tool(
   "safari_click_and_wait",
-  "Click an element, then wait until `waitFor` is there or, without it, until the page has loaded. Returns {title, url, clicked}.",
+  "Click an element, then wait until `waitFor` is there or, without it, until the page has loaded. Returns {title, url, clicked}, and `error` when that did not come in time.",
   {
     selector: z.string().optional().describe("CSS selector to click"),
     text: z.string().optional().describe("Visible text to click"),

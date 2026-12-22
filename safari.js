@@ -7484,23 +7484,24 @@ export async function clickAndWait({ selector, text, waitFor: waitSelector, time
   let clickedInfo = '';
   try { const c = JSON.parse(clickResult); if (c.error) return clickResult; clickedInfo = c.clicked || ''; } catch {}
   // Step 2: wait from Node — `do JavaScript` can't await an in-page loop.
-  const deadline = Date.now() + Number(timeout);
   await new Promise(r => setTimeout(r, 300));
-  while (Date.now() < deadline) {
+  const deadline = Date.now() + Number(timeout);
+  let came = false;
+  while (!came && Date.now() < deadline) {
     try {
-      if (safeWait) {
-        if (await _inTab(tab, `document.querySelector('${safeWait}')?'1':''`, { stamp: true, timeout: 5000 }) === '1') break;
-      } else if (await _inTab(tab, 'document.readyState', { stamp: true, timeout: 5000 }) === 'complete') {
-        break;
-      }
+      came = safeWait
+        ? await _inTab(tab, `document.querySelector('${safeWait}')?'1':''`, { stamp: true, timeout: 5000 }) === '1'
+        : await _inTab(tab, 'document.readyState', { stamp: true, timeout: 5000 }) === 'complete';
     } catch (err) {
       if (err.tabUnproven) throw err;
       /* page navigating */
     }
-    await new Promise(r => setTimeout(r, 200));
+    if (!came) await new Promise(r => setTimeout(r, 200));
   }
   const final = await _inTab(tab, `JSON.stringify({title:document.title,url:location.href})`, { stamp: true, timeout: 5000 });
-  try { const p = JSON.parse(final); p.clicked = clickedInfo; return JSON.stringify(p); } catch { return final; }
+  // A wait that ended at its deadline used to answer as one that found its element, and the caller went on.
+  const missing = came ? {} : { error: `TIMEOUT after ${timeout}ms waiting for ${waitSelector ? `selector: ${waitSelector}` : "the page to load"}. The click was done.` };
+  try { return JSON.stringify({ ...missing, ...JSON.parse(final), clicked: clickedInfo }); } catch { return final; }
 }
 
 // Fill form + submit — common for login, search, etc.
