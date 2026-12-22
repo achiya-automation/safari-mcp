@@ -82,11 +82,22 @@ function send(port, call, seconds) {
   });
 }
 
-/** Who is calling: the name it was given, the session of Claude Code, or else the shell that this process was started from. */
-function callerOf(flags, port) {
-  const name = flags.as || process.env.SAFARI_MCP_AS || process.env.CLAUDE_CODE_SESSION_ID || `ppid:${process.ppid}`;
-  return createHash("sha256").update(`${port}|${name}`).digest("hex").slice(0, 16);
+/**
+ * The script that this command is in, or the shell that it was typed into. The process that started it would not do, because
+ * a shell makes copies of itself for $(…), a pipe or a loop: the tab of `tab=$(safari-mcp open … -q)` would belong to one of
+ * them, and the next line would not find it. A script and a shell at a prompt lead a group of processes. Such a copy does not.
+ */
+function startedBy(pid = process.ppid) {
+  try {
+    const line = execFileSync("/bin/ps", ["-o", "ppid=", "-o", "pgid=", "-o", "lstart=", "-p", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    const [, parent, leader, since] = line.match(/(\d+)\s+(\d+)\s+(.*)/);
+    return Number(leader) === pid || Number(parent) <= 1 ? `${pid} since ${since}` : startedBy(Number(parent));
+  } catch { return String(pid); }
 }
+
+const nameGiven = (flags) => flags.as || process.env.SAFARI_MCP_AS || process.env.CLAUDE_CODE_SESSION_ID;
+/** Who is calling: the name it was given, the session of Claude Code, or else the script or the shell. */
+const callerOf = (flags, port) => createHash("sha256").update(`${port}|${nameGiven(flags) || startedBy()}`).digest("hex").slice(0, 16);
 
 // ---------- which tab ----------
 
@@ -116,13 +127,16 @@ function tabCalled(name, tabs) {
   return tab;
 }
 
-function onlyTab(tabs) {
+function onlyTab(tabs, flags) {
   if (tabs.length === 1) return tabs[0];
-  throw tabs.length ? new Stop("TAB", `Which tab?${list(tabs)}`, "add -t and its name") : new Stop("TAB", "No tab is open.", "safari-mcp open <url>");
+  if (tabs.length) throw new Stop("TAB", `Which tab?${list(tabs)}`, "add -t and its name");
+  // Some agents start a shell for every command, and then none of them finds the tab of the one before.
+  throw new Stop("TAB", "No tab is open.", `safari-mcp open <url>${nameGiven(flags) ? "" : ". A tab that another shell opened needs the same --as <name> in both commands"}`);
 }
 
 /** The tab that a command works in, or null. Names stand for receipts wherever a call may have one. */
-function placeOf(call, { tab: wanted }, tabs) {
+function placeOf(call, flags, tabs) {
+  const { tab: wanted } = flags;
   if (call.url) {
     if (wanted) throw wrong("This opens a tab of its own, so leave --tab out.");
     return null;
@@ -131,7 +145,7 @@ function placeOf(call, { tab: wanted }, tabs) {
   for (const step of call.steps || []) [step, step?.args].forEach(unnamed);
   if (wanted || call.receipt) return tabCalled(wanted || call.receipt, tabs);
   if (tabs.length !== 1 && !needsTab(call.steps || [])) return null;
-  return onlyTab(tabs);
+  return onlyTab(tabs, flags);
 }
 
 // ---------- what is printed ----------
@@ -179,7 +193,7 @@ function report(result, { json: asJson = false, quiet = false } = {}) {
 
 async function close(words, flags, { names, ask }) {
   const open = names.tabs();
-  const wanted = flags.all ? open : words.length || flags.tab ? (words.length ? words : [flags.tab]).map((name) => tabCalled(name, open)) : [onlyTab(open)];
+  const wanted = flags.all ? open : words.length || flags.tab ? (words.length ? words : [flags.tab]).map((name) => tabCalled(name, open)) : [onlyTab(open, flags)];
   const closed = [];
   const notes = [];
   for (const { name, receipt } of wanted) {

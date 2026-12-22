@@ -233,6 +233,33 @@ test("callers do not see each other's tabs, and what they keep is private", asyn
   assert.ok(!existsSync(join(kept, old)));
 });
 
+test("a script is one caller, also in $(…), in a pipe and in a loop, where the shell makes a copy of itself", async () => {
+  const script = join(home, "basket.sh");
+  writeFileSync(script, `mcp() { "${process.execPath}" "${CLI}" "$@"; }
+tab=$(mcp open ${SHOP} -q)
+mcp read -t "$tab" -q | cat
+printf 'Pay\\nPrint\\n' | while read -r word; do mcp click "$word" -q < /dev/null; done
+(mcp tabs -q)
+echo "$(mcp close | tr a-z A-Z)"
+mcp read || echo "ended with $?"
+`);
+  const env = { PATH: process.env.PATH, HOME: home, SAFARI_MCP_BRIDGE_PORT: String(port) };
+  // `detached`: it leads a group of processes, as a script does that is started at a prompt or by launchd.
+  const ends = (shell) => new Promise((done) => {
+    const child = spawn(shell, [script], { detached: true, env, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (chunk) => { out += chunk; });
+    child.stderr.on("data", (chunk) => { err += chunk; });
+    child.on("close", () => done({ out, err }));
+  });
+  // Two at once, which do not see each other's tabs. The bash of macOS copies itself more often than zsh does.
+  for (const { out, err } of await Promise.all([ends("/bin/bash"), ends("/bin/zsh")])) {
+    assert.equal(out, `[read]\n[click]\n[click]\nt1 ${SHOP}\nCLOSED T1\nended with ${EXIT.TAB}\n`);
+    assert.match(err, /^safari-mcp: Nothing ran\. No tab is open\.\nnext: safari-mcp open <url>\. A tab that another shell opened needs the same --as <name> in both commands\n$/);
+  }
+});
+
 test("twenty tabs that one caller opens at once get twenty names", async () => {
   const names = await Promise.all(Array.from({ length: 20 }, (_, i) => ran(["open", `${SHOP}/${i}`, "-q"], { as: "twenty" })));
   assert.deepEqual(new Set(names), new Set(Array.from({ length: 20 }, (_, i) => `t${i + 1}`)));
