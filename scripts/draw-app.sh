@@ -12,9 +12,9 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 xcrun swiftc -parse-as-library -swift-version 5 -target "$(uname -m)-apple-macos13.0" -o "$work/draw" \
-  "$root/test/app/draw.swift" "$app/Shared/TokenFile.swift" "$app/Shared/ControlStatus.swift" \
-  "$app/App/Guide.swift" "$app/App/Look.swift" "$app/App/GuideView.swift" "$app/App/StepsView.swift" \
-  "$app/App/NowView.swift" "$app/App/BlockedView.swift"
+  "$root/test/app/draw.swift" "$root/test/app/samples.swift" "$app/Shared/ControlStatus.swift" "$app/App/Look.swift" \
+  "$app/App/Guide.swift" "$app/App/GuidePage.swift" "$app/App/GuideView.swift" "$app/App/StepPicture.swift" \
+  "$app/App/Sentence.swift" "$app/App/Paragraph.swift" "$app/App/SentenceView.swift"
 # The tool finds its words beside itself, the way an app finds them in its bundle.
 xcrun xcstringstool compile "$app/App/Localizable.xcstrings" --output-directory "$work"
 "$(xcode-select -p)/../Applications/Icon Composer.app/Contents/Executables/ictool" "$app/App/AppIcon.icon" --export-image \
