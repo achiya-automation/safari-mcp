@@ -1652,11 +1652,14 @@ try {
             res.end(JSON.stringify({ match: false, error: "Safari is not running" }));
             return;
           }
+          // On a locked screen no window says its name. The one that proved this profile before is
+          // still its window, and is known by its id.
+          const provenId = safeProfile === process.env.SAFARI_PROFILE ? safari.provenWindowId() : 0;
           const script = `tell application "Safari"
             repeat with w in every window
               repeat with t in every tab of w
                 if name of t contains "${safeNonce}" then
-${profileWindowTest(safeProfile, "w", "isProfileWindow")}
+${profileWindowTest(safeProfile, "w", "isProfileWindow", provenId)}
                   if isProfileWindow then
                     return "match"
                   else

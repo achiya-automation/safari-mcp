@@ -115,6 +115,25 @@ test("on a locked screen the page opens in the window that was proven before, an
   await server.until("the page", () => mac.done().length);
   await (await extension.load()).serve("clicked");
   assert.deepEqual(await call, { result: "clicked" });
+
+  // The same window also proves the profile of an extension that is here for the first time.
+  const newcomer = server.extension();
+  assert.deepEqual(await newcomer.prove(), { match: true });
+  assert.equal((await newcomer.prove("Personal")).inconclusive, true, "it says nothing about any other profile");
+});
+
+test("a server that started on a locked screen knows no window, and guesses none", async (t) => {
+  const mac = makeMac(t);
+  mac.set("locked");
+  const server = await startServer(t, { mac });
+  assert.equal((await server.extension().prove()).inconclusive, true);
+  const call = server.send("new_tab");
+  await server.secs(2);
+  assert.deepEqual(mac.done(), []);
+  mac.set("locked", false);
+  assert.deepEqual(await server.extension().prove(), { match: true });
+  await (await server.extension().load()).serve("opened");
+  assert.deepEqual(await call, { result: "opened" });
 });
 
 test("SAFARI_MCP_WAKE stops at an earlier way", async (t) => {

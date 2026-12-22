@@ -49,6 +49,7 @@ case "$2" in
   echo "opened $window" ;;
 *"close tab i of target"*) echo "page closed" >> done; echo 1 ;;
 *'return "0|"'*) echo "\${window:-0}|" ;;
+*"name of t contains"*) [ "$window" ] && echo match || echo wrong:Safari ;;
 *) exit 1 ;;
 esac`,
 };
@@ -273,7 +274,19 @@ export async function startServer(t, { mac = makeMac(t), port = undefined, profi
       const ctx = randomBytes(16).toString("hex");
       const cap = createHmac("sha256", token).update(`safari-mcp-bell-v1|${ctx}|${bridge}`).digest("hex");
       const Origin = `safari-web-extension://${randomUUID()}`;
+      const signed = (id) => ({ "X-Safari-MCP-Token": token, "X-Safari-MCP-Worker": id });
+      const post = (id, path, body = undefined) => call(bridge, "POST", path, { ...signed(id), Origin, ...json }, body);
+      const connect = (id) => post(id, `/connect?verifier=existing-tab-v1&protocol=${PROTOCOL}&build=${BUILD}${can ? `&can=${can}` : ""}`);
       return {
+        /**
+         * What the server answers a background script that never proved its profile, and has written a
+         * number into the title of a page to do so: { match, inconclusive }.
+         */
+        async prove(expectedProfile = profile) {
+          const id = randomBytes(16).toString("hex");
+          await connect(id);
+          return (await post(id, "/verify-profile", { nonce: "123456789", expectedProfile })).body;
+        },
         /** Its page asks for the bell. The promise is the answer; gone() closes the page. */
         bell(on = "automation") {
           const asked = call(bridge, "GET", `/bell?ctx=${ctx}&cap=${cap}&on=${on}`);
@@ -283,16 +296,13 @@ export async function startServer(t, { mac = makeMac(t), port = undefined, profi
         /** Safari loads its background script, which connects. `code` is the end of the handshake. */
         async load() {
           const id = randomBytes(16).toString("hex");
-          const headers = { "X-Safari-MCP-Token": token, "X-Safari-MCP-Worker": id };
-          const ask = (path) => call(bridge, "GET", path, headers);
-          const post = (path, body = undefined) => call(bridge, "POST", path, { ...headers, Origin, ...json }, body);
-          const hello = await post(`/connect?verifier=existing-tab-v1&protocol=${PROTOCOL}&build=${BUILD}${can ? `&can=${can}` : ""}`);
-          const { code } = hello.code === 200 && profile ? await post("/extension-verified") : hello;
+          const hello = await connect(id);
+          const { code } = hello.code === 200 && profile ? await post(id, "/extension-verified") : hello;
           const worker = {
             id, code, wake: hello.body.wake,
-            poll: () => ask("/poll"),
-            beat: () => post("/heartbeat"),
-            answer: (command, result = "done") => post("/result", { type: "response", id: command.id, ...(result instanceof Error ? { error: result.message } : { result }) }),
+            poll: () => call(bridge, "GET", "/poll", signed(id)),
+            beat: () => post(id, "/heartbeat"),
+            answer: (command, result = "done") => post(id, "/result", { type: "response", id: command.id, ...(result instanceof Error ? { error: result.message } : { result }) }),
             /** Takes the next command; empty polls are asked again, as the real worker does. */
             async take() {
               for (;;) {
