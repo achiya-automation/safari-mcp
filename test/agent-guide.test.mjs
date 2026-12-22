@@ -17,20 +17,18 @@ test("the server instructions fit what Claude Code keeps (4,096 characters) with
   assert.ok(SERVER_INSTRUCTIONS.length < 2000, `instructions grew to ${SERVER_INSTRUCTIONS.length} characters`);
 });
 
-// Another part of this release registers it (polish/control); once that is merged this set can go.
-const ARRIVING = new Set(["safari_ask_person"]);
 const named = [...SERVER_INSTRUCTIONS.matchAll(/safari_[a-z_]+/g)].map((m) => m[0]).filter((n) => !n.endsWith("_"));
 
 test("every tool the instructions name exists", () => {
   assert.ok(named.length >= 8);
-  for (const name of named.filter((n) => !ARRIVING.has(n))) {
+  for (const name of named) {
     assert.ok(registered.has(name), `instructions name ${name}, which index.js does not register`);
   }
 });
 
 test("every tool the instructions name is in the core profile, so they are true on a small install too", () => {
   const core = new Set(indexSrc.match(/const _CORE_TOOLS = `([^`]*)`/)[1].trim().split(/\s+/).map((n) => `safari_${n}`));
-  for (const name of named.filter((n) => !ARRIVING.has(n))) assert.ok(core.has(name), `${name} is not in _CORE_TOOLS`);
+  for (const name of named) assert.ok(core.has(name), `${name} is not in _CORE_TOOLS`);
 });
 
 test("the instructions teach the one-call look, one search for the tools, and when to turn to the person", () => {

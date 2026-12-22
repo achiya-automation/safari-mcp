@@ -7593,7 +7593,10 @@ export async function clickAndWait({ selector, text, waitFor: waitSelector, time
 export async function fillAndSubmit({ fields, submitSelector }) {
   // A load the form's own change or blur events start is the step's own load too.
   const since = Date.now();
-  await fillForm({ fields });
+  const filled = String(await fillForm({ fields }));
+  if (/^(?:Not found|Nothing was chosen):/m.test(filled)) {
+    throw new Error(`The form was not submitted, because a field did not take its value:\n${filled}\nThe other fields are filled. Correct that one and call again.`);
+  }
   const tab = await _sessionTab('fillAndSubmit');
   // The submit click runs in the tab the polls below watch, in a page that still carries the
   // session's marker (_inTab). A click that proved its tab by a scan of its own could submit in the

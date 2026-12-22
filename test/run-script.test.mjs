@@ -23,7 +23,7 @@ const sites = () => ({
   [SHOP]: {
     title: "Shop", text: "Your basket", vars: { total: 42 },
     elements: {
-      "#buy": says("Buy"), "#mail": { tag: "INPUT", value: "" },
+      "#buy": says("Buy"), "#mail": { tag: "INPUT", value: "" }, "#size": { tag: "SELECT", options: ["Small", "Large"], value: "Small" },
       "#leave": { tag: "BUTTON", text: "Leave", click: (tab, safari) => { safari.load(tab, LOGIN); } },
       "#sign-in": { tag: "BUTTON", text: "Sign in", popup: LOGIN },
       "#sso": { tag: "BUTTON", text: "Company sign-in", popup: OLD },
@@ -150,6 +150,11 @@ for (const [mode, options] of [["with a profile", { profile: "Automation" }], ["
     test("a tool that finds nothing to act on, or is refused, ends the call as well", async () => {
       const missing = await run(s, { url: SHOP, steps: [{ do: "click", selector: "#nope", timeout: 0 }, { do: "read" }] });
       assert.match(missing.text, /^Step 1 of 2 \(click\): Element not found: #nope.*\. Step 2 did not run\. The tab was closed\.$/);
+      const size = (value) => run(s, { url: SHOP, steps: [{ do: "select_option", selector: "#size", value }, { do: "click", selector: "#buy" }] });
+      assert.equal((await size("Huge")).text, 'Step 1 of 2 (select_option): Nothing was chosen: this list has no "Huge". It has: Small | Large. Step 2 did not run. The tab was closed.');
+      assert.deepEqual(s.safari.effects, [], "a form is not sent with a choice nobody made");
+      assert.equal((await size("Large")).isError, false);
+      s.safari.effects.length = 0;
       s.safari.before = (type) => { if (type === "click") throw new Error("Tab safety: nothing is clicked here"); };
       const refused = await run(s, { url: SHOP, steps: [{ do: "read" }, { do: "click", selector: "#buy" }, { do: "read" }] });
       assert.match(refused.text, /^Step 2 of 3 \(click\): Tab safety: nothing is clicked here\. Step 1 ran; step 3 did not\. The tab was closed\.\n\n/);

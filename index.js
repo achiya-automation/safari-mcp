@@ -3055,7 +3055,7 @@ function _isBatchSemanticFailure(result) {
   if (Array.isArray(result)) return result.some(_isBatchSemanticFailure);
   if (result && typeof result === "object") return result.ok === false;
   if (typeof result !== "string") return false;
-  return /(?:^|\n)\s*(?:\{"error":")?(?:Element not found|Not found|Tab not found|TIMEOUT|No click target|Typed 0 chars)\b/i.test(result) ||
+  return /(?:^|\n)\s*(?:\{"error":")?(?:Element not found|Not found|Tab not found|TIMEOUT|No click target|Typed 0 chars|Nothing was chosen)\b/i.test(result) ||
     /(?:^|\n)\s*Selected:\s*(?:\(index -1\))?\s*$/im.test(result);
 }
 
@@ -4357,7 +4357,7 @@ server.tool(
 
 server.tool(
   "safari_snapshot",
-  "The page as compact text, with a ref for every element you can act on: click, fill and type take {ref:'0_5'}. The way to see a page before acting in it; for its looks take safari_screenshot. Refs hold until the next snapshot. A secret in a link's address (a token, a signature) shows as [redacted]: click that link by its ref.",
+  "The page as compact text, with a ref for every element you can act on (click, fill and type take {ref:'0_5'}) and the state of every control: checked, expanded, selected, required, invalid, disabled. The way to see a page before acting in it; for its looks take safari_screenshot. Refs hold until the next snapshot. A secret in a link's address (a token, a signature) shows as [redacted]: click that link by its ref.",
   {
     selector: z.string().optional().describe("CSS selector for subtree (default: full page)"),
     receipt: _RECEIPT_PARAM,
@@ -5558,7 +5558,8 @@ server.tool(
   "Give a file of this Mac to an <input type='file'>, without a file dialog. Do not click the input first; a dialog that is open already is closed. 'verified 0 files' can also mean that the site took the file with a handler of its own: look at the page. For an image in a composer pass verifyPreview:true, since some sites say 'attached' and publish without it.",
   {
     receipt: _RECEIPT_PARAM,
-    selector: z.string().describe("CSS selector of the file input"),
+    ref: z.string().optional().describe("Ref of the file input from the latest safari_snapshot, which lists a hidden one too"),
+    selector: z.string().optional().describe("CSS selector of the file input"),
     filePath: z.string().describe("Absolute path to the file to upload"),
     verifyPreview: z.boolean().optional().describe("Expect the page to show a preview of the image; without one, use the real file dialog. For images in a composer."),
     forceNative: z.boolean().optional().describe("Use the real file dialog at once, for a site that refuses other uploads. Needs an unlocked screen and brings Safari forward for a moment."),
@@ -5567,10 +5568,14 @@ server.tool(
     // The receipt first: for a caller with no state of its own it is what names the tab, and the
     // guard has to see it. The upload bypasses extensionOrFallback, so assert ownership here.
     _assertTabOwnership("upload_file", _explicitReceipt(args));
+    if (!args.ref && !args.selector) {
+      throw new Error("Nothing was uploaded: say which file input is meant, with `ref` or `selector`. safari_snapshot lists it, also one that the page hides.");
+    }
+    const selector = args.ref ? safari.refSelector(args.ref) : args.selector;
     if (args.forceNative) safari.needsMacPermission("Choosing the file in the Mac's own window (forceNative)");
     // AppleScript carries the file; it finds the tab by its marker in the profile's first window,
     // and the extension can say which of the profile's windows holds it (see _locusWindows).
-    const result = await safari.uploadFile({ ...args, locate: _tabLocusFromExtension });
+    const result = await safari.uploadFile({ ...args, selector, locate: _tabLocusFromExtension });
     return textResult(result);
   }
 );

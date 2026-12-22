@@ -74,7 +74,7 @@ function extensionEvaluate(browser, budgetMs) {
 /**
  * What an address shows. Every part is optional:
  *   title, text       what the page says (text may be a function of the tab)
- *   elements          { "#selector": { tag, text, value, href, popup, click(tab, safari) } }: a click on one with `href` opens it
+ *   elements          { "#selector": { tag, text, value, options, href, popup, click(tab, safari) } }: a click on one with `href` opens it
  *   redirect          the page sends the tab on to this address
  *   loadMs            the page takes this long to arrive
  *   refuses           "scripts": a policy with no eval and no inline script (github.com); "eval": inline scripts still run
@@ -325,6 +325,13 @@ export class FakeSafari {
     if (!element) return `Element not found: ${selector}`;
     element.value = value;
     return `Filled: ${element.tag || "INPUT"}`;
+  }
+  _select_option(tab, { selector, value }) {
+    const list = this.element(tab, selector);
+    if (!list) return `Element not found: ${selector}`;
+    if (!list.options.includes(value)) return `${refusal("Nothing was chosen: this list has no").message} "${value}". It has: ${list.options.join(" | ")}`;
+    list.value = value;
+    return `Selected: "${value}" (index ${list.options.indexOf(value)})`;
   }
   _press_key(tab, { key }) { return `Pressed: ${key}`; }
   _scroll(tab, { direction = "down", amount = 500 }) { return `Scrolled ${direction} ${amount}px`; }

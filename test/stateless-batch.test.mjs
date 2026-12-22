@@ -82,6 +82,9 @@ test("partial form misses and zero-effect mutations stop a batch", () => {
   assert.equal(failed("No click target"), true);
   assert.equal(failed("Typed 0 chars"), true);
   assert.equal(failed({ ok: false, error: "missing" }), true);
+  assert.equal(failed('Nothing was chosen: this list has no "Berlin". It has: Paris | Rome'), true);
+  assert.equal(failed('Filled: #name\nNothing was chosen: this list is disabled'), true, "one field of a form");
+  assert.equal(failed('Selected: "Nothing was chosen" (index 2)'), false);
   assert.equal(failed("Filled: #field1\nFilled: #field2"), false);
 });
 

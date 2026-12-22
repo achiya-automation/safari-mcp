@@ -220,3 +220,20 @@ test("without the extension safari_fill_form writes what it was given", async ()
   assert.equal(window.document.getElementById("land").value, "IL");
   assert.deepEqual(reply.split("\n").map((l) => l.split(":")[0]).filter((w) => /^(Filled|Selected|PARTIAL|Not found)$/.test(w)), ["Filled", "Filled", "Selected"]);
 });
+
+test("a form is not submitted when one of its fields did not take its value", async () => {
+  const window = page();
+  let submitted = 0;
+  const fillAndSubmit = new Function("fillForm", "_sessionTab", `${fnSource(SAFARI, "fillAndSubmit")}\nreturn fillAndSubmit;`)(
+    safariFn("fillForm", window), async () => { submitted++; throw new Error("on to the submit button"); }
+  );
+  const name = { selector: "#name", value: "Dana" };
+  await assert.rejects(fillAndSubmit({ fields: [name, { selector: "#land", value: "Atlantis" }] }), ({ message }) => {
+    assert.match(message, /^The form was not submitted, .*:\nFilled: .*\nNothing was chosen: this list has no "Atlantis"\. It has: .*\nThe other fields are filled\./);
+    return true;
+  });
+  await assert.rejects(fillAndSubmit({ fields: [name, { selector: "#nowhere", value: "x" }] }), /^Error: The form was not submitted, .*:\nFilled: .*\nNot found: #nowhere\n/);
+  assert.equal(submitted, 0);
+  await assert.rejects(fillAndSubmit({ fields: [name, { selector: "#land", value: "Israel" }] }), /on to the submit button/);
+  assert.equal(submitted, 1);
+});

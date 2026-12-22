@@ -17,8 +17,11 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import vm from "node:vm";
+import { startSafari } from "./fake-extension.mjs";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const safariSource = readFileSync(new URL("../safari.js", import.meta.url), "utf8");
@@ -47,6 +50,28 @@ for (const [tool, op] of [["safari_upload_file", "upload_file"], ["safari_paste_
     assert.ok(call > guard, "the engine call does not get the extension's locus, or runs before the guard");
   });
 }
+
+test("the file input is named by its ref or by a selector, and has to be named", async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "safari-mcp-upload-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const filePath = join(folder, "note.txt");
+  writeFileSync(filePath, "hello");
+  const s = await startSafari({ profile: "Automation" });
+  t.after(() => s.close());
+  const { receipt } = JSON.parse((await s.call("safari_new_tab", { url: "https://forms.test/new" })).text);
+  // The page of this test cannot hold a file: what counts is where the script would look for the input.
+  const lookedFor = async (input) => {
+    s.safari.commands.length = 0;
+    const reply = await s.call("safari_upload_file", { receipt, filePath, ...input });
+    const scripts = s.safari.sent("evaluate").map(({ payload }) => payload.script);
+    return { ...reply, where: scripts.map((script) => script.match(/var el = deepQuery\('(.*)'\);/)?.[1]).filter(Boolean) };
+  };
+  assert.deepEqual((await lookedFor({ ref: "0_5" })).where, ['[data-mcp-ref="0_5"]']);
+  assert.deepEqual((await lookedFor({ selector: "input[type=file]" })).where, ["input[type=file]"]);
+  const unnamed = await lookedFor({});
+  assert.deepEqual([unnamed.isError, unnamed.where], [true, []]);
+  assert.match(unnamed.text, /^Nothing was uploaded: say which file input is meant, with `ref` or `selector`\./);
+});
 
 // ---------- _locusWindows ----------
 
