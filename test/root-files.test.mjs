@@ -1,0 +1,63 @@
+#!/usr/bin/env node
+/**
+ * Files in the root that somebody outside this repository reads.
+ *
+ * The server uses none of them, so a mistake in one breaks no other test. It shows as a listing that
+ * cannot be built. The Dockerfile is the example: it copied three modules by name and went on doing so
+ * while the server grew to more than twenty.
+ *
+ *   Dockerfile   Glama builds a server from the Dockerfile in its repository, or from one it infers, to
+ *                list its tools.
+ *
+ * Run:  node --test test/root-files.test.mjs
+ */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import { posix } from "node:path";
+
+const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+const pkg = JSON.parse(read("package.json"));
+
+/** `entry`, the modules it imports, and the scripts they read from their own folder, all the way down. */
+function loadedFrom(entry, found = new Set()) {
+  if (found.has(entry)) return found;
+  found.add(entry);
+  const source = read(entry);
+  const imports = [...source.matchAll(/\b(?:from|import)\s*\(?\s*["'](\.{1,2}\/[^"']+)["']/g)];
+  const reads = [...source.matchAll(/\bjoin\(__dirname,\s*["']([^"']+\.js)["']\)/g)];
+  for (const [, file] of [...imports, ...reads]) loadedFrom(posix.join(posix.dirname(entry), file), found);
+  return found;
+}
+
+/** Where a file of this repository lands in the image, by the Dockerfile's COPY lines, or null. */
+function placeInImage(file, copies) {
+  for (const { from, to } of copies) {
+    const source = posix.normalize(from);
+    const pattern = source.replace(/[.+^${}()|[\]\\]/g, "\\$&").replaceAll("*", "[^/]*").replaceAll("?", "[^/]");
+    if (new RegExp(`^${pattern}$`).test(file)) return posix.join(to, posix.basename(file));
+    if (file.startsWith(`${source}/`)) return posix.join(to, file.slice(source.length + 1));
+  }
+  return null;
+}
+
+test("the Dockerfile installs on Linux and copies every file the server loads", () => {
+  const lines = read("Dockerfile").split("\n");
+  const copies = lines
+    .filter((line) => line.startsWith("COPY "))
+    .flatMap((line) => {
+      const words = line.trim().split(/\s+/).slice(1);
+      const to = words.pop();
+      return words.map((from) => ({ from, to }));
+    });
+  const entry = JSON.parse(lines.find((line) => line.startsWith("ENTRYPOINT ")).slice("ENTRYPOINT ".length)).at(-1);
+
+  const loaded = loadedFrom(entry);
+  assert.ok(loaded.size > 20 && loaded.has("mcp-helpers.js"), `the walk from ${entry} found only ${loaded.size} files`);
+  const missing = ["package.json", ...loaded].filter((file) => placeInImage(file, copies) !== file);
+  assert.deepEqual(missing, [], "the image lacks these files, or holds them in another folder");
+
+  // npm stops with EBADPLATFORM when package.json's "os" leaves out the system it runs on.
+  const install = lines.find((line) => /^RUN npm (ci|install)\b/.test(line)) ?? "";
+  if (!pkg.os.includes("linux")) assert.match(install, / --force\b/, "npm refuses to install on Linux without --force");
+});
