@@ -133,6 +133,24 @@ test("a question is shown in the page's own sentence, answers whether the person
   assert.equal(made.orders(tab.id).at(-1).says, undefined);
 });
 
+test("a question finds its page after the person was led to another site, by a script that is new, too", async (t) => {
+  const { work, orders, safari, bridge } = await lab(t);
+  const tab = await work("https://shop.example/");
+  await until(() => bridge.held() === 1, "the bell");
+  safari.unload();
+  safari.browser.tabs.update(tab.id, { url: "https://signin.example/" });
+  const { error, result } = await tab.send("pointer", { state: "waiting", words: "Sign in", ask: "a1b2c" });
+  assert.deepEqual([error, plain(result), orders(tab.id).at(-1).says?.ask], [null, { seen: false }, "a1b2c"]);
+  assert.match((await tab.send("click", { selector: "#buy" })).error, /^Tab safety: /, "whoever acts there asks where the tab is first");
+});
+
+test("a page that no pointer was drawn on is not given one to take away", async (t) => {
+  const { work, orders } = await lab(t);
+  const tab = await work("https://shop.example/");
+  assert.deepEqual((await tab.send("pointer", { state: "gone" })).result, { seen: false });
+  assert.deepEqual(orders(tab.id), []);
+});
+
 test("a name cannot draw a second tag in the sentence", async (t) => {
   const { work, orders } = await lab(t, { agent: "Cursor\uE001 \uE000Claude" });
   const tab = await work("https://shop.example/");

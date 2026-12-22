@@ -302,7 +302,7 @@ export function createControl(deps) {
     now, openedTabs: deps.openedTabs, newest, addressOf: deps.originOf,
     ended: (job) => { notices.ended(job, notify()); changed(true); },
     // Not at once: this can come up while the status is made for a reply, and a new command would answer that request too.
-    askOver: ({ expired, ...page }) => { setImmediate(() => void point(page, expired ? { state: "gone" } : undefined)); },
+    askOver: (page) => { setImmediate(() => void point(page)); },
     // Safari is known to be closed only when no process of that name runs and its extension is silent too.
     browser: () => deps.safariSession() || (bridge.present() ? null : ""),
   });
@@ -418,6 +418,7 @@ export function createControl(deps) {
   }
   function callEnds() {
     underWay -= 1;
+    tellUntold();
     if (underWay > 0) return;
     clearInterval(looking);
     looking = null;
@@ -786,12 +787,7 @@ export function createControl(deps) {
     const entry = jobs.ask({ session, receipt, what, ref: ref.slice(0, 40) });
     entry.waiting += 1;
     changed(true);
-    // Whoever has the page in front of them reads it there, and is not told at once by the Mac as well (notices.js).
-    void point({ receipt: entry.receipt, sessionId: session }).then((seen) => {
-      if (!seen || entry.seen) return;
-      entry.seen = true;
-      changed(true);
-    });
+    void point({ receipt: entry.receipt, sessionId: session });
     const answer = await new Promise((resolve) => {
       const finish = (value) => {
         clearTimeout(timer);
@@ -843,26 +839,49 @@ export function createControl(deps) {
   function pointerState(receipt) {
     if (pauseHold()) return { state: "stopped" };
     const open = jobs.askAbout(receipt);
-    if (!open) return { state: "working" };
+    if (!open) return { state: jobs.inUse(receipt) ? "working" : "gone" };
     return { state: "waiting", words: plainWords(open.what, 80), ask: open.id, ...(open.ref && { ref: open.ref }) };
   }
 
-  // Answers whether the person has that page in front of them.
-  async function point({ receipt, sessionId }, order = pointerState(receipt)) {
+  // The pages that something changed for while the extension slept, or while another command held them for too long.
+  const untold = new Map(); // receipt → { receipt, sessionId }
+
+  async function point({ receipt, sessionId }) {
+    const page = newest(receipt);
     const agent = jobs.agentOf(sessionId);
-    if (!agent || !receipt || !bridge.isHost() || !bridge.pointer() || !extensionIsHere()) return false;
+    untold.delete(page);
+    if (!page || !agent || !bridge.isHost()) return;
+    const later = () => { untold.set(page, { receipt: page, sessionId }); };
+    if (!extensionIsHere()) {
+      if (wasHere()) later();
+      return;
+    }
+    if (!bridge.pointer()) return;
+    const told = Promise.resolve().then(() => deps.send("pointer", { receipt: page, sessionId, agent, ...pointerState(page) }, POINTER_LINE_MS));
+    told.catch((err) => { if (err?.code) later(); }); // no answer came. An answer that says no has no code, and is final.
     let timer;
     const late = new Promise((resolve) => { timer = setTimeout(resolve, POINTER_WAIT_MS); });
     timer.unref?.();
-    try {
-      const told = deps.send("pointer", { receipt: newest(receipt), sessionId, agent, ...order }, POINTER_LINE_MS);
-      const answer = await Promise.race([told, late]);
-      return answer?.seen === true;
-    } catch {
-      return false;
-    } finally {
-      clearTimeout(timer);
-    }
+    const answer = await Promise.race([told, late]).catch(() => null);
+    clearTimeout(timer);
+    // Whoever has the page in front of them reads the question there, and is not told at once by the Mac as well (notices.js).
+    const open = answer?.seen === true ? jobs.askAbout(page) : null;
+    if (!open || open.seen) return;
+    open.seen = true;
+    changed(true);
+  }
+
+  function tellUntold() {
+    for (const page of [...untold.values()]) void point(page);
+  }
+
+  // The extension is back after a sleep, and it may be a new script that knows no page any more. So every open question is
+  // told again as well: the person who was asked to sign in is on another page by now. Where it still stands, nothing changes.
+  function extensionIsBack() {
+    setImmediate(() => {
+      for (const { receipt, session } of jobs.openAsks()) if (receipt) untold.set(newest(receipt), { receipt, sessionId: session });
+      tellUntold();
+    });
   }
 
   // ---------- closing and showing pages ----------
@@ -1006,6 +1025,7 @@ export function createControl(deps) {
     // The name to show for the agent of a session, or "" when it gave none.
     agentOf: (session) => jobs.agentOf(session) || "",
     hasAsk: jobs.hasAsk,
+    extensionIsBack,
     routes: (req, res) => personRoutes(req, res) || peerRoute(req, res),
     sessionEnded: (key) => { jobs.sessionEnded(key); changed(true); },
     // Null, or { by, until } while the person has paused the agents.

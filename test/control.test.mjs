@@ -806,6 +806,66 @@ test("a question that nobody waits for any more goes from the page", async (t) =
   assert.deepEqual(pointers(w).map((one) => one.state), ["gone"], "half an hour after the last call, without anybody asking for the status");
 });
 
+test("what a page could not be told while the extension slept, it hears when the extension is back", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_766_400_000_000 });
+  const w = world({ now: () => Date.now(), askHoldMs: 1000 });
+  w.bridge.pointer = true;
+  const heard = async (action) => {
+    w.sent.length = 0;
+    await action?.();
+    await tick(t, 2000);
+    return pointers(w).map(({ receipt, state, words = "" }) => [receipt, state, words]);
+  };
+  const ask = (what, receipt) => w.tool("safari_ask_person", w.control.askPerson)({ what, receipt }, {});
+  const sleeps = () => { w.bridge.present = false; };
+  const isBack = () => { w.bridge.present = true; w.control.extensionIsBack(); };
+  await w.newTab({ url: "https://bank.example" }, {});
+  await w.newTab({ url: "https://news.example", receipt: RECEIPT_B }, {});
+
+  sleeps();
+  assert.deepEqual(await heard(() => void ask("Sign in", RECEIPT_A)), []);
+  assert.deepEqual(await heard(isBack), [[RECEIPT_A, "waiting", "Sign in"]]);
+  assert.deepEqual(await heard(isBack), [[RECEIPT_A, "waiting", "Sign in"]], "a new script knows of no question, and its page may be another one");
+  sleeps();
+  assert.deepEqual(await heard(() => press(w, `POST /control/v1/ask/${w.control.status().asks[0].id}/done`)), []);
+  assert.deepEqual(await heard(isBack), [[RECEIPT_A, "working", ""]]);
+  assert.deepEqual(await heard(isBack), [], "it has been told");
+
+  sleeps();
+  assert.deepEqual(await heard(() => press(w, "POST /control/v1/pause/0")), []);
+  assert.deepEqual((await heard(isBack)).sort(), [[RECEIPT_A, "stopped", ""], [RECEIPT_B, "stopped", ""]]);
+  await heard(() => press(w, "POST /control/v1/resume"));
+
+  // Nobody waited for the answer for half an hour, so the question is over. The page hears that too.
+  await heard(() => void ask("Pick a photo", RECEIPT_B));
+  sleeps();
+  await tick(t, 31 * MIN);
+  assert.deepEqual(await heard(isBack), [[RECEIPT_B, "gone", ""]]);
+});
+
+test("a page that something else went on in for too long hears its state when a call has ended", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_766_400_000_000 });
+  let answer = () => { throw Object.assign(new Error("Safari is still busy with another command"), { code: "BUSY" }); };
+  const w = world({ now: () => Date.now(), onSend: (type) => (type === "pointer" ? answer() : {}) });
+  w.bridge.pointer = true;
+  await w.newTab({ url: "https://bank.example" }, {});
+  const read = w.tool("safari_read_page", async () => ok("read"));
+  await press(w, "POST /control/v1/pause/0");
+  await tick(t, 1);
+  assert.deepEqual(pointers(w).map((one) => one.state), ["stopped"]);
+  answer = () => ({ seen: true });
+  await read({ receipt: RECEIPT_A }, {});
+  await tick(t, 1);
+  assert.deepEqual(pointers(w).map((one) => one.state), ["stopped", "stopped"]);
+  // The extension's own no is final.
+  answer = () => { throw new Error("Tab safety: that tab is closed"); };
+  await press(w, "POST /control/v1/resume");
+  await tick(t, 1);
+  await read({ receipt: RECEIPT_A }, {});
+  await tick(t, 1);
+  assert.deepEqual(pointers(w).map((one) => one.state), ["stopped", "stopped", "working"]);
+});
+
 test("only an extension that is awake and draws a pointer hears of it, with a name, from the process that holds it", async () => {
   const say = async (options) => {
     const w = world({ askHoldMs: 20, ...options, bridge: { host: true, ready: true, present: true, generation: 1, refused: false, pointer: true, ...options.bridge } });

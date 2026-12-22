@@ -290,6 +290,39 @@ test("an extension that draws the agent's pointer hears what the agent waits for
   }
 });
 
+test("a question reaches its page although the extension slept, and once more when its script is a new one", async () => {
+  const host = await wholeServer({ mac, port: await freePort() });
+  const drawing = { ...host, can: "lanes,pointer", answers: { pointer: () => ({ seen: true }) } };
+  const first = await fakeExtension(drawing);
+  let next;
+  try {
+    const by = await host.agent();
+    const receipt = await newTab({ url: "https://bank.example/" }, by);
+    const told = (extension) => extension.sent("pointer").map((one) => `${one.payload.state}: ${one.payload.words}`);
+    first.asleep = true;
+    await by("safari_read_page", { receipt }); // the poll that was still open takes one command
+    await sleep(8300); // the server counts it as away after eight seconds
+    const waiting = by("safari_ask_person", { receipt, what: "Sign in to your bank" });
+    await host.until("the question", async () => (await host.status()).asks.length === 1);
+    await sleep(300);
+    assert.deepEqual(told(first), []);
+    first.asleep = false;
+    await host.until("the question on the page", () => told(first).length === 1);
+
+    // Safari ends the script as soon as nothing is open any more, and starts another one.
+    first.stop();
+    await by("safari_read_page", { receipt });
+    next = await fakeExtension(drawing);
+    await host.until("the question on the page once more", () => told(next).length === 1);
+    assert.deepEqual([told(first), told(next)], [["waiting: Sign in to your bank"], ["waiting: Sign in to your bank"]]);
+    await host.ask(`POST /control/v1/ask/${(await host.status()).asks[0].id}/done`);
+    assert.match((await waiting).text, /^done/);
+  } finally {
+    for (const one of [first, next]) one?.stop();
+    await host.stop();
+  }
+});
+
 test("the person's commands in a terminal stop the agents, show the page and close it", async () => {
   let said, front = 0;
   const type = async (line) => {

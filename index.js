@@ -1697,6 +1697,7 @@ try {
         res.end("Profile verification required");
         return;
       }
+      if (!_extensionIsHere()) _control.extensionIsBack();
       _extensionLastPollTime = Date.now(); // Keep connection alive — critical for stale detection
       _noteHomeContext(_activeHttpWorkerBuild, _activeHttpWorkerOrigin);
       _waker.polled(pollingWorkerId);
@@ -2442,6 +2443,7 @@ function _holderWasReplacedBy(workerId, origin) {
 function _takeOver(workerId) {
   _activeHttpWorkerMetAt = _workerLedger.get(workerId)?.firstSeen ?? Date.now();
   _settleLostCommands(workerId);
+  _control.extensionIsBack();
 }
 
 // Settles every command that was given to a worker other than `holder`.

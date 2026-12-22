@@ -141,7 +141,7 @@ export const shortId = (letter) => letter + randomBytes(4).toString("hex");
  * @param {() => string | null} [deps.browser] names the running Safari; "" while it is closed, null when unknown
  * @param {(job: { agent: string | null, task: string | null, host: string | null, answered: boolean, tookMs: number }) => void} [deps.ended]
  *   told of every page its agent was done with
- * @param {(ask: { receipt: string, sessionId: string, expired: boolean }) => void} [deps.askOver]
+ * @param {(ask: { receipt: string, sessionId: string }) => void} [deps.askOver]
  *   told of a question that nobody answered and nobody waits for any more
  */
 export function createJobs({
@@ -243,7 +243,7 @@ export function createJobs({
       if (silent) for (const page of [...pages.values()]) if (page.session === key) drop(page);
       if (silent || (session.ended && ![...pages.values()].some((page) => page.session === key))) sessions.delete(key);
     }
-    for (const ask of [...asks.values()]) if (!ask.waiting && t - ask.at >= ASK_MS) dropAsk(ask, true);
+    for (const ask of [...asks.values()]) if (!ask.waiting && t - ask.at >= ASK_MS) dropAsk(ask);
   }
 
   // ---------- calls ----------
@@ -278,7 +278,7 @@ export function createJobs({
       }
       // The agent acts in the page again, so it no longer waits for the person there. It may have seen for itself
       // that the thing is done, and nobody pressed the button.
-      if (ACTS.has(page.doing)) for (const ask of [...asks.values()]) if (!ask.waiting && sameTarget(ask, page)) dropAsk(ask, false);
+      if (ACTS.has(page.doing)) for (const ask of [...asks.values()]) if (!ask.waiting && sameTarget(ask, page)) dropAsk(ask);
     }
     if (task) noteCallTask(call, task);
     return call;
@@ -394,9 +394,9 @@ export function createJobs({
     for (const hear of [...entry.heard]) hear(answer);
   }
 
-  function dropAsk(entry, expired) {
+  function dropAsk(entry) {
     asks.delete(entry.id);
-    if (!entry.answer) askOver({ receipt: entry.receipt, sessionId: entry.session, expired });
+    if (!entry.answer) askOver({ receipt: entry.receipt, sessionId: entry.session });
   }
 
   function answer(id) {
@@ -418,6 +418,7 @@ export function createJobs({
 
   const lastCall = (page) => Math.max(page.at, sessions.get(page.session)?.at || 0);
   const busy = (page) => page.running > 0;
+  const inUse = (page) => busy(page) || now() - page.at < WORKING_MS;
   // Left behind: the session that held it has ended or fell silent. A page its agent merely has not touched
   // is idle, not left: the agent may come back to it in the next call.
   const isLeft = (page, t) => {
@@ -514,11 +515,15 @@ export function createJobs({
     hasAsk: (key) => [...asks.values()].some((entry) => entry.session === key),
     // The question nobody answered yet about one page, or null.
     askAbout: (receipt) => openAsks().find((entry) => sameTarget(entry, { receipt })) || null,
-    // The pages an agent works in, with a call in the last minute, and those with a question open.
+    // Whether an agent works in that page: a call runs there, or one did in the last minute.
+    inUse(receipt) {
+      const page = pageByReceipt(receipt);
+      return Boolean(page && inUse(page));
+    },
+    // The pages an agent works in, and those with a question open.
     recent() {
       const open = openAsks();
-      return visiblePages().filter((page) => page.receipt
-        && (busy(page) || now() - page.at < WORKING_MS || open.some((entry) => sameTarget(entry, page)))).map(describe);
+      return visiblePages().filter((page) => page.receipt && (inUse(page) || open.some((entry) => sameTarget(entry, page)))).map(describe);
     },
     // Everything open, or only what was left behind.
     pages: (which) => visiblePages().filter((page) => which === "all" || isLeft(page, now())).map(describe),

@@ -2029,7 +2029,8 @@ async function handleCommand(type, payload) {
   // page. close_tab was held to the receipt's origin, so a tab a redirect or login bounce had
   // moved could be closed only after a getReceipt rotation, and a page with no http(s) origin
   // never gets one: the tab stayed open with nothing able to close it (geo-audit, 6.10.26).
-  const allowReceiptOriginChange = type === "get_tab_receipt" || type === "close_tab" || type === "show_tab";
+  // The pointer is drawn for the person, whom "sign in" often leads to another site.
+  const allowReceiptOriginChange = ["get_tab_receipt", "close_tab", "show_tab", "pointer"].includes(type);
   let receiptResolved = false;
   let targetTab;
   if (type === "new_tab") {
@@ -6698,7 +6699,7 @@ async function _setPointerState({ state, agent, words, ask, ref, selector }, tab
   entry.says = state === "waiting" ? _pointerSays(entry.agent, words, ask) : null;
   if (entry.silent) return { seen: false };
   const target = ref || selector ? { ref, selector } : undefined;
-  const told = _tellPointer(tab.id, state === "gone" ? { do: "gone" } : {
+  const told = state === "gone" ? _tellDrawnPointer(tab.id, { do: "gone" }) : _tellPointer(tab.id, {
     do: target ? "point" : "here", how: target ? "write" : undefined, target,
     name: _pointerName(entry.agent), from: entry.at, state: entry.state, says: entry.says || undefined,
   });

@@ -6,5 +6,6 @@ export const noPause = {
   beforeStep() {},
   async beforeAppleScript() {},
   refuseCommand: () => null,
+  extensionIsBack() {},
 };
 globalThis._control = noPause;

@@ -417,7 +417,7 @@ test("a question ends without an answer when its time is over, or when its agent
   ask();
   assert.equal(w.jobs.asksEndAt(), START + 30 * 60_000);
   w.t += 30 * 60_000;
-  assert.deepEqual([w.jobs.status().asks, over], [[], [{ receipt: RECEIPT_A, sessionId: "s1", expired: true }]]);
+  assert.deepEqual([w.jobs.status().asks, over, w.jobs.inUse(RECEIPT_A)], [[], [{ receipt: RECEIPT_A, sessionId: "s1" }], false]);
   assert.equal(w.jobs.asksEndAt(), Infinity);
 
   over.length = 0;
@@ -430,7 +430,7 @@ test("a question ends without an answer when its time is over, or when its agent
   assert.equal(w.jobs.askAbout(RECEIPT_A)?.id, id, "a call waits for the answer at this moment");
   waiting.waiting = 0;
   w.call("safari_click", { receipt: RECEIPT_A });
-  assert.deepEqual([w.jobs.askAbout(RECEIPT_A), over], [null, [{ receipt: RECEIPT_A, sessionId: "s1", expired: false }]]);
+  assert.deepEqual([w.jobs.askAbout(RECEIPT_A), over, w.jobs.inUse(RECEIPT_A)], [null, [{ receipt: RECEIPT_A, sessionId: "s1" }], true]);
 
   over.length = 0;
   w.jobs.answer(ask().id);
