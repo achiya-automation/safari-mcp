@@ -149,21 +149,31 @@ describe("the app talks to the running Safari MCP", { skip: noSwift }, () => {
     assert.equal(nobody.error, "notRunning");
     assert.ok(nobody.ms < 1000, `nobody listens: ${nobody.ms} ms`);
 
-    const silent = await stranger(() => {});
-    const hung = await client([silent.port])("status");
-    assert.equal(hung.error, "notRunning");
-    assert.ok(hung.ms < 2100, `a silent listener: ${hung.ms} ms`);
-
-    const dripping = await stranger((_req, res) => { res.writeHead(200); const drip = setInterval(() => res.write(" "), 50); res.on("close", () => clearInterval(drip)); });
-    const slow = await client([dripping.port])("status");
-    assert.equal(slow.error, "notRunning");
-    assert.ok(slow.ms < 2100, `an answer without an end: ${slow.ms} ms`);
-
-    const busy = await control();
+    const busy = await control(), call = client([busy.port]);
     busy.delay = 5000;
-    const late = await client([busy.port])("pause 30");
+    const late = await call("pause 30");
     assert.equal(late.error, "notRunning");
     assert.ok(late.ms < 2200, `a busy Safari MCP: ${late.ms} ms`);
+    busy.deaf = 100;
+    const hung = await call("pause 30");
+    assert.equal(hung.error, "notRunning");
+    assert.ok(hung.ms < 2200, `one that answers nothing any more: ${hung.ms} ms`);
+  });
+
+  test("a press that started the app is not lost when its first request is late", async () => {
+    const server = await control();
+    server.deaf = 2;
+    assert.equal((await client([server.port])("answered a3")).error, undefined);
+    assert.deepEqual(server.calls, ["ask/a3/done"]);
+
+    // After three looks nobody is expected any more, also when a program sits there that never answers or never ends.
+    const silent = await stranger(() => {});
+    const dripping = await stranger((_req, res) => { res.writeHead(200); const drip = setInterval(() => res.write(" "), 50); res.on("close", () => clearInterval(drip)); });
+    for (const { port } of [silent, dripping]) {
+      const answer = await client([port])("status");
+      assert.equal(answer.error, "notRunning");
+      assert.ok(answer.ms < 4200, `${answer.ms} ms`);
+    }
   });
 
   test("gives Safari the time to wake up before it shows a page", async () => {

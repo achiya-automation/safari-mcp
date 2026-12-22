@@ -108,6 +108,8 @@ actor ControlClient {
     private let keys: @Sendable () -> Result<Keys, TokenFile.Problem>
     private let http = LocalHTTP()
     private var line: Line?
+    /// Whether this process has reached Safari MCP before.
+    private var hasFound = false
 
     init(ports: [Int] = ControlClient.ports, as name: String? = nil,
          keys: @escaping @Sendable () -> Result<Keys, TokenFile.Problem>) {
@@ -131,6 +133,11 @@ actor ControlClient {
             } catch Failure.refused(401), Failure.notRunning {
                 line = nil
             }
+        }
+        guard hasFound else {
+            let found = try await findAtFirst(with: keys)
+            (line, hasFound) = (found, true)
+            return try await send(call, on: found, keys: keys, until: ContinuousClock.now + call.limit)
         }
         let found = try await find(with: keys, until: end)
         line = found
@@ -167,14 +174,23 @@ actor ControlClient {
         }
     }
 
+    /// The first look of a process. Often it has started a moment ago for one press that nobody repeats, and on a
+    /// busy Mac its first request can be late. Where nobody listens, every look is over at once.
+    private func findAtFirst(with keys: Keys) async throws -> Line {
+        for _ in 1...2 {
+            do { return try await find(with: keys) } catch Failure.notRunning { try Task.checkCancellation() }
+        }
+        return try await find(with: keys)
+    }
+
     private enum Listener: Sendable {
         case current(Line), older, stranger
     }
 
     /// Asks all four ports at once, so that a stranger that never answers costs time only once.
-    private func find(with keys: Keys, until end: ContinuousClock.Instant) async throws -> Line {
+    private func find(with keys: Keys, until end: ContinuousClock.Instant? = nil) async throws -> Line {
         // The rest of the time belongs to the request itself.
-        let end = min(end, ContinuousClock.now + .milliseconds(1200))
+        let enough = ContinuousClock.now + .milliseconds(1200), end = min(end ?? enough, enough)
         let http = http
         let found = await withTaskGroup(of: (Int, Listener).self) { group in
             for (place, port) in ports.enumerated() {

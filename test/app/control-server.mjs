@@ -20,10 +20,12 @@ export async function startControlServer(bridge, { as = "current", port = 0, sta
   const old = createChallengeStore();
   const server = createServer();
   // `cannot`: calls that are understood and fail, such as showing a page that was just closed.
-  const state = { status: { ...status }, calls: [], seen: [], watching: new Set(), delay: 0, cannot: new Set() };
+  // `deaf`: how many of the next requests get no answer.
+  const state = { status: { ...status }, calls: [], seen: [], watching: new Set(), delay: 0, deaf: 0, cannot: new Set() };
 
   server.on("request", (req, res) => {
     state.seen.push({ method: req.method, url: req.url, headers: req.headers });
+    if (state.deaf-- > 0) return undefined;
     const port = server.address()?.port;
     const send = (code, body) => { res.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(body === undefined ? "" : JSON.stringify(body)); };
     if (![`127.0.0.1:${port}`, `localhost:${port}`].includes(req.headers.host) || req.headers.origin) return send(403);
