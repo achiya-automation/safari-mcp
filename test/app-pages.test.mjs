@@ -29,6 +29,7 @@ describe("what the window says", { skip: noWords }, () => {
       ["b1", "On in Safari, connect Claude, and try it.", "דולק בספארי, לחבר את קלוד, ולנסות."],
       ["c4", "On in Safari, Claude is connected, and it works.", "דולק בספארי, קלוד מחובר, וזה עובד."],
       ["e1", "Claude isn’t using Safari now. It’s ready. Just ask it for something.", "קלוד לא משתמש עכשיו בספארי. הכול מוכן, אפשר לבקש ממנו משהו."],
+      ["e10", "Claude isn’t using Safari now. To be sure, stop everything", "קלוד לא משתמש עכשיו בספארי. ליתר ביטחון אפשר לעצור הכול"],
       ["e3", "Claude is reading en.wikipedia.org. You can stop it or go there", "קלוד קורא ב‑en.wikipedia.org. אפשר לעצור או לעבור לשם"],
       ["e4", "Claude is working on google.com. Compare flights to Rome. You can stop it or go there", "קלוד עובד ב‑google.com. השוואת מחירי טיסות לרומא. אפשר לעצור או לעבור לשם"],
       ["e6", "The agent is working in 5 pages. You can stop it", "הסוכן עובד ב‑5 דפים. אפשר לעצור"],
@@ -36,6 +37,7 @@ describe("what the window says", { skip: noWords }, () => {
       ["g1", "You stopped it. Safari is yours. Whenever you like, let Claude go on", "עצרת. ספארי אצלך. מתי שנוח, שקלוד ימשיך"],
       ["h2", "Claude can’t reach Safari. The connection fell asleep. Connect them again", "קלוד לא מצליח להגיע לספארי. החיבור נרדם. לחבר מחדש"],
       ["i1", "One page was left open, and nobody is using it. You can close it", "דף אחד נשאר פתוח, ואף אחד לא משתמש בו. אפשר לסגור אותו"],
+      ["i3", "4 pages were left open, and nobody is using them. You can close them or stop everything", "4 דפים נשארו פתוחים, ואף אחד לא משתמש בהם. אפשר לסגור אותם או לעצור הכול"],
       ["k2", "Claude isn’t open. Open it and it connects by itself.", "קלוד לא פתוח. לפתוח אותו, והחיבור נוצר לבד."],
     ]) {
       assert.equal(seen(page(name).spoken), english);
@@ -50,6 +52,16 @@ describe("what the window says", { skip: noWords }, () => {
       assert.ok(!filled.includes("stop") && !filled.includes("close"), where);
       if (moment === "working") assert.deepEqual(filled, [], `${where}: nothing has to be done while an agent works`);
       if (["waiting", "stopped", "trouble"].includes(moment)) assert.equal(filled.length, 1, `${where}: the person sees at once what to do`);
+    }
+  });
+
+  test("as long as an agent could start, one press stops them all", () => {
+    for (const { name, language, moment, presses } of pages()) {
+      const acts = presses.map((press) => press.act);
+      // Not yet: nobody has connected, or nothing was ever done. No longer: the agents are stopped, or gone.
+      const open = ["working", "waiting"].includes(moment) || /^(?:e2|e10|i3)-/.test(name);
+      if (open && !/^f2-/.test(name)) assert.ok(acts.includes("stop"), `${name} ${language}: ${acts}`);
+      if (/^(?:[abcdghkl]1?|e1|i1|i2)-/.test(name) && moment !== "working") assert.ok(!acts.includes("stop"), `${name} ${language}: ${acts}`);
     }
   });
 

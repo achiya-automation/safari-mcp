@@ -240,13 +240,22 @@ extension Guide {
         case .working: return working(status, agent, facts)
         case .left:
             var page = say(.left, agent, LocalizedStringResource("\(status.leftTabs) pages were left open, and nobody is using them", comment: "The state in one sentence: agents ended without closing their pages."))
-            page.offer(LocalizedStringResource("You can \(Sentence.part(0))", comment: "The variable is something to press, such as “stop it” or “close them”."), closing(status.leftTabs))
+            if status.sessions > 0 {
+                page.offer(LocalizedStringResource("You can \(Sentence.part(0)) or \(Sentence.part(1))", comment: "The variables are two things to press: “stop it” and “go there”."),
+                           closing(status.leftTabs), stopAll)
+            } else {
+                page.offer(LocalizedStringResource("You can \(Sentence.part(0))", comment: "The variable is something to press, such as “stop it” or “close them”."), closing(status.leftTabs))
+            }
             page.blocks += last(status, facts)
             return page
         case .resting:
-            let done = last(status, facts), isNew = done.isEmpty && status.sessions > 0
+            let done = last(status, facts), isNew = done.isEmpty && status.sessions > 0 && status.openTabs == 0
             var page = say(.resting, agent, LocalizedStringResource("\(Sentence.agent) isn’t using Safari now", comment: "The state in one sentence. The variable is the name of an AI agent."),
                            isNew ? .ours(LocalizedStringResource("It’s ready. Just ask it for something.", comment: "After “Claude isn’t using Safari now”, before anything was ever done.")) : nil)
+            // An agent that thinks between two steps looks like one that is done.
+            if status.sessions > 0, !isNew {
+                page.offer(LocalizedStringResource("To be sure, \(Sentence.part(0))", comment: "No agent uses Safari right now, but one could start at any moment. The variable is “stop everything”, to press."), stopAll)
+            }
             page.blocks += done
             return page
         }
@@ -263,7 +272,7 @@ extension Guide {
                        there, .init(act: .answered(id: ask.id), words: goOn(agent)))
         } else {
             page.offer(LocalizedStringResource("\(Sentence.part(0)) or \(Sentence.part(1))", comment: "Two things to press, for example “Take me there” or “stop everything”."),
-                       there, .init(act: .stop, words: LocalizedStringResource("stop everything", comment: "Words to press: stops all agents in Safari, not only the one that waits for the person.")))
+                       there, stopAll)
         }
         let others = status.asks.count - 1
         if others > 0 {
@@ -385,6 +394,10 @@ extension Guide {
         case .running, nil: doing = LocalizedStringResource("Working on \(place)", comment: "What an agent does right now. The variable is the name of a website.")
         }
         return Row(id: job.id, words: .ours(doing), agent: agent)
+    }
+
+    private static var stopAll: Sentence.Press {
+        .init(act: .stop, words: LocalizedStringResource("stop everything", comment: "Words to press: stops all agents in Safari, not only the one that waits for the person."))
     }
 
     /// Closing is never the main thing to press: a page an agent left can hold something the person still wants to see.
