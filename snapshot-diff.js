@@ -51,6 +51,9 @@ export const SNAPSHOT_DEFAULT_MAX_CHARS = 25000;
 const FIND_MAX_LINES = 40;
 const FIND_LINE_CHARS = 500;
 
+const _WRITTEN = { "&lt;": "<", "&gt;": ">", "&quot;": '"', "&amp;": "&" };
+const _plain = (line) => line.replace(/&(?:lt|gt|quot|amp);/g, (written) => _WRITTEN[written]);
+
 function _around(line, at) {
   if (line.length <= FIND_LINE_CHARS) return line;
   const from = Math.max(0, Math.min(at - 200, line.length - FIND_LINE_CHARS));
@@ -68,7 +71,8 @@ export function findInSnapshot(text, query) {
   const found = [];
   let total = 0;
   for (const line of snapshotLines(text)) {
-    const lower = line.toLowerCase();
+    // The words as the page shows them: a snapshot writes < > & " of the page as &lt; and so on.
+    const lower = _plain(line).toLowerCase();
     let at = -1;
     for (const needle of needles) {
       const i = lower.indexOf(needle);
@@ -126,10 +130,12 @@ export function interactiveOnly(text) {
       elements++;
       const label = m[4].replace(/\s+/g, " ").trim();
       let attrs = m[3].replace(/\/$/, "");
-      const aria = _attr(attrs, "aria-label");
+      // A field's own name: the words inside a list are what is chosen in it, not what it is.
+      const fieldName = _attr(attrs, "label");
+      const aria = _attr(attrs, "aria-label") ?? fieldName;
       // A title repeats a name the control already has; with no other name, it is the name.
       if (label || aria !== undefined) attrs = _dropAttr(attrs, "title");
-      const named = Boolean(label) || aria !== undefined || _attr(attrs, "title") !== undefined;
+      const named = (Boolean(label) && m[1].toLowerCase() !== "select") || aria !== undefined || _attr(attrs, "title") !== undefined;
       // A control with a name of its own is clicked by its ref: its address was half of these
       // lines (Wikipedia 17,920 characters with it, 10,695 without).
       if (named) attrs = _dropAttr(attrs, "href");

@@ -2295,7 +2295,8 @@ async function handleCommand(type, payload) {
 
         // --- Visibility check ---
         const cs = window.getComputedStyle(el);
-        if (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse" || parseFloat(cs.opacity) === 0) {
+        // An element named by ref or selector may be transparent (see isDrawn in command-content.js).
+        if (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse" || (!ref && !selector && parseFloat(cs.opacity) === 0)) {
           return "Element not visible (display/visibility/opacity)";
         }
 
@@ -2513,6 +2514,7 @@ async function handleCommand(type, payload) {
     }
 
     case "fill": {
+      let list = false;
       try {
         const response = await sendContentCommand(tabId, "mcp-content-fill", {
           selector: payload.selector, ref: payload.ref, value: payload.value,
@@ -2520,11 +2522,13 @@ async function handleCommand(type, payload) {
         if (response && response.ok && typeof response.result === "string") {
           return response.result;
         }
+        list = response?.list === true;
       } catch (contentError) {
         console.warn("content fill bridge unavailable:", contentError?.message || String(contentError));
         if (/\(the page is not answering\)/.test(contentError?.message || "")) throw contentError;
         // Pages without the content bridge retain the framework-aware fallback below.
       }
+      if (list) return await chooseInTab(tabId, payload.selector, payload.value);
       const fillFn = (selector, value) => {
         const localDeepQuery = (query, root = document) => {
           const direct = root.querySelector(query);
@@ -2538,6 +2542,7 @@ async function handleCommand(type, payload) {
         };
         const el = window.__mcpDeepQuery ? window.__mcpDeepQuery(selector) : localDeepQuery(selector);
         if (!el) return "Element not found: " + selector;
+        if (el.tagName === "SELECT") return "__MCP_LIST__";
         el.focus();
         if (el.isContentEditable) {
           let ceResult = null;
@@ -2695,6 +2700,7 @@ async function handleCommand(type, payload) {
       };
       // Try main frame first, fall back to all frames (cross-origin iframes)
       const result = await execInTab(fillFn, [payload.selector, payload.value], tabId);
+      if (result === "__MCP_LIST__") return await chooseInTab(tabId, payload.selector, payload.value);
       if (result && result.startsWith("Element not found")) {
         const iframeResult = await execInFirstMatchingFrameMutating(
           (selector) => {
@@ -2715,6 +2721,7 @@ async function handleCommand(type, payload) {
           [payload.selector, payload.value],
           tabId
         );
+        if (iframeResult === "__MCP_LIST__") return await chooseInTab(tabId, payload.selector, payload.value);
         if (iframeResult && !iframeResult.startsWith("Element not found")) return iframeResult;
       }
       return result;
@@ -3207,23 +3214,48 @@ async function handleCommand(type, payload) {
           frameNamespace = window.__mcpFrameRefNamespace + "_";
         }
 
+        // Is this tab on screen? Safari's own answer: the page of a tab the extension owns is told
+        // that it always is (content.js).
+        let onScreen = !document.hidden;
+        try { onScreen = !Object.getOwnPropertyDescriptor(Document.prototype, "hidden").get.call(document); } catch (_) {}
+
+        // Opacity 0 hides what a person would see here and now. A fade-in stands still in a tab
+        // that is not on screen, and a section that appears once the page is scrolled to it keeps
+        // its room until then: both are content of the page. A checkbox under a drawn box is
+        // transparent and lies on top of it, so a click lands on it.
+        function isTransparent(el, cs, r) {
+          if (cs.opacity !== "0") return false;
+          if (el.tagName === "INPUT" && /^(checkbox|radio|file)$/.test(el.type)) return false;
+          if (onScreen && r.bottom > 0 && r.top < window.innerHeight) return true;
+          if (el.getAnimations().some((a) => a.playState !== "finished")) return false;
+          return !/^(static|relative)$/.test(cs.position) || !(r.width > 0 && r.height > 0) || !el.textContent.trim();
+        }
+
         function isVisible(el) {
           if (!el || el.nodeType !== 1) return false;
           const cs = window.getComputedStyle(el);
-          if (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0") return false;
+          if (cs.display === "none" || cs.visibility === "hidden") return false;
+          const r = el.getBoundingClientRect();
+          if (isTransparent(el, cs, r)) return false;
           // display:contents has no box of its own (a 0x0 rect), and walk() stops at an
           // invisible node, so a whole app mounted in such a root came back empty (#187).
           // Its children decide.
           if (cs.display === "contents") return true;
-          const r = el.getBoundingClientRect();
-          return r.width > 0 && r.height > 0;
+          // What a closed <details> or a skipped section holds keeps its boxes in newer Safari.
+          if (el.checkVisibility && !el.checkVisibility()) return false;
+          if (r.width > 0 && r.height > 0) return true;
+          // No size of its own, but children that float, are positioned or overflow are on the
+          // page. A box that cuts its content off (a closed accordion) hides them, and an element
+          // without any box is not drawn, whatever it holds.
+          return el.children.length > 0 && el.getClientRects().length > 0 &&
+            cs.overflowX === "visible" && cs.overflowY === "visible";
         }
 
         function isInteractive(el) {
           const tag = el.tagName;
           if (["A", "BUTTON", "INPUT", "TEXTAREA", "SELECT", "SUMMARY", "DETAILS", "OPTION"].includes(tag)) return true;
           const role = el.getAttribute("role");
-          if (["button", "link", "tab", "menuitem", "checkbox", "radio", "switch", "textbox", "combobox", "option", "slider"].includes(role)) return true;
+          if (["button", "link", "tab", "menuitem", "menuitemcheckbox", "menuitemradio", "checkbox", "radio", "switch", "textbox", "searchbox", "combobox", "option", "treeitem", "slider", "spinbutton"].includes(role)) return true;
           if (el.onclick || el.getAttribute("onclick")) return true;
           if (el.tabIndex >= 0 && el.tabIndex !== undefined) return true;
           if (el.isContentEditable) return true;
@@ -3232,6 +3264,40 @@ async function handleCommand(type, payload) {
           const pk = keys.find(k => k.startsWith("__reactProps$"));
           if (pk && el[pk] && (el[pk].onClick || el[pk].onMouseDown)) return true;
           return false;
+        }
+
+        // The state a person sees on it: ticked, open, chosen, missing, wrong. Without it a click
+        // on a checkbox changed nothing in the snapshot, and the agent clicked it again.
+        function stateOf(el) {
+          const aria = (name) => (el.getAttribute("aria-" + name) || "").toLowerCase();
+          const on = (name) => aria(name) !== "" && aria(name) !== "false";
+          const ticks = el.tagName === "INPUT" && /^(checkbox|radio)$/.test(el.type);
+          const ticked = ticks ? (el.indeterminate ? "mixed" : String(el.checked)) : aria("checked");
+          return (ticked === "mixed" ? ' checked="mixed"' : ticked === "true" ? " checked" : "") +
+            (el.tagName === "DETAILS" && el.open ? " open" : "") +
+            (aria("expanded") === "true" ? " expanded" : aria("expanded") === "false" ? " collapsed" : "") +
+            (on("selected") ? " selected" : "") + (on("pressed") ? " pressed" : "") + (on("current") ? " current" : "") +
+            (el.required || on("required") ? " required" : "") + (el.readOnly || on("readonly") ? " readonly" : "") +
+            (on("invalid") ? " invalid" : "") + (el.disabled || el.matches(":disabled") || on("disabled") ? " disabled" : "");
+        }
+
+        // The words that name a field, so that it is known without the layout around it; null for a
+        // tick box inside its own label, which those words follow as it is.
+        function labelOf(el) {
+          const root = el.getRootNode();
+          const named = (el.getAttribute("aria-labelledby") || "").split(/\s+/).filter(Boolean)
+            .map((id) => root.getElementById ? root.getElementById(id) : null).filter(Boolean);
+          let words = "";
+          for (const label of named.length ? named : el.labels || []) {
+            const texts = document.createTreeWalker(label, NodeFilter.SHOW_TEXT);
+            while (texts.nextNode()) {
+              const t = texts.currentNode;
+              if (!t.data.trim() || t.parentElement.closest("select, textarea, script, style")) continue;
+              if (/^(checkbox|radio)$/.test(el.type) && label.contains(el) && el.compareDocumentPosition(t) & 4) return null;
+              words += " " + t.data;
+            }
+          }
+          return words.replace(/\s+/g, " ").trim().substring(0, 60);
         }
 
         // Same-page links ("#cite_note-12") are written as their fragment: a long article
@@ -3253,19 +3319,27 @@ async function handleCommand(type, payload) {
           if (node.nodeType === 3) {
             const t = node.textContent.trim();
             if (!t) return "";
-            const text = t.substring(0, 100);
+            // Text goes out as text: written as it stands, a comment could pass for an element.
+            const text = (t.length > 100 ? t.substring(0, 100) + "\u2026" : t).replace(/</g, "&lt;").replace(/>/g, "&gt;");
             outputChars += text.length;
             return text;
           }
           if (node.nodeType !== 1) return "";
-          if (!isVisible(node)) return "";
+          // A page hides its file field and draws a button of its own, but the field is what
+          // safari_upload_file fills, so it is told.
+          const hiddenFile = node.tagName === "INPUT" && node.type === "file" && !isVisible(node);
+          if (!hiddenFile && !isVisible(node)) return "";
 
           const el = node;
           const tag = el.tagName.toLowerCase();
           // Skip invisible/script elements
           if (["script", "style", "noscript", "svg", "path", "meta", "link", "head"].includes(tag)) return "";
 
-          const interactive = isInteractive(el);
+          // A switch, a star or a tab is often a hidden tick box that the page draws itself: a
+          // person works it through its label, and so does the agent.
+          const drawn = tag === "label" && el.control && /^(checkbox|radio)$/.test(el.control.type) && !isVisible(el.control) ? el.control : null;
+          const interactive = isInteractive(el) || !!drawn;
+          const field = ["input", "textarea", "select"].includes(tag);
           const currentId = id++;
           const refId = snapshotGen + "_" + frameNamespace + currentId;
 
@@ -3296,10 +3370,19 @@ async function handleCommand(type, payload) {
           if (al) attrs += ` aria-label="${esc(al)}"`;
           const title = el.getAttribute("title");
           if (title) attrs += ` title="${esc(title.substring(0, 80))}"`;
-          if (el.value && ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName)) {
+          const ph = el.getAttribute("placeholder");
+          if (field && !al && !/^(submit|button|reset|image)$/.test(el.type)) {
+            const label = labelOf(el);
+            if (label) attrs += ` label="${esc(label)}"`;
+            else if (label === "" && el.name && !ph && !title) attrs += ` name="${esc(el.name)}"`;
+          }
+          // "on" is what a tick box sends when its page gave it no value: it reads as ticked.
+          if (el.value && field && !(el.value === "on" && /^(checkbox|radio)$/.test(el.type))) {
             attrs += ` value="${secret(el) ? `[redacted ${String(el.value).length} chars]` : esc(String(el.value).substring(0, 50))}"`;
           }
           if (el.type && el.tagName === "INPUT") attrs += ` type="${esc(el.type)}"`;
+          if (drawn) attrs += ` type="${drawn.type}"`;
+          if (hiddenFile) attrs += " hidden";
           if (el.href && el.tagName === "A") {
             // A link on this page's origin is shown as its path: the origin repeated on every
             // link was a large share of a snapshot.
@@ -3309,16 +3392,13 @@ async function handleCommand(type, payload) {
             if (sameOrigin && hashAt > 0 && href.slice(0, hashAt) === pagePathAndQuery) href = href.slice(hashAt);
             attrs += ` href="${esc(href.substring(0, 100))}"`;
           }
-          if (el.disabled) attrs += " disabled";
-          const ph = el.getAttribute("placeholder");
+          attrs += stateOf(drawn || el);
           if (ph) attrs += ` placeholder="${esc(ph)}"`;
           // An image's alt is often the only text it carries (logos, icons, charts).
           if (el.tagName === "IMG" && el.alt && el.alt.trim()) attrs += ` alt="${esc(el.alt.trim().substring(0, 80))}"`;
-          const ariaDesc = el.getAttribute("aria-describedby");
-          if (ariaDesc) {
-            const descEl = document.getElementById(ariaDesc);
-            if (descEl) attrs += ` described="${esc(descEl.textContent.trim().substring(0, 80))}"`;
-          }
+          const described = (el.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean)
+            .map((id) => document.getElementById(id)?.textContent.trim()).filter(Boolean).join(" ");
+          if (described) attrs += ` described="${esc(described.substring(0, 80))}"`;
 
           // Self-closing for some tags. An image with nothing to say is left out.
           if (["img", "input", "br", "hr"].includes(tag)) {
@@ -3336,13 +3416,23 @@ async function handleCommand(type, payload) {
           let children = "";
           // Enter shadow root INLINE — critical for Reddit/custom elements with closed shadow DOM
           const sr = getSR(el);
-          if (sr) {
+          if (tag === "select") {
+            // A closed list shows the chosen words. What else there is to choose, an agent would
+            // have to guess: Safari draws no box for an option.
+            const words = (option) => (option.label || option.text || "").replace(/\s+/g, " ").trim().substring(0, 40);
+            const all = Array.from(el.options);
+            const first = all.slice(0, all.length > 12 ? 5 : 12).map(words);
+            if (all.length > first.length) first.push("\u2026 " + (all.length - first.length) + " more");
+            if (first.length) attrs += ` options="${esc(first.join(" | "))}"`;
+            children = secret(el) ? "" : esc(Array.from(el.selectedOptions).map(words).join(", "));
+          } else if (sr) {
             // Shadow root replaces light DOM children in rendering
             for (const child of sr.childNodes) {
               children += walk(child, childDepth, rawDepth + 1);
             }
           } else {
-            for (const child of el.childNodes) {
+            // A slot shows the nodes its host was given, or its own content when there are none.
+            for (const child of tag === "slot" ? el.assignedNodes({ flatten: true }) : el.childNodes) {
               children += walk(child, childDepth, rawDepth + 1);
             }
           }
@@ -3414,8 +3504,7 @@ async function handleCommand(type, payload) {
             for (const m of nodes) {
               if (seenModals.has(m)) continue;
               seenModals.add(m);
-              const cs = window.getComputedStyle(m);
-              if (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0") continue;
+              if (!isVisible(m)) continue;
               const r = m.getBoundingClientRect();
               // A real modal covers a meaningful area
               if (r.width < 150 || r.height < 100) continue;
@@ -3531,73 +3620,19 @@ async function handleCommand(type, payload) {
     }
 
     // --- Select Option ---
-    case "select_option": {
-      return await execInTab((selector, value) => {
-        const el = (window.__mcpDeepQuery || document.querySelector.bind(document))(selector);
-        if (!el) return "Element not found: " + selector + " (for value: " + value + ")";
-        el.focus();
-
-        (window.__mcpResetTracker || function(){})(el, "");
-
-        // Use native setter to bypass React's synthetic event system
-        const desc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
-        if (desc && desc.set) { desc.set.call(el, value); } else { el.value = value; }
-
-        // Also set selectedIndex for frameworks that track by index
-        let matched = false;
-        for (let i = 0; i < el.options.length; i++) {
-          if (el.options[i].value === value) { el.selectedIndex = i; matched = true; break; }
-        }
-        // Fuzzy match: strip Unicode control chars (RTL marks, zero-width chars) and compare
-        // LinkedIn uses U+200F (RLM) in option values, so "2-10" won't match "‏2‏ – ‏10‏"
-        if (!matched || el.value !== value) {
-          // Normalize: strip RTL marks, zero-width chars, normalize dashes & whitespace
-          const norm = function(s) {
-            return s.replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
-              .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, "-") // all dashes → hyphen
-              .replace(/\s*-\s*/g, "-") // normalize "2 - 10" → "2-10"
-              .replace(/\s+/g, " ").trim();
-          };
-          const cleanValue = norm(value);
-          for (let i = 0; i < el.options.length; i++) {
-            if (norm(el.options[i].value) === cleanValue || norm(el.options[i].text) === cleanValue) {
-              el.selectedIndex = i;
-              if (desc && desc.set) { desc.set.call(el, el.options[i].value); } else { el.value = el.options[i].value; }
-              matched = true;
-              break;
-            }
-          }
-          // Last resort: partial/includes match on normalized text
-          if (!matched) {
-            for (let i = 0; i < el.options.length; i++) {
-              const nv = norm(el.options[i].value), nt = norm(el.options[i].text);
-              if (nv.includes(cleanValue) || nt.includes(cleanValue) || cleanValue.includes(nv) || cleanValue.includes(nt)) {
-                if (i === 0 && el.options.length > 1) continue; // skip placeholder
-                el.selectedIndex = i;
-                if (desc && desc.set) { desc.set.call(el, el.options[i].value); } else { el.value = el.options[i].value; }
-                matched = true;
-                break;
-              }
-            }
-          }
-        }
-
-        // Full event sequence: input → change → blur (React, Angular, Vue all covered)
-        el.dispatchEvent(new Event("input", { bubbles: true }));
-        el.dispatchEvent(new Event("change", { bubbles: true }));
-        el.dispatchEvent(new Event("blur", { bubbles: true }));
-        return "Selected: " + el.value + " (index " + el.selectedIndex + ")";
-      }, [payload.selector, payload.value], tabId);
-    }
+    case "select_option": return await chooseInTab(tabId, payload.selector, payload.value);
 
     // --- Fill Form (multiple fields at once) ---
     case "fill_form": {
-      return await execInTab((fields) => {
+      // The fields in their order, since one may bring the next. The page function stops at a
+      // list, which is chosen from in one way for every tool.
+      const fillFields = (fields) => {
         const dq = window.__mcpDeepQuery || document.querySelector.bind(document);
         const results = [];
-        fields.forEach(f => {
+        for (const f of fields) {
           const el = dq(f.selector);
-          if (!el) { results.push("Not found: " + f.selector); return; }
+          if (!el) { results.push("Not found: " + f.selector); continue; }
+          if (el.tagName === "SELECT") return { results, list: true };
           el.focus();
 
           // Checkbox/radio: click to toggle, with _valueTracker reset
@@ -3608,18 +3643,7 @@ async function handleCommand(type, payload) {
               el.click();
             }
             results.push((el.checked ? "Checked" : "Unchecked") + ": " + (f.selector));
-            return;
-          }
-
-          // SELECT element
-          if (el.tagName === "SELECT") {
-            (window.__mcpResetTracker || function(){})(el, "");
-            const desc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
-            if (desc && desc.set) desc.set.call(el, f.value); else el.value = f.value;
-            el.dispatchEvent(new Event("input", { bubbles: true }));
-            el.dispatchEvent(new Event("change", { bubbles: true }));
-            results.push("Selected: " + el.value);
-            return;
+            continue;
           }
 
           // Contenteditable
@@ -3629,7 +3653,7 @@ async function handleCommand(type, payload) {
             document.execCommand("insertText", false, f.value);
             el.dispatchEvent(new Event("input", { bubbles: true }));
             results.push("Filled CE: " + f.value.substring(0, 30));
-            return;
+            continue;
           }
 
           // Standard input/textarea with React _valueTracker reset
@@ -3641,9 +3665,20 @@ async function handleCommand(type, payload) {
           el.dispatchEvent(new Event("change", { bubbles: true }));
           el.dispatchEvent(new Event("blur", { bubbles: true }));
           results.push("Filled: " + el.tagName + ' "' + f.value.substring(0, 30) + '"');
-        });
-        return results.join("\n");
-      }, [payload.fields], tabId);
+        }
+        return { results };
+      };
+      const done = [];
+      while (done.length < payload.fields.length) {
+        const part = await execInTab(fillFields, [payload.fields.slice(done.length)], tabId);
+        if (!part) return done.length ? done.join("\n") : part;
+        done.push(...part.results);
+        if (part.list) {
+          const { selector, value } = payload.fields[done.length];
+          done.push(await chooseInTab(tabId, selector, value));
+        }
+      }
+      return done.join("\n");
     }
 
     // --- Scroll To ---
@@ -5000,6 +5035,7 @@ async function sendContentCommand(tabId, type, payload, timeoutMs = 1500) {
         document.addEventListener(claim, (e) => e.preventDefault());
         const el = find();
         if (!el) return { ok: false, result: "Element not found" };
+        if (commandType === "mcp-content-fill" && el.tagName === "SELECT") return { ok: false, list: true };
         setTimeout(() => {
           try {
             if (commandType === "mcp-content-fill") {
@@ -5266,6 +5302,78 @@ async function execInFirstMatchingFrameMutating(matchFunc, matchArgs, func, args
   } catch (error) {
     throw new Error("Mutating iframe injection outcome is unknown; refusing automatic retry: " + (error?.message || String(error)));
   }
+}
+
+// Chooses in a native list, in the page or in a frame of it. Safari serializes it into the page,
+// so the rule stands in it as a copy of choose-option.js, where it is explained.
+function _chooseInList(selector, wanted, probe) {
+  const shadowOf = window.__mcpGetShadowRoot || ((host) => host.shadowRoot);
+  const inside = (root) => {
+    const direct = root.querySelector(selector);
+    if (direct) return direct;
+    for (const host of root.querySelectorAll("*")) {
+      const nested = shadowOf(host) && inside(shadowOf(host));
+      if (nested) return nested;
+    }
+    return null;
+  };
+  const list = inside(document);
+  if (probe) {
+    if (!list) return false;
+    for (let root = list.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) {
+      if (root.mode === "closed") return "MAIN";
+    }
+    return true;
+  }
+  if (!list) return "Element not found: " + selector;
+
+  function chooseOption(el, wanted) {
+    if (el.tagName !== "SELECT") {
+      return `Nothing was chosen: this is no native list but a ${el.tagName}. Click it, then click the option`;
+    }
+    if (el.matches(":disabled")) return "Nothing was chosen: this list is disabled";
+    const options = Array.from(el.options);
+    const words = (o) => (o.label || o.text || "").replace(/\s+/g, " ").trim();
+    const off = (o) => o.disabled || (o.parentElement.tagName === "OPTGROUP" && o.parentElement.disabled);
+    /* LinkedIn writes "2-10" with direction marks and another dash, which nobody who asks can see. */
+    const plain = (s) => String(s).replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
+      .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, "-").replace(/\s*-\s*/g, "-").replace(/\s+/g, " ").trim().toLowerCase();
+    const apart = (s) => " " + plain(s).replace(/[^\p{L}\p{N}]+/gu, " ").trim() + " ";
+    const told = (list) => list.slice(0, 40).map((o) => words(o).substring(0, 60) + (off(o) ? " (disabled)" : "")).join(" | ") +
+      (list.length > 40 ? ` | and ${list.length - 40} more` : "");
+    const want = plain(wanted);
+    let found = options.find((o) => o.value === String(wanted)) ||
+      options.find((o) => plain(words(o)) === want) || options.find((o) => plain(o.value) === want);
+    if (!found && apart(want).trim()) {
+      const near = options.filter((o) => {
+        const has = apart(words(o));
+        return o.value !== "" && has.trim() && !off(o) && (has.includes(apart(want)) || apart(want).includes(has));
+      });
+      if (near.length > 1) return `Nothing was chosen: "${wanted}" fits more than one option: ${told(near)}`;
+      found = near[0];
+    }
+    if (!found) {
+      const alike = options.length > 40 ? options.filter((o) => plain(words(o)).charAt(0) === want.charAt(0)) : options;
+      return `Nothing was chosen: this list has no "${wanted}". It has: ${told(alike.length ? alike : options)}` +
+        (alike.length && alike.length < options.length ? ` (${options.length} options in all)` : "");
+    }
+    if (off(found)) return `Nothing was chosen: "${words(found)}" is disabled. The list has: ${told(options)}`;
+    el.focus();
+    el.selectedIndex = found.index;
+    /* Leaving the field makes a form check it, but a dialog may take that for a click outside. */
+    for (const type of el.closest('[role="dialog"]') ? ["input", "change"] : ["input", "change", "blur", "focusout"]) {
+      el.dispatchEvent(new Event(type, { bubbles: true, composed: true }));
+    }
+    return `Selected: "${words(found)}" (${found.value === words(found) ? "" : `value ${found.value || "empty"}, `}index ${found.index})`;
+  }
+
+  return chooseOption(list, wanted);
+}
+
+async function chooseInTab(tabId, selector, wanted) {
+  const result = await execInTab(_chooseInList, [selector, wanted], tabId);
+  if (typeof result !== "string" || !result.startsWith("Element not found")) return result;
+  return await execInFirstMatchingFrameMutating(_chooseInList, [selector, wanted, true], _chooseInList, [selector, wanted], tabId) || result;
 }
 
 // Click fallback for targets the top-frame content bridge cannot see: child documents and

@@ -4694,7 +4694,7 @@ server.tool(
 
 server.tool(
   "safari_select_option",
-  "Choose an option of a native <select>. In an iframe or a shadow DOM name it by `ref`: `selector` reaches only the top document. A custom dropdown is no <select>: click it, then click the option.",
+  "Choose an option of a native <select>. When the list has no such option it stays as it was, and the reply says what there is. A custom dropdown is no <select>: click it, then click the option.",
   {
     receipt: _RECEIPT_PARAM,
     selector: z.string().optional().describe("CSS selector of the select"),
@@ -4702,28 +4702,11 @@ server.tool(
     value: z.string().describe("Option value or visible label to select"),
   },
   async (args) => {
-    // The receipt first: for a caller with no state of its own it is what names the tab, and the
-    // guard has to see it. The engine calls below can bypass extensionOrFallback — assert
-    // ownership here.
-    const pin = _explicitReceipt(args);
-    _assertTabOwnership("select_option", pin);
-    // ref path: resolve via mcpFindRef (reaches iframes/shadow DOM) on the AppleScript
-    // engine — the extension's select_option handler is selector-only.
-    if (args.ref) {
-      const refResult = await safari.selectOption({ ref: args.ref, value: args.value });
-      return { content: [{ type: "text", text: typeof refResult === 'string' ? refResult : JSON.stringify(refResult) }] };
-    }
-    let result = await extensionOrFallback(
-      "select_option", { selector: args.selector, value: args.value, ...pin },
+    const selector = args.ref ? safari.refSelector(args.ref) : args.selector;
+    return textResult(await extensionOrFallback(
+      "select_option", { selector, value: args.value, ..._explicitReceipt(args) },
       () => safari.selectOption(args)
-    );
-    // If extension returned "Selected: " with empty/default value, fuzzy match may have failed.
-    // Retry via AppleScript path which has the latest fuzzy match code.
-    if (typeof result === 'string' && result.match(/^Selected:\s*$/) ) {
-      console.error('[Safari MCP] select_option returned empty value — retrying via AppleScript');
-      result = await safari.selectOption(args);
-    }
-    return textResult(result);
+    ));
   }
 );
 

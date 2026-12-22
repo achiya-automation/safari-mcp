@@ -90,6 +90,7 @@
     "injected-escape.js",
     "native-window.js",
     "sensitive-fields.js",
+    "choose-option.js",
     "agent-guide.js",
     "registry.js",
     "batch.js",

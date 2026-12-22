@@ -616,6 +616,8 @@ function handleFill(payload) {
       try { el = document.querySelector(payload.selector); } catch (_) {}
     }
     if (!el) return { ok: false, result: "Element not found" };
+    // The background chooses from a list (chooseInTab), one way for every tool.
+    if (el.tagName === "SELECT") return { ok: false, list: true };
     if (!claimCommand(payload.commandId)) return { ok: false, result: "Already done by the fallback" };
     if (el.disabled || el.getAttribute("aria-disabled") === "true") {
       return { ok: false, result: "Element is DISABLED \u2014 cannot fill" };
@@ -628,13 +630,6 @@ function handleFill(payload) {
         bubbles: true, composed: true, inputType: "insertText", data: value,
       }));
       return { ok: true, result: "Filled contenteditable: " + value.length + " chars" };
-    }
-
-    if (el.tagName === "SELECT") {
-      el.value = value;
-      safeDispatch(el, new Event("input", { bubbles: true, composed: true }));
-      safeDispatch(el, new Event("change", { bubbles: true, composed: true }));
-      return { ok: true, result: "Filled SELECT: " + value };
     }
 
     if (!("value" in el)) return { ok: false, result: "Element is not fillable" };
@@ -692,7 +687,7 @@ function handleClick(payload) {
 
     if (!el) return { ok: false, result: "Element not found" };
     if (!claimCommand(payload.commandId)) return { ok: false, result: "Already done by the fallback" };
-    if (!isVisible(el)) return { ok: false, result: "Element not visible" };
+    if (!(ref || selector ? isDrawn(el) : isVisible(el))) return { ok: false, result: "Element not visible" };
     if (el.disabled || el.getAttribute("aria-disabled") === "true") {
       return { ok: false, result: "Element is DISABLED \u2014 cannot click" };
     }
@@ -827,6 +822,17 @@ function isVisible(el) {
   const style = getComputedStyle(el);
   const rect = el.getBoundingClientRect();
   return style.display !== "none" && style.visibility !== "hidden" && parseFloat(style.opacity || "1") !== 0 && rect.width > 0 && rect.height > 0;
+}
+
+// For an element that was named by ref or selector. The snapshot gives a ref to a transparent tick
+// box that lies on a drawn one, to what stands at opacity 0 in a tab nobody looks at because no
+// fade-in plays there, and to a link that has a size only through what floats in it.
+function isDrawn(el) {
+  const style = getComputedStyle(el);
+  if (style.display === "none" || style.visibility === "hidden") return false;
+  const rect = el.getBoundingClientRect();
+  if (rect.width > 0 && rect.height > 0) return true;
+  return el.childElementCount > 0 && el.getClientRects().length > 0 && style.overflowX === "visible" && style.overflowY === "visible";
 }
 
 function safeDispatch(el, event) {
