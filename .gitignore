@@ -10,9 +10,6 @@ node_modules/
 # MCP Registry publisher binary (downloaded locally, not for commit)
 mcp-publisher
 
-# Smithery build artifacts
-.smithery/
-
 # Local backups / debug artifacts (never commit)
 *.bak
 *.bak-before-*
