@@ -8,7 +8,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, write
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findProblems, findWrongRights, readList } from "../scripts/check-app.mjs";
-import { APP, noSwift, sourcesIn, temporaryFolder, typecheck } from "./app/swift.mjs";
+import { APP, noControls, noSwift, sourcesIn, temporaryFolder, typecheck } from "./app/swift.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const skip = process.platform === "darwin" ? false : "needs plutil, which comes with macOS";
@@ -18,7 +18,7 @@ const manifest = JSON.parse(text("extension/manifest.json"));
 const objects = skip ? {} : readList(join(APP, "Safari MCP.xcodeproj/project.pbxproj")).objects;
 const all = (isa) => Object.entries(objects).filter(([, object]) => object.isa === isa).map(([id, object]) => ({ id, ...object }));
 const target = (name) => all("PBXNativeTarget").find((one) => one.name === name);
-const app = target("Safari MCP (macOS)"), extension = target("Safari MCP Extension (macOS)");
+const app = target("Safari MCP (macOS)"), extension = target("Safari MCP Extension (macOS)"), controls = target("Safari MCP Controls (macOS)");
 
 /** Where every file of the project is on the disk, by its id. */
 const paths = new Map();
@@ -40,11 +40,10 @@ function settings(one) {
   return { ...of(all("PBXProject")[0].buildConfigurationList), ...of(one.buildConfigurationList) };
 }
 
-test("the project has the Mac app, its extension and nothing else", { skip }, () => {
-  assert.deepEqual(all("PBXNativeTarget").map((one) => one.name).sort(), ["Safari MCP (macOS)", "Safari MCP Extension (macOS)"]);
+test("the project has the Mac app, its extension, its switch and nothing else", { skip }, () => {
+  assert.deepEqual(all("PBXNativeTarget").map((one) => one.name).sort(), ["Safari MCP (macOS)", "Safari MCP Controls (macOS)", "Safari MCP Extension (macOS)"]);
   assert.doesNotMatch(text("xcode/Safari MCP/Safari MCP.xcodeproj/project.pbxproj"), /iphone|IPHONEOS|storyboard|\(iOS\)/i);
-  assert.equal(app.dependencies.length, 1);
-  assert.equal(objects[app.dependencies[0]].target, extension.id);
+  assert.deepEqual(app.dependencies.map((id) => objects[id].target), [extension.id, controls.id]);
   // The release script, the README and people's own scripts build this scheme, and Xcode names it after the target.
   assert.match(text("scripts/release-app.sh"), /-scheme "Safari MCP \(macOS\)"/);
 });
@@ -66,16 +65,19 @@ test("every Swift file is compiled into the targets that need it", { skip }, () 
   const names = (...folders) => sourcesIn(...folders).map((path) => relative(APP, path)).sort();
   assert.deepEqual(filesOf(app, "PBXSourcesBuildPhase"), names("App", "Shared"));
   assert.deepEqual(filesOf(extension, "PBXSourcesBuildPhase"), names("Extension", "Shared"));
+  assert.deepEqual(filesOf(controls, "PBXSourcesBuildPhase"), names("Controls", "Shared"));
   assert.deepEqual(filesOf(app, "PBXResourcesBuildPhase"), ["App/AppIcon.icon", "App/Localizable.xcstrings"]);
+  assert.deepEqual(filesOf(controls, "PBXResourcesBuildPhase"), ["Controls/Localizable.xcstrings"]);
   const inside = phases(app, "PBXCopyFilesBuildPhase").flatMap((phase) => phase.files).map((id) => objects[id].fileRef);
-  assert.deepEqual(inside, [extension.productReference], "the extension is not put into the app");
+  assert.deepEqual(inside, [extension.productReference, controls.productReference], "the extension and the switch are not put into the app");
 });
 
 test("the settings build what the tests compile, for the version in the manifest", { skip }, () => {
-  for (const one of [app, extension]) {
+  for (const one of [app, extension, controls]) {
     const its = settings(one);
     assert.equal(its.MARKETING_VERSION, manifest.version);
-    assert.equal(its.MACOSX_DEPLOYMENT_TARGET, "13.0");
+    // An older macOS passes over the switch, and the app and its extension run there all the same.
+    assert.equal(its.MACOSX_DEPLOYMENT_TARGET, one === controls ? "26.0" : "13.0");
     assert.equal(its.SWIFT_VERSION, "6.0");
     assert.equal(its.ENABLE_HARDENED_RUNTIME, "YES");
     assert.equal(its.SDKROOT, "macosx");
@@ -85,6 +87,7 @@ test("the settings build what the tests compile, for the version in the manifest
   }
   assert.equal(settings(app).PRODUCT_BUNDLE_IDENTIFIER, "com.achiya-automation.safari-mcp");
   assert.equal(settings(extension).PRODUCT_BUNDLE_IDENTIFIER, "com.achiya-automation.safari-mcp.Extension");
+  assert.equal(settings(controls).PRODUCT_BUNDLE_IDENTIFIER, "com.achiya-automation.safari-mcp.Controls");
   assert.equal(settings(app).ASSETCATALOG_COMPILER_APPICON_NAME, "AppIcon");
 });
 
@@ -96,7 +99,12 @@ test("the whole app and its extension compile", { skip: noSwift }, () => {
   assert.ok(helper.ok, helper.stderr);
 });
 
-test("the app and its helper ask macOS for these rights and no others", { skip }, () => {
+test("the switch for Control Center compiles", { skip: noControls }, () => {
+  const { ok, stderr } = typecheck(sourcesIn("Controls", "Shared"), { macos: "26.0", flags: ["-swift-version", "6", "-warnings-as-errors", "-application-extension"] });
+  assert.ok(ok, stderr);
+});
+
+test("the app and its helpers ask macOS for these rights and no others", { skip }, () => {
   const helper = {
     "com.apple.security.app-sandbox": true,
     "com.apple.security.application-groups": ["$(SAFARI_MCP_APP_GROUP)"],
@@ -104,7 +112,7 @@ test("the app and its helper ask macOS for these rights and no others", { skip }
     "com.apple.security.temporary-exception.files.home-relative-path.read-only": ["/.safari-mcp-bridge-token"],
   };
   assert.deepEqual(readList(join(APP, "Extension/Extension.entitlements")), helper);
-  assert.deepEqual(readList(join(APP, "App/App.entitlements")), { ...helper, "com.apple.security.network.client": true });
+  for (const file of ["App/App.entitlements", "Controls/Controls.entitlements"]) assert.deepEqual(readList(join(APP, file)), { ...helper, "com.apple.security.network.client": true });
   // A group that starts with the team needs no provisioning profile, which a Developer ID build would have to carry.
   assert.equal(settings(app).SAFARI_MCP_APP_GROUP, "$(DEVELOPMENT_TEAM).com.achiya-automation.safari-mcp");
   assert.match(text("xcode/Safari MCP/Shared/SharedStore.swift"), /SafariMCPAppGroup/);
@@ -135,7 +143,7 @@ test("the manifest names only files that exist", () => {
 
 /** Something with the shape of a finished build, in folders that macOS takes for neither an app nor an extension. */
 function pretendBuild(name) {
-  const built = temporaryFolder(name), helper = join(built, "helper");
+  const built = temporaryFolder(name), helper = join(built, "helper"), button = join(built, "switch");
   const place = (folder, files) => { for (const [file, value] of Object.entries(files)) { mkdirSync(join(folder, file, ".."), { recursive: true }); writeFileSync(join(folder, file), value); } };
   const list = (values) => execFileSync("/usr/bin/plutil", ["-convert", "binary1", "-o", "-", "-"], { input: JSON.stringify(values) });
   const fill = (file, more) => {
@@ -150,44 +158,57 @@ function pretendBuild(name) {
   });
   place(helper, { "Contents/Info.plist": list(fill("Extension/Info.plist", { CFBundleIdentifier: "com.achiya-automation.safari-mcp.Extension" })) });
   cpSync(join(ROOT, "extension"), join(helper, "Contents/Resources"), { recursive: true });
-  return { built, helper, about, place, list };
+  const control = fill("Controls/Info.plist", { CFBundleIdentifier: "com.achiya-automation.safari-mcp.Controls" });
+  place(button, {
+    "Contents/Info.plist": list(control), "Contents/Resources/Metadata.appintents/extract.actionsdata": "",
+    "Contents/Resources/en.lproj/Localizable.strings": "", "Contents/Resources/he.lproj/Localizable.strings": "",
+  });
+  return { built, helper, button, about, control, place, list };
 }
 
 test("a finished build is looked through before anyone gets it", { skip }, () => {
-  const { built, helper, about, place, list } = pretendBuild("built");
-  assert.deepEqual(findProblems(built, helper), []);
+  const { built, helper, button, about, control, place, list } = pretendBuild("built");
+  const problems = () => findProblems(built, helper, button);
+  assert.deepEqual(problems(), []);
 
   const resources = join(helper, "Contents/Resources");
   place(resources, { "bridge-auth-token": "x" });
-  assert.match(findProblems(built, helper).join("\n"), /^it carries a bridge token: helper\/Contents\/Resources\/bridge-auth-token$/);
+  assert.match(problems().join("\n"), /^it carries a bridge token: helper\/Contents\/Resources\/bridge-auth-token$/);
   rmSync(join(resources, "bridge-auth-token"));
 
   place(resources, { "old.js": "x", "background.js": "x" });
   rmSync(join(resources, "command-content.js"));
-  assert.deepEqual(findProblems(built, helper).sort(), [
+  assert.deepEqual(problems().sort(), [
     "the extension has a file too many: old.js", "the extension has another background.js", "the extension lacks command-content.js",
   ]);
   rmSync(join(resources, "old.js"));
   for (const file of ["background.js", "command-content.js"]) cpSync(join(ROOT, "extension", file), join(resources, file));
 
-  for (const [change, problem] of [
-    [{ CFBundleShortVersionString: "1.0" }, /the app is version 1\.0/],
-    [{ CFBundleVersion: "8" }, /the app is build 8 and the extension is build 9/],
-    [{ CFBundleIdentifier: "com.example" }, /the app is known as com\.example/],
-    [{ LSUIElement: false }, /an icon in the Dock/],
-    [{ CFBundleURLTypes: [] }, /cannot be started for a notice/],
-    [{ NSMainStoryboardFile: "Main" }, /looks for a window/],
-    [{ NSAppTransportSecurity: {} }, /may not talk/],
-    [{ SafariMCPAppGroup: "$(SAFARI_MCP_APP_GROUP)" }, /was not filled in/],
+  for (const [folder, right, change, problem] of [
+    [built, about, { CFBundleShortVersionString: "1.0" }, /the app is version 1\.0/],
+    [built, about, { CFBundleVersion: "8" }, /the app is build 8, the extension is build 9 and the switch is build 9/],
+    [built, about, { CFBundleIdentifier: "com.example" }, /the app is known as com\.example/],
+    [built, about, { LSUIElement: false }, /an icon in the Dock/],
+    [built, about, { CFBundleURLTypes: [] }, /cannot be started for a notice/],
+    [built, about, { NSMainStoryboardFile: "Main" }, /looks for a window/],
+    [built, about, { NSAppTransportSecurity: {} }, /the app may not talk/],
+    [built, about, { SafariMCPAppGroup: "$(SAFARI_MCP_APP_GROUP)" }, /was not filled in/],
+    [button, control, { CFBundleVersion: "8" }, /and the switch is build 8/],
+    [button, control, { CFBundleIdentifier: "com.example" }, /the switch is known as com\.example/],
+    [button, control, { NSExtension: {} }, /not one for Control Center/],
+    [button, control, { NSAppTransportSecurity: {} }, /the switch may not talk/],
   ]) {
-    place(built, { "Contents/Info.plist": list({ ...about, ...change }) });
-    const found = findProblems(built, helper);
+    place(folder, { "Contents/Info.plist": list({ ...right, ...change }) });
+    const found = problems();
     assert.equal(found.length, 1, `${JSON.stringify(change)}: ${found.join(" / ")}`);
     assert.match(found[0], problem);
+    place(folder, { "Contents/Info.plist": list(right) });
   }
-  place(built, { "Contents/Info.plist": list(about) });
   rmSync(join(built, "Contents/Resources/he.lproj"), { recursive: true });
-  assert.deepEqual(findProblems(built, helper), ["the app lacks he.lproj/Localizable.strings"]);
+  for (const part of ["en.lproj", "Metadata.appintents"]) rmSync(join(button, "Contents/Resources", part), { recursive: true });
+  assert.deepEqual(problems(), [
+    "the app lacks he.lproj/Localizable.strings", "the switch lacks en.lproj/Localizable.strings", "the switch lacks Metadata.appintents/extract.actionsdata",
+  ]);
 });
 
 test("the rights in a signature are compared one by one", () => {

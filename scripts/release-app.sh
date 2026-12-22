@@ -32,9 +32,9 @@ LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchSe
 # Safari MCP, a second registered copy of the extension can make Safari switch to it (this one has
 # no bridge token) or turn the extension off, so every copy made here is unregistered once it exists.
 forget_copies() {
-  local app
+  local app helper
   while IFS= read -r -d '' app; do
-    pluginkit -r "$app/Contents/PlugIns/Safari MCP Extension.appex" 2>/dev/null || true
+    for helper in "$app/Contents/PlugIns/"*.appex; do pluginkit -r "$helper" 2>/dev/null || true; done
     "$LSREGISTER" -u "$app" 2>/dev/null || true
   done < <(find "$WORK" -name "Safari MCP.app" -type d -prune -print0 2>/dev/null)
 }

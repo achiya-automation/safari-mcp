@@ -11,6 +11,10 @@ extension ControlClient {
     static let ofTheApp = ControlClient(ports: [Int(CommandLine.arguments[1])!], as: "app") { .success(.init(bridge: CommandLine.arguments[2])) }
 }
 
+extension AgentsSwitch {
+    static func redraw() {}
+}
+
 /// Stands in for the file of the same name in the app.
 @MainActor
 final class NotificationBoard: NSObject, NoticeBoard {

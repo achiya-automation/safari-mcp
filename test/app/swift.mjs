@@ -4,7 +4,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const APP = fileURLToPath(new URL("../../xcode/Safari MCP/", import.meta.url));
@@ -27,8 +27,8 @@ const compiler = findCompiler();
 export const noSwift = compiler ? false : "needs the Swift compiler of Xcode or its command-line tools";
 /** For `skip`: false when the catalog with the app's words can be read here, else the reason. */
 export const noWords = noSwift || (spawnSync("/usr/bin/xcrun", ["-f", "xcstringstool"]).status === 0 ? false : "needs Xcode, not only its command-line tools");
-/** The major version of the macOS SDK, 0 without one. Controls and intents need 26. */
-export const sdkMajor = compiler?.major ?? 0;
+/** For `skip`: false when the switch for Control Center can be compiled here, else the reason. */
+export const noControls = noSwift || (compiler.major >= 26 ? false : "needs the SDK of macOS 26");
 
 /** Whether an app can start here at all. A build machine without a logged-in person has no screen to show it on. */
 export function hasScreen() {
@@ -63,10 +63,16 @@ export function compileTool(driver, sources, helpers = []) {
   return tool;
 }
 
-/** Puts the app's words beside a tool, where it finds them the way an app finds them in its bundle. */
-export function addWords(tool) {
-  run("/usr/bin/xcrun", ["xcstringstool", "compile", join(APP, "App/Localizable.xcstrings"), "--output-directory", dirname(tool)]);
+/** Puts the words of a catalog beside a tool, where it finds them the way an app finds them in its bundle. */
+export function addWords(tool, catalog = "App/Localizable.xcstrings") {
+  run("/usr/bin/xcrun", ["xcstringstool", "compile", join(APP, catalog), "--output-directory", dirname(tool)]);
   return tool;
+}
+
+/** The languages an app gets from a catalog. One without an entry of its own is left out, and so is the original. */
+export function languagesOf(catalog) {
+  const files = run("/usr/bin/xcrun", ["xcstringstool", "compile", join(APP, catalog), "--dry-run", "--output-directory", "/"]).split("\n");
+  return [...new Set(files.map((file) => basename(dirname(file), ".lproj")))].sort();
 }
 
 /** Type-checks a whole target the way Xcode will compile it, without producing anything. */
@@ -85,11 +91,11 @@ export const sourcesIn = (...folders) => folders.flatMap((name) => readdirSync(j
  * What a catalog of strings looks like after Xcode has compared it with the code: a new string is added without
  * a translation, and one that no code uses any more is marked "stale".
  */
-export function syncedCatalog(catalog, sources) {
-  const folder = temporaryFolder("words");
+export function syncedCatalog(catalog, sources, { macos = "13.0" } = {}) {
+  const folder = temporaryFolder(`words of ${dirname(catalog)}`);
   const extracted = spawnSync(compiler.swiftc, [
     "-emit-module", "-module-name", "Words", "-o", join(folder, "Words.swiftmodule"), "-parse-as-library", "-swift-version", "6",
-    "-sdk", compiler.sdk, "-target", `${arch}-apple-macos13.0`, "-emit-localized-strings", "-emit-localized-strings-path", folder, ...sources,
+    "-sdk", compiler.sdk, "-target", `${arch}-apple-macos${macos}`, "-emit-localized-strings", "-emit-localized-strings-path", folder, ...sources,
   ], { encoding: "utf8" });
   if (extracted.status !== 0) throw new Error(`swiftc could not read the words:\n${extracted.stderr}`);
   const copy = join(folder, "Localizable.xcstrings");

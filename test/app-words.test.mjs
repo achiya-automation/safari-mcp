@@ -1,8 +1,8 @@
-// The words of the Mac app: every one of them is translated, none is left over, and none of them is a word
-// that only the people who wrote the program would understand.
+// The words of the Mac app and of its switch in Control Center: every one of them is translated, none is left
+// over, and none of them is a word that only the people who wrote the program would understand.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { noWords, sourcesIn, syncedCatalog } from "./app/swift.mjs";
+import { languagesOf, noControls, noWords, sourcesIn, syncedCatalog } from "./app/swift.mjs";
 
 /** All texts of one language of an entry: one, or one for each plural form. */
 function texts(entry, language) {
@@ -18,13 +18,19 @@ function variables(text) {
   return found.sort((a, b) => a[0] - b[0]).map((pair) => pair[1]);
 }
 
-test("the app speaks two languages, in words that people know", { skip: noWords }, async (t) => {
-  const { strings } = syncedCatalog("App/Localizable.xcstrings", sourcesIn("Shared", "App"));
+for (const [part, folder, macos, skip] of [["app", "App", "13.0", noWords], ["switch", "Controls", "26.0", noWords || noControls]]) test(`the ${part} speaks two languages, in words that people know`, { skip }, async (t) => {
+  const catalog = `${folder}/Localizable.xcstrings`;
+  const { strings } = syncedCatalog(catalog, sourcesIn("Shared", folder), { macos });
   const forPeople = Object.entries(strings).filter(([, entry]) => entry.shouldTranslate !== false);
 
   await t.test("every word in the code is in the catalog, in Hebrew too", () => {
     const missing = forPeople.filter(([, entry]) => !texts(entry, "he").length || texts(entry, "he").some((unit) => unit.state !== "translated" || !unit.value));
     assert.deepEqual(missing.map(([key]) => key), []);
+  });
+
+  await t.test("an English Mac hears English", () => {
+    // A catalog that is only translated makes a bundle that knows Hebrew alone.
+    assert.deepEqual(languagesOf(catalog), ["en", "he"]);
   });
 
   await t.test("the catalog holds no word that the code no longer says", () => {

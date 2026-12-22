@@ -26,6 +26,6 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         if let sites = ExtensionReply.sites(in: message) { SharedStore.shared.remember(allowsSites: sites, in: version) }
         // The extension asks for the status when something changed. That is the moment for the switch in
         // Control Center to look again.
-        if #available(macOS 26.0, *) { ControlCenter.shared.reloadControls(ofKind: AgentsControlKind.name) }
+        if #available(macOS 26.0, *) { ControlCenter.shared.reloadControls(ofKind: AgentsSwitch.kind) }
     }
 }

@@ -8,32 +8,43 @@
 
 /* Begin PBXBuildFile section */
 		5AFA211571C9A8638AE2EA11 /* SafariWebExtensionHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21B443793F03DDB36C3A /* SafariWebExtensionHandler.swift */; };
+		5AFA2117E234C115C87089BF /* SharedStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA215399B7D0B17BF2F627 /* SharedStore.swift */; };
+		5AFA2119E62CBCD85DA51222 /* ControlClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21108880DCEDB870EAB3 /* ControlClient.swift */; };
 		5AFA211C3B25E050C5776FA1 /* ControlStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21AD5C85DB6D168BE656 /* ControlStatus.swift */; };
+		5AFA211CF751C067FEA78430 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 5AFA213C963EB2F49FA50895 /* Localizable.xcstrings */; };
 		5AFA21201E2CABE3E81A0BE4 /* TokenFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA212025B35645973C4A3E /* TokenFile.swift */; };
 		5AFA21245655E4A5F33CA97C /* SharedStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA215399B7D0B17BF2F627 /* SharedStore.swift */; };
 		5AFA212D3C64202A5ED15F74 /* SharedStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA215399B7D0B17BF2F627 /* SharedStore.swift */; };
-		5AFA2152D49E090D6031C4AC /* AgentsControlKind.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21175BE1FFBD7F980BD1 /* AgentsControlKind.swift */; };
+		5AFA212E0226D52B14390833 /* TokenFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA212025B35645973C4A3E /* TokenFile.swift */; };
+		5AFA213FAA735CF008DE24AC /* AgentsSwitch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21061CCC452CA6D204B1 /* AgentsSwitch.swift */; };
+		5AFA215792C850B074406549 /* SafariMCPControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21D222283A7E899DB3CE /* SafariMCPControls.swift */; };
+		5AFA21587041B5288DBF02AF /* ControlStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21AD5C85DB6D168BE656 /* ControlStatus.swift */; };
 		5AFA216037852294931DBB32 /* TokenFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA212025B35645973C4A3E /* TokenFile.swift */; };
 		5AFA21633C4C44A5B62B5CB4 /* SentenceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA214457F94BFA9924DFA6 /* SentenceView.swift */; };
+		5AFA21645DE84BC9DD42B1F2 /* AgentsSwitch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21061CCC452CA6D204B1 /* AgentsSwitch.swift */; };
 		5AFA2164D8D43C28A74ADF0C /* GuideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA212C3A50B08C849B4D22 /* GuideView.swift */; };
 		5AFA216592830EA802616168 /* MainMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA210FECF702BBEDA0736B /* MainMenu.swift */; };
 		5AFA2165D3CB476F73F0204F /* ControlClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21108880DCEDB870EAB3 /* ControlClient.swift */; };
 		5AFA216B5B223CB3AF197C75 /* Guide.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA2108FAE58D45CD5E75E6 /* Guide.swift */; };
 		5AFA217828B0A74E3B34C72A /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 5AFA21EEFCB223F499EF0316 /* Localizable.xcstrings */; };
 		5AFA21799867C239DED95AFD /* AppConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21AB9B1711C363326CE1 /* AppConnection.swift */; };
+		5AFA217A818D8B0031B70090 /* AgentsSwitch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21061CCC452CA6D204B1 /* AgentsSwitch.swift */; };
 		5AFA2183309C7C0645131E70 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 5AFA2100D71C484A475A5E00 /* AppIcon.icon */; };
 		5AFA2183C957A03B6ACACCF5 /* GuidePage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA211E0E3B68CFB6AAFF01 /* GuidePage.swift */; };
 		5AFA21879274EE57159AF91E /* Look.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21BD2136AE5D88403B41 /* Look.swift */; };
 		5AFA2189E23421DDFC7B528E /* SafariMCPApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21357C014165F0A6B7F1 /* SafariMCPApp.swift */; };
 		5AFA218E1C36C700E4C1E6B5 /* ClaudeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21301F0BE7FA20C77A10 /* ClaudeApp.swift */; };
 		5AFA21948C4959234AC42CB2 /* ControlStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21AD5C85DB6D168BE656 /* ControlStatus.swift */; };
+		5AFA2197D7622737F91CE2D0 /* SwitchInStep.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA2128843224063E1329E5 /* SwitchInStep.swift */; };
+		5AFA219824AC493234AF65CE /* AgentsActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21F3DF6385E0EBBEE2F0 /* AgentsActions.swift */; };
 		5AFA219D92454C3FAE4DFC69 /* ControlFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21C1A8CF8CAABE3699E5 /* ControlFeed.swift */; };
 		5AFA219DE48A6C388DF80B80 /* SafariApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21AC5C774B73DD632883 /* SafariApp.swift */; };
-		5AFA219F74E30A3E5D7F80D2 /* AgentsControlKind.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21175BE1FFBD7F980BD1 /* AgentsControlKind.swift */; };
 		5AFA21B58B9D5D08F20E2180 /* ControlClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21108880DCEDB870EAB3 /* ControlClient.swift */; };
 		5AFA21B7602F5A860EED191F /* NotificationBoard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21E28EF4A78C9F870663 /* NotificationBoard.swift */; };
 		5AFA21B864B3264339C83EAA /* GuideModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA216017CBBF5C69B4CBF1 /* GuideModel.swift */; };
+		5AFA21B8735A55084206267D /* Safari MCP Controls.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5AFA213FA165E3ABFE036063 /* Safari MCP Controls.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		5AFA21C3051D485AC2FD3BB4 /* ExtensionReply.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21BA373A05258EBDCA00 /* ExtensionReply.swift */; };
+		5AFA21C870D17197AF53A2D1 /* SwitchWords.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA215AD4854D5E4D3EC616 /* SwitchWords.swift */; };
 		5AFA21D3CCEEB9B9D7E07517 /* Paragraph.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA2107070CFBB99C957D23 /* Paragraph.swift */; };
 		5AFA21DEE0FFB52AAFAB3806 /* Sentence.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21158F50A023096ECCC2 /* Sentence.swift */; };
 		5AFA21E3919C13B5652ECB12 /* WindowPlace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA2122F84DF1416FC029BF /* WindowPlace.swift */; };
@@ -44,6 +55,13 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		5AFA21EC90437EB8E166BD65 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 81D8D8832F6B75B800E1895F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5AFA21807E03FE3BB46F05BD;
+			remoteInfo = "Safari MCP Controls (macOS)";
+		};
 		81D8D8C02F6B75B900E1895F /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 81D8D8832F6B75B800E1895F /* Project object */;
@@ -61,6 +79,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				81D8D8BF2F6B75B900E1895F /* Safari MCP Extension.appex in Embed Foundation Extensions */,
+				5AFA21B8735A55084206267D /* Safari MCP Controls.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -69,22 +88,27 @@
 
 /* Begin PBXFileReference section */
 		5AFA2100D71C484A475A5E00 /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; path = AppIcon.icon; sourceTree = "<group>"; };
+		5AFA21061CCC452CA6D204B1 /* AgentsSwitch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentsSwitch.swift; sourceTree = "<group>"; };
 		5AFA2107070CFBB99C957D23 /* Paragraph.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Paragraph.swift; sourceTree = "<group>"; };
 		5AFA2108FAE58D45CD5E75E6 /* Guide.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Guide.swift; sourceTree = "<group>"; };
 		5AFA210FECF702BBEDA0736B /* MainMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainMenu.swift; sourceTree = "<group>"; };
 		5AFA21108880DCEDB870EAB3 /* ControlClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlClient.swift; sourceTree = "<group>"; };
 		5AFA21158F50A023096ECCC2 /* Sentence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sentence.swift; sourceTree = "<group>"; };
-		5AFA21175BE1FFBD7F980BD1 /* AgentsControlKind.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentsControlKind.swift; sourceTree = "<group>"; };
+		5AFA211B709418278A58579B /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		5AFA211E0E3B68CFB6AAFF01 /* GuidePage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuidePage.swift; sourceTree = "<group>"; };
 		5AFA212025B35645973C4A3E /* TokenFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TokenFile.swift; sourceTree = "<group>"; };
 		5AFA2122F84DF1416FC029BF /* WindowPlace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowPlace.swift; sourceTree = "<group>"; };
+		5AFA2128843224063E1329E5 /* SwitchInStep.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwitchInStep.swift; sourceTree = "<group>"; };
 		5AFA212C3A50B08C849B4D22 /* GuideView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuideView.swift; sourceTree = "<group>"; };
 		5AFA21301F0BE7FA20C77A10 /* ClaudeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeApp.swift; sourceTree = "<group>"; };
 		5AFA213571EB6B16B5E50B17 /* Extension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Extension.entitlements; sourceTree = "<group>"; };
 		5AFA21357C014165F0A6B7F1 /* SafariMCPApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafariMCPApp.swift; sourceTree = "<group>"; };
+		5AFA213C963EB2F49FA50895 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
+		5AFA213FA165E3ABFE036063 /* Safari MCP Controls.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = "Safari MCP Controls.appex"; sourceTree = BUILT_PRODUCTS_DIR; };
 		5AFA214457F94BFA9924DFA6 /* SentenceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SentenceView.swift; sourceTree = "<group>"; };
 		5AFA215399B7D0B17BF2F627 /* SharedStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedStore.swift; sourceTree = "<group>"; };
 		5AFA21582C82EA4DF2535663 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		5AFA215AD4854D5E4D3EC616 /* SwitchWords.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwitchWords.swift; sourceTree = "<group>"; };
 		5AFA216017CBBF5C69B4CBF1 /* GuideModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuideModel.swift; sourceTree = "<group>"; };
 		5AFA21624A8F936E0903B5DF /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		5AFA21788E6672B2B61AB844 /* StepPicture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StepPicture.swift; sourceTree = "<group>"; };
@@ -92,20 +116,30 @@
 		5AFA21AB9B1711C363326CE1 /* AppConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppConnection.swift; sourceTree = "<group>"; };
 		5AFA21AC5C774B73DD632883 /* SafariApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafariApp.swift; sourceTree = "<group>"; };
 		5AFA21AD5C85DB6D168BE656 /* ControlStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlStatus.swift; sourceTree = "<group>"; };
+		5AFA21B2FBBF062F3D0F942B /* Controls.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Controls.entitlements; sourceTree = "<group>"; };
 		5AFA21B443793F03DDB36C3A /* SafariWebExtensionHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafariWebExtensionHandler.swift; sourceTree = "<group>"; };
 		5AFA21B727B57B7835A5DFC5 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		5AFA21B813F16BDC02AC6F98 /* App.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
 		5AFA21BA373A05258EBDCA00 /* ExtensionReply.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtensionReply.swift; sourceTree = "<group>"; };
 		5AFA21BD2136AE5D88403B41 /* Look.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Look.swift; sourceTree = "<group>"; };
 		5AFA21C1A8CF8CAABE3699E5 /* ControlFeed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlFeed.swift; sourceTree = "<group>"; };
+		5AFA21D222283A7E899DB3CE /* SafariMCPControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafariMCPControls.swift; sourceTree = "<group>"; };
 		5AFA21E28EF4A78C9F870663 /* NotificationBoard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationBoard.swift; sourceTree = "<group>"; };
 		5AFA21EBAAB9829D1D964475 /* Web Extension */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "Web Extension"; path = ../../extension; sourceTree = "<group>"; };
 		5AFA21EEFCB223F499EF0316 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
+		5AFA21F3DF6385E0EBBEE2F0 /* AgentsActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentsActions.swift; sourceTree = "<group>"; };
 		81D8D8A82F6B75B900E1895F /* Safari MCP.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Safari MCP.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		81D8D8BE2F6B75B900E1895F /* Safari MCP Extension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = "Safari MCP Extension.appex"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		5AFA213B9A1431BAEB5A14AE /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		81D8D8A52F6B75B900E1895F /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -148,6 +182,7 @@
 				5AFA21158F50A023096ECCC2 /* Sentence.swift */,
 				5AFA214457F94BFA9924DFA6 /* SentenceView.swift */,
 				5AFA21788E6672B2B61AB844 /* StepPicture.swift */,
+				5AFA2128843224063E1329E5 /* SwitchInStep.swift */,
 				5AFA2122F84DF1416FC029BF /* WindowPlace.swift */,
 			);
 			path = App;
@@ -156,7 +191,7 @@
 		5AFA2144C7E229889FE9D1BB /* Shared */ = {
 			isa = PBXGroup;
 			children = (
-				5AFA21175BE1FFBD7F980BD1 /* AgentsControlKind.swift */,
+				5AFA21061CCC452CA6D204B1 /* AgentsSwitch.swift */,
 				5AFA21108880DCEDB870EAB3 /* ControlClient.swift */,
 				5AFA21AD5C85DB6D168BE656 /* ControlStatus.swift */,
 				5AFA215399B7D0B17BF2F627 /* SharedStore.swift */,
@@ -176,10 +211,24 @@
 			path = Extension;
 			sourceTree = "<group>";
 		};
+		5AFA21D6E5FD8C65D5D122D9 /* Controls */ = {
+			isa = PBXGroup;
+			children = (
+				5AFA21F3DF6385E0EBBEE2F0 /* AgentsActions.swift */,
+				5AFA21B2FBBF062F3D0F942B /* Controls.entitlements */,
+				5AFA211B709418278A58579B /* Info.plist */,
+				5AFA213C963EB2F49FA50895 /* Localizable.xcstrings */,
+				5AFA21D222283A7E899DB3CE /* SafariMCPControls.swift */,
+				5AFA215AD4854D5E4D3EC616 /* SwitchWords.swift */,
+			);
+			path = Controls;
+			sourceTree = "<group>";
+		};
 		81D8D8822F6B75B800E1895F = {
 			isa = PBXGroup;
 			children = (
 				5AFA211C48CE29E4E135EE62 /* App */,
+				5AFA21D6E5FD8C65D5D122D9 /* Controls */,
 				5AFA21808671A998784154FE /* Extension */,
 				5AFA2144C7E229889FE9D1BB /* Shared */,
 				5AFA21EBAAB9829D1D964475 /* Web Extension */,
@@ -192,6 +241,7 @@
 			children = (
 				81D8D8A82F6B75B900E1895F /* Safari MCP.app */,
 				81D8D8BE2F6B75B900E1895F /* Safari MCP Extension.appex */,
+				5AFA213FA165E3ABFE036063 /* Safari MCP Controls.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -199,6 +249,25 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		5AFA21807E03FE3BB46F05BD /* Safari MCP Controls (macOS) */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5AFA21E7C765AC4207764B4E /* Build configuration list for PBXNativeTarget "Safari MCP Controls (macOS)" */;
+			buildPhases = (
+				5AFA21677E4F4AFEA23CD579 /* Sources */,
+				5AFA213B9A1431BAEB5A14AE /* Frameworks */,
+				5AFA215F7687CD6B061FCFF0 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = "Safari MCP Controls (macOS)";
+			packageProductDependencies = (
+			);
+			productName = "Safari MCP Controls (macOS)";
+			productReference = 5AFA213FA165E3ABFE036063 /* Safari MCP Controls.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 		81D8D8A72F6B75B900E1895F /* Safari MCP (macOS) */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 81D8D8DF2F6B75B900E1895F /* Build configuration list for PBXNativeTarget "Safari MCP (macOS)" */;
@@ -212,6 +281,7 @@
 			);
 			dependencies = (
 				81D8D8C12F6B75B900E1895F /* PBXTargetDependency */,
+				5AFA213272ADA0EF285C5C47 /* PBXTargetDependency */,
 			);
 			name = "Safari MCP (macOS)";
 			packageProductDependencies = (
@@ -251,6 +321,9 @@
 				LastSwiftUpdateCheck = 2630;
 				LastUpgradeCheck = 2630;
 				TargetAttributes = {
+					5AFA21807E03FE3BB46F05BD = {
+						CreatedOnToolsVersion = 26.3;
+					};
 					81D8D8A72F6B75B900E1895F = {
 						CreatedOnToolsVersion = 26.3;
 					};
@@ -276,11 +349,20 @@
 			targets = (
 				81D8D8A72F6B75B900E1895F /* Safari MCP (macOS) */,
 				81D8D8BD2F6B75B900E1895F /* Safari MCP Extension (macOS) */,
+				5AFA21807E03FE3BB46F05BD /* Safari MCP Controls (macOS) */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		5AFA215F7687CD6B061FCFF0 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5AFA211CF751C067FEA78430 /* Localizable.xcstrings in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		81D8D8A62F6B75B900E1895F /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -337,11 +419,26 @@
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		5AFA21677E4F4AFEA23CD579 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5AFA219824AC493234AF65CE /* AgentsActions.swift in Sources */,
+				5AFA21645DE84BC9DD42B1F2 /* AgentsSwitch.swift in Sources */,
+				5AFA2119E62CBCD85DA51222 /* ControlClient.swift in Sources */,
+				5AFA21587041B5288DBF02AF /* ControlStatus.swift in Sources */,
+				5AFA215792C850B074406549 /* SafariMCPControls.swift in Sources */,
+				5AFA2117E234C115C87089BF /* SharedStore.swift in Sources */,
+				5AFA21C870D17197AF53A2D1 /* SwitchWords.swift in Sources */,
+				5AFA212E0226D52B14390833 /* TokenFile.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		81D8D8A42F6B75B900E1895F /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				5AFA219F74E30A3E5D7F80D2 /* AgentsControlKind.swift in Sources */,
+				5AFA217A818D8B0031B70090 /* AgentsSwitch.swift in Sources */,
 				5AFA21799867C239DED95AFD /* AppConnection.swift in Sources */,
 				5AFA21FA67F994D8FC1EA555 /* AppDelegate.swift in Sources */,
 				5AFA218E1C36C700E4C1E6B5 /* ClaudeApp.swift in Sources */,
@@ -363,6 +460,7 @@
 				5AFA21633C4C44A5B62B5CB4 /* SentenceView.swift in Sources */,
 				5AFA21245655E4A5F33CA97C /* SharedStore.swift in Sources */,
 				5AFA21F75083F7AD996C8810 /* StepPicture.swift in Sources */,
+				5AFA2197D7622737F91CE2D0 /* SwitchInStep.swift in Sources */,
 				5AFA21201E2CABE3E81A0BE4 /* TokenFile.swift in Sources */,
 				5AFA21E3919C13B5652ECB12 /* WindowPlace.swift in Sources */,
 			);
@@ -372,7 +470,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				5AFA2152D49E090D6031C4AC /* AgentsControlKind.swift in Sources */,
+				5AFA213FAA735CF008DE24AC /* AgentsSwitch.swift in Sources */,
 				5AFA21B58B9D5D08F20E2180 /* ControlClient.swift in Sources */,
 				5AFA21948C4959234AC42CB2 /* ControlStatus.swift in Sources */,
 				5AFA21C3051D485AC2FD3BB4 /* ExtensionReply.swift in Sources */,
@@ -385,6 +483,11 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		5AFA213272ADA0EF285C5C47 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5AFA21807E03FE3BB46F05BD /* Safari MCP Controls (macOS) */;
+			targetProxy = 5AFA21EC90437EB8E166BD65 /* PBXContainerItemProxy */;
+		};
 		81D8D8C12F6B75B900E1895F /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 81D8D8BD2F6B75B900E1895F /* Safari MCP Extension (macOS) */;
@@ -393,6 +496,40 @@
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		5AFA21C1E5BE67F3049A2658 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Controls/Controls.entitlements;
+				INFOPLIST_FILE = Controls/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.achiya-automation.safari-mcp.Controls";
+				PRODUCT_NAME = "Safari MCP Controls";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		5AFA21F79B68F4459DB9583F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Controls/Controls.entitlements;
+				INFOPLIST_FILE = Controls/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.achiya-automation.safari-mcp.Controls";
+				PRODUCT_NAME = "Safari MCP Controls";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
 		81D8D8D22F6B75B900E1895F /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -594,6 +731,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		5AFA21E7C765AC4207764B4E /* Build configuration list for PBXNativeTarget "Safari MCP Controls (macOS)" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5AFA21C1E5BE67F3049A2658 /* Debug */,
+				5AFA21F79B68F4459DB9583F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		81D8D8862F6B75B800E1895F /* Build configuration list for PBXProject "Safari MCP" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

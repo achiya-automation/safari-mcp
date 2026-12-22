@@ -37,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         board.isInFrontOfThem = { [weak self] in NSApp.isActive && self?.feed.isWatched == true }
         board.start()
         notices.onChange = { [weak self] in self?.departure.consider() }
+        feed.keepInStep(AgentsSwitch.redraw)
     }
 
     /// Any web page can open an address of this app. So nobody reads what it says: being called means
