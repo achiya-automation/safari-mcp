@@ -1,7 +1,7 @@
 // Tab-ownership state + tracking — the security-critical core that prevents the MCP
 // session from operating on the USER's tabs. Extracted verbatim from index.js so the
 // state and its helpers live in one reviewable, test-locked module (see
-// tests/ownership-state.test.mjs). The pure matching/pruning semantics live next door in
+// test/ownership-state.test.mjs). The pure matching/pruning semantics live next door in
 // ownership-match.js; this module owns the *stateful* layer on top of them: the in-memory
 // sets, the on-disk persistence (so ownership survives MCP restarts), and the TTL.
 //

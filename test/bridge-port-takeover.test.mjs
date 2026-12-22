@@ -23,14 +23,13 @@ import { test } from "node:test";
 test("no test starts a server on the production bridge ports", () => {
   // `npm test` in any session could otherwise take 9224 while the LaunchAgent daemon
   // restarts — the start of the incident the takeover test below reproduces.
-  for (const dir of ["test", "tests"]) {
-    for (const name of readdirSync(new URL(`../${dir}/`, import.meta.url))) {
-      if (!/\.m?js$/.test(name)) continue;
-      const source = readFileSync(new URL(`../${dir}/${name}`, import.meta.url), "utf8");
-      if (!/spawn\([^)]*["']index\.js["']/.test(source)) continue;
-      assert.match(source, /SAFARI_MCP_BRIDGE_PORT/, `${dir}/${name} spawns index.js on the default bridge port`);
-      assert.match(source, /SAFARI_MCP_BRIDGE_WS_PORT/, `${dir}/${name} spawns index.js on the default WebSocket port`);
-    }
+  const tests = new URL("./", import.meta.url);
+  for (const name of readdirSync(tests)) {
+    if (!/\.m?js$/.test(name)) continue;
+    const source = readFileSync(new URL(name, tests), "utf8");
+    if (!/spawn\([^)]*["']index\.js["']/.test(source)) continue;
+    assert.match(source, /SAFARI_MCP_BRIDGE_PORT/, `test/${name} spawns index.js on the default bridge port`);
+    assert.match(source, /SAFARI_MCP_BRIDGE_WS_PORT/, `test/${name} spawns index.js on the default WebSocket port`);
   }
 });
 

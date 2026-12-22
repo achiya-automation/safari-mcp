@@ -4,13 +4,11 @@ node_modules/
 .npmrc
 
 .mcpregistry_*
+.launch/
 .launch-day/
 
 # MCP Registry publisher binary (downloaded locally, not for commit)
 mcp-publisher
-
-# Smithery build artifacts
-.smithery/
 
 # Local backups / debug artifacts (never commit)
 *.bak
@@ -19,10 +17,10 @@ mcp-publisher
 audit-*.md
 .playwright-cli/
 
-# כלי עזר מקומי (TCC) — לא חלק מהחבילה
+# A local helper for macOS permissions, not part of the package
 claude-tcc-fixer.swift
 
-# תוצרי ביניים של צנרת התוכן (טיוטות לייבוא, תמונות הירו) — נשארים מקומית בלבד
+# Drafts and pictures of articles, kept locally
 devto-draft-*.md
 meta-agent-il-*.html
 hero-*.png
@@ -30,7 +28,7 @@ hero-*.png
 # eslint --format json output from the CI no-undef gate
 eslint-report.json
 
-# מחוללי גיבוי מקומיים של עבודת ה-frames — לא חלק מהחבילה
+# Local backups of the work on frames, not part of the package
 .bak-frames/
 
 # scripts/release-app.sh output (the notarized zip and its checksum)

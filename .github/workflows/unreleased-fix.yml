@@ -1,8 +1,8 @@
 name: Unreleased fix
 
-# תיקון שיושב ב-[Unreleased] על main יותר מ-48 שעות = משתמשים עדיין מתקינים את הבאג.
-# החלון שמעניין הוא מהקומיט שמתקן ועד ה-dist-tag שמפיץ, לא גיל ה-PR — ולכן המשקיף
-# הזה יושב אחרי המיזוג, במקום ש-stale-green-pr.yml נעצר.
+# A fix under [Unreleased] on main for more than 48 hours means that people still install the bug.
+# What counts is the time from the commit that fixes it to the dist-tag that ships it, not the age of the
+# pull request. So this one watches from the merge on, where stale-green-pr.yml stops.
 
 on:
   schedule:

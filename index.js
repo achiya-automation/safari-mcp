@@ -6469,7 +6469,7 @@ try {
 
 // Runtime guard for the silent stale-identity regression (#29): postinstall re-signs the
 // helper to a stable id so the Accessibility grant persists, but `npm ci`, `--ignore-scripts`,
-// Docker and Smithery installs skip postinstall entirely — leaving the swiftc one-off id and
+// and Docker installs skip postinstall entirely — leaving the swiftc one-off id and
 // a grant that breaks invisibly. Warn once on stderr (non-blocking) so it's diagnosable.
 (function warnIfHelperIdentityDrifted() {
   try {

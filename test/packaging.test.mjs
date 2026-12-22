@@ -22,16 +22,15 @@ const files = pkg.files;
 
 // A path ships if it's listed verbatim or sits under a listed directory (entry ending in "/").
 function isPublished(rel) {
-  rel = normalize(rel);
-  if (files.includes(rel)) return true;
-  return files.some((f) => f.endsWith("/") && rel.startsWith(normalize(f) + "/"));
+  return files.some((f) => (f.endsWith("/") ? rel.startsWith(f) : rel === f));
 }
 
-// Static relative specifiers: import ... from "./x", import "./x", export ... from "./x".
+// Relative specifiers: import ... from "./x", import "./x", import("./x"), export ... from "./x".
+// And join(__dirname, "x.js"), the script safari.js reads from its folder and hands to the page.
 function relativeImports(src) {
-  const re = /(?:from|import)\s*["'](\.[^"']+)["']/g;
   const out = [];
-  for (const m of src.matchAll(re)) out.push(m[1]);
+  for (const m of src.matchAll(/(?:from|import)\s*\(?\s*["'](\.[^"']+)["']/g)) out.push(m[1]);
+  for (const m of src.matchAll(/\bjoin\(__dirname,\s*["']([^"']+\.js)["']\)/g)) out.push(`./${m[1]}`);
   return out;
 }
 
@@ -51,14 +50,16 @@ function resolveSpecifier(fromRel, spec) {
 }
 
 test("every relative import in a published JS file is also published", () => {
-  const jsEntries = files.filter((f) => /\.(js|mjs|cjs)$/.test(f));
+  // The walk grows as it goes: a module that ships with its folder has no entry of its own.
+  const walk = files.filter((f) => /\.(js|mjs|cjs)$/.test(f));
   const missing = [];
-  for (const entry of jsEntries) {
+  for (const entry of walk) {
     const src = readFileSync(join(root, entry), "utf8");
     for (const spec of relativeImports(src)) {
       const target = resolveSpecifier(entry, spec);
       if (!isPublished(target))
         missing.push(`${entry} imports ${spec} → ${target} (not in files[])`);
+      else if (/\.(js|mjs|cjs)$/.test(target) && !walk.includes(target)) walk.push(target);
     }
   }
   assert.deepEqual(missing, [], `unpublished imports:\n${missing.join("\n")}`);
