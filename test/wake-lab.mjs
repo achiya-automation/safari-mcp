@@ -69,21 +69,34 @@ const PRELOAD = `
 import { ChildProcess } from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 
-const speed = Number(process.env.SPEED);
-const started = Date.now();
 const now = Date.now;
-let skipped = 0;
-Date.now = () => Math.round(started + skipped + (now() - started) * speed);
+let speed = Number(process.env.SPEED);
+let since = now(); // when the clock last changed: on the Mac's clock,
+let at = since; // and on the server's
+Date.now = () => Math.round(at + (now() - since) * speed);
 
 let processes = [];
 let timers = [];
+const armed = new Map(); // what setTimeout gave the server → how to start that timer, and the one that runs
 for (const name of ["setTimeout", "setInterval"]) {
   const real = globalThis[name];
   globalThis[name] = (run, ms = 0, ...rest) => {
     const from = new Error().stack.split("\\n")[2]?.trim();
-    return real((...args) => { timers.push(from); run(...args); }, ms / speed, ...rest);
+    const start = () => real((...args) => {
+      timers.push(from);
+      if (name === "setTimeout") armed.delete(given);
+      run(...args);
+    }, ms / speed, ...rest);
+    const given = start();
+    armed.set(given, { start, timer: given });
+    return given;
   };
 }
+const end = globalThis.clearTimeout; // it ends an interval too
+globalThis.clearTimeout = globalThis.clearInterval = (given) => {
+  end(armed.get(given)?.timer ?? given);
+  armed.delete(given);
+};
 const timeout = AbortSignal.timeout;
 AbortSignal.timeout = (ms) => timeout.call(AbortSignal, Math.ceil(ms / speed));
 
@@ -99,8 +112,13 @@ for (const name of ["execSync", "execFileSync", "spawnSync"]) {
 }
 syncBuiltinESMExports();
 
-process.on("message", ({ skip = 0 }) => {
-  skipped += skip;
+process.on("message", ({ skip = 0, hurry = speed }) => {
+  at = Date.now() + skip;
+  since = now();
+  if (hurry !== speed) {
+    speed = hurry;
+    for (const one of armed.values()) { end(one.timer); one.timer = one.start(); }
+  }
   process.send({ processes, timers });
   processes = [];
   timers = [];
@@ -244,6 +262,14 @@ export async function startServer(t, { mac = makeMac(t), port = undefined, profi
     get: (path) => call(bridge, "GET", path),
     /** Seconds go by on the server's clock, as when it was left alone: at once, and no timer runs for them. */
     skip: (seconds) => tell({ skip: seconds * 1000 }),
+    /**
+     * From now on its clock and its timers, also those that are set already, run this many times as fast.
+     * For when it is left alone: a busy Mac takes longer to answer than a command may wait on such a clock.
+     */
+    hurry(times) {
+      speed = times;
+      return tell({ hurry: times });
+    },
     /** What the server did since the last time this was asked: { processes, timers }. */
     did: () => tell({}),
     /** Waits for seconds of the server's clock. */
