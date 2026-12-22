@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { jpegSize } from "../image-size.js";
+import { jpegSize, pngSize } from "../image-size.js";
 
 // SOI, an APP0 segment, then SOF0 declaring 1718×3024 (a Retina Safari capture).
 const jpeg = Buffer.from([
@@ -15,6 +15,13 @@ test("jpegSize reads width/height from the SOF marker", () => {
   assert.deepEqual(jpegSize(jpeg), { width: 3024, height: 1718 });
   assert.equal(jpegSize(Buffer.from("not a jpeg")), null);
   assert.equal(jpegSize(Buffer.from([0xff, 0xd8, 0xff, 0xd9])), null);
+});
+
+test("pngSize reads width/height behind the signature", () => {
+  const png = Buffer.concat([Buffer.from("89504e470d0a1a0a0000000d49484452", "hex"), Buffer.from([0, 0, 3, 32, 0, 0, 2, 108])]);
+  assert.deepEqual(pngSize(png), { width: 800, height: 620 });
+  assert.equal(pngSize(jpeg), null);
+  assert.equal(pngSize(png.subarray(0, 20)), null, "cut short");
 });
 
 test("safari_screenshot routes its image through the downscaler", () => {

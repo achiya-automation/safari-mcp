@@ -15,3 +15,10 @@ export function jpegSize(buf) {
   }
   return null;
 }
+
+const _PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+/** The same for a PNG, whose size stands at a fixed place behind its signature. */
+export function pngSize(buf) {
+  if (!buf || buf.length < 24 || !buf.subarray(0, 8).equals(_PNG)) return null;
+  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+}

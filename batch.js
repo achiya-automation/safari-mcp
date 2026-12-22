@@ -6,15 +6,9 @@
 import { z } from "zod";
 import { annotationsFor, SECRET_READERS } from "./agent-guide.js";
 import { describe } from "./describe.js";
+import { toolName } from "./registry.js";
 
 // ---------- the steps ----------
-
-const SHORT = { read: "read_page", see: "snapshot", shot: "screenshot", eval: "evaluate", go: "navigate" };
-const FORMER = { getElementInfo: "get_element", querySelectorAll: "query_all", waitForTime: "wait" };
-const snake = (verb) => verb.replace(/^.*safari_/, "").replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
-
-/** The tool that a step calls "shot", "readPage" or "safari_read_page". */
-export const toolName = (verb) => `safari_${SHORT[verb] || FORMER[verb] || snake(verb)}`;
 
 // Two actions are not tools of the server.
 const CONDITIONS = ["text", "selector", "js", "url", "ms"];
