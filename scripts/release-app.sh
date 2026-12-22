@@ -1,6 +1,6 @@
 #!/bin/bash
-# Builds the downloadable Safari MCP.app: archived with no bridge token inside (users pair
-# it with `npx safari-mcp pair`), exported with a Developer ID, notarized, stapled, zipped,
+# Builds the downloadable Safari MCP.app: archived with no bridge token inside (every Mac has
+# its own, and the app reads it there), exported with a Developer ID, notarized, stapled, zipped,
 # and attached to a GitHub release as Safari-MCP.app.zip. The README links to
 # releases/latest/download/Safari-MCP.app.zip; release.yml carries the zip forward to
 # releases cut without a new build.
@@ -32,9 +32,9 @@ LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchSe
 # Safari MCP, a second registered copy of the extension can make Safari switch to it (this one has
 # no bridge token) or turn the extension off, so every copy made here is unregistered once it exists.
 forget_copies() {
-  local app
+  local app helper
   while IFS= read -r -d '' app; do
-    pluginkit -r "$app/Contents/PlugIns/Safari MCP Extension.appex" 2>/dev/null || true
+    for helper in "$app/Contents/PlugIns/"*.appex; do pluginkit -r "$helper" 2>/dev/null || true; done
     "$LSREGISTER" -u "$app" 2>/dev/null || true
   done < <(find "$WORK" -name "Safari MCP.app" -type d -prune -print0 2>/dev/null)
 }
@@ -85,16 +85,14 @@ APP="$WORK/export/Safari MCP.app"
 [ -d "$APP" ] || die "the export produced no Safari MCP.app"
 
 step "Verifying the signed app"
-# Fail closed: a release that carried the builder's token would hand it to everyone.
-FOUND="$(find "$APP" -name bridge-auth-token)" || die "could not search the whole app for a bridge-auth-token."
-[ -z "$FOUND" ] || die "the app contains a bridge-auth-token; refusing to publish it."
+# Fail closed: a release that carried the builder's token would hand it to everyone, and one with a missing
+# file would replace a working extension with one that Safari refuses.
+node "$ROOT/scripts/check-app.mjs" "$APP" || die "the app is not what it should be; nothing was sent anywhere."
 codesign --verify --deep --strict --verbose=2 "$APP"
 SIGNATURE="$(codesign -dvv "$APP" 2>&1)"
 grep -q "^Authority=Developer ID Application: .*($TEAM_ID)" <<<"$SIGNATURE" || die "the app is not signed with this team's Developer ID."
 grep -q "flags=.*runtime" <<<"$SIGNATURE" || die "the hardened runtime is off; notarization would refuse the app."
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Contents/Info.plist")"
-MANIFEST_VERSION="$(node -p "require('$ROOT/extension/manifest.json').version")"
-[ "$VERSION" = "$MANIFEST_VERSION" ] || die "app version $VERSION differs from the extension manifest ($MANIFEST_VERSION)."
 
 step "Notarizing Safari MCP $VERSION (usually a few minutes)"
 ditto -c -k --keepParent "$APP" "$WORK/notarize.zip"

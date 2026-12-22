@@ -1,0 +1,188 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "Agents in Safari" : {
+      "comment" : "The name of the switch in Control Center.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agents in Safari"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "סוכנים בספארי"
+          }
+        }
+      }
+    },
+    "Agents that you stopped go on with their work." : {
+      "comment" : "What the action “Resume Agents in Safari” does.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "הסוכנים שנעצרו ממשיכים בעבודה שלהם."
+          }
+        }
+      }
+    },
+    "Back at %@" : {
+      "comment" : "Under the name of the switch “Agents in Safari” when it is off: the agents go on by themselves at this time, for example 4:04 PM.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "חוזרים ב‑%@"
+          }
+        }
+      }
+    },
+    "Claude" : {
+      "comment" : "The name of an agent.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "קלוד"
+          }
+        }
+      }
+    },
+    "Every agent waits until you let it go on. The pages stay as they are." : {
+      "comment" : "What the action “Stop Agents in Safari” does.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "כל הסוכנים מחכים עד שנותנים להם להמשיך. הדפים נשארים כמו שהם."
+          }
+        }
+      }
+    },
+    "No agent is connected to Safari right now." : {
+      "comment" : "Shown when somebody wants to stop the agents and none is there.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "אין עכשיו סוכן שמחובר לספארי."
+          }
+        }
+      }
+    },
+    "Not Connected" : {
+      "comment" : "Under the name of the switch “Agents in Safari”: no agent is there.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "לא מחוברים"
+          }
+        }
+      }
+    },
+    "On" : {
+      "comment" : "Under the name of the switch “Agents in Safari”: agents may work in Safari.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "פעילים"
+          }
+        }
+      }
+    },
+    "pause" : {
+      "comment" : "A word people may look for when they want to stop the agents.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "השהיה"
+          }
+        }
+      }
+    },
+    "Resume Agents in Safari" : {
+      "comment" : "The name of an action in Spotlight and in the Shortcuts app.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "המשך עבודת הסוכנים בספארי"
+          }
+        }
+      }
+    },
+    "Stop Agents in Safari" : {
+      "comment" : "The name of an action in Spotlight and in the Shortcuts app.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "עצירת הסוכנים בספארי"
+          }
+        }
+      }
+    },
+    "Stop every agent that works in Safari, or let them go on." : {
+      "comment" : "What the switch does, where it can be added to Control Center.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "עצירה של כל הסוכנים שעובדים בספארי, או המשך העבודה שלהם."
+          }
+        }
+      }
+    },
+    "Stopped" : {
+      "comment" : "Under the name of the switch “Agents in Safari” when it is off: the agents were stopped.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "נעצרו"
+          }
+        }
+      }
+    },
+    "That didn’t work. Use the Safari MCP button in Safari’s toolbar." : {
+      "comment" : "Shown when the agents could not be stopped from Control Center, Spotlight or Shortcuts.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "זה לא הצליח. אפשר להשתמש בכפתור של Safari MCP בסרגל הכלים של ספארי."
+          }
+        }
+      }
+    },
+    "The agents are stopped. The pages stay as they are." : {
+      "comment" : "The answer of the action “Stop Agents in Safari”.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "הסוכנים נעצרו. הדפים נשארים כמו שהם."
+          }
+        }
+      }
+    },
+    "The agents can go on." : {
+      "comment" : "The answer of the action “Resume Agents in Safari”.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "הסוכנים יכולים להמשיך."
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

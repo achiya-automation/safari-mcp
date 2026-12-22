@@ -916,17 +916,14 @@ test("profile workers discover separate bridge ports instead of racing for 9224"
   }
 });
 
-test("the isolated command bridge is shipped in both extension targets", () => {
+test("the isolated command bridge is shipped in the extension", () => {
   const commandEntry = manifest.content_scripts.find((entry) =>
     entry.js.includes("command-content.js")
   );
   assert.ok(commandEntry, "manifest must load the isolated command bridge");
   assert.equal(commandEntry.world, undefined, "command bridge must not run in the MAIN page world");
-  assert.equal(
-    (xcodeProject.match(/command-content\.js in Resources/g) || []).length,
-    4,
-    "the file needs two build-file declarations and one resource entry per platform target"
-  );
+  // The build copies the whole extension/ folder, so no file of it is named in the Xcode project.
+  assert.match(xcodeProject, /scripts\/copy-web-extension\.sh/);
 });
 
 test("same-tab link clicks navigate from the worker without losing the command result", () => {

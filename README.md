@@ -75,6 +75,8 @@ Not solicited testimonials — quotes lifted from the public issue tracker, each
 
 ---
 
+<a name="connect-your-ai-app"></a>
+
 ## Quick Start
 
 ### Prerequisites
@@ -812,15 +814,15 @@ The Safari MCP Extension is **optional but recommended**. Without it, ~80% of fu
 No Xcode needed. The app is signed with a Developer ID and notarized by Apple.
 
 1. **Download** [`Safari-MCP.app.zip`](https://github.com/achiya-automation/safari-mcp/releases/latest/download/Safari-MCP.app.zip) from the latest release, unzip it, and move **Safari MCP.app** to `/Applications`.
-2. **Open the app once.** That registers the extension with Safari. Click **Quit and Open Safari Settings…**.
-3. **Turn it on** in Safari → Settings → Extensions → **Safari MCP Bridge**. When Safari asks, allow it on every website: it needs page access to run commands, and it talks only to the local bridge. If you use Safari profiles, turn it on in each profile you automate (Settings → Profiles → *profile* → Extensions).
-4. **Pair it.** With your MCP client running (it starts safari-mcp), run:
+2. **Open the app.** Its window is one sentence that says what is left to do, with the next step to press in it.
+3. **Turn it on in Safari.** The app opens Safari's settings. Tick **Safari MCP**, click **Turn On**, and then **Always Allow on Every Website**: the extension needs page access to run commands, and it talks only to the local bridge. If you use Safari profiles, turn it on in each profile you automate (Settings → Profiles → *profile* → Extensions).
+4. **Connect your agent.** For the Claude app, press **connect Claude** in the window, and **Install** in Claude's own. Any other MCP client only has to be running: it starts safari-mcp, and the extension finds it and gets this Mac's key from the app.
 
-   ```bash
-   npx safari-mcp pair
-   ```
+Afterwards the same window says what your agents are doing in Safari, and stops them when you press. macOS notifies you when one of them needs you, also while the app is closed.
 
-   Click the Safari MCP button in Safari's toolbar, enter the code, and click **Pair**. The badge changes from **PAIR** to **ON**. A code works once and expires after 10 minutes. Each Safari profile pairs once, so run the command again for the next profile.
+On macOS 26 and later the same can be one switch in Control Center or in the menu bar. Open Control Center, click **Edit Controls**, and add **Agents in Safari**. Switch it off, and every agent waits until you switch it on again.
+
+If the Safari MCP button in Safari's toolbar asks for a code, run `npx safari-mcp pair` while your MCP client is running, and enter the code there. A code works once and expires after 10 minutes, and each Safari profile asks for one of its own.
 
 To update, download the new zip when a release says the extension changed and replace the app. The pairing stays.
 
@@ -829,7 +831,7 @@ The extension connects to the first local bridge whose declared Safari profile m
 <details>
 <summary><b>Building the extension from source (contributors)</b></summary>
 
-A build from source needs Xcode (free in the App Store). The npm package does not include the `xcode/` directory, so clone the repository:
+A build from source needs Xcode 26 or later (free in the App Store). The npm package does not include the `xcode/` directory, so clone the repository:
 
 ```bash
 # 1. Clone the repo
@@ -864,7 +866,7 @@ Alternatively, open `xcode/Safari MCP/Safari MCP.xcodeproj` directly in Xcode, s
 Then in Safari:
 1. Safari → Settings → Advanced → enable **Show features for web developers**
 2. Safari → Settings → Developer → **Allow unsigned extensions** (required each Safari restart)
-3. Safari → Settings → Extensions → enable **Safari MCP Bridge**
+3. Safari → Settings → Extensions → enable **Safari MCP**
 
 > **Note:** "Allow unsigned extensions" resets every time Safari restarts. You'll need to re-enable it in Safari → Settings → Developer after each restart. The extension itself stays installed. The downloaded, notarized app does not need this setting.
 

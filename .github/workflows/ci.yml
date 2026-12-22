@@ -98,3 +98,37 @@ jobs:
           '
 
       - run: npm test
+
+  # The Mac app is built here and not on a developer's Mac: a build registers its extension with macOS, and
+  # Safari may then switch to that copy. It is not signed, so this shows that the project builds and opens,
+  # and nothing about what macOS allows a signed app.
+  app:
+    runs-on: macos-26
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build the app
+        run: |
+          xcodebuild build -quiet \
+            -project "xcode/Safari MCP/Safari MCP.xcodeproj" -scheme "Safari MCP (macOS)" -configuration Release \
+            -destination "generic/platform=macOS" -derivedDataPath "$RUNNER_TEMP/build" \
+            CODE_SIGNING_ALLOWED=NO SAFARI_MCP_EMBED_BRIDGE_TOKEN=NO
+
+      - name: Look through what was built
+        run: node scripts/check-app.mjs "$RUNNER_TEMP/build/Build/Products/Release/Safari MCP.app" --unsigned
+
+      # A picture for whoever reviews the change. A runner whose screen cannot be used is no reason to fail.
+      - name: Open the app and take a picture of it
+        continue-on-error: true
+        run: |
+          open "$RUNNER_TEMP/build/Build/Products/Release/Safari MCP.app"
+          sleep 8
+          pgrep -x "Safari MCP"
+          screencapture -x "$RUNNER_TEMP/app.png"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app
+          path: ${{ runner.temp }}/app.png
+          if-no-files-found: ignore
