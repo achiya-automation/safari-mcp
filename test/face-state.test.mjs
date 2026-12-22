@@ -315,6 +315,19 @@ test("both catalogues hold the same texts, each one is used, and none is missing
   assert.equal(he.lang.message, "he");
 });
 
+test("a time that passed is said the way people say it, without a number in brackets", () => {
+  // The system's Hebrew for one minute is "\u05dc\u05e4\u05e0\u05d9 \u05d3\u05e7\u05d4 (1)".
+  const MINUTE = 60 * 1000;
+  const last = (ago, lang) => bare(see({ v: 1, state: "resting", done: [{ host: "github.com", at: NOW - ago }] }, { lang, locale: lang }).note);
+  for (const [ago, he, en] of [
+    [MINUTE, "\u05dc\u05e4\u05e0\u05d9 \u05d3\u05e7\u05d4", "1 minute ago"], [5 * MINUTE, "\u05dc\u05e4\u05e0\u05d9 5 \u05d3\u05e7\u05d5\u05ea", "5 minutes ago"],
+    [60 * MINUTE, "\u05dc\u05e4\u05e0\u05d9 \u05e9\u05e2\u05d4", "1 hour ago"], [120 * MINUTE, "\u05dc\u05e4\u05e0\u05d9 \u05e9\u05e2\u05ea\u05d9\u05d9\u05dd", "2 hours ago"],
+  ]) {
+    assert.ok(last(ago, "he").endsWith(he), last(ago, "he"));
+    assert.ok(last(ago, "en").endsWith(en), last(ago, "en"));
+  }
+});
+
 test("one, two and many are worded apart, and Hebrew has a word for two", () => {
   const he = catalogue("he");
   const families = Object.keys(he).filter((key) => key.endsWith("_many")).map((key) => key.slice(0, -5));

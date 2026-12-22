@@ -73,8 +73,9 @@
     if (minutes < 1) return say("just_now");
     const [number, unit] = minutes < 60 ? [minutes, "minute"]
       : minutes < 24 * 60 ? [Math.floor(minutes / 60), "hour"] : [Math.floor(minutes / (24 * 60)), "day"];
-    // Kept in one piece at the end of a line.
-    return new Intl.RelativeTimeFormat(lang, { numeric: "auto" }).format(-number, unit).replace(/ /g, "\u00a0");
+    // The system's Hebrew adds the number in brackets where the word already says it. Kept in one piece at the end of a line.
+    return new Intl.RelativeTimeFormat(lang, { numeric: "auto" }).format(-number, unit)
+      .replace(/\s*\(\d+\)$/, "").replace(/ /g, "\u00a0");
   }
 
   function agentName(value, say) {
