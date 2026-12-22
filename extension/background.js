@@ -2260,7 +2260,8 @@ async function handleCommand(type, payload) {
           PageUp: "PageUp", PageDown: "PageDown", " ": "Space", space: "Space",
           Space: "Space"
         };
-        const code = codeMap[key] || (key.length === 1 ? "Key" + key.toUpperCase() : key);
+        const code = codeMap[key]
+          || (/^[0-9]$/.test(key) ? "Digit" + key : key.length === 1 ? "Key" + key.toUpperCase() : key);
         const opts = { key: key === "space" || key === "Space" ? " " : key, code, bubbles: true, cancelable: true };
         if (modifiers) {
           if (modifiers.includes("cmd") || modifiers.includes("meta")) opts.metaKey = true;
@@ -2268,12 +2269,22 @@ async function handleCommand(type, payload) {
           if (modifiers.includes("shift")) opts.shiftKey = true;
           if (modifiers.includes("alt")) opts.altKey = true;
         }
+        // Deprecated, but many widgets compare nothing else: Angular Material's chip input
+        // takes an address only on keyCode 13. A synthetic event reads 0 unless given one.
+        const keyCodes = {
+          Backspace: 8, Tab: 9, Enter: 13, Escape: 27, " ": 32, PageUp: 33, PageDown: 34,
+          End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
+          Delete: 46, F1: 112, F2: 113, F3: 114, F4: 115, F5: 116, F6: 117, ",": 188
+        };
+        const keyCode = keyCodes[opts.key] || (/^[a-z0-9]$/i.test(key) ? key.toUpperCase().charCodeAt(0) : 0);
+        const keyEvent = (type, legacy) =>
+          new KeyboardEvent(type, Object.assign({}, opts, { keyCode: legacy, which: legacy }));
         const printable = opts.key.length === 1;
         // As in a browser, a cancelled keydown sends no keypress, and a cancelled keypress
         // keeps the key from typing or submitting.
-        const notPrevented = el.dispatchEvent(new KeyboardEvent("keydown", opts));
+        const notPrevented = el.dispatchEvent(keyEvent("keydown", keyCode));
         const pressed = notPrevented && (printable || opts.key === "Enter")
-          ? el.dispatchEvent(new KeyboardEvent("keypress", opts))
+          ? el.dispatchEvent(keyEvent("keypress", printable ? opts.key.charCodeAt(0) : keyCode))
           : notPrevented;
         // A synthetic key event does nothing by itself: the browser runs a key's default
         // action only for real input. Without one, Enter submitted no form, Tab moved no focus
@@ -2374,7 +2385,7 @@ async function handleCommand(type, payload) {
             else if (opts.key === "End") { window.scrollTo(0, document.documentElement.scrollHeight); effect = "scrolled to the end"; }
           }
         }
-        const released = el.dispatchEvent(new KeyboardEvent("keyup", opts));
+        const released = el.dispatchEvent(keyEvent("keyup", keyCode));
         if (onRelease && released) onRelease();
         if (!pressed) return "Pressed: " + key + " (the page handled it)";
         return "Pressed: " + key + (effect ? " (" + effect + ")" : "");

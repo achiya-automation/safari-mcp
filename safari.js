@@ -3446,6 +3446,12 @@ const jsKeyMap = {
   pageup: "PageUp", pagedown: "PageDown",
   f1: "F1", f2: "F2", f3: "F3", f4: "F4", f5: "F5", f6: "F6",
 };
+// Deprecated, but many widgets compare nothing else (the extension's press_key has the same table).
+const jsKeyCodes = {
+  Backspace: 8, Tab: 9, Enter: 13, Escape: 27, " ": 32, PageUp: 33, PageDown: 34,
+  End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
+  Delete: 46, F1: 112, F2: 113, F3: 114, F4: 115, F5: 116, F6: 117, ",": 188,
+};
 
 // The extension dispatches `key` as given, and pages compare it to the DOM value, so the
 // short names safari_press_key documents ("down", "enter") must be translated before it.
@@ -3656,13 +3662,14 @@ export async function pressKey({ key, modifiers = [] }) {
       : /^[0-9]$/.test(jsKey) ? "Digit" + jsKey
         : jsKey);
   const safeCode = escJsSingleQuote(jsCode);
+  const jsKeyCode = jsKeyCodes[jsKey] || (/^[a-z0-9]$/i.test(jsKey) ? jsKey.toUpperCase().charCodeAt(0) : 0);
   const shiftKey = hasShift;
   const altKey = modifiers.some((m) => m.toLowerCase() === "alt");
 
   const result = await runJS(
     `(function(){
       var el = document.activeElement || document.body;
-      var opts = {key:'${safeKey}',code:'${safeCode}',bubbles:true,cancelable:true,shiftKey:${shiftKey},altKey:${altKey}};
+      var opts = {key:'${safeKey}',code:'${safeCode}',keyCode:${jsKeyCode},which:${jsKeyCode},bubbles:true,cancelable:true,shiftKey:${shiftKey},altKey:${altKey}};
       var down = new KeyboardEvent('keydown', opts);
       var prevented = !el.dispatchEvent(down);
       if (!prevented) {
