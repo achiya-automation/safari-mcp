@@ -344,9 +344,31 @@ function _receiptTokenFromPayload(payload) {
   return _extractMcpTabMarker(payload?.receiptUrl || payload?.url || payload?.tabUrl || "");
 }
 
+// ---------- What the window of the agents shows ----------
+// Safari never puts the page that a window shows to sleep. One with a video or an animation costs a good
+// part of a core for as long as it is there, long after the agent has gone. So the agents' window shows a
+// page of ours that does not move (popup/home.html). Their tabs open behind it, and one of them is in front
+// only for the moment of a picture, or because the person put it there.
+const _homeUrl = () => browser.runtime.getURL("popup/home.html");
+// Safari gives an extension another address each time it starts, and a window it brings back still asks for the old one.
+const _isHome = (tab) => /^safari-web-extension:\/\/[^/]+\/popup\/home\.html$/.test(tab?.url || "");
+async function _mendHome(tabs) {
+  const old = tabs.find((tab) => _isHome(tab) && tab.url !== _homeUrl());
+  if (old) await browser.tabs.update(old.id, { url: _homeUrl() });
+}
+
+/** Before the tab in front goes, or Safari puts its neighbour there. Not in a window with a tab of the person. */
+async function _goHome(windowId, tabs) {
+  const home = tabs.find(_isHome);
+  if (home) await browser.tabs.update(home.id, { active: true });
+  else if (tabs.every((tab) => _isTabOwnedByAnySession(tab.id))) {
+    await browser.tabs.create({ url: _homeUrl(), active: true, index: 0, windowId });
+  }
+}
+
 async function _listTabsForSession(sessionId) {
   const tabs = await browser.tabs.query(_windowQuery(_windowForSession(sessionId)));
-  return tabs.map((tab) => {
+  return tabs.filter((tab) => !_isHome(tab)).map((tab) => {
     const receipt = _receiptForOwnedTab(sessionId, tab);
     return {
       index: tab.index + 1,
@@ -410,24 +432,23 @@ async function _newTabForSession(sessionId, payload) {
     // The extension worker is scoped to this Safari profile, so a WebExtension
     // window created here belongs to the verified profile. `focused: false`
     // keeps the recovery entirely in the background and avoids UI scripting.
-    const opening = browser.windows.create({ url: "about:blank", focused: false });
+    // It opens on the extension's own page, and the agent's tab behind that (see _goHome).
+    let onHome = true;
+    const opening = browser.windows.create({ url: _homeUrl(), focused: false }).catch(() => {
+      onHome = false;
+      return browser.windows.create({ url: "about:blank", focused: false });
+    });
     _windowBeingOpened = opening.catch(() => null).finally(() => { _windowBeingOpened = null; });
     profileWindow = await opening;
-    const bootstrapTabs = profileWindow.tabs?.length
-      ? profileWindow.tabs
-      : await browser.tabs.query({ windowId: profileWindow.id });
-    newTab = bootstrapTabs[0] || await browser.tabs.create({
-      url: "about:blank",
-      active: false,
-      windowId: profileWindow.id,
-    });
-  } else {
-    newTab = await browser.tabs.create({
-      url: "about:blank",
-      active: false,
-      windowId: profileWindow.id,
-    });
+    if (!onHome) {
+      newTab = (profileWindow.tabs?.length ? profileWindow.tabs : await browser.tabs.query({ windowId: profileWindow.id }))[0];
+    }
   }
+  newTab ||= await browser.tabs.create({
+    url: "about:blank",
+    active: false,
+    windowId: profileWindow.id,
+  });
 
   const openedWindowId = newTab.windowId || profileWindow.id;
   // A session that already owns a window must not move the shared default for every
@@ -558,7 +579,25 @@ async function _closeTabForSession(sessionId, targetTab, payload) {
   const windowTabs = await browser.tabs.query(_windowQuery(closeWindowId));
   // Another command may be closing a tab of this window at this moment: that one no longer counts.
   // Read and marked with no await between, so two closes can never both see the other's tab.
-  const isLastTab = windowTabs.filter((tab) => !_closingTabs.has(tab.id)).length <= 1;
+  const staying = windowTabs.filter((tab) => !_closingTabs.has(tab.id));
+  const isLastTab = staying.length <= 1;
+  _mendHome(windowTabs).catch(() => {});
+  const close = async (tabId) => {
+    if (!isLastTab) _closingTabs.add(tabId);
+    await _removeOwnedTab(sessionId, tabId).catch((error) => { _closingTabs.delete(tabId); throw error; });
+    if (isLastTab) {
+      await browser.tabs.update(tabId, { url: _homeUrl() }).catch(() => browser.tabs.update(tabId, { url: "about:blank" }));
+      return "Last remaining tab blanked instead of closed (closing it would quit Safari)";
+    }
+    if (windowTabs.find((tab) => tab.id === tabId)?.active) {
+      // Our page comes to the front first, or Safari shows the tab beside this one for a moment. A picture that is
+      // being taken may hold that up for longer, and a close has to get through.
+      const left = staying.filter((tab) => tab.id !== tabId);
+      await Promise.race([_withView(() => _goHome(closeWindowId, left)).catch(() => {}), sleep(300)]);
+    }
+    await _removeTab(tabId);
+    return "Tab closed";
+  };
 
   if (explicitIndex) {
     const requestedIndex = Number(payload.index);
@@ -574,27 +613,13 @@ async function _closeTabForSession(sessionId, targetTab, payload) {
     if (!_isTabOwnedBySession(sessionId, target.id)) {
       throw new Error(`\u26a0\ufe0f Tab safety: refusing to close tab ${requestedIndex} (${_safeTabUrl(target.url)}) \u2014 not opened by this MCP session.`);
     }
-    if (!isLastTab) _closingTabs.add(target.id);
-    await _removeOwnedTab(sessionId, target.id).catch((error) => { _closingTabs.delete(target.id); throw error; });
-    if (isLastTab) {
-      await browser.tabs.update(target.id, { url: "about:blank" });
-      return "Last remaining tab blanked instead of closed (closing it would quit Safari)";
-    }
-    await _removeTab(target.id);
-    return "Tab closed";
+    return close(target.id);
   }
 
   if (payload._receiptTabId && !_isTabOwnedBySession(sessionId, targetTab.id)) {
     await _addOwnedTab(sessionId, targetTab.id);
   }
-  if (!isLastTab) _closingTabs.add(targetTab.id);
-  await _removeOwnedTab(sessionId, targetTab.id).catch((error) => { _closingTabs.delete(targetTab.id); throw error; });
-  if (isLastTab) {
-    await browser.tabs.update(targetTab.id, { url: "about:blank" });
-    return "Last remaining tab blanked instead of closed (closing it would quit Safari)";
-  }
-  await _removeTab(targetTab.id);
-  return "Tab closed";
+  return close(targetTab.id);
 }
 
 // Tabs on their way out. Safari still lists them, and a second close at the same moment must not
@@ -1814,6 +1839,9 @@ async function handleCommand(type, payload) {
       // Stateless callers can present a receipt; otherwise they must create a tab first.
       throw new Error(`\u26a0\ufe0f Tab safety: refusing "${type}" on tab ${tabId} (${_safeTabUrl(targetTab.url)}) \u2014 not opened by this MCP session. Use safari_new_tab first or provide its receipt.`);
     }
+  }
+  if (type !== "list_tabs" && type !== "switch_tab" && _isHome(targetTab)) {
+    throw new Error(`${type} did not start: this session has no tab yet, and the window shows no website. Use safari_new_tab first.`);
   }
 
   switch (type) {
@@ -5946,7 +5974,10 @@ async function _selectAndCapture(tabId, capture) {
     if (restoreTabId !== null) {
       // Awaited: the next capture must not start while this one still changes the selection.
       const ours = await browser.tabs.get(tabId).catch(() => null);
-      if (ours?.active) await browser.tabs.update(restoreTabId, { active: true }).catch(() => {});
+      if (ours?.active) {
+        await browser.tabs.update(restoreTabId, { active: true })
+          .catch(async () => _goHome(windowId, await browser.tabs.query({ windowId }))).catch(() => {});
+      }
     }
   }
 }

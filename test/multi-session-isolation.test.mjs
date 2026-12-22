@@ -316,6 +316,7 @@ test("tab management stays inside each session's window, including last-tab prot
       },
     },
     storage: { local: { set: async () => {} } },
+    runtime: { getURL: (path) => `safari-web-extension://test/${path}` },
   };
 
   const api = Function(
@@ -377,7 +378,7 @@ test("tab management stays inside each session's window, including last-tab prot
     /^Last remaining tab blanked/
   );
   assert.deepEqual(removed, [12], "session B's last tab must be blanked, never removed");
-  assert.ok(updated.some(({ tabId, patch }) => tabId === 21 && patch.url === "about:blank"));
+  assert.ok(updated.some(({ tabId, patch }) => tabId === 21 && patch.url === "safari-web-extension://test/popup/home.html"));
 
   const rawSignedUrl = "https://b.test/new?X-Amz-Signature=ab%2fCD%2Bef&dup=1&dup=2#/route?next=%2F";
   const opened = await api.open("session-b", { url: rawSignedUrl });

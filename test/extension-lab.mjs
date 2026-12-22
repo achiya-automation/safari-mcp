@@ -145,12 +145,13 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
     windows.set(id, { id, focused });
     return id;
   };
-  const openTab = ({ url = "about:blank", active = false, windowId = [...windows.keys()][0], openerTabId } = {}) => {
+  const openTab = ({ url = "about:blank", active = false, windowId = [...windows.keys()][0], openerTabId, index } = {}) => {
     const tab = { id: nextTab++, windowId, url, title: "", status: "complete", active: false, openerTabId };
     if (/^safari-web-extension:/.test(url)) tab.own = true;
     tabs.set(tab.id, tab);
     pages.set(tab.id, makePage(url));
     tab.title = pages.get(tab.id).world.document.title;
+    if (index === 0) for (const [id, other] of [...tabs]) if (other !== tab) { tabs.delete(id); tabs.set(id, other); } // before all others
     if (active || inWindow(windowId).length === 1) select(tab.id);
     return tab;
   };
@@ -186,13 +187,14 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
   };
   const removeTab = (id) => {
     const tab = need(id);
-    const left = inWindow(tab.windowId).filter((other) => other.id !== id);
+    const row = inWindow(tab.windowId);
+    const left = row.filter((other) => other.id !== id);
     if (!left.length) { seen.lastTabClosed += 1; windows.delete(tab.windowId); }
     tabs.delete(id);
     pages.get(id)?.closeDialog?.();
     pages.delete(id);
     events.onRemoved.emit(id, { windowId: tab.windowId, isWindowClosing: !left.length });
-    if (tab.active && left.length) select(left[0].id);
+    if (tab.active && left.length) select((row[row.indexOf(tab) + 1] || row[row.indexOf(tab) - 1]).id); // its neighbour
   };
   // A page has one thread: while a dialog is open in it, nothing that was sent to it runs.
   const onPage = async (tabId, act) => {

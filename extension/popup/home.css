@@ -1,0 +1,57 @@
+/* The page that the agents' window shows while none of their pages is in front: one sentence, in the look of the popover
+   (popup.css). The agent's name is the tag it carries on a page, and it is filled because this is where the agent works.
+   Nothing moves here, now or later: Safari never puts the page in front to sleep, so this one has to cost nothing. */
+
+:root {
+  color-scheme: light dark;
+  --agent: #D04500;
+  --on-agent: #FFFFFF;
+}
+
+body {
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  min-block-size: 100vh;
+  margin: 0;
+  padding: 32px;
+  font: 650 28px/1.6 -apple-system, system-ui, sans-serif;
+  letter-spacing: -.01em;
+  text-align: center;
+  text-wrap: balance;
+  cursor: default;
+}
+p { margin: 0; max-inline-size: 100%; overflow-wrap: anywhere; }
+
+.agent {
+  --pointer: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-1 -1 14.4 20.9'%3E%3Cpath d='M0 0v16.4l3.8-3.6 2.6 6.1 3-1.3-2.6-5.9h5.6z' stroke='%23000' stroke-width='1.6' stroke-linejoin='round'/%3E%3C/svg%3E");
+  position: relative;
+  display: inline-block;
+  margin-left: .68em; /* the pointer is on the left in every language, because that is where it points */
+  padding: 0 .4em .08em;
+  border: 2px solid var(--agent);
+  border-radius: 4px .5em .5em .5em;
+  background: var(--agent);
+  line-height: 1.2;
+  white-space: nowrap;
+  color: var(--on-agent);
+}
+[dir="rtl"] .agent { margin-left: .8em; } /* here the next word begins at the pointer */
+.agent::before {
+  content: "";
+  position: absolute;
+  left: calc(-.68em - 2px);
+  top: calc(-.12em - 2px);
+  inline-size: .62em;
+  block-size: .9em;
+  background: var(--agent);
+  -webkit-mask: var(--pointer) center / contain no-repeat;
+  mask: var(--pointer) center / contain no-repeat;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root { --agent: #FF8A50; --on-agent: #1D1D1F; }
+}
+@media (prefers-contrast: more) and (prefers-color-scheme: light) {
+  :root { --agent: #A83800; }
+}
