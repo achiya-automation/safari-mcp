@@ -47,6 +47,9 @@ jobs:
     strategy:
       # One transient npm 503 on 09-04 cancelled the two sibling jobs that would have passed
       fail-fast: false
+      # GitHub gives a free account five Macs at once. Several pull requests on one day asked for fifteen, and the jobs
+      # that got none were cancelled, which turned runs red in which nothing had failed (no-machine.yml starts those again).
+      max-parallel: 1
       matrix:
         node-version: [20, 22, 24]
 
