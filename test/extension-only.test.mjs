@@ -75,7 +75,8 @@ test("with the extension and nothing else the tools work, and nothing starts tha
     const path = join(mac.home, "page.pdf");
     const pdf = await tool("safari_save_pdf", { path });
     assert.equal(pdf.failed, false, pdf.text);
-    assert.match(pdf.text, /drawn by the page itself\)$/);
+    assert.match(pdf.text, /drawn by the page itself/i);
+    assert.doesNotMatch(pdf.text, /locked/); // it is the mode that asks for it, also while the screen is locked
     assert.equal(readFileSync(path).subarray(0, 5).toString(), "%PDF-");
   });
 
