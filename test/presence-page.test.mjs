@@ -1,0 +1,343 @@
+// extension/presence.js on a page: the agent's pointer arrives where the click will land, says whose it is, asks the
+// person when they are needed, and leaves the page as it was. The page is a jsdom document. What jsdom has no idea of
+// (animations, popovers, layout) is a small stand-in here, and every animation ends at once.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { JSDOM } from "jsdom";
+
+const read = (name) => readFileSync(new URL(`../extension/${name}`, import.meta.url), "utf8");
+const PRESENCE = read("presence.js");
+const COMMAND_CONTENT = read("command-content.js");
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function until(test, what) { // generous: a busy Mac pauses processes
+  for (const end = Date.now() + 10000; !test(); await sleep(5)) if (Date.now() > end) throw new Error(`${what} did not happen`);
+}
+
+const PAGE = `<!doctype html><title>Shop</title>
+<button id="buy" data-box="100,200,80,40">Buy</button>
+<button id="far" data-box="100,2000,80,40" data-mcp-ref="4_7">Far away</button>
+<input id="mail" data-box="300,100,400,30"><input id="city" data-box="300,150,400,30">
+<textarea id="note" data-box="300,300,400,200"></textarea>
+<button id="none" data-box="0,0,0,0">Not there</button>`;
+
+/**
+ * @param {object} [options]
+ * @param {boolean} [options.visible]  whether the page is in view
+ * @param {boolean} [options.still]    the person asked for less motion
+ * @param {Record<string, number>} [options.times]  constants of the file to shorten
+ * @param {(message: object) => any} [options.background]  answers what the page sends
+ */
+function open({ html = PAGE, visible = true, still = false, times = {}, background = () => ({ ok: true }) } = {}) {
+  const { window } = new JSDOM(html, { url: "https://shop.example/", runScripts: "outside-only", pretendToBeVisual: true });
+  const { document } = window;
+  const page = { window, document, visible, focused: true, roots: [], moves: [], sent: [], scrolled: [], listeners: new Map() };
+
+  Object.defineProperty(document, "visibilityState", { get: () => (page.visible ? "visible" : "hidden") });
+  document.hasFocus = () => page.focused;
+  Object.defineProperty(document.documentElement, "clientWidth", { get: () => 1000 });
+  window.innerWidth = 1000;
+  window.innerHeight = 700;
+  window.matchMedia = (query) => ({ matches: still && /reduced-motion/.test(query) });
+
+  // Layout: an element lies where its data-box says, and scrolling to it brings it to the middle.
+  let shift = 0;
+  window.Element.prototype.getBoundingClientRect = function () {
+    const [left, top, width, height] = (this.getAttribute?.("data-box") || "0,0,0,0").split(",").map(Number);
+    const y = top - (this.getRootNode() === document ? shift : 0);
+    return { left, top: y, width, height, right: left + width, bottom: y + height, x: left, y };
+  };
+  window.Element.prototype.scrollIntoView = function (options) {
+    page.scrolled.push({ id: this.id, options });
+    const [, top, , height] = this.getAttribute("data-box").split(",").map(Number);
+    shift = top + height / 2 - 350;
+  };
+  document.elementFromPoint = (x, y) => [...document.querySelectorAll("[data-box]")].find((one) => {
+    const box = one.getBoundingClientRect();
+    return x > box.left && x < box.right && y > box.top && y < box.bottom;
+  }) || document.body;
+
+  // Movement
+  const running = new Map();
+  window.Element.prototype.animate = function (frames, options) {
+    const one = { playState: "finished", finished: Promise.resolve(), cancel() { one.playState = "idle"; } };
+    page.moves.push({ of: this.getAttribute("class"), frames, options });
+    running.set(this, []);
+    return one;
+  };
+  window.Element.prototype.getAnimations = function () { return running.get(this) || []; };
+
+  // The shadow tree is closed, so the test keeps the key. A popover is a flag.
+  const attach = window.Element.prototype.attachShadow;
+  window.Element.prototype.attachShadow = function (init) {
+    const root = attach.call(this, init);
+    page.roots.push({ host: this, root, mode: init.mode });
+    return root;
+  };
+  window.CSSStyleSheet = class { replaceSync(text) { this.text = text; } };
+  const matches = window.Element.prototype.matches;
+  const shown = new Set();
+  window.Element.prototype.matches = function (selector) {
+    return selector === ":popover-open" ? shown.has(this) : matches.call(this, selector);
+  };
+  window.HTMLElement.prototype.showPopover = function () { shown.add(this); page.raised = (page.raised || 0) + 1; };
+  window.HTMLElement.prototype.hidePopover = function () { shown.delete(this); };
+
+  // A trusted event cannot be made, so the listeners are kept to be called with one.
+  const listen = window.EventTarget.prototype.addEventListener;
+  window.EventTarget.prototype.addEventListener = function (type, listener, ...rest) {
+    const target = this ?? window; // called without one, it is the window's
+    if (!page.listeners.has(target)) page.listeners.set(target, []);
+    page.listeners.get(target).push({ type, listener });
+    return listen.call(this, type, listener, ...rest);
+  };
+  const unlisten = window.EventTarget.prototype.removeEventListener;
+  window.EventTarget.prototype.removeEventListener = function (type, listener, ...rest) {
+    const mine = page.listeners.get(this ?? window) || [];
+    const at = mine.findIndex((one) => one.type === type && one.listener === listener);
+    if (at >= 0) mine.splice(at, 1);
+    return unlisten.call(this, type, listener, ...rest);
+  };
+
+  const events = { addListener() {}, removeListener() {} };
+  window.browser = {
+    runtime: {
+      connect: () => ({ postMessage() {}, disconnect() {}, onDisconnect: events }), onMessage: events,
+      sendMessage: async (message) => {
+        if (!/^mcpAsk/.test(message?.action || "")) return { owned: false };
+        page.sent.push(message);
+        return background(message);
+      },
+    },
+    storage: { local: { get: async () => ({ mcpEnabled: false }), set: async () => {} }, onChanged: events },
+  };
+  window.eval(COMMAND_CONTENT);
+  let source = PRESENCE;
+  for (const [name, value] of Object.entries(times)) {
+    assert.match(source, new RegExp(`const ${name} = \\d+;`));
+    source = source.replace(new RegExp(`const ${name} = \\d+;`), `const ${name} = ${value};`);
+  }
+  window.eval(source);
+
+  return Object.assign(page, {
+    tell: (order) => window.__mcpPresence({ name: "Claude", ...order }),
+    /** What is drawn inside the closed shadow tree. */
+    drawn: () => { const last = page.roots.at(-1); return last?.host.isConnected ? last.root : null; },
+    find: (selector) => page.drawn()?.querySelector(selector) ?? null,
+    tip: () => {
+      const at = (axis) => Number(/\((-?[\d.]+)px/.exec(page.find(`.${axis}`).style.transform)[1]);
+      return { x: at("x"), y: at("y") };
+    },
+    trusted: (target, type, more = {}) => {
+      for (const one of page.listeners.get(target) || []) if (one.type === type) one.listener({ isTrusted: true, ...more });
+    },
+    look: (visible) => { page.visible = visible; document.dispatchEvent(new window.Event("visibilitychange")); },
+    untouched: () => document.body.outerHTML,
+  });
+}
+
+const SAYS = {
+  lang: "en", dir: "ltr", needs: "\uE000Claude\uE001 is waiting for you.", what: "The code from your phone", when: "When it\u2019s done,",
+  go: "let Claude go on", going: "\uE000Claude\uE001 goes on.", failed: "That didn\u2019t work.", ask: "a1b2c",
+};
+const text = (element) => element.textContent.replace(/\s+/g, " ").trim();
+
+test("before a click the pointer stands on the thing itself, with the agent's name, and presses", async () => {
+  const page = open();
+  const before = page.untouched();
+  const answer = await page.tell({ do: "point", how: "press", target: { selector: "#buy" } });
+  assert.deepEqual({ ...answer }, { drawn: true, seen: true, x: 140, y: 220 });
+  assert.deepEqual(page.tip(), { x: 140, y: 220 });
+  assert.equal(page.find(".tag").textContent, "Claude");
+  assert.equal(page.moves.filter((move) => move.of === "wave").length, 1, "one press, one ripple");
+  assert.equal(page.untouched(), before, "nothing in the page itself changed");
+  assert.equal(page.roots[0].mode, "closed");
+  assert.equal(page.roots[0].host.parentElement, page.document.documentElement, "beside the body, not in it");
+});
+
+test("it aims with the search of the click itself: by ref, by words, by place", async () => {
+  const page = open();
+  await page.tell({ do: "point", how: "press", target: { text: "Buy" } });
+  assert.deepEqual(page.tip(), { x: 140, y: 220 });
+  await page.tell({ do: "point", how: "press", target: { x: 320, y: 110 } });
+  assert.deepEqual(page.tip(), { x: 500, y: 115 }, "the middle of the field at that place, where the click goes");
+  await page.tell({ do: "point", how: "press", target: { ref: "4_7" } });
+  assert.deepEqual(page.tip(), { x: 140, y: 350 }, "scrolled into view first");
+  assert.deepEqual(page.scrolled.map((one) => [one.id, one.options.behavior]), [["far", "instant"]], "and only that one was scrolled to");
+});
+
+test("a thing that cannot be seen or found leaves the pointer where it was", async () => {
+  const page = open();
+  await page.tell({ do: "point", how: "press", target: { selector: "#buy" } });
+  for (const target of [{ selector: "#none" }, { selector: "#nowhere" }, { selector: "[[" }]) {
+    const answer = await page.tell({ do: "point", how: "press", target });
+    assert.equal(answer.drawn, true);
+    assert.deepEqual(page.tip(), { x: 140, y: 220 });
+  }
+  assert.equal(page.moves.filter((move) => move.of === "wave").length, 1);
+});
+
+test("while it writes, the pointer stays off the words and every field gets its ring", async () => {
+  const page = open();
+  await page.tell({ do: "point", how: "write", target: { fields: ["#mail", "#city", "#nowhere"] } });
+  assert.equal(page.moves.filter((move) => move.of === "ring").length, 2);
+  assert.ok(page.tip().y > 120, "held at the lower edge of the field");
+  page.document.getElementById("note").focus();
+  await page.tell({ do: "point", how: "write", target: { focused: true } });
+  assert.equal(page.moves.filter((move) => move.of === "ring").length, 3, "typing goes to the field that has the focus");
+});
+
+test("a page nobody looks at gets nothing and holds nobody up; whoever comes to look sees the last place", async () => {
+  const page = open({ visible: false });
+  for (const target of [{ selector: "#mail" }, { selector: "#buy" }]) {
+    assert.deepEqual({ ...await page.tell({ do: "point", how: "press", target }) }, { drawn: false, seen: false });
+  }
+  assert.equal(page.roots.length, 0, "not one element was made");
+  page.look(true);
+  await until(page.drawn, "drawing it");
+  await sleep(20);
+  assert.deepEqual(page.tip(), { x: 140, y: 220 });
+  assert.equal(page.moves.filter((move) => move.of === "wave").length, 0, "that press was long ago");
+});
+
+test("whoever comes to look long after the last action finds an ordinary page", async () => {
+  const page = open({ visible: false, times: { LEAVE_MS: 30 } });
+  await page.tell({ do: "point", how: "press", target: { selector: "#buy" } });
+  await sleep(50);
+  page.look(true);
+  await sleep(20);
+  assert.equal(page.drawn(), null);
+});
+
+test("without orders it turns hollow, then leaves, and nothing of it stays behind", async () => {
+  const page = open({ times: { REST_MS: 500, LEAVE_MS: 700 } });
+  const its = () => (page.listeners.get(page.window) || []).filter((one) => /^(mousemove|resize|pagehide)$/.test(one.type)).length;
+  const before = page.document.documentElement.outerHTML;
+  await page.tell({ do: "here", target: { selector: "#buy" } });
+  assert.equal(its(), 3);
+  const hollow = () => page.find(".me").classList.contains("hollow");
+  assert.equal(hollow(), false);
+  await until(hollow, "turning hollow");
+  await until(() => !page.drawn(), "leaving");
+  assert.equal(page.document.documentElement.outerHTML, before);
+  assert.equal(its(), 0);
+});
+
+test("a question: one sentence with one word to press, and only a real press counts", async () => {
+  const page = open();
+  const answer = await page.tell({ do: "here", state: "waiting", says: SAYS });
+  assert.equal(answer.seen, true);
+  const line = page.find(".line");
+  assert.equal(text(line), "Claude is waiting for you. The code from your phone. When it\u2019s done, let Claude go on");
+  assert.equal(line.getAttribute("role"), "status");
+  assert.equal(page.find(".name").textContent, "Claude");
+  const word = page.find("button");
+  word.click(); // what a script of the page, or an agent, can do
+  await sleep(5);
+  assert.deepEqual(page.sent, []);
+  page.trusted(word, "click");
+  await sleep(5);
+  assert.deepEqual(page.sent.map((one) => ({ ...one })), [{ action: "mcpAskDoneV1", ask: "a1b2c" }]);
+  assert.equal(text(page.find(".line")), "Claude goes on.");
+});
+
+test("a press that did not arrive says so once, and can be tried again", async () => {
+  const page = open({ background: () => ({ ok: false }) });
+  await page.tell({ do: "here", state: "waiting", says: SAYS });
+  const word = page.find("button");
+  for (const _ of [1, 2]) {
+    page.trusted(word, "click");
+    await sleep(5);
+  }
+  assert.equal(page.sent.length, 2);
+  assert.equal(text(page.find(".line")).split("That didn\u2019t work.").length, 2);
+  assert.equal(word.disabled, false);
+});
+
+test("a question stays open while the agent reads on, in view or not, and ends when the agent goes on", async () => {
+  const page = open();
+  await page.tell({ do: "here", state: "waiting", says: SAYS });
+  await page.tell({ do: "here" });
+  assert.equal(page.find(".line").hidden, false);
+  page.look(false);
+  await page.tell({ do: "here", state: "waiting", says: SAYS });
+  await page.tell({ do: "here" });
+  page.look(true);
+  await sleep(20);
+  assert.equal(page.find(".line").hidden, false);
+  await page.tell({ do: "here", state: "working" });
+  assert.equal(page.find(".line").hidden, true);
+});
+
+test("words of an agent are words: no markup of theirs becomes part of the sentence", async () => {
+  const page = open();
+  await page.tell({ do: "here", name: "<b>x</b>", state: "waiting", says: { ...SAYS, what: "<img src=x onerror=alert(1)>" } });
+  assert.equal(page.find("img"), null);
+  assert.equal(page.find(".tag").childElementCount, 0);
+  assert.match(text(page.find(".line")), /<img src=x onerror=alert\(1\)>/);
+});
+
+test("stopped by the person: hollow, and soon out of the way", async () => {
+  const page = open({ times: { STOPPED_MS: 300 } });
+  await page.tell({ do: "point", how: "press", target: { selector: "#buy" } });
+  await page.tell({ do: "here", state: "stopped" });
+  assert.equal(page.find(".me").classList.contains("hollow"), true);
+  await until(() => !page.drawn(), "leaving");
+});
+
+test("a picture for the agent is taken without the pointer", async () => {
+  const page = open();
+  await page.tell({ do: "point", how: "press", target: { selector: "#buy" } });
+  await page.tell({ do: "away" });
+  assert.equal(page.find(".all").hidden, true);
+  await page.tell({ do: "back" });
+  assert.equal(page.find(".all").hidden, false);
+  await page.tell({ do: "gone" });
+  assert.equal(page.drawn(), null);
+});
+
+test("it steps aside for the person's own mouse, not for one that a script moves", async () => {
+  const page = open();
+  await page.tell({ do: "point", how: "press", target: { selector: "#buy" } });
+  const faint = () => page.find(".me").classList.contains("faint");
+  page.window.dispatchEvent(new page.window.MouseEvent("mousemove", { clientX: 142, clientY: 224 }));
+  assert.equal(faint(), false);
+  page.trusted(page.window, "mousemove", { clientX: 142, clientY: 224 });
+  assert.equal(faint(), true);
+  page.trusted(page.window, "mousemove", { clientX: 600, clientY: 600 });
+  assert.equal(faint(), false);
+});
+
+test("whoever asked their Mac for less motion gets a pointer that is simply there", async () => {
+  const page = open({ still: true });
+  await page.tell({ do: "point", how: "press", target: { selector: "#buy" } });
+  await page.tell({ do: "point", how: "press", target: { selector: "#mail" } });
+  assert.deepEqual(page.tip(), { x: 500, y: 115 });
+  assert.equal(page.moves.filter((move) => ["x", "y", "arrow"].includes(move.of)).length, 0);
+});
+
+test("the name hangs on the side that has room for it", async () => {
+  const page = open({ html: `<button id="corner" data-box="960,660,40,40">Go</button>` });
+  // jsdom has no layout, so the tag tells its size here.
+  Object.defineProperty(page.window.HTMLElement.prototype, "offsetWidth", { get() { return this.className.includes("tag") ? 70 : 0; } });
+  Object.defineProperty(page.window.HTMLElement.prototype, "offsetHeight", { get() { return this.className.includes("tag") ? 31 : 0; } });
+  await page.tell({ do: "point", how: "press", target: { selector: "#corner" } });
+  assert.deepEqual([...page.find(".tag").classList].sort(), ["left", "tag", "up"]);
+});
+
+test("a page that throws the pointer out, or opens a dialog over it, has it back on top with the next order", async () => {
+  const page = open();
+  await page.tell({ do: "point", how: "press", target: { selector: "#buy" } });
+  page.roots[0].host.remove();
+  await page.tell({ do: "point", how: "press", target: { selector: "#mail" } });
+  assert.equal(page.roots.length, 1);
+  assert.equal(page.roots[0].host.isConnected, true);
+  assert.equal(page.raised, 2);
+});
+
+test("put into the same page twice, there is still one pointer", async () => {
+  const page = open();
+  const first = page.window.__mcpPresence;
+  page.window.eval(PRESENCE);
+  assert.equal(page.window.__mcpPresence, first);
+});

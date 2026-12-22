@@ -150,11 +150,11 @@ async function screenshotElement(selector, page, { decode = null, timers = { set
   )(createImageBitmap, document, deadlineOn(timers));
   const caseBody = sourceBetween(handleCommand, 'case "screenshot_element":', "\n    case ");
   const run = new Function(
-    "browser", "execInTab", "_withTabSelected", "_captureTab", "_cropCapture", "tabId", "payload",
+    "browser", "execInTab", "_withTabSelected", "_captureTab", "_cropCapture", "tabId", "payload", "_withoutPointer",
     // The newline keeps a trailing `//` comment in the extracted body from eating the braces.
     `"use strict"; return (async () => { switch ("screenshot_element") { ${caseBody}\n} })();`
   );
-  const result = await run(browser, execInTab, withTabSelected, captureTab, cropCapture, 42, { selector });
+  const result = await run(browser, execInTab, withTabSelected, captureTab, cropCapture, 42, { selector }, (_tabId, capture) => capture());
   return { result, events };
 }
 

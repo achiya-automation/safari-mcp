@@ -270,7 +270,10 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted" } = {}
         need(target.tabId);
         await asks("scripting.executeScript");
         return onPage(target.tabId, async (page) => {
-          if (files) return [{ frameId: 0, result: null }];
+          if (files) {
+            for (const file of files) safari.files[file]?.(page.beside || page.world, target.tabId);
+            return [{ frameId: 0, result: null }];
+          }
           if (page.slowMs) await sleep(page.slowMs);
           const run = vm.runInContext(`(${String(func)})`, page.world);
           const result = await run(...structuredClone(args));
@@ -311,14 +314,16 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted" } = {}
       getAll: async () => { await wait(); return [...kept.alarms.values()]; },
       onAlarm: events.onAlarm,
     },
+    i18n: { getMessage: (key, values = []) => [key, ...[].concat(values)].join(" ") },
     action: {
       setBadgeText: async ({ text }) => { seen.badges.push(text); },
       setBadgeBackgroundColor: async () => {}, setIcon: async () => {}, setTitle: async () => {},
     },
   };
 
-  return {
+  const safari = {
     browser, tabs, windows, pages, events, kept, seen, dialog, openWindow, openTab,
+    files: {}, // name -> (world, tabId) => what the file does when it is put into a page
     asPerson: (act) => { person = true; try { return act({ select, removeTab }); } finally { person = false; } },
     // The page changes its own address without a load, as single-page apps do. Safari says so later, or never.
     moveQuietly: (id, url) => { need(id).url = url; pages.get(id).world.location.href = url; },
@@ -328,6 +333,7 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted" } = {}
       (answer === "granted" ? events.permissionAdded : events.permissionRemoved).emit(change);
     },
   };
+  return safari;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -451,7 +457,8 @@ export async function startBridge({ lanes = 3, wake = "bell", profile = null, to
     const id = `c${nextId++}`;
     const started = Date.now();
     const reply = new Promise((resolve) => { waiting.set(id, resolve); }).then((answer) => ({ ...answer, ms: answer.at - started }));
-    queue.push({ id, type, payload: { sessionId: "S", ...payload }, ...(lane === undefined ? {} : { lane }) });
+    const { agent } = state; // who acts, as a server from the time of the pointer says it
+    queue.push({ id, type, payload: { sessionId: "S", ...payload }, ...(lane === undefined ? {} : { lane }), ...(agent ? { agent } : {}) });
     for (const done of [...open]) done();
     return Object.assign(reply, { id });
   };

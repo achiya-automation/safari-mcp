@@ -98,6 +98,7 @@ const digest = (url) => createHash("sha256").update(String(url || "")).digest("h
 // ---------- the extension, for real, over a fake Safari window ----------
 
 const extensionParts = [
+  "const _pointTo = async () => {};", // the pointer on the page has its own test
   between(background, "function _safeTabUrl(", "\nasync function _listTabsForSession("),
   between(background, "function _isValidReceiptRecord(", "\n// Rebuild the per-session window map"),
   between(background, "function _receiptForOwnedTab(", "\nfunction _withReceiptMutationLock("),
