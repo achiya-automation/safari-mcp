@@ -88,6 +88,7 @@
     "url-redact.js",
     "output-file.js",
     "control.js",
+    "control-client.js",
     "jobs.js",
     "notices.js",
     "safari-helper",

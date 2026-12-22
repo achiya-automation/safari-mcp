@@ -155,11 +155,13 @@ export function createHoldFile(file, { checkEveryMs = 250, now = Date.now, log =
 
 // ---------- what an agent is told ----------
 
-function untilWords(hold) {
-  if (hold.until === null) return "until the user resumes";
-  const at = new Date(hold.until);
-  return `until ${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+// "14:30", the way it is said on a Mac anywhere.
+export function clock(time) {
+  const at = new Date(time);
+  return `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
 }
+
+const untilWords = (hold) => (hold.until === null ? "until the user resumes" : `until ${clock(hold.until)}`);
 
 // `started`: this call had already done something when the pause began, so "nothing was done" would be untrue.
 export function pauseText(until, { started = false } = {}) {

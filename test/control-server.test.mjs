@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { controlCommand } from "../control-client.js";
 import { controlKey } from "../control.js";
 import { SAFARI_EXTENSION_STORAGE_GLOB } from "../worker-ledger.js";
 import { call, fakeExtension, freePort, makeMac, signedClient, wholeServer } from "./control-harness.mjs";
@@ -279,6 +280,31 @@ test("an extension that draws the agent's pointer hears what the agent waits for
     for (const one of [drawing, off]) one.stop();
     await Promise.all([host, second, silent].map((one) => one.stop()));
   }
+});
+
+test("the person's commands in a terminal stop the agents, show the page and close it", async () => {
+  let said, front = 0;
+  const type = async (line) => {
+    said = [];
+    const say = (text) => said.push(text);
+    const code = await controlCommand(line.split(" "), {
+      env: { SAFARI_MCP_BRIDGE_PORT: String(server.port) }, home: mac.home, print: say, complain: say, inTerminal: true, bringSafari: async () => { front += 1; },
+    });
+    return [code, said.join("\n")];
+  };
+  const receipt = await newTab({ url: "https://clinic.example/" });
+  assert.match((await type("status")).join(" "), /^0 Claude is working in .*clinic\.example/);
+  assert.match((await type("pause 30")).join(" "), /^0 The agents are paused until \d\d:\d\d\. To let them go on: npx safari-mcp resume$/);
+  assert.match((await agent("safari_read_page", { receipt })).text, PAUSED);
+  assert.match((await type("status")).join(" "), /^0 The agents are paused until \d\d:\d\d, and one of them waits to go on\./);
+  assert.deepEqual(await type("resume"), [0, "The agents can use Safari again."]);
+  assert.equal((await agent("safari_read_page", { receipt })).isError, false);
+  assert.deepEqual(await type("show-tabs"), [0, "The page is in front of you in Safari."]);
+  assert.deepEqual([extension.sent("show_tab").map((one) => one.payload.receipt), front], [[receipt], 1]);
+  const { open } = (await server.status()).tabs;
+  assert.deepEqual(await type("close-tabs --all"), [0, open === 1 ? "Closed one page." : `Closed ${open} pages.`]);
+  assert.ok(extension.sent("close_tab").some((one) => one.payload.receipt === receipt));
+  assert.deepEqual(await type("close-tabs --all"), [0, "The agents have no page open."]);
 });
 
 test("no program that could reach the person's own Safari ran in any of this", () => {
