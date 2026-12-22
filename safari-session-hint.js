@@ -86,3 +86,6 @@ export function createSafariSessionHintReader({
     return value;
   };
 }
+
+/** The identity as this server reads it, with one memory for everything that asks. */
+export const safariSessionHint = createSafariSessionHintReader();

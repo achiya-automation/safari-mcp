@@ -15,7 +15,7 @@ import { randomUUID, randomBytes } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { VIEWPORT_SCRIPT, SAFE_AREA_SCRIPT, PWA_SCRIPT, WEBKIT_COMPAT_SCRIPT, ALL_SHEETS_FN } from "./injected-validators.js";
 import { escJsSingleQuote, escAppleScriptString, profileWindowTest } from "./injected-escape.js";
-import { createSafariSessionHintReader } from "./safari-session-hint.js";
+import { safariSessionHint } from "./safari-session-hint.js";
 import { openWakePageScript, closeWakePageScript } from "./wake-page.js";
 import { PAGE_FIELD_JS, redactMarkupFieldValues } from "./sensitive-fields.js";
 import { currentSessionId } from "./session-context.js";
@@ -354,9 +354,8 @@ function getTargetWindowRef() {
 // keeps its id for as long as that process runs. On a locked screen no window says its name, and
 // then this id is what tells the profile's window from the user's.
 let _provenWindow = { id: 0, safari: "" };
-const _safariProcess = createSafariSessionHintReader();
 export function provenWindowId() {
-  return _provenWindow.safari && _provenWindow.safari === _safariProcess() ? _provenWindow.id : 0;
+  return _provenWindow.safari && _provenWindow.safari === safariSessionHint() ? _provenWindow.id : 0;
 }
 
 // Consecutive failed profile-window detections (#81) — drives the poll backoff,
@@ -392,7 +391,7 @@ async function refreshTargetWindow(force = false) {
     }
     _targetWindowRef = newRef;
     _targetWindowId = id;
-    _provenWindow = { id, safari: _safariProcess() };
+    _provenWindow = { id, safari: safariSessionHint() };
     _targetWindowCacheTime = now;
     _profileWindowMissing = false;
     _profileMisses = 0;
@@ -420,8 +419,8 @@ async function refreshTargetWindow(force = false) {
 // Safari (e.g. ~/bin/safari-bg-window, which presses the File-menu item via Accessibility).
 const OPEN_WINDOW_CMD = process.env.SAFARI_MCP_OPEN_WINDOW_CMD || "";
 let _lastOpenWindowAttempt = 0;
-function _maybeOpenProfileWindow(surelyMissing = _profileMisses >= 3) {
-  if (!OPEN_WINDOW_CMD || !SAFARI_PROFILE || !surelyMissing) return;
+function _maybeOpenProfileWindow() {
+  if (!OPEN_WINDOW_CMD || !SAFARI_PROFILE || _profileMisses < 3) return;
   const now = Date.now();
   if (now - _lastOpenWindowAttempt < 120000) return;
   _lastOpenWindowAttempt = now;
@@ -469,7 +468,7 @@ export async function openWakePage(url) {
   const windowId = Number(/^opened (\d+)\s*$/.exec(stdout)?.[1] || 0);
   if (!windowId) return stdout.trim();
   _wakePageWindowId = windowId;
-  if (SAFARI_PROFILE) _provenWindow = { id: windowId, safari: _safariProcess() };
+  if (SAFARI_PROFILE) _provenWindow = { id: windowId, safari: safariSessionHint() };
   return "opened";
 }
 /** Closes it again. Answers how many were closed; a Safari that is closed has none left. */
@@ -487,7 +486,8 @@ export async function openSafariInBackground() {
 }
 /** The profile's window is closed: runs the command that opens one, where one is configured. */
 export function openProfileWindow() {
-  _maybeOpenProfileWindow(true);
+  _profileMisses = Math.max(_profileMisses, 3); // every window has just said its name
+  _maybeOpenProfileWindow();
 }
 
 // The background check below runs only while somebody works: every look is an Apple Event to

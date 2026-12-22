@@ -178,6 +178,11 @@ export function makeMac(t, { safari = true } = {}) {
     front: () => read("front"),
     /** Something is so ("locked", "closed", "jumps"), or no longer. */
     set: (what, so = true) => (so ? writeFileSync(at(what), "") : rmSync(at(what), { force: true })),
+    /** A program of the user's own, for a setting that names one. */
+    program(name, text) {
+      script(at(name), text);
+      return at(name);
+    },
     openSafari() {
       const child = spawn("sleep", ["600"], { stdio: "ignore" });
       writeFileSync(at("safari"), String(child.pid));

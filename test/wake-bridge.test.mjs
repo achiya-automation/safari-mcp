@@ -92,6 +92,20 @@ test("Safari is opened once, behind the app in front, and the command that waite
   assert.equal(mac.front(), "com.example.Editor");
 });
 
+test("a profile whose window is closed is given one by the command that opens it", async (t) => {
+  const mac = makeMac(t);
+  const opener = mac.program("opener", 'echo "a window for $1" >> done; rm closed');
+  const server = await startServer(t, { mac, env: { SAFARI_MCP_OPEN_WINDOW_CMD: opener } });
+  const extension = server.extension();
+  await asleep(server, extension);
+  mac.set("closed");
+  const call = server.send("click", { selector: "#buy" });
+  await server.until("the window", () => mac.done().length);
+  await (await extension.load()).serve("clicked"); // a new window is an event too
+  assert.deepEqual(await call, { result: "clicked" });
+  assert.deepEqual(mac.done(), ["a window for Agents"]);
+});
+
 test("a page that brings Safari forward does not keep it there", async (t) => {
   const mac = makeMac(t);
   mac.set("jumps");

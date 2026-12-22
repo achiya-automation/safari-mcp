@@ -33,7 +33,7 @@ import { saveOutput, pageAsText } from "./output-file.js";
 import { SERVER_INSTRUCTIONS, annotationsFor } from "./agent-guide.js";
 import { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } from "./text-window.js";
 import { redactUrl, redactPath, redactUrlFields, redactRequestList, redactLinks } from "./url-redact.js";
-import { createSafariSessionHintReader } from "./safari-session-hint.js";
+import { safariSessionHint } from "./safari-session-hint.js";
 import { createStaleWorkerPolicy, leaseBuildVerdict, LEASE_BUILD_PREFERENCE_MS, HOME_CONTEXT_ALIVE_MS } from "./worker-upgrade.js";
 import {
   createLedger as createWorkerLedger,
@@ -778,7 +778,7 @@ let _activeHttpWorkerBuild = "";
 let _activeHttpWorkerOrigin = "";
 // The identity of the running Safari process, sent on every authenticated bridge response so
 // the extension can name its browser session the same way from every worker instance (#143).
-const _safariSessionHint = createSafariSessionHintReader();
+const _safariSessionHint = safariSessionHint;
 
 // Safari keeps the extension context of every app generation it ever loaded alive (measured
 // 13.10.26: its process had resources of a dozen builds mapped, the deleted ones included), and
