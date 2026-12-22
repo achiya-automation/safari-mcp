@@ -40,7 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **No tool argument can leave its string in a script the server builds.** `safari_run_script` hands a step's arguments to the action with no schema in between, and fifteen of them went into page JavaScript unescaped: the `ref` of a click and a native hover, the key of a Cmd shortcut, the scroll direction and amount, the coordinates repeated in a reply, the scroll alignment, a cookie's `sameSite`, and the profile name and speed of a network throttle. Text copied from a page into one of these ran as code in the tab. They are now escaped or read as numbers, and `test/argument-injection.test.mjs` tries hostile values in every argument of every function, so a new one that is not escaped fails there.
 
 ### Compatibility
-- **Update the server before the extension.** Safari MCP 2.10.37 signs in by challenge, and a server older than this release answers `/challenge` with 404: the extension then reports that the server is too old. An older extension keeps working with this server through the raw token until `SAFARI_MCP_BRIDGE_LEGACY_TOKEN=0`.
+- **Update the server before the extension.** Since 2.10.37 the extension signs in by challenge, and a server older than this release answers `/challenge` with 404: the extension then reports that the server is too old. An older extension keeps working with this server through the raw token until `SAFARI_MCP_BRIDGE_LEGACY_TOKEN=0`.
+- **Some fixes live in the extension.** A page that stops rendering once the tab left it, the error that names a page that hangs, `keyCode` on the keys it sends, and clicks and fills that act once need Safari MCP 2.10.38. With an older extension they stay as they were.
 
 ## [2.25.0] - 2026-12-14
 
