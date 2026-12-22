@@ -223,7 +223,7 @@ test("extension resolves the opaque receipt to one concrete tab before close", (
     background.indexOf("async function _switchTabForSession(")
   );
   assert.match(handler, /payload\._receiptTabId && target\.id !== payload\._receiptTabId/);
-  assert.match(handler, /browser\.tabs\.remove\(targetTab\.id\)/);
+  assert.match(handler, /_removeTab\(targetTab\.id\)/);
   assert.doesNotMatch(handler, /targetTab\.url\s*===|searchParams|getAttribute\(['"]href/);
 });
 
@@ -299,7 +299,7 @@ test("receipt close removes only the resolved tab and returns no URL", async () 
     "_addOwnedTab",
     "_removeOwnedTab",
     "_safeTabUrl",
-    `"use strict"; return (${closeSource});`
+    `"use strict"; ${closeSource}; return _closeTabForSession;`
   )(
     () => 3,
     {
@@ -344,7 +344,7 @@ test("close refusal redacts query and fragment data from its error", async () =>
     "_addOwnedTab",
     "_removeOwnedTab",
     "_safeTabUrl",
-    `"use strict"; return (${closeSource});`
+    `"use strict"; ${closeSource}; return _closeTabForSession;`
   )(
     () => 3,
     {
@@ -397,7 +397,7 @@ test("the extension checks the tab it actually closes when given an index", () =
     background.indexOf("async function _closeTabForSession("),
     background.indexOf("async function _switchTabForSession(")
   );
-  const removeAt = handler.indexOf("browser.tabs.remove(target.id)");
+  const removeAt = handler.indexOf("_removeTab(target.id)");
   const checkAt = handler.indexOf("_isTabOwnedBySession(sessionId, target.id)");
   assert.ok(checkAt > 0, "the index-resolved target needs its own ownership check");
   assert.ok(checkAt < removeAt, "the check must run before the removal");

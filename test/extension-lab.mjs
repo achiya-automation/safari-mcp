@@ -1,0 +1,616 @@
+// The whole extension background in a vm, against a fake Safari and a bridge written for the test.
+// Not a test file itself (its name does not end in .test.mjs).
+//
+// fakeSafari()      one Safari profile: windows, tabs, pages, storage, and what the extension left there
+// startBridge()     the server's side of the bridge on a free port, with the real proof of the shared token
+// startExtension()  extension/background.js and whatever else the manifest loads, in one context
+//
+// The extension reaches the test's bridge and nothing else: its fetch refuses every other address.
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { randomBytes, webcrypto } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import vm from "node:vm";
+import { createChallengeStore, hmacHex, issueChallenge, nonceIsCurrent, verifyRequest } from "../bridge-challenge.js";
+
+export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Polls until `test` is true. The limit is generous: a busy Mac pauses processes for seconds. */
+export async function until(test, what = "the expected state", ms = 15000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const value = await test();
+    if (value) return value;
+    if (Date.now() > end) throw new Error(`${what} did not happen within ${ms}ms`);
+    await sleep(5);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Safari
+
+function event() {
+  const all = new Set();
+  return {
+    addListener: (listener) => { all.add(listener); },
+    removeListener: (listener) => { all.delete(listener); },
+    hasListener: (listener) => all.has(listener),
+    get size() { return all.size; },
+    emit: (...args) => [...all].map((listener) => listener(...args)),
+  };
+}
+
+// A page with just enough of a document for the functions the background injects.
+function makePage(url) {
+  const listeners = new Map();
+  const document = {
+    title: "title of " + url, readyState: "complete", visibilityState: "visible",
+    body: { innerText: "text of " + url + " ".repeat(60) + "." },
+    documentElement: { outerHTML: "<html></html>" },
+    querySelector: () => null, querySelectorAll: () => [], getElementById: () => null,
+    addEventListener: (type, listener) => { listeners.set(type, [...(listeners.get(type) || []), listener]); },
+    removeEventListener: () => {},
+    dispatchEvent(ev) {
+      let prevented = false;
+      for (const listener of listeners.get(ev.type) || []) listener({ ...ev, preventDefault: () => { prevented = true; } });
+      return !prevented;
+    },
+  };
+  const world = { document, location: { href: url }, Event, URL, setTimeout, clearTimeout, console, messages: [] };
+  world.window = world.top = world.self = world;
+  world.postMessage = (message) => world.messages.push(message);
+  return { url, world: vm.createContext(world), clicks: 0, blocked: null };
+}
+
+/**
+ * @param {object} [options]
+ * @param {"granted"|"unknown"|"denied"} [options.sites]  what the person said about access to websites
+ */
+export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted" } = {}) {
+  const tabs = new Map();
+  const windows = new Map(); // id -> { id, focused }
+  const pages = new Map(); // tab id -> page
+  const events = {
+    onUpdated: event(), onRemoved: event(), onActivated: event(), onCreated: event(), storageChanged: event(),
+    onAlarm: event(), permissionAdded: event(), permissionRemoved: event(),
+  };
+  const kept = { local: {}, session: {}, page: new Map(), scripts: new Map(), alarms: new Map(), bell: null };
+  const seen = {
+    asked: [], captures: 0, windowsCreated: 0, writes: [], lastTabClosed: 0, loads: 0, maxLoads: 0,
+    badges: [], reloads: [], focused: [], selected: [],
+  };
+  let access = sites;
+  let nextTab = 100;
+  let nextWindow = 1;
+  let person = false; // true while a test acts as the person, for `seen`
+
+  const wait = (ms = apiMs) => sleep(ms);
+  const inWindow = (windowId) => [...tabs.values()].filter((tab) => tab.windowId === windowId);
+  // Without access Safari hands over a tab without its address and title.
+  const copy = (tab) => ({
+    ...tab, index: inWindow(tab.windowId).indexOf(tab),
+    ...(access === "granted" || tab.own ? {} : { url: "", title: "" }),
+  });
+  const need = (id) => {
+    const tab = tabs.get(id);
+    if (!tab) throw new Error("Invalid call to tabs: no tab " + id);
+    return tab;
+  };
+  // While the person has not decided, Safari opens its question and the call waits for the answer.
+  const asks = async (call) => {
+    if (access !== "unknown") return;
+    seen.asked.push(call);
+    await until(() => access !== "unknown", "an answer to Safari's question", 60000);
+  };
+  const select = (id) => {
+    const tab = need(id);
+    if (tab.active) return;
+    for (const other of inWindow(tab.windowId)) other.active = other.id === id;
+    seen.selected.push({ tab: id, person });
+    events.onActivated.emit({ tabId: id, windowId: tab.windowId });
+  };
+  const openWindow = ({ focused = false } = {}) => {
+    const id = nextWindow++;
+    windows.set(id, { id, focused });
+    return id;
+  };
+  const openTab = ({ url = "about:blank", active = false, windowId = [...windows.keys()][0], openerTabId } = {}) => {
+    const tab = { id: nextTab++, windowId, url, title: "", status: "complete", active: false, openerTabId };
+    if (/^safari-web-extension:/.test(url)) tab.own = true;
+    tabs.set(tab.id, tab);
+    pages.set(tab.id, makePage(url));
+    tab.title = pages.get(tab.id).world.document.title;
+    if (active || inWindow(windowId).length === 1) select(tab.id);
+    return tab;
+  };
+  // "?load=300" in an address makes that page load for 300 ms.
+  const load = (tab, url) => {
+    tab.url = url;
+    tab.own = /^safari-web-extension:/.test(url);
+    pages.get(tab.id).closeDialog?.();
+    pages.set(tab.id, makePage(url));
+    const finish = () => {
+      tab.status = "complete";
+      tab.title = pages.get(tab.id).world.document.title;
+      events.onUpdated.emit(tab.id, { url, status: "complete" }, copy(tab));
+    };
+    const ms = Number(/[?&]load=(\d+)/.exec(url)?.[1] || 0);
+    if (!ms) return finish();
+    tab.status = "loading";
+    tab.title = "";
+    const mine = tab.loading = {};
+    seen.loads += 1;
+    seen.maxLoads = Math.max(seen.maxLoads, seen.loads);
+    events.onUpdated.emit(tab.id, { url, status: "loading" }, copy(tab));
+    setTimeout(() => {
+      seen.loads -= 1;
+      if (tab.loading === mine && tabs.has(tab.id)) finish();
+    }, ms);
+  };
+  const removeTab = (id) => {
+    const tab = need(id);
+    const left = inWindow(tab.windowId).filter((other) => other.id !== id);
+    if (!left.length) { seen.lastTabClosed += 1; windows.delete(tab.windowId); }
+    tabs.delete(id);
+    pages.get(id)?.closeDialog?.();
+    pages.delete(id);
+    events.onRemoved.emit(id, { windowId: tab.windowId, isWindowClosing: !left.length });
+    if (tab.active && left.length) select(left[0].id);
+  };
+  // A page has one thread: while a dialog is open in it, nothing that was sent to it runs.
+  const onPage = async (tabId, act) => {
+    if (pages.get(tabId)?.blocked) await pages.get(tabId).blocked;
+    return act(pages.get(tabId));
+  };
+  const dialog = (tabId) => {
+    const page = pages.get(tabId);
+    page.blocked = new Promise((resolve) => { page.closeDialog = () => { page.blocked = null; resolve(); }; });
+  };
+  const area = (name) => ({
+    get: async (keys) => {
+      await wait();
+      const wanted = keys === null || keys === undefined ? Object.keys(kept[name])
+        : typeof keys === "object" && !Array.isArray(keys) ? Object.keys(keys) : [].concat(keys);
+      return Object.fromEntries(wanted.filter((key) => key in kept[name]).map((key) => [key, structuredClone(kept[name][key])]));
+    },
+    set: async (values) => {
+      const copies = structuredClone(values);
+      await wait();
+      const changes = {};
+      for (const [key, value] of Object.entries(copies)) {
+        changes[key] = { oldValue: kept[name][key], newValue: value };
+        seen.writes.push(key);
+      }
+      Object.assign(kept[name], copies);
+      events.storageChanged.emit(changes, name);
+    },
+    remove: async (keys) => {
+      await wait();
+      for (const key of [].concat(keys)) delete kept[name][key];
+    },
+  });
+
+  const browser = {
+    tabs: {
+      get: async (id) => { await wait(); need(id); await asks("tabs.get"); return copy(need(id)); },
+      query: async (query = {}) => {
+        await wait();
+        await asks("tabs.query");
+        return [...tabs.values()].filter((tab) => (query.windowId === undefined || tab.windowId === query.windowId)
+          && (query.active === undefined || tab.active === query.active)).map(copy);
+      },
+      create: async (options) => { await wait(); return copy(openTab(options)); },
+      update: async (id, change) => {
+        await wait();
+        const tab = need(id);
+        // "&accept=200": Safari takes that long to say it will go there.
+        await wait(Number(/[?&]accept=(\d+)/.exec(change.url || "")?.[1] || 0));
+        if (change.active) select(id);
+        if (change.url !== undefined) load(tab, change.url);
+        return copy(tab);
+      },
+      remove: async (id) => { await wait(); removeTab(id); },
+      reload: async (id) => { await wait(); seen.reloads.push(id); load(need(id), need(id).url); },
+      goBack: async () => { await wait(); },
+      goForward: async () => { await wait(); },
+      sendMessage: async (id, message) => {
+        await wait();
+        need(id);
+        return onPage(id, (page) => {
+          if (message.type !== "mcp-content-click") return undefined;
+          page.clicks += 1;
+          const reply = { ok: true, result: "Clicked: " + message.payload.selector };
+          if (!page.dialogOnClick) return reply;
+          dialog(id); // confirm() holds the page inside the handler, and the reply with it
+          return page.blocked.then(() => reply);
+        });
+      },
+      captureVisibleTab: async (windowId) => {
+        await asks("tabs.captureVisibleTab");
+        seen.captures += 1;
+        await wait(captureMs);
+        const shown = inWindow(windowId).find((tab) => tab.active);
+        return "data:image/jpeg;base64," + Buffer.from("picture of tab " + shown.id).toString("base64");
+      },
+      onUpdated: events.onUpdated, onRemoved: events.onRemoved, onActivated: events.onActivated, onCreated: events.onCreated,
+    },
+    windows: {
+      WINDOW_ID_NONE: -1,
+      get: async (id, options = {}) => {
+        await wait();
+        if (options.populate) await asks("windows.get");
+        if (!windows.has(id)) throw new Error("no window " + id);
+        return { ...windows.get(id), ...(options.populate ? { tabs: inWindow(id).map(copy) } : {}) };
+      },
+      getAll: async (options = {}) => {
+        await wait();
+        if (options.populate) await asks("windows.getAll");
+        return [...windows.values()].map((win) => ({ ...win, ...(options.populate ? { tabs: inWindow(win.id).map(copy) } : {}) }));
+      },
+      create: async ({ url, focused }) => {
+        await wait(60);
+        seen.windowsCreated += 1;
+        const id = openWindow({ focused });
+        const tab = openTab({ url, active: true, windowId: id });
+        return { ...windows.get(id), tabs: [copy(tab)] };
+      },
+      update: async (id, change) => {
+        await wait();
+        if (!windows.has(id)) throw new Error("no window " + id);
+        if (change.focused) {
+          for (const win of windows.values()) win.focused = win.id === id;
+          seen.focused.push(id);
+        }
+        return { ...windows.get(id) };
+      },
+    },
+    scripting: {
+      executeScript: async ({ target, func, args = [], files }) => {
+        await wait();
+        need(target.tabId);
+        await asks("scripting.executeScript");
+        return onPage(target.tabId, async (page) => {
+          if (files) return [{ frameId: 0, result: null }];
+          if (page.slowMs) await sleep(page.slowMs);
+          const run = vm.runInContext(`(${String(func)})`, page.world);
+          const result = await run(...structuredClone(args));
+          return [{ frameId: 0, result: result === undefined ? null : structuredClone(result) }];
+        });
+      },
+      registerContentScripts: async (scripts) => {
+        await wait();
+        for (const script of scripts) {
+          if (kept.scripts.has(script.id)) throw new Error(`Duplicate script ID '${script.id}'`);
+        }
+        for (const script of scripts) kept.scripts.set(script.id, structuredClone(script));
+      },
+      unregisterContentScripts: async ({ ids } = {}) => {
+        await wait();
+        for (const id of ids || [...kept.scripts.keys()]) kept.scripts.delete(id);
+      },
+      getRegisteredContentScripts: async () => { await wait(); return structuredClone([...kept.scripts.values()]); },
+    },
+    permissions: {
+      contains: async () => { await wait(); return access === "granted"; },
+      onAdded: events.permissionAdded, onRemoved: events.permissionRemoved,
+    },
+    offscreen: {
+      createDocument: async (options) => {
+        await wait();
+        if (kept.bell) throw new Error("Only a single offscreen document may be created.");
+        kept.bell = { ...options };
+      },
+      hasDocument: async () => { await wait(); return Boolean(kept.bell); },
+      closeDocument: async () => { await wait(); kept.bell = null; },
+    },
+    storage: { local: area("local"), session: area("session"), onChanged: events.storageChanged },
+    alarms: {
+      create: (name, options) => { kept.alarms.set(name, { name, ...options }); },
+      clear: async (name) => { await wait(); return kept.alarms.delete(name); },
+      get: async (name) => { await wait(); return kept.alarms.get(name); },
+      getAll: async () => { await wait(); return [...kept.alarms.values()]; },
+      onAlarm: events.onAlarm,
+    },
+    action: {
+      setBadgeText: async ({ text }) => { seen.badges.push(text); },
+      setBadgeBackgroundColor: async () => {}, setIcon: async () => {}, setTitle: async () => {},
+    },
+  };
+
+  return {
+    browser, tabs, windows, pages, events, kept, seen, dialog, openWindow, openTab,
+    asPerson: (act) => { person = true; try { return act({ select, removeTab }); } finally { person = false; } },
+    // The page changes its own address without a load, as single-page apps do. Safari says so later, or never.
+    moveQuietly: (id, url) => { need(id).url = url; pages.get(id).world.location.href = url; },
+    decide: (answer) => {
+      access = answer;
+      const change = { origins: ["*://*/*"], permissions: [] };
+      (answer === "granted" ? events.permissionAdded : events.permissionRemoved).emit(change);
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// The server's side
+
+/**
+ * Hands out commands in the order they were sent, and never holds one back for its lane: what is
+ * under test is that the extension keeps the order itself.
+ *
+ * @param {object} [options]
+ * @param {number|null} [options.lanes]  what /connect answers; null = a server from before lanes
+ * @param {string|null} [options.wake]   "legacy", "tab" or "bell"; null = a server from before the bell
+ */
+export async function startBridge({ lanes = 3, wake = "bell", profile = null, token = randomBytes(32).toString("hex"), holdMs = 400 } = {}) {
+  const store = createChallengeStore();
+  const state = {
+    lanes, wake, profile, holdMs, connects: [], beats: [], late: [], polls: 0, maxPolls: 0, refuse: null, actual: "",
+    replyHeaders: {}, requests: [], bells: [],
+    slowBodies: [], // for the next commands handed out: ms between the head of the reply and its text
+  };
+  const queue = [];
+  const waiting = new Map(); // command id -> resolve
+  const open = new Set(); // resolvers of the polls being held
+  const rings = new Set();
+  let nextId = 1;
+  let worker = "";
+
+  const read = async (req) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    return body;
+  };
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    const port = server.address().port;
+    state.requests.push({ at: Date.now(), method: req.method, path: url.pathname });
+    const answer = (status, body = null) => {
+      if (res.destroyed) return;
+      res.writeHead(status, { "Content-Type": "application/json", ...state.replyHeaders });
+      res.end(body === null ? undefined : JSON.stringify(body));
+    };
+    if (url.pathname === "/challenge") return answer(200, issueChallenge(store, token, url.searchParams.get("c"), port));
+    if (url.pathname === "/bell") {
+      if (state.wake !== "bell") return answer(404);
+      const ctx = url.searchParams.get("ctx");
+      const cap = hmacHex(token, `safari-mcp-bell-v1|${ctx}|${port}`);
+      state.bells.push({ at: Date.now(), ctx, on: url.searchParams.get("on"), ok: url.searchParams.get("cap") === cap });
+      if (url.searchParams.get("cap") !== cap) return answer(403);
+      const held = { ring: (n) => answer(200, { ring: n }), retire: () => answer(200, { retire: true }) };
+      rings.add(held);
+      const timer = setTimeout(() => answer(204), 50000);
+      res.on("close", () => { clearTimeout(timer); rings.delete(held); });
+      return undefined;
+    }
+    const signed = {
+      nonce: req.headers["x-safari-mcp-nonce"], proof: req.headers["x-safari-mcp-proof"],
+      workerId: req.headers["x-safari-mcp-worker"], port, method: req.method, path: url.pathname,
+    };
+    if (state.refuse === 401 || !nonceIsCurrent(store, signed.nonce) || !verifyRequest(store, token, signed)) return answer(401);
+    if (url.pathname === "/connect") {
+      state.connects.push(Object.fromEntries(url.searchParams));
+      if (state.refuse) return answer(state.refuse);
+      if (!state.profile) worker = signed.workerId;
+      return answer(200, {
+        status: "connected", profile: state.profile,
+        ...(state.lanes === null ? {} : { lanes: state.lanes }), ...(state.wake === null ? {} : { wake: state.wake }),
+      });
+    }
+    if (url.pathname === "/verify-profile") {
+      const { expectedProfile } = JSON.parse(await read(req));
+      const actual = state.actual || expectedProfile;
+      return answer(200, { match: actual === expectedProfile, actualProfile: actual });
+    }
+    if (url.pathname === "/extension-verified") { worker = signed.workerId; return answer(200, { status: "verified" }); }
+    if (url.pathname === "/heartbeat") {
+      const body = await read(req);
+      state.beats.push({ at: Date.now(), running: body ? JSON.parse(body).running : null });
+      return answer(200, {});
+    }
+    if (url.pathname === "/result") {
+      const { id, result, error } = JSON.parse(await read(req));
+      const resolve = waiting.get(id);
+      waiting.delete(id);
+      if (resolve) resolve({ result, error, at: Date.now() });
+      else state.late.push({ id, result, error });
+      return answer(resolve ? 200 : 409, {});
+    }
+    if (url.pathname === "/poll") {
+      if (signed.workerId !== worker) return answer(409);
+      state.polls += 1;
+      state.maxPolls = Math.max(state.maxPolls, state.polls);
+      if (!queue.length) {
+        await new Promise((resolve) => {
+          const done = () => { clearTimeout(timer); open.delete(done); resolve(); };
+          const timer = setTimeout(done, state.holdMs);
+          open.add(done);
+          res.on("close", done);
+        });
+      }
+      state.polls -= 1;
+      if (res.destroyed) return undefined;
+      if (!queue.length) return answer(204);
+      const command = queue.shift();
+      const slow = state.slowBodies.shift();
+      if (!slow) return answer(200, command);
+      res.writeHead(200, { "Content-Type": "application/json", ...state.replyHeaders });
+      res.flushHeaders();
+      await sleep(slow);
+      res.end(JSON.stringify(command));
+      return undefined;
+    }
+    return answer(404);
+  });
+  server.keepAliveTimeout = 60000;
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  /** Queues a command; resolves to { result, error, ms }. */
+  const send = (type, payload = {}, lane) => {
+    const id = `c${nextId++}`;
+    const started = Date.now();
+    const reply = new Promise((resolve) => { waiting.set(id, resolve); }).then((answer) => ({ ...answer, ms: answer.at - started }));
+    queue.push({ id, type, payload: { sessionId: "S", ...payload }, ...(lane === undefined ? {} : { lane }) });
+    for (const done of [...open]) done();
+    return Object.assign(reply, { id });
+  };
+  return {
+    base, token, state, send,
+    polling: () => open.size > 0,
+    held: () => rings.size,
+    ring: (n = 1) => { for (const bell of [...rings]) bell.ring(n); },
+    retire: () => { for (const bell of [...rings]) bell.retire(); },
+    /** Opens a tab for a session and gives the way to send commands to it. */
+    async open(sessionId, url, lane = sessionId) {
+      const { result, error } = await send("new_tab", { url, sessionId }, lane);
+      if (error) throw new Error(error);
+      const { receipt } = result;
+      return { sessionId, receipt, send: (type, extra = {}, itsLane = receipt) => send(type, { sessionId, receipt, ...extra }, itsLane) };
+    },
+    async stop() {
+      server.closeAllConnections();
+      server.close();
+      await once(server, "close");
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// The extension
+
+const ROOT = new URL("../extension/", import.meta.url);
+export const manifest = () => JSON.parse(readFileSync(new URL("manifest.json", ROOT), "utf8"));
+
+/** The background scripts as one text, for tests that change a line of it first. */
+export const backgroundSource = () => manifest().background.scripts
+  .filter((name) => existsSync(new URL(name, ROOT)))
+  .map((name) => readFileSync(new URL(name, ROOT), "utf8")).join("\n;\n");
+
+/**
+ * @param {object} options
+ * @param {object} options.safari
+ * @param {object[]} options.bridges  the first is the one this profile already knows, unless `known` is false
+ * @param {Record<string, number|string>} [options.tune]  constants of the background to change, e.g. shorter waits
+ */
+export function startExtension({ safari, bridges, known = true, token = bridges[0]?.token, builtIn = "", tune = {}, source = backgroundSource() }) {
+  let text = source.replace(/^const BRIDGE_PORTS = .*$/m, `const BRIDGE_PORTS = [${bridges.map((bridge) => new URL(bridge.base).port)}];`);
+  for (const [name, value] of Object.entries(tune)) {
+    const line = new RegExp(`^(const ${name.replace("$", "\\$")} = )[^;]+;`, "m");
+    if (!line.test(text)) throw new Error(`background.js has no constant ${name}`);
+    text = text.replace(line, `$1${value};`);
+  }
+  if (known && bridges[0]) safari.kept.local.mcpBridgeUrl = bridges[0].base;
+  if (token) safari.kept.local.mcpPairedBridgeTokenV1 = token;
+
+  let alive = true;
+  const timers = new Set();
+  const log = [];
+  const requests = [];
+  const gone = new AbortController();
+  const timer = (make, clear) => [
+    (act, ms, ...args) => { const id = make(() => { if (alive) act(...args); }, ms); timers.add([clear, id]); return id; },
+    (id) => clear(id),
+  ];
+  const [startTimer, stopTimer] = timer(setTimeout, clearTimeout);
+  const [startBeat, stopBeat] = timer(setInterval, clearInterval);
+  // A listener of a background that is gone must not run, so each start has its own view of the events.
+  const own = (shared) => {
+    const mine = new Map();
+    return {
+      mine,
+      addListener: (listener) => {
+        const call = (...args) => (alive ? listener(...args) : undefined);
+        mine.set(listener, call);
+        shared.addListener(call);
+      },
+      removeListener: (listener) => { shared.removeListener(mine.get(listener)); mine.delete(listener); },
+      hasListener: (listener) => mine.has(listener),
+    };
+  };
+  const { browser: shared, events } = safari;
+  const listeners = {
+    updated: own(events.onUpdated), removed: own(events.onRemoved), activated: own(events.onActivated), created: own(events.onCreated),
+    storage: own(events.storageChanged), alarm: own(events.onAlarm), sitesAdded: own(events.permissionAdded), sitesRemoved: own(events.permissionRemoved),
+    message: own(event()), connect: own(event()), startup: own(event()), installed: own(event()),
+  };
+  let reloaded = null;
+  const browser = {
+    ...shared,
+    tabs: { ...shared.tabs, onUpdated: listeners.updated, onRemoved: listeners.removed, onActivated: listeners.activated, onCreated: listeners.created },
+    storage: { ...shared.storage, onChanged: listeners.storage },
+    alarms: { ...shared.alarms, onAlarm: listeners.alarm },
+    permissions: shared.permissions && { ...shared.permissions, onAdded: listeners.sitesAdded, onRemoved: listeners.sitesRemoved },
+    runtime: {
+      id: "test", getURL: (path) => "safari-web-extension://0123ABCD-test/" + String(path).replace(/^\//, ""),
+      getManifest: () => manifest(), reload: () => { stop(); reloaded?.(); },
+      onMessage: listeners.message, onConnect: listeners.connect, onStartup: listeners.startup, onInstalled: listeners.installed,
+    },
+  };
+  const allowed = bridges.map((bridge) => bridge.base + "/");
+  const request = async (url, init = {}) => {
+    if (!alive) throw new TypeError("the background is gone");
+    if (String(url) === browser.runtime.getURL("bridge-auth-token")) return new Response(builtIn, { status: builtIn ? 200 : 404 });
+    if (!allowed.some((base) => String(url).startsWith(base))) throw new TypeError("nothing listens at " + new URL(url).origin);
+    const headers = new Headers(init.headers || {});
+    headers.set("Origin", "safari-web-extension://0123ABCD-test");
+    const entry = { path: new URL(url).pathname, method: init.method || "GET", at: Date.now(), body: init.body };
+    requests.push(entry);
+    const response = await fetch(url, { ...init, headers, signal: init.signal ? AbortSignal.any([init.signal, gone.signal]) : gone.signal });
+    entry.status = response.status;
+    return response;
+  };
+  function stop() {
+    alive = false;
+    for (const [clear, id] of timers) clear(id);
+    gone.abort();
+    for (const view of Object.values(listeners)) for (const listener of [...view.mine.keys()]) view.removeListener(listener);
+  }
+  const said = (...args) => log.push(args.map(String).join(" "));
+  const world = vm.createContext({
+    browser, chrome: browser, fetch: request, crypto: webcrypto, addEventListener() {},
+    TextEncoder, TextDecoder, URL, URLSearchParams, Headers, Request, Response, AbortController, AbortSignal, Event, Blob, atob, btoa,
+    setTimeout: startTimer, clearTimeout: stopTimer, setInterval: startBeat, clearInterval: stopBeat, structuredClone, performance,
+    document: { readyState: "complete", addEventListener() {} },
+    localStorage: {
+      getItem: (key) => safari.kept.page.get(key) ?? null,
+      setItem: (key, value) => { safari.kept.page.set(key, String(value)); },
+      removeItem: (key) => { safari.kept.page.delete(key); },
+    },
+    console: { log: said, warn: said, error: said, debug: said },
+  });
+  world.self = world.window = world;
+  vm.runInContext(text, world, { filename: "background.js" });
+
+  return {
+    log, requests, listeners, stop,
+    /** Reads an expression inside the background. */
+    peek: (expression) => vm.runInContext(expression, world),
+    /** A message from one of the extension's own pages, or from a page of a tab. */
+    async message(message, sender = { url: browser.runtime.getURL("popup/popup.html") }) {
+      for (const call of listeners.message.mine.values()) {
+        let sent;
+        const back = call(message, sender, (value) => { sent = { value }; });
+        if (back && typeof back.then === "function") return back;
+        if (sent) return sent.value;
+      }
+      return undefined;
+    },
+    alarm: (name) => { for (const call of [...listeners.alarm.mine.values()]) call({ name }); },
+    onReload: (act) => { reloaded = act; },
+  };
+}
+
+/** A profile with the person's own page in front, a bridge and the extension connected to it. */
+export async function startLab({ bridge: bridgeOptions, safari: safariOptions, window = true, ...options } = {}) {
+  const safari = fakeSafari(safariOptions);
+  const mine = window ? safari.openTab({ url: "https://person.example/", active: true, windowId: safari.openWindow({ focused: true }) }) : null;
+  const bridge = await startBridge(bridgeOptions);
+  const extension = startExtension({ safari, bridges: [bridge], ...options });
+  const lab = {
+    safari, bridge, extension, mine,
+    connected: () => until(() => bridge.polling(), "the extension's first poll"),
+    async stop() { extension.stop(); await bridge.stop(); },
+  };
+  return lab;
+}

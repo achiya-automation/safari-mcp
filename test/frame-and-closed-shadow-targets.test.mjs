@@ -161,6 +161,8 @@ function harness({ bridge = "live" } = {}) {
     targetTab: { id: 1, url: "http://127.0.0.1:8765/" },
     sessionId: "test",
     MAIN_WORLD_INJECT_MS: 3000,
+    _PAGE_ANSWER_MS: 10000,
+    _PAGE_SILENT: "the page is not answering",
     _helpersInjected: new Set(),
     waitForTabLoad: async () => {},
     _setSessionTab() {},

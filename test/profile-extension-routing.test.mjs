@@ -380,10 +380,11 @@ test("reload occurs only after the host accepts the result acknowledgement", asy
   const ack = new Promise((resolve) => { releaseAck = resolve; });
   const harness = Function(
     "handleCommand", "_bridgeFetch", "browser", "chrome", "setTimeout", "HTTP_URL", "console",
-    "_stopHeartbeat", "scheduleReconnect",
+    "_stopHeartbeat", "scheduleReconnect", "events",
     `let isConnected = true;
      let _bridgeWorkerRetiring = false;
      let _pollLoopGeneration = 1;
+     let pollAbort = { abort: () => events.push("poll-aborted") };
      const connect = () => events.push("connect");
      ${executeSource}; return {
       execute: executeAndReply,
@@ -400,7 +401,8 @@ test("reload occurs only after the host accepts the result acknowledgement", asy
     "http://127.0.0.1:9224",
     { warn: () => {} },
     () => events.push("heartbeat-stopped"),
-    () => events.push("reconnect-scheduled")
+    () => events.push("reconnect-scheduled"),
+    events
   );
 
   const pending = harness.execute({ id: "command-1", type: "reload_extension", payload: {} });
@@ -412,9 +414,11 @@ test("reload occurs only after the host accepts the result acknowledgement", asy
   assert.equal(harness.connected(), false, "the poll loop must stop before runtime.reload yields");
   assert.equal(harness.retiring(), true, "the old worker must reject reconnects during the reload handoff");
   assert.equal(harness.generation(), 2, "reload retirement must invalidate any waiting connect generation");
-  assert.deepEqual(events, ["result-posted", "heartbeat-stopped", "reload-scheduled"]);
+  // The open poll ends before the reload is scheduled: beside other commands it could still be
+  // handed one, which would die with this worker.
+  assert.deepEqual(events, ["result-posted", "poll-aborted", "heartbeat-stopped", "reload-scheduled"]);
   reloadCallback();
-  assert.deepEqual(events, ["result-posted", "heartbeat-stopped", "reload-scheduled", "reload"]);
+  assert.deepEqual(events, ["result-posted", "poll-aborted", "heartbeat-stopped", "reload-scheduled", "reload"]);
 });
 
 test("a rejected reload result never reloads the worker", async () => {
@@ -610,7 +614,7 @@ test("a dequeued command keeps one bridge endpoint and serial execution across g
   assert.match(polling, /`\$\{bridgeUrl\}\/heartbeat`/);
   assert.match(polling, /executeAndReply\(msg, bridgeUrl\)/);
   assert.match(polling, /_commandExecutionTail = previousExecution\.catch\(\(\) => \{\}\)\.then/);
-  assert.match(execute, /async function executeAndReply\(msg, bridgeUrl = HTTP_URL\)/);
+  assert.match(execute, /async function executeAndReply\(msg, bridgeUrl = HTTP_URL, run = handleCommand\)/);
   assert.match(execute, /`\$\{bridgeUrl\}\/result`/);
   assert.match(connect, /await _commandExecutionTail\.catch\(\(\) => \{\}\)/);
   assert.match(connect, /_bridgeWorkerRetiring/);
@@ -720,6 +724,8 @@ test("OFF→ON during connect starts one fresh generation after prior command ex
      let _bridgeAuthProblem = "";
      const _bridgeAuthToken = async () => "0".repeat(64);
      const _showPairingNeeded = (problem) => { _bridgeAuthProblem = problem; };
+     const _running = new Set();
+     const _lanesFrom = () => 1;
      ${connectSource}
      return {
        connect,

@@ -210,6 +210,7 @@ test("worker restart recovers each session's own window from live owned tabs", (
     ]);
     const windows = new Map();
     const tabs = new Map();
+    const _sessionTabCache = tabs;
     function _adoptWindowForSession(sessionId, windowId) {
       windows.set(sessionId || _DEFAULT_SESSION, windowId);
     }
