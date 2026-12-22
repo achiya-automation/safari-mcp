@@ -493,7 +493,7 @@ What the flag deliberately does *not* do:
 | `safari_react_select_set` | Set a react-select v5 value via React fiber — bypasses the menu UI |
 | `safari_react_select_list_options` | List a react-select v5 dropdown's options without opening it |
 | `safari_replace_editor` | Replace all content in a code editor (Monaco, CodeMirror, Ace, ProseMirror) |
-| `safari_verify_state` | Verify an editor's framework-level state matches expected — catch stale DOM before Submit |
+| `safari_verify_state` | Verify that an editor or input holds the whole expected text, by the framework's own state — catch stale DOM before Submit |
 
 ### Screenshots & PDF (3)
 | Tool | Description |

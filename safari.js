@@ -20,6 +20,7 @@ import { openWakePageScript, closeWakePageScript } from "./wake-page.js";
 import { PAGE_FIELD_JS, redactMarkupFieldValues } from "./sensitive-fields.js";
 import { PAGE_CHOOSE_JS } from "./choose-option.js";
 import { PAGE_SUBMIT_JS } from "./submit-form.js";
+import { PAGE_EDITOR_TEXT_JS } from "./editor-text.js";
 import { currentSessionId } from "./session-context.js";
 import { parses } from "./script-repair.js";
 import { allowUserTabs } from "./ownership-state.js";
@@ -3441,23 +3442,31 @@ function _lockedPasteResult(out, failure) {
 // while the framework's internal store still holds the old value, so a Submit click
 // sends the stale data. Call this after `fill` and BEFORE `click`-Submit.
 //
-// Returns JSON: { match: boolean, mode: 'input'|'prosemirror'|'lexical'|'closure'|'contenteditable',
+// It is the last look before something is sent, so the whole text is compared: a letter that says the opposite after a
+// friendly first line is no match, and neither is one that stands there twice or under an old draft. `hint` says where the
+// two first part.
+//
+// Returns JSON: { match: boolean, mode: 'input'|'prosemirror'|'lexical'|'codemirror'|'closure'|'contenteditable',
 //                 actual: string, expected: string, hint?: string }
 export async function verifyState({ selector, expected, ref }) {
   if (ref) selector = refSelector(ref);
   if (!selector) throw new Error("verifyState requires selector or ref");
   const sel = escJsSingleQuote(selector);
   const exp = String(expected || '').replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n").replace(/\r/g, "");
-  const expSnippet = String(expected || '').substring(0, 30).replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n").replace(/\r/g, "");
   return runJS(
     `(function(){
       ${PAGE_FIELD_JS}
+      ${PAGE_EDITOR_TEXT_JS}
       var el = document.querySelector('${sel}');
       if (!el && window.mcpQuerySelectorDeep) el = window.mcpQuerySelectorDeep('${sel}');
       if (!el) return JSON.stringify({ match: false, mode: 'not-found', actual: '', expected: '${exp}' });
 
       var expected = '${exp}';
-      var snippet = '${expSnippet}';
+      function editorHolds(mode, text, exact) {
+        var hint = textDiff(expected, text, exact);
+        var actual = exact ? text : text.replace(/[^\\S\\n]*\\n\\s*/g, '\\n').trim();
+        return JSON.stringify({ match: !hint, mode: mode, actual: actual.substring(0, 200), expected: expected.substring(0, 200), hint: hint || undefined });
+      }
 
       // ProseMirror — check view state, not DOM
       var pm = el.closest && el.closest('.ProseMirror') || el.querySelector && el.querySelector('.ProseMirror');
@@ -3471,8 +3480,9 @@ export async function verifyState({ selector, expected, ref }) {
           var fk = Object.keys(pm).find(function(k){return k.indexOf('__reactFiber')===0||k.indexOf('__reactInternalInstance')===0;});
           if (fk) { var fb = pm[fk]; for (var d=0; d<20 && fb; d++){ var pp=fb.memoizedProps||(fb.stateNode&&fb.stateNode.props); if (pp){ var pv=pp.editorView||pp.view; if (pv&&pv.state){ v=pv; break; }} fb=fb.return; }}
         }
-        var pmText = v && v.state && v.state.doc ? (v.state.doc.textContent || '') : (pm.textContent || '');
-        return JSON.stringify({ match: pmText.indexOf(snippet) >= 0, mode: 'prosemirror', actual: pmText.substring(0, 200), expected: expected.substring(0, 200) });
+        // Without the view, the document it drew last hangs on the page's element.
+        var pmDoc = (v && v.state && v.state.doc) || (pm.pmViewDesc && pm.pmViewDesc.node);
+        return editorHolds('prosemirror', pmDoc ? docText(pmDoc) : shownText(pm));
       }
 
       // Lexical — read editor state
@@ -3484,34 +3494,43 @@ export async function verifyState({ selector, expected, ref }) {
       if (lex && typeof lex.getEditorState === 'function') {
         try {
           var lexText = '';
-          lex.getEditorState().read(function(){
-            lexText = (lexEl || el).textContent || '';
+          var lexState = lex.getEditorState();
+          lexState.read(function(){
+            var lexRoot = lexState._nodeMap && lexState._nodeMap.get('root');
+            lexText = lexRoot ? lexRoot.getTextContent() : shownText(lexEl || el);
           });
-          return JSON.stringify({ match: lexText.indexOf(snippet) >= 0, mode: 'lexical', actual: lexText.substring(0, 200), expected: expected.substring(0, 200) });
+          return editorHolds('lexical', lexText);
         } catch (_lE) {}
       }
 
-      // Closure (Medium and similar) — check element textContent (Closure mutates DOM directly)
+      // CodeMirror 6 — the page holds only the lines on show, the state all of them. White space is part of the code
+      var cm = el.closest && el.closest('.cm-editor');
+      var cmContent = cm && cm.querySelector('.cm-content');
+      var cmView = cmContent && (cmContent.cmView || cmContent.cmTile);
+      cmView = cmView && cmView.view;
+      if (cmView && cmView.state && cmView.state.doc) return editorHolds('codemirror', cmView.state.doc.toString(), true);
+
+      // Closure (Medium and similar) — check what the element shows (Closure mutates DOM directly)
       var isClosure = Object.keys(el).some(function(k){return k.indexOf('closure_uid_')===0;}) || location.hostname.indexOf('medium.com') >= 0;
-      if (isClosure) {
-        var clText = el.textContent || '';
-        return JSON.stringify({ match: clText.indexOf(snippet) >= 0, mode: 'closure', actual: clText.substring(0, 200), expected: expected.substring(0, 200) });
+      // An input of such a page is an input: its text is no part of the page's
+      if (isClosure && el.value === undefined) {
+        return editorHolds('closure', shownText(el));
       }
 
       // Generic contenteditable
       if (el.isContentEditable) {
-        var ceText = el.textContent || '';
-        return JSON.stringify({ match: ceText.indexOf(snippet) >= 0, mode: 'contenteditable', actual: ceText.substring(0, 200), expected: expected.substring(0, 200) });
+        return editorHolds('contenteditable', shownText(el));
       }
 
       // Standard input/textarea/select
       var actualVal = el.value !== undefined ? String(el.value) : '';
       var match = actualVal === expected;
-      var hint = '';
+      // Of a field that holds a secret, not even the place where a guess goes wrong
+      var hint = __mcpValue(el, 'x') === 'x' ? textDiff(expected, actualVal, true) : '';
       // Detect React store/_valueTracker mismatch — common Featured.com / Next.js RSC bug
       if (!match && el._valueTracker && typeof el._valueTracker.getValue === 'function') {
         var tracked = el._valueTracker.getValue();
-        if (tracked !== actualVal) hint = 'React _valueTracker out of sync (tracked=' + JSON.stringify(__mcpValue(el, tracked).substring(0, 60)) + ')';
+        if (tracked !== actualVal) hint += (hint ? ' ' : '') + 'React _valueTracker out of sync (tracked=' + JSON.stringify(__mcpValue(el, tracked).substring(0, 60)) + ')';
       }
       return JSON.stringify({ match: match, mode: 'input', actual: __mcpValue(el, actualVal).substring(0, 200), expected: expected.substring(0, 200), hint: hint });
     })()`

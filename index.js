@@ -4672,11 +4672,11 @@ server.tool(
 
 server.tool(
   "safari_verify_state",
-  "Whether an editor or an input really holds a value. Frameworks keep a state of their own: the field can show new text while a submit still sends the old. Call it after safari_fill, before a submit that matters. Returns {match, mode, actual, expected, hint?}.",
+  "Whether an editor or an input really holds a text, all of it. Frameworks keep a state of their own: the field can show new text while a submit still sends the old. Call it after safari_fill, before a submit that matters. Returns {match, mode, actual, expected, hint?}; the hint says where the two first part.",
   {
     receipt: _RECEIPT_PARAM,
     selector: z.string().describe("CSS selector of the editor/input to verify"),
-    expected: z.string().describe("The value, or a part of the text, that should be there"),
+    expected: z.string().describe("The whole text that should be there. In an editor any white space counts as one space"),
   },
   async (args) => {
     const result = await safari.verifyState(args);

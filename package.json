@@ -92,6 +92,7 @@
     "sensitive-fields.js",
     "choose-option.js",
     "submit-form.js",
+    "editor-text.js",
     "agent-guide.js",
     "registry.js",
     "batch.js",
