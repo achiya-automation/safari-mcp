@@ -188,8 +188,8 @@ const cut = (start, end) => {
 };
 
 /**
- * The way of a tool through index.js, over an extension that answers every command with `reply`:
- * what is sent to it, and the route that a tool of safari.js gets.
+ * The way of a tool through index.js, over an extension that answers every command with `reply` (an
+ * error is thrown): what is sent to it, and the route that a tool of safari.js gets.
  */
 export function calls({ profile = false, verified = true, reply = { index: 2 } } = {}) {
   const sent = [];
@@ -201,7 +201,8 @@ export function calls({ profile = false, verified = true, reply = { index: 2 } }
     _preferAppleScript: profile, _extensionConnected: true, _primaryHasExtension: false, _profileExtensionVerified: verified,
     _waitForVerifiedProfileExtension: async (ms) => { waited.push(ms); return verified; },
     SESSION_ID: "S", currentSessionId: () => "c", _commandTimeouts: { evaluate: 30000 }, extensionOrFallback() {},
-    sendToExtension: async (type, payload, ms) => { sent.push({ type, ...payload, ms }); return reply; },
+    sendToExtension: async (type, payload, ms) => { sent.push({ type, ...payload, ms }); if (reply instanceof Error) throw reply; return reply; },
+    _withRotationAdvice: (err) => new Error(`${err.message} And this is how to go on.`),
     safari: { withPageRoute: (given, run) => { route = given; return run(); }, hasOwnedTab: () => true, isTabFromExtension: () => true, appleScriptJSAllowed: async () => false },
     console: { error() {} },
   };

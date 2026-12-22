@@ -3205,15 +3205,20 @@ function _extensionReaches(receipt) {
 }
 
 // Where the tab of this call stands: its place in its window, and whether it is the one on show. Null
-// when there is no extension to ask.
+// when there is no extension to ask. A page tool (`route.op`) hears how to go on when its tab went to
+// another site; for a picture extensionOrFallback says it.
 async function _locateTab(route, ms) {
   const until = Date.now() + ms;
   if (_preferAppleScript && !await _waitForVerifiedProfileExtension(ms)) return null;
   if (!_extensionConnected && !_primaryHasExtension) return null;
-  return sendToExtension("get_tab_locus", {
-    ...(route.receipt ? { receipt: _receiptToken(route.receipt) } : {}),
-    sessionId: `${SESSION_ID}:${currentSessionId()}`,
-  }, Math.max(1000, until - Date.now()));
+  try {
+    return await sendToExtension("get_tab_locus", {
+      ...(route.receipt ? { receipt: _receiptToken(route.receipt) } : {}),
+      sessionId: `${SESSION_ID}:${currentSessionId()}`,
+    }, Math.max(1000, until - Date.now()));
+  } catch (err) {
+    throw route.op && /not valid for this origin/.test(err.message) ? _withRotationAdvice(err) : err;
+  }
 }
 
 // One script of a page tool, in the tab of its call. A page that refuses `eval` refuses it to its own

@@ -290,6 +290,15 @@ test("the native tools take a receipt, and the extension is asked where that rec
   }
 });
 
+test("where the tab went to another site, the refusal says how to go on", async () => {
+  const refused = "Tab safety: the receipt is not valid for this origin.";
+  for (const [said, heard] of [[refused, `${refused} And this is how to go on.`], ["Tab safety: this receipt's tab is closed.", "Tab safety: this receipt's tab is closed."]]) {
+    const app = calls({ reply: new Error(said) });
+    await app.asTool("safari_native_keyboard")[2]({ receipt: "R2" });
+    await assert.rejects(app.route().locate(1000), { message: heard });
+  }
+});
+
 test("a profile waits for its own extension, and without it no other one is asked", async () => {
   for (const verified of [true, false]) {
     const app = calls({ profile: true, verified });
