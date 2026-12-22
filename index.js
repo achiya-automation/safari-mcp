@@ -285,6 +285,7 @@ async function _closeTrackedTab(info) {
 async function _evictOldestTab(sessionId) {
   const mine = _sessionTabs(sessionId);
   let open = mine.length;
+  let failed = false;
   for (const [key, info] of mine) {
     if (open < MAX_TABS) break;
     const outcome = await _oneCloseAtATime(() => _closeTrackedTab(info));
@@ -292,6 +293,7 @@ async function _evictOldestTab(sessionId) {
     // only through the extension, which fails fast: an AppleScript close that failed, a page that
     // never answers the marker check, would cost every tracked tab its own timeout.
     if (outcome === "failed") {
+      failed = true;
       if (!_receiptToken(info.receipt)) break;
       continue;
     }
@@ -301,6 +303,16 @@ async function _evictOldestTab(sessionId) {
       console.error(`[Safari MCP] Tab limit (${MAX_TABS}) reached for this session — closed its oldest tab (${_safeUrlForOutput(info.url)})`);
       return info;
     }
+  }
+  // In a named profile the closes go through the extension, and so does the open that follows. A
+  // session still at the cap because they failed (the profile's worker was away, a close timed out)
+  // gets no new tab: the open went ahead, extensionOrFallback waited the worker back, and the tab
+  // opened over the cap, with no evictedTab to say so.
+  if (process.env.SAFARI_PROFILE && failed && open >= MAX_TABS) {
+    throw new Error(
+      `Tab cap ${MAX_TABS}/session reached, and this session's oldest tab could not be closed through the ` +
+      "Safari profile extension, so no tab was opened. Retry once safari_doctor shows the extension connected."
+    );
   }
   return null;
 }
@@ -2471,6 +2483,13 @@ async function _runExtensionBatchAction(action, args = {}) {
 
   switch (action) {
     case "newTab": {
+      // Under the session's tab cap, as safari_new_tab opens: close the session's oldest tab when it
+      // already has MAX_TABS, then open. The step recorded its tab but closed none, so a batch of seven
+      // newTab steps left seven tabs where seven safari_new_tab calls leave six, and the session stayed
+      // over the cap (safari_new_tab closes at most one per call). The close goes through the extension,
+      // so the profile's worker gets its wake cycle first, as in safari_new_tab.
+      if (process.env.SAFARI_PROFILE) await _waitForVerifiedProfileExtension(30000);
+      const evicted = await _evictOldestTab(mySession);
       const requestedUrl = String(args.url || "");
       let viaAppleScript = false;
       const raw = await extensionOrFallback(
@@ -2493,7 +2512,8 @@ async function _runExtensionBatchAction(action, args = {}) {
       // safari.js still holds the marker of the last tab AppleScript opened; its fallback
       // would go back there.
       if (!viaAppleScript) safari.setActiveTabFromExtension(value?.tabIndex, trackUrl);
-      return value;
+      // Name the tab the cap closed, as safari_new_tab does.
+      return evicted && value && typeof value === "object" ? { ...value, ..._evictionReport(evicted) } : value;
     }
 
     case "switchTab": {
