@@ -12,11 +12,12 @@
  */
 import assert from "node:assert";
 import { test } from "node:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 
-const SCRIPTS = ["background.js", "content.js", "command-content.js", "popup/bell.js", "popup/home.js"];
+const EXTENSION = new URL("../extension/", import.meta.url);
+const SCRIPTS = readdirSync(EXTENSION, { recursive: true }).filter((name) => name.endsWith(".js")).sort();
 const sources = Object.fromEntries(
-  SCRIPTS.map((name) => [name, readFileSync(new URL(`../extension/${name}`, import.meta.url), "utf8")]),
+  SCRIPTS.map((name) => [name, readFileSync(new URL(name, EXTENSION), "utf8")]),
 );
 
 // Code lines only: block comments and `//` tails are dropped before looking for non-ASCII.
@@ -42,6 +43,10 @@ function extractCanonicalizer(source) {
   assert.ok(start > 0 && end > start, "profile canonicalizer should exist");
   return source.slice(start, end + 2);
 }
+
+test("every script of the extension is looked at", () => {
+  for (const name of ["background.js", "content.js", "command-content.js", "face.js", "native.js", "popup/popup.js"]) assert.ok(SCRIPTS.includes(name), name);
+});
 
 for (const name of SCRIPTS) {
   test(`extension/${name} carries no raw non-ASCII character outside comments`, () => {

@@ -1,0 +1,184 @@
+/* The look of the popover. This file and render.js are all of it.
+
+   One sentence in large type, with the words a person can press inside it. Orange is the agent and black is the person, as on
+   the page where the agent's pointer works, and nothing else has a color. A filled word is the one thing to do now.
+   Safari draws the popover's own material. Nothing here paints a page background, so it shows through. */
+
+:root { color-scheme: light dark; }
+
+/* A floor, not a fixed width: Safari measures the page and makes the popover fit. */
+body { margin: 0; min-width: 340px; }
+
+.face {
+  --agent: #D04500;
+  --on-agent: #FFFFFF;
+  --you: #1D1D1F;
+  --on-you: #FFFFFF;
+  /* Softer than the main text and still 6:1 or better on the popover, which the system's own secondary color is not. */
+  --quiet: color-mix(in srgb, -apple-system-label 76%, transparent);
+  --hover: -apple-system-quinary-label;
+  --pressed: -apple-system-quaternary-label;
+  --edge: 1.5px;
+
+  box-sizing: border-box;
+  inline-size: 340px;
+  overflow-x: clip;
+  padding: 18px 20px 20px;
+  font: 400 16px/1.45 -apple-system, system-ui, sans-serif;
+  color: -apple-system-label;
+  cursor: default;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.face * { box-sizing: border-box; }
+.face [hidden] { display: none !important; }
+.face :is(p, ul) { margin: 0; padding: 0; overflow-wrap: anywhere; text-wrap: pretty; }
+.face .whole { white-space: nowrap; }
+
+/* 1. What is happening, and what can be done about it, in one sentence. */
+.say { font-size: 22px; line-height: 1.6; letter-spacing: -.01em; }
+[data-long] .say { font-size: 19px; }
+.sentence { font-weight: 650; }
+.then { display: inline-block; max-inline-size: 100%; }
+
+/* The agent carries its name on the page, and this is the same tag. It is filled while the agent works or waits. */
+.agent {
+  --pointer: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-1 -1 14.4 20.9'%3E%3Cpath d='M0 0v16.4l3.8-3.6 2.6 6.1 3-1.3-2.6-5.9h5.6z' stroke='%23000' stroke-width='1.6' stroke-linejoin='round'/%3E%3C/svg%3E");
+  position: relative;
+  display: inline-block;
+  margin-left: .68em; /* the pointer is on the left in every language, because that is where it points */
+  padding: 0 .4em .08em;
+  border: 2px solid var(--agent);
+  border-radius: 4px .5em .5em .5em;
+  line-height: 1.2;
+  white-space: nowrap;
+  color: var(--agent);
+}
+[dir="rtl"] .agent { margin-left: .8em; } /* here the next word begins at the pointer */
+.agent::before {
+  content: "";
+  position: absolute;
+  left: calc(-.68em - 2px);
+  top: calc(-.12em - 2px);
+  inline-size: .62em;
+  block-size: .9em;
+  background: var(--agent);
+  -webkit-mask: var(--pointer) center / contain no-repeat;
+  mask: var(--pointer) center / contain no-repeat;
+}
+:is([data-kind="working"], [data-kind="waiting"]) .agent { background: var(--agent); color: var(--on-agent); }
+
+/* A word to press. The filled one is what waits for the person, and Return presses it. Its edge is drawn inside it, so two
+   of them on two lines never touch, however strong the edge is. */
+.word {
+  appearance: none;
+  display: inline-block;
+  max-inline-size: 100%;
+  margin: 0;
+  padding: .04em .48em .12em;
+  border: 0;
+  border-radius: .42em;
+  box-shadow: inset 0 0 0 var(--edge) var(--you);
+  background: none;
+  font: inherit;
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  color: var(--you);
+}
+.word:hover { background: var(--hover); }
+.word:active { background: var(--pressed); scale: .97; }
+.word.main:not([aria-expanded="true"]) { background: var(--you); color: var(--on-you); }
+.word.main:not([aria-expanded="true"]):is(:hover, :active) { opacity: .86; }
+.word[aria-expanded="true"] { box-shadow: none; background: var(--pressed); }
+.face :is(.word, .jobs button):focus-visible { outline: 2.5px solid var(--you); outline-offset: 2px; }
+.face[data-busy] .word { opacity: .5; transition: opacity 0s .25s; }
+
+/* 2. What belongs to it, quieter and below. */
+.face > :is(.failed, .more, .here, .left, .note) { margin-block-start: 12px; }
+.more, .here, .left, .note, .place { color: var(--quiet); }
+.left .then { color: -apple-system-label; }
+
+/* 3. Up to three pages. Pressing one goes there. */
+.face > .jobs { margin: 10px -10px 0; list-style: none; }
+.jobs button {
+  appearance: none;
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 8px;
+  inline-size: 100%;
+  margin: 0;
+  padding-block: 6px 7px;
+  padding-inline: 10px 30px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+/* The arrow that says a row leads somewhere. */
+.jobs button::after {
+  content: "";
+  position: absolute;
+  inset-block-start: calc(50% - 4px);
+  inset-inline-end: 14px;
+  inline-size: 7px;
+  block-size: 7px;
+  border: solid var(--quiet);
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+}
+[dir="rtl"] .jobs button::after { transform: rotate(-135deg); }
+.jobs button:hover { background: var(--hover); }
+.jobs button:active { background: var(--pressed); }
+.face > .jobs:not([hidden]) + .more { margin-block-start: 4px; }
+
+/* 4. The code, for a Mac where the two did not find each other by themselves. */
+.code { margin: 14px 0 0; }
+.code .row { display: flex; align-items: stretch; gap: 8px; margin-block-start: 6px; }
+.code .word { flex: none; font-size: 18px; }
+.code input {
+  appearance: none;
+  flex: 1;
+  min-inline-size: 0;
+  margin: 0;
+  padding: .28em .5em;
+  border: var(--edge) solid var(--you);
+  border-radius: .42em;
+  background: none;
+  font: 600 18px/1.3 -apple-system, system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .06em;
+  color: var(--you);
+}
+.code input:focus { outline: 2.5px solid var(--you); outline-offset: 2px; }
+.answer { margin-block-start: 8px !important; }
+
+@media (prefers-color-scheme: dark) {
+  .face { --agent: #FF8A50; --on-agent: #1D1D1F; --you: #F5F5F7; --on-you: #1D1D1F; }
+}
+
+/* A change is answered once: the words fade in and the small pointer comes to its tag. Nothing moves otherwise. */
+@media (prefers-reduced-motion: no-preference) {
+  .word { transition: scale .1s; }
+  .face[data-turn="a"] .say { animation: appear-a .18s ease-out; }
+  .face[data-turn="b"] .say { animation: appear-b .18s ease-out; }
+  .face[data-turn="a"] .agent::before { animation: arrive-a .32s cubic-bezier(.2, .8, .3, 1); }
+  .face[data-turn="b"] .agent::before { animation: arrive-b .32s cubic-bezier(.2, .8, .3, 1); }
+  @keyframes appear-a { from { opacity: 0; } }
+  @keyframes appear-b { from { opacity: 0; } }
+  @keyframes arrive-a { from { translate: -.5em .6em; } }
+  @keyframes arrive-b { from { translate: -.5em .6em; } }
+}
+
+@media (prefers-contrast: more) {
+  .face { --quiet: -apple-system-label; --hover: -apple-system-quaternary-label; --edge: 2.5px; }
+}
+@media (prefers-contrast: more) and (prefers-color-scheme: light) {
+  .face { --agent: #A83800; }
+}

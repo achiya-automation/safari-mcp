@@ -1,0 +1,462 @@
+{
+  "lang": {
+    "message": "en",
+    "description": "The language of this file. It picks the plural rules and the reading direction. Not shown."
+  },
+  "app_name": {
+    "message": "Safari MCP",
+    "description": "The product name, as Safari lists it. Never translated."
+  },
+  "app_description": {
+    "message": "Lets AI apps such as Claude open, read and use web pages in your Safari.",
+    "description": "Shown in Safari's extension settings."
+  },
+  "agent_claude": {
+    "message": "Claude",
+    "description": "The name of the agent when the connected app is Claude. Drawn as a small colored tag inside the sentence."
+  },
+  "agent_unknown": {
+    "message": "The agent",
+    "description": "Used at the start of a sentence when the app has no name, or when several apps are connected. Drawn as a small colored tag."
+  },
+  "resting": {
+    "message": "$1 isn’t using Safari now",
+    "description": "Sentence. $1 is the agent. A calm state, not a fault, so never a wording that could mean it is broken. Every sentence is written without a full stop: it is added where the text goes on."
+  },
+  "resting_ready": {
+    "message": "It’s ready. Just ask it for something.",
+    "description": "Goes on after the sentence, when the agent is connected and has not done anything yet."
+  },
+  "working_some": {
+    "message": "$1 is working in Safari",
+    "description": "Sentence when the number of pages is not known. Also the tooltip of the toolbar button."
+  },
+  "working_one": {
+    "message": "$1 is working in one page",
+    "description": "Sentence. $1 is the agent."
+  },
+  "working_two": {
+    "message": "$1 is working in 2 pages",
+    "description": "Sentence for exactly two pages."
+  },
+  "working_many": {
+    "message": "$1 is working in $2 pages",
+    "description": "Sentence for three pages or more. $2 is the number."
+  },
+  "now_opening": {
+    "message": "$1 is opening $2",
+    "description": "Sentence when there is one page. $1 is the agent, $2 the site name."
+  },
+  "now_reading": {
+    "message": "$1 is reading $2",
+    "description": "Sentence when there is one page. $2 is the site name."
+  },
+  "now_looking": {
+    "message": "$1 is looking at $2",
+    "description": "Sentence when there is one page. $2 is the site name."
+  },
+  "now_clicking": {
+    "message": "$1 is clicking on $2",
+    "description": "Sentence when there is one page. $2 is the site name."
+  },
+  "now_filling": {
+    "message": "$1 is filling in a form on $2",
+    "description": "Sentence when there is one page. $2 is the site name."
+  },
+  "now_waiting": {
+    "message": "$1 is waiting for $2 to load",
+    "description": "Sentence when there is one page. $2 is the site name. Not to be mixed up with waiting for the person."
+  },
+  "now_running": {
+    "message": "$1 is working on $2",
+    "description": "Sentence when there is one page. $2 is the site name."
+  },
+  "job_opening": {
+    "message": "Opening $1",
+    "description": "One row of the list. $1 is the site name."
+  },
+  "job_reading": {
+    "message": "Reading $1",
+    "description": "One row of the list. $1 is the site name."
+  },
+  "job_looking": {
+    "message": "Looking at $1",
+    "description": "One row of the list. $1 is the site name."
+  },
+  "job_clicking": {
+    "message": "Clicking on $1",
+    "description": "One row of the list. $1 is the site name."
+  },
+  "job_filling": {
+    "message": "Filling in a form on $1",
+    "description": "One row of the list. $1 is the site name."
+  },
+  "job_waiting": {
+    "message": "Waiting for $1 to load",
+    "description": "One row of the list. $1 is the site name."
+  },
+  "job_running": {
+    "message": "Working on $1",
+    "description": "One row of the list. $1 is the site name."
+  },
+  "job_page": {
+    "message": "Working in a page",
+    "description": "One row of the list when the page has no site name."
+  },
+  "more_one": {
+    "message": "and one more page",
+    "description": "After the list."
+  },
+  "more_two": {
+    "message": "and 2 more pages",
+    "description": "After the list, for exactly two."
+  },
+  "more_many": {
+    "message": "and $1 more pages",
+    "description": "After the list, for three or more. $1 is the number."
+  },
+  "here_reading": {
+    "message": "$1 is reading this page",
+    "description": "Shown when the page in front is one the agent uses. $1 is the agent."
+  },
+  "here_looking": {
+    "message": "$1 is looking at this page",
+    "description": "Shown when the page in front is one the agent uses."
+  },
+  "here_clicking": {
+    "message": "$1 is clicking on this page",
+    "description": "Shown when the page in front is one the agent uses."
+  },
+  "here_filling": {
+    "message": "$1 is filling in a form here",
+    "description": "Shown when the page in front is one the agent uses."
+  },
+  "here_working": {
+    "message": "$1 is working in this page",
+    "description": "Shown when the page in front is one the agent uses."
+  },
+  "here_held": {
+    "message": "$1 opened this page",
+    "description": "Shown when the page in front was opened by the agent, which is not doing anything there right now."
+  },
+  "ask": {
+    "message": "$1 needs you",
+    "description": "Sentence. The agent asked for something only the person can do; its own words follow."
+  },
+  "ask_on": {
+    "message": "$1 needs you on $2",
+    "description": "The same with the site name, $2."
+  },
+  "ask_here": {
+    "message": "$1 is waiting for you here",
+    "description": "The same when the page in front is the one it is about."
+  },
+  "goes_on": {
+    "message": "$1 goes on",
+    "description": "Shown on the page for a moment, after the person said that it is done."
+  },
+  "asks_one": {
+    "message": "One more thing is waiting for you",
+    "description": "When more than one question waits."
+  },
+  "asks_two": {
+    "message": "2 more things are waiting for you",
+    "description": "When more than one question waits, for exactly two more."
+  },
+  "asks_many": {
+    "message": "$1 more things are waiting for you",
+    "description": "When more than one question waits. $1 is the number."
+  },
+  "others": {
+    "message": "The others keep going",
+    "description": "While one job waits for the person, the other jobs go on."
+  },
+  "stopped_you": {
+    "message": "You stopped it. Safari is yours",
+    "description": "Sentence after the person pressed Stop."
+  },
+  "stopped_until": {
+    "message": "You stopped it until $1. Safari is yours",
+    "description": "Sentence when it goes on by itself. $1 is a time such as 14:30."
+  },
+  "stopped_focus": {
+    "message": "Focus stopped it. Safari is yours",
+    "description": "Sentence when a macOS Focus paused the agents. Focus is Apple's name for it."
+  },
+  "held_one": {
+    "message": "One job is waiting",
+    "description": "A small line while everything is stopped."
+  },
+  "held_two": {
+    "message": "2 jobs are waiting",
+    "description": "A small line while everything is stopped, for exactly two."
+  },
+  "held_many": {
+    "message": "$1 jobs are waiting",
+    "description": "A small line while everything is stopped. $1 is the number."
+  },
+  "pages_kept": {
+    "message": "The pages stayed as they were",
+    "description": "A small line while everything is stopped. Nothing was closed or loaded again."
+  },
+  "trouble": {
+    "message": "$1 can’t reach Safari",
+    "description": "Sentence. $1 is the agent."
+  },
+  "trouble_no_extension": {
+    "message": "There’s no answer.",
+    "description": "Goes on after the sentence. The button that follows says what to do."
+  },
+  "trouble_asleep": {
+    "message": "The connection fell asleep.",
+    "description": "Goes on after the sentence."
+  },
+  "trouble_not_paired": {
+    "message": "They aren’t connected any more.",
+    "description": "Goes on after the sentence."
+  },
+  "trouble_safari_closed": {
+    "message": "Safari is closed. It opens by itself when it’s needed.",
+    "description": "Goes on after the sentence."
+  },
+  "trouble_tried": {
+    "message": "Still no answer. Quit Safari and open it again.",
+    "description": "Goes on after the sentence, when the button did not help."
+  },
+  "left_one": {
+    "message": "One page was left open, and nobody is using it",
+    "description": "Sentence."
+  },
+  "left_two": {
+    "message": "2 pages were left open, and nobody is using them",
+    "description": "Sentence for exactly two."
+  },
+  "left_many": {
+    "message": "$1 pages were left open, and nobody is using them",
+    "description": "Sentence. $1 is the number."
+  },
+  "leftover_one": {
+    "message": "One page was left open",
+    "description": "A small row while something else is going on."
+  },
+  "leftover_two": {
+    "message": "2 pages were left open",
+    "description": "A small row while something else is going on, for exactly two."
+  },
+  "leftover_many": {
+    "message": "$1 pages were left open",
+    "description": "A small row while something else is going on. $1 is the number."
+  },
+  "last": {
+    "message": "Last: $1, $2",
+    "description": "A small line. The last finished job. $1 is what it was, $2 when, for example 20 minutes ago."
+  },
+  "just_now": {
+    "message": "just now",
+    "description": "Less than a minute ago."
+  },
+  "sites": {
+    "message": "Safari asks on every site",
+    "description": "Sentence. Safari has not been told to allow all sites."
+  },
+  "sites_lead": {
+    "message": "To keep things from stopping halfway,",
+    "description": "Leads to the button do_allow."
+  },
+  "sites_no": {
+    "message": "Safari didn’t allow it",
+    "description": "Sentence, after Safari said no."
+  },
+  "sites_refused": {
+    "message": "In its settings, under Extensions, choose Safari MCP, then Always Allow on Every Website.",
+    "description": "Goes on after the sentence sites_no. The labels are Safari's own."
+  },
+  "closed": {
+    "message": "$1 isn’t open",
+    "description": "Sentence. The AI app is not running."
+  },
+  "closed_how": {
+    "message": "Open it and it connects by itself.",
+    "description": "Goes on after the sentences closed and closed_new."
+  },
+  "closed_new": {
+    "message": "$1 isn’t connected yet",
+    "description": "Sentence when no AI app has ever connected in this Safari."
+  },
+  "closed_note": {
+    "message": "If it’s open already, Safari MCP still has to be added to it",
+    "description": "A small line under the sentence closed_new."
+  },
+  "code": {
+    "message": "$1 is almost connected",
+    "description": "Sentence of a first use."
+  },
+  "code_again": {
+    "message": "$1 isn’t connected any more",
+    "description": "Sentence when an earlier connection is no longer valid."
+  },
+  "code_how": {
+    "message": "Ask it to connect to Safari, and it gives you a code.",
+    "description": "Goes on after the sentence. The button do_code follows."
+  },
+  "connected": {
+    "message": "$1 is connected to Safari",
+    "description": "Sentence when nothing more is known than that they are connected."
+  },
+  "elsewhere": {
+    "message": "$1 isn’t using Safari here",
+    "description": "Sentence when the agent works in another Safari profile."
+  },
+  "moment": {
+    "message": "One moment",
+    "description": "Sentence before anything is known. Stays for a second at most."
+  },
+  "connecting": {
+    "message": "Connecting…",
+    "description": "Sentence, only after three seconds without an answer. Also what the button do_fix says while it tries."
+  },
+  "failed": {
+    "message": "That didn’t work. Try again in a moment.",
+    "description": "After a button did not do what it says."
+  },
+  "can": {
+    "message": "You can",
+    "description": "Leads to a button in the same sentence: You can [stop it]. Every do_ text below is such a button, a few words that go on with the sentence and can also stand at its start. In English they begin with a small letter; where one opens the sentence, its first letter is made a capital."
+  },
+  "or": {
+    "message": "or",
+    "description": "Between two buttons in the same sentence."
+  },
+  "whenever": {
+    "message": "Whenever you like,",
+    "description": "Leads to the button go_on while everything is stopped."
+  },
+  "when_done": {
+    "message": "When it’s done,",
+    "description": "Leads to the button go_on, on the page where the agent waits for the person."
+  },
+  "or_done": {
+    "message": "or, if it’s done,",
+    "description": "Between the buttons do_take and go_on."
+  },
+  "do_stop": {
+    "message": "stop it",
+    "description": "Button. Stops every agent until the person continues."
+  },
+  "do_stop_all": {
+    "message": "stop everything",
+    "description": "Button, beside a question from one agent. Stops all of them."
+  },
+  "go_on": {
+    "message": "let $1 go on",
+    "description": "Button. The person did what the agent asked for, or the agents may work again after a stop. $1 is the agent."
+  },
+  "do_show": {
+    "message": "go there",
+    "description": "Button. Brings the page the agent works in to the front."
+  },
+  "do_take": {
+    "message": "take me there",
+    "description": "Button. Brings the page where the agent waits for the person to the front."
+  },
+  "do_close_one": {
+    "message": "close it",
+    "description": "Button. Closes the one page nobody uses."
+  },
+  "do_close_many": {
+    "message": "close them",
+    "description": "Button. Closes the pages nobody uses."
+  },
+  "do_fix": {
+    "message": "connect them again",
+    "description": "Button. Connects the agent and Safari again."
+  },
+  "do_again": {
+    "message": "try again",
+    "description": "Button, after the last try did not help."
+  },
+  "do_allow": {
+    "message": "allow all sites",
+    "description": "Button. Safari then asks its own question."
+  },
+  "do_code": {
+    "message": "I have a code",
+    "description": "Button. Opens the field for the code."
+  },
+  "do_connect": {
+    "message": "Connect",
+    "description": "Button beside the field for the code."
+  },
+  "code_label": {
+    "message": "The code you got",
+    "description": "Label of the field."
+  },
+  "code_checking": {
+    "message": "Checking…",
+    "description": "Under the field."
+  },
+  "code_ok": {
+    "message": "Connected.",
+    "description": "Under the field."
+  },
+  "code_empty": {
+    "message": "Type the code first.",
+    "description": "Under the field."
+  },
+  "code_wrong": {
+    "message": "That code isn’t right. Check it and try again.",
+    "description": "Under the field."
+  },
+  "code_expired": {
+    "message": "That code no longer works. Ask for a new one.",
+    "description": "Under the field."
+  },
+  "code_locked": {
+    "message": "Too many tries. Ask for a new code after $1.",
+    "description": "Under the field. $1 is a time such as 14:30."
+  },
+  "code_closed": {
+    "message": "$1 isn’t open. Open it and try again.",
+    "description": "Under the field."
+  },
+  "code_old": {
+    "message": "Safari MCP has to be updated first. Then try again.",
+    "description": "Under the field."
+  },
+  "tip": {
+    "message": "Safari MCP: $1",
+    "description": "Tooltip of the toolbar button, also read by VoiceOver. $1 is a sentence."
+  },
+  "cmd_open": {
+    "message": "Open the Panel",
+    "description": "Safari's menu bar and its shortcut settings."
+  },
+  "cmd_pause": {
+    "message": "Pause or Resume Agents",
+    "description": "Safari's menu bar and its shortcut settings."
+  },
+  "cmd_show": {
+    "message": "Show Agent Tabs",
+    "description": "Safari's menu bar and its shortcut settings."
+  },
+  "cmd_close": {
+    "message": "Close Unused Agent Tabs",
+    "description": "Safari's menu bar and its shortcut settings."
+  },
+  "menu_pause": {
+    "message": "Pause Agents for 1 Hour",
+    "description": "Menu of the toolbar button."
+  },
+  "menu_resume": {
+    "message": "Resume Agents",
+    "description": "Menu of the toolbar button while the agents are paused."
+  },
+  "menu_pointer": {
+    "message": "Show the Agent’s Pointer on Pages",
+    "description": "Menu of the toolbar button, with a check mark. The pointer is the colored arrow that shows on a page what the agent does there."
+  },
+  "home_sentence": {
+    "message": "$1 works in this window",
+    "description": "The page the agents' window shows while none of their pages is in front. $1 is the agent."
+  }
+}
