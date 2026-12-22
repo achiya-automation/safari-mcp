@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.25.1] - 2027-01-01
+
+A security release: 2.25.0 with these repairs and nothing else. Please update.
+
+### Security
+- **No tool argument can leave its string in a script the server builds.** The repair in 2.22.15 covered sixteen arguments that were escaped halfway. Fifteen more were not escaped at all: the `ref` of a click and a native hover, the key of a Cmd or Ctrl shortcut in `safari_press_key`, the scroll direction and amount, the coordinates repeated in a reply, the scroll alignment, a cookie's `sameSite`, and the profile name and speed of a network throttle. A value with a quote in it ended its string, and the rest ran as JavaScript in the page. It matters where a client is allowed some tools and not `safari_evaluate` or `safari_run_script`: text on a web page could lead the agent to such a value and so run a script in a page you are signed in to. It concerns the AppleScript way, which the server takes when the extension is not connected. They are now escaped or read as numbers, and `test/argument-injection.test.mjs` tries hostile values in every argument of every function, so a new one that is not escaped fails there. Two people reported this privately. Thank you.
+- **`ws` 8.23.4 and `hono` 4.13.28.** The four faults of `ws` published on 30 and 31 December let whoever is connected to a WebSocket server stop it or fill its memory. Here a connection needs the bridge token before its first message is read, so a web page could not use them.
+
 ## [2.25.0] - 2026-12-14
 
 ### Added
