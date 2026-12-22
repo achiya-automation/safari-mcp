@@ -1,0 +1,14 @@
+{
+  "name": "safari-mcp",
+  "description": "Safari MCP for Claude Code, from the project's own repository",
+  "owner": {
+    "name": "Achiya Automation",
+    "email": "info@achiya-automation.com"
+  },
+  "plugins": [
+    {
+      "name": "safari",
+      "source": "./plugins/safari"
+    }
+  ]
+}

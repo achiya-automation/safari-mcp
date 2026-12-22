@@ -45,5 +45,6 @@ test("an open poll of a worker dropped with no successor answers 409, not 423", 
 test("profile navigate refuses URLs the extension cannot issue a receipt for", () => {
   const start = index.indexOf('"safari_navigate",');
   const nav = index.slice(start, index.indexOf("_addOwnedURL(url);", start));
-  assert.match(nav, /process\.env\.SAFARI_PROFILE && !\/\^https\?:\\\/\\\/\/i\.test\(url\.trim\(\)\)/);
+  assert.match(nav, /_preferAppleScript && !\/\^https\?:\\\/\\\/\/i\.test\(url\.trim\(\)\)/);
+  assert.match(index, /^const _preferAppleScript = !!process\.env\.SAFARI_PROFILE \|\| /m, "a named profile sets it");
 });

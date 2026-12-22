@@ -47,7 +47,7 @@ const READ_ONLY = [
 // Change state, but nothing a second call or a reload cannot put back. Switching which tab the
 // session acts on counts as a change: run side by side with a read, it would move that read.
 const NON_DESTRUCTIVE = [
-  "safari_ask_person", "safari_wait_for_new_tab",
+  "safari_setup", "safari_ask_person", "safari_wait_for_new_tab",
   "safari_new_tab", "safari_navigate", "safari_navigate_and_read", "safari_go_back",
   "safari_go_forward", "safari_reload", "safari_switch_tab", "safari_scroll", "safari_scroll_to",
   "safari_scroll_to_element", "safari_hover", "safari_native_hover", "safari_resize",

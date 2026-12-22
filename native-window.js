@@ -50,7 +50,7 @@ const WHY = {
   unread: `Safari did not say what one of its windows shows, and that could be the one with this session's tab. Close windows that show no page, such as Safari's Settings. ${RETRY}, and ${DOCTOR}.`,
   old: "the Safari extension on this Mac is too old to say where its tab is. Update the Safari MCP app (safari_doctor shows the versions) and call again.",
   hidden: `Safari was asked to show this session's tab, and the extension does not see it on show. The tab that was selected before is selected again. ${RETRY}.`,
-  away: "the Safari extension is not connected, and only it can say where this session's tab is. safari_doctor says what is missing.",
+  away: "the Safari extension is not connected, and only it can say where this session's tab is. safari_setup says the next step.",
   denied: "macOS does not let Safari MCP ask Safari about its windows. The person at the Mac can allow it in System Settings > Privacy & Security > Automation: Safari, under the app that runs Safari MCP or under safari-helper.",
 };
 

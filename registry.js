@@ -7,7 +7,7 @@
 // These work on no tab, or on none yet. Two of them take a receipt all the same: safari_run_script hands it to its steps,
 // and with safari_ask_person it says which page the question is about.
 export const ACTS_ON_NO_TAB = new Set([
-  "safari_new_tab", "safari_list_tabs", "safari_run_script", "safari_wait", "safari_doctor", "safari_ask_person",
+  "safari_new_tab", "safari_list_tabs", "safari_run_script", "safari_wait", "safari_setup", "safari_doctor", "safari_ask_person",
   "safari_reload_extension", "safari_clipboard_read", "safari_clipboard_write",
 ]);
 

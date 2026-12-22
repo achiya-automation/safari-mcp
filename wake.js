@@ -83,6 +83,7 @@ const BY_BELL = "with the bell";
 const NO_PAGE = {
   nowindow: "the profile has no open window",
   unreadable: "no window says which profile it belongs to while the screen is locked",
+  only: "a page would have to be opened with AppleScript, which SAFARI_MCP_EXTENSION_ONLY=1 rules out",
 };
 
 /** @param {string | undefined} value the switch, SAFARI_MCP_WAKE */

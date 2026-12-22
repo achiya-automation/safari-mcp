@@ -369,14 +369,14 @@ function neverStarted({ session, waited, running, waiting, lanes, pollAgo, now }
     return {
       code: "ASLEEP", ran: "no",
       message: "Nothing ran. The Safari extension has not connected since this server started. If Safari is closed, open it. " +
-        "Repeat this call once; if it fails again, run safari_doctor: it says what is missing.",
+        "Repeat this call once; if it fails again, run safari_setup: it says the next step.",
     };
   }
   if (pollAgo > LONG_SILENCE_MS) {
     return {
       code: "ASLEEP", ran: "no",
       message: `Nothing ran. The Safari extension has not asked for work for ${mins(pollAgo)}. If Safari is closed, open it. ` +
-        "Repeat this call once; if it fails again, run safari_doctor: it says what is missing.",
+        "Repeat this call once; if it fails again, run safari_setup: it says the next step.",
     };
   }
   const silent = pollAgo === undefined ? "is not connected right now" : `has not asked for work for ${secs(pollAgo)}`;

@@ -2,7 +2,7 @@
   "name": "safari-mcp",
   "version": "2.25.0",
   "mcpName": "io.github.achiya-automation/safari-mcp",
-  "description": "Safari browser automation for AI agents — native macOS, zero Chrome overhead. 99 tools via AppleScript + JavaScript.",
+  "description": "Safari browser automation for AI agents — native macOS, zero Chrome overhead. 100 tools via AppleScript + JavaScript.",
   "type": "module",
   "main": "index.js",
   "bin": {
@@ -65,6 +65,9 @@
     "cli.js",
     "index.js",
     "pairing.js",
+    "setup.js",
+    "extension-only.js",
+    "doctor.js",
     "transport.js",
     "response.js",
     "safari.js",

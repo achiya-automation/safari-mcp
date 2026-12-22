@@ -80,12 +80,12 @@ const msg = `
 ${c.bold}${c.cyan}🦁 Safari MCP installed${c.reset} ${c.dim}— native browser tools for AI agents${c.reset}
 
 ${c.bold}Next steps:${c.reset}
-  1. Enable Safari → Settings → Developer → ${c.yellow}Allow JavaScript from Apple Events${c.reset}
-  2. Add to your MCP client config:
-     ${c.dim}{ "mcpServers": { "safari": { "command": "npx", "args": ["safari-mcp"] } } }${c.reset}
-  3. ${c.bold}For native_click / native_keyboard${c.reset} (no focus stealing):
-     System Settings → Privacy & Security → ${c.yellow}Accessibility${c.reset} ${c.dim}(macOS 27: Device Control and Data Access)${c.reset} → add
-     ${c.dim}node_modules/safari-mcp/safari-helper${c.reset} ${c.dim}(or the global install path)${c.reset}
+  1. Add it to the app that should use Safari:
+     ${c.dim}{ "mcpServers": { "safari": { "command": "npx", "args": ["-y", "safari-mcp"] } } }${c.reset}
+  2. Open that app, then run ${c.yellow}npx safari-mcp setup${c.reset} here. It says what to do next until Safari is connected.
+     ${c.dim}No hidden Safari setting and no macOS permission is needed for that.${c.reset}
+  3. ${c.bold}Only for real mouse clicks and key presses${c.reset} (safari_native_*), macOS has to allow one more thing.
+     ${c.dim}safari_doctor says what and where.${c.reset}
 
 ${c.bold}${c.magenta}⭐ Found this useful?${c.reset} A star helps others discover it:
    ${c.cyan}https://github.com/achiya-automation/safari-mcp${c.reset}

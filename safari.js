@@ -22,6 +22,9 @@ import { currentSessionId } from "./session-context.js";
 import { parses } from "./script-repair.js";
 import { allowUserTabs } from "./ownership-state.js";
 import { safariWindows, oneAtATime, sayWhatHappened, unproven, behind } from "./native-window.js";
+import { doctorReport } from "./doctor.js";
+import { EXTENSION_ONLY, needsMacPermission } from "./extension-only.js";
+export { EXTENSION_ONLY, needsMacPermission };
 // Extension bridge is handled by index.js (WebSocket server on port 9223)
 
 const execFileAsync = promisify(execFile);
@@ -117,6 +120,7 @@ function _drainHelperQueue(reason) {
 }
 
 function startHelper() {
+  if (EXTENSION_ONLY) return; // it runs AppleScript and real input, and nothing else
   if (_helperProc) return; // idempotent — a respawn already won the race; don't orphan a daemon
   const helperPath = join(__dirname, "safari-helper");
   try {
@@ -464,6 +468,7 @@ let _wakePageWindowId = 0;
  * later, when nobody waits for the page any more.
  */
 export async function openWakePage(url) {
+  if (EXTENSION_ONLY) return "only"; // AppleScript opens it
   if (!(await isSafariRunning())) return "nowindow"; // the script would start Safari, in front
   const script = openWakePageScript({ profile: SAFARI_PROFILE || "", url, provenWindowId: provenWindowId() });
   const { stdout } = await _keepingFocus(() => execFileAsync("osascript", ["-e", script], { timeout: 5000 }));
@@ -475,7 +480,7 @@ export async function openWakePage(url) {
 }
 /** Closes it again. Answers how many were closed; a Safari that is closed has none left. */
 export async function closeWakePage(url) {
-  if (!(await isSafariRunning())) return 1;
+  if (EXTENSION_ONLY || !(await isSafariRunning())) return 1;
   const script = closeWakePageScript({
     profile: SAFARI_PROFILE || "", url, windowId: _wakePageWindowId, provenWindowId: provenWindowId(),
   });
@@ -1379,6 +1384,7 @@ async function _resolveTrackedTab(s) {
 
 // Run AppleScript — uses execFile (safe, isolated, for complex scripts)
 async function osascript(script, { timeout = 10000 } = {}) {
+  needsMacPermission("Controlling Safari with AppleScript");
   if (!(await isSafariRunning())) throw safariNotRunningError();
   // Save frontmost app via daemon BEFORE subprocess (~0.1ms)
   // Skip if an outer caller (extensionOrFallback) already handles focus
@@ -1413,6 +1419,7 @@ async function osascript(script, { timeout = 10000 } = {}) {
 
 // osascriptFast: uses persistent Swift daemon (~5ms) — 18x faster than subprocess (~90ms)
 async function osascriptFast(script, { timeout = 10000, noFocusGuard = false } = {}) {
+  needsMacPermission("Controlling Safari with AppleScript");
   if (!(await isSafariRunning())) throw safariNotRunningError();
   if (!_helperProc) startHelper();
 
@@ -1569,6 +1576,7 @@ export async function isScreenLocked() {
 }
 
 export async function assertScreenUnlocked(probe = isScreenLocked) {
+  needsMacPermission("A real mouse click or key press");
   if (await probe()) throw new Error(SCREEN_LOCKED_MSG);
 }
 
@@ -2154,6 +2162,7 @@ function _offRoute(fn) { return _pageRoute.run(null, fn); }
 // who turns the setting on is believed on the next try. With no window open there is no answer.
 let _appleScriptJS = { allowed: null, at: 0 };
 export async function appleScriptJSAllowed({ fresh = false } = {}) {
+  if (EXTENSION_ONLY) return false; // asking Safari is what makes macOS ask the person
   if (!fresh && _appleScriptJS.allowed !== null && Date.now() - _appleScriptJS.at < 60000) return _appleScriptJS.allowed;
   // The question itself would open Safari. "is running" inside the script is no way around that:
   // macOS 27 opened an app while it compiled a script that asked this first.
@@ -2292,6 +2301,7 @@ async function runJS(js, { tabIndex, win, timeout = 15000, elsewhere = null } = 
 async function runJSLarge(js, { tabIndex, timeout = 30000, elsewhere = null } = {}) {
   const route = tabIndex ? null : _pageRoute.getStore();
   if (route) return route.run(js, () => _offRoute(() => runJSLarge(js, { timeout, elsewhere })));
+  needsMacPermission("Controlling Safari with AppleScript");
   await refreshTargetWindow();
   // Resolve tab the same way runJS does — verify cached index via URL
   let idx = tabIndex;
@@ -4291,11 +4301,12 @@ export async function replaceEditorContent({ text }) {
 // of a tab behind another one selects it first, which takes away the tab the user looks at. Only a
 // call that asks for exactly what the screen shows (`exact`) does that: any other tab stays behind
 // and draws itself. So does a whole page where there is no `capture` of it, every tab of a locked
-// Mac, where a capture gives the lock screen, and one whose window macOS does not let be captured.
-// `how.drawn` says which of these it was.
+// Mac, where a capture gives the lock screen, one whose window macOS does not let be captured, and
+// every page in the extension-only mode. `how.drawn` says which of these it was.
 async function _pictured(capture, what, { exact = false, how = {} } = {}) {
   delete how.drawn;
   let failed = null;
+  if (EXTENSION_ONLY) capture = null;
   const locked = Boolean(capture) && await isScreenLocked();
   if (capture && !locked) {
     if (!_pageRoute.getStore()) await refreshTargetWindow();
@@ -4306,7 +4317,7 @@ async function _pictured(capture, what, { exact = false, how = {} } = {}) {
       failed = err;
     }
   }
-  how.drawn = !capture ? "whole" : locked ? "locked" : failed.behind ? "behind" : "refused";
+  how.drawn = EXTENSION_ONLY ? "only" : !capture ? "whole" : locked ? "locked" : failed.behind ? "behind" : "refused";
   try {
     if (how.failed) throw how.failed; // index.js asked the page already (_drawInPageViaExtension)
     return await domScreenshot({ ...what, how });
@@ -4324,6 +4335,7 @@ const _DRAWN_BECAUSE = {
   whole: "a window shows only a part of a page",
   locked: "the screen is locked",
   refused: "Safari's window could not be captured",
+  only: "this server works through the Safari extension alone (SAFARI_MCP_EXTENSION_ONLY=1)",
 };
 export function drawnNote(how) {
   if (!how.drawn) return "";
@@ -5587,6 +5599,7 @@ export async function handleDialog({ action = "accept", text }) {
 // ========== WINDOW ==========
 
 export async function resizeWindow({ width, height }) {
+  needsMacPermission("Resizing Safari's window");
   return _saying("The window was not resized", async () => {
     const windowRef = await _sessionWindowRef();
     await _mayAct();
@@ -6025,6 +6038,7 @@ export async function uploadFile({ selector, filePath, forceNative = false, veri
 // drives the dialog via System Events (Cmd+Shift+G → path → Return → Return). `sel` is
 // already escJsSingleQuote-escaped by the caller.
 async function _nativeFileUpload(sel, absPath, safeName) {
+  needsMacPermission("Choosing the file in the Mac's own window");
   // Gate first: step 1 restyles the input into an invisible full-size overlay.
   await assertScreenUnlocked();
   // The OS file dialog only opens for a frontmost Safari and is driven with real
@@ -6225,6 +6239,7 @@ export function buildNavigatorOverrideJS({ ua, platform, touchPoints } = {}) {
 export const RESET_NAVIGATOR_JS = "(function(){['userAgent','platform','maxTouchPoints'].forEach(function(k){var d=Object.getOwnPropertyDescriptor(navigator,k);if(d&&d.get&&d.get.__mcpEmulated)delete navigator[k]});return navigator.userAgent})()";
 
 export async function emulate(args) {
+  needsMacPermission("Resizing Safari's window to a device's size");
   return _saying("The window was not resized", () => _emulate(resolveEmulation(args)));
 }
 
@@ -6280,6 +6295,7 @@ async function _relayoutAndMeasure() {
 }
 
 export async function resetEmulation() {
+  needsMacPermission("Resizing Safari's window");
   return _saying("The window did not get its size back", async () => {
     // Each window that was resized gets its size back, also when the tab has moved to another one
     // since. When nothing is remembered (this server started after the emulation), the session's
@@ -7309,13 +7325,13 @@ export function macosCompatNote(productVersion) {
       version: "unknown",
       major: null,
       risky: false,
-      line: "macOS version: unknown (sw_vers gave no parseable version)",
+      line: "macOS version: unknown (sw_vers gave no version)",
     };
   }
   const risky = major >= 26;
   const line = risky
-    ? `macOS ${raw} ⚠ raw CGEvent input is filtered on macOS 26+ (issue #29) — clicks are covered: safari_native_click presses via Accessibility first. Native keyboard/hover still ride CGEvent, so prefer safari_evaluate or safari_click for those on trust-gated forms.`
-    : `macOS ${raw} — CGEvent native input supported.`;
+    ? `macOS ${raw}: since macOS 26 a real key press or hover sent by a program may not reach the page (issue #29). A click does: safari_native_click presses through Accessibility first. Where a key or a hover does nothing, use safari_press_key or safari_hover.`
+    : `macOS ${raw}: real clicks, keys and hover sent by a program reach the page.`;
   return { version: raw, major, risky, line };
 }
 
@@ -7330,104 +7346,88 @@ export function staleNodeNote(execPath = process.execPath, exists = existsSync) 
     "Restart the server on the current node, then grant the permissions to the new binary if macOS asks.";
 }
 
-export async function doctor() {
-  const checks = [];
-  const add = (ok, label, detail, fix) => checks.push({ ok, label, detail, fix: ok ? null : fix });
+// Whether macOS lets this server control Safari. AEDeterminePermissionToAutomateTarget answers without
+// asking the person when it is told not to: a look must not be what opens a question about a
+// permission that someone with the extension may never need.
+const AUTOMATION_PERMISSION = `ObjC.import("AppKit");
+ObjC.bindFunction("AEDeterminePermissionToAutomateTarget", ["int", ["void *", "unsigned int", "unsigned int", "bool"]]);
+const safari = $.NSAppleEventDescriptor.descriptorWithBundleIdentifier("com.apple.Safari");
+$.AEDeterminePermissionToAutomateTarget(safari.aeDesc, 0x2a2a2a2a, 0x2a2a2a2a, false);`;
 
-  // 1. Safari running
-  let safariUp = false;
-  try {
-    const { stdout } = await execFileAsync("pgrep", ["-x", "Safari"], { timeout: 2000 });
-    safariUp = stdout.trim().length > 0;
-  } catch { safariUp = false; }
-  add(safariUp, "Safari running", safariUp ? "Safari process is up" : "Safari is not running", "Open Safari, then retry.");
+async function _automation({ needed, running }) {
+  if (!(await running)) return { state: "closed", why: "" }; // the question below would open Safari
+  const ask = async (seconds, ...args) => {
+    try {
+      return { said: (await execFileAsync("osascript", args, { timeout: seconds * 1000 })).stdout.trim() };
+    } catch (err) {
+      return { said: "", why: err.killed ? `no answer within ${seconds} seconds` : String(err.stderr || err.message).trim().split("\n").at(-1).slice(0, 120) };
+    }
+  };
+  const permission = await ask(8, "-l", "JavaScript", "-e", AUTOMATION_PERMISSION);
+  const state = { 0: "allowed", "-1743": "denied", "-1744": "unasked", "-600": "closed" }[permission.said] || "unknown";
+  const why = state === "unknown" ? permission.why || `macOS answered ${permission.said.slice(0, 20)}` : "";
+  // A permission alone does not mean that Safari answers. Where it is not known, only a server that
+  // cannot work without it asks Safari all the same, since macOS may then ask the person.
+  if (state !== "allowed" && !(needed && state === "unknown")) return { state, why };
+  const windows = await ask(5, "-e", 'tell application "Safari" to return (count of windows) as string');
+  if (/-1743|not authoriz/i.test(windows.why || "")) return { state: "denied", why: "" };
+  if (/^\d+$/.test(windows.said)) return { state: "allowed", why: "" };
+  return { state, why: windows.why || `unexpected reply: ${windows.said.slice(0, 60)}` };
+}
 
-  // 2. Apple Events / Automation — the bridge every AppleScript tool uses
-  let aeOk = false, aeDetail = "";
-  try {
-    const out = await osascript(`tell application "Safari" to return (count of windows) as string`, { timeout: 5000 });
-    aeOk = /^\d+$/.test(String(out).trim());
-    aeDetail = aeOk ? `OK (${String(out).trim()} window(s) visible)` : `unexpected reply: ${String(out).slice(0, 60)}`;
-  } catch (e) {
-    const m = e.message || "";
-    if (m.includes("-1743") || /not authoriz/i.test(m)) aeDetail = "Automation permission denied (-1743)";
-    else if (m.includes("-600") || /isn.t running/i.test(m)) aeDetail = "Safari not running";
-    else aeDetail = m.slice(0, 80);
-  }
-  add(aeOk, "Apple Events / Automation", aeDetail,
-    "System Settings > Privacy & Security > Automation → enable Safari for your terminal/host app; and Safari > Settings > Developer > Allow JavaScript from Apple Events.");
-
-  // 3-5. Native helper daemon + Accessibility + Screen Recording (one preflight round-trip)
-  let pf = null, pfErr = "";
-  try { pf = await _helperPreflight(); } catch (e) { pfErr = e.message || String(e); }
+async function _helperState() {
+  let state = null, error = "";
   // A single 3s probe is a load test, not a health test: under heavy system pressure (swap
-  // thrash, a dozen concurrent hosts) the helper answers late and doctor turns one slow reply
-  // into THREE hard failures telling the user to reinstall and re-grant permissions that were
-  // never revoked. Retry once with a wider window before believing the daemon is down.
-  if (!pf) {
-    try { pf = await _helperPreflight(8000); pfErr = ""; } catch (e) { pfErr = e.message || String(e); }
+  // thrash, a dozen concurrent hosts) the helper answers late, and one slow reply would tell the
+  // user to reinstall and to grant again what was never revoked. Ask once more with a wider window
+  // before believing the daemon is down.
+  for (const patience of [3000, 8000]) {
+    try { state = await _helperPreflight(patience); break; } catch (err) { error = err.message || String(err); }
   }
-  add(!!pf, "Native helper daemon", pf ? "safari-helper responding" : `not responding: ${pfErr}`,
-    "It auto-restarts; if this persists, reinstall safari-mcp.");
-  add(!!pf && pf.accessibility === true, "Accessibility (native clicks)",
-    pf ? (pf.accessibility ? "CGEvent posting permitted" : "NOT permitted — native clicks silently no-op (the #29 root cause)") : "unknown (helper not responding)",
-    "System Settings > Privacy & Security > Accessibility (named \"Device Control and Data Access\" on macOS 27) → enable safari-helper, then retry.");
-  // macOS attributes the capture to whoever launched this process: the terminal/IDE for a
-  // stdio server, but node itself under launchd (a LaunchAgent daemon has ppid 1) — and a
-  // Homebrew node upgrade changes that path, so the grant has to follow the new binary.
-  add(!!pf && pf.screenRecording === true, "Screen Recording (screenshots)",
-    pf ? (pf.screenRecording ? "permitted" : "NOT permitted — screenshots taken through AppleScript and safari_save_pdf fail (extension screenshots don't need it)") : "unknown (helper not responding)",
-    `System Settings > Privacy & Security > Screen & System Audio Recording → enable ${process.ppid !== 1 ? "the terminal/IDE that launched this server" : staleNodeNote() ? "the node this server runs on after a restart (see the warning above)" : `node at ${process.execPath} (this server runs under launchd)`}.`);
-
-  // 6. Helper codesign identity — a stale/ad-hoc id breaks the Accessibility grant on reinstall
-  let idOk = false, idDetail = "";
+  // A stale or ad-hoc identity breaks the Accessibility grant on reinstall.
+  const wanted = "com.achiya-automation.safari-mcp";
   const helperPath = join(__dirname, "safari-helper");
-  try {
-    const res = await execFileAsync("codesign", ["-d", "--verbose=2", helperPath], { timeout: 4000 })
-      .catch((e) => ({ stdout: "", stderr: e.stderr || "" }));
-    const text = (res.stdout || "") + (res.stderr || "");
-    const m = /Identifier=(.+)/.exec(text);
-    const id = m ? m[1].trim() : "(unknown)";
-    idOk = id === "com.achiya-automation.safari-mcp";
-    idDetail = idOk ? `stable identifier: ${id}` : `unstable identifier "${id}" — Accessibility grant won't persist across reinstalls`;
-  } catch (e) { idDetail = "could not read codesign identity: " + (e.message || "").slice(0, 60); }
-  add(idOk, "Helper codesign identity", idDetail,
-    `Re-sign: codesign -s - -f --identifier com.achiya-automation.safari-mcp --entitlements safari-helper.entitlements "${helperPath}"`);
+  const { stdout = "", stderr = "" } = await execFileAsync("codesign", ["-d", "--verbose=2", helperPath], { timeout: 4000 }).catch((err) => err);
+  const signedAs = /Identifier=(.+)/.exec(`${stdout}${stderr}`)?.[1].trim() || "";
+  return {
+    ...(state ? { accessibility: state.accessibility === true, screenRecording: state.screenRecording === true } : { error: error || "no answer" }),
+    ...(signedAs && signedAs !== wanted && {
+      signedAs, sign: `codesign -s - -f --identifier ${wanted} --entitlements safari-helper.entitlements "${helperPath}"`,
+    }),
+  };
+}
 
-  // macOS version — the single most relevant fact for #29-class "native clicks silently fail"
-  // reports. Best-effort: sw_vers is macOS-only and absent in sandboxes/CI, so never block doctor.
-  let osLine = null;
-  try {
-    const { stdout } = await execFileAsync("sw_vers", ["-productVersion"], { timeout: 2000 });
-    osLine = macosCompatNote(stdout).line;
-  } catch { /* sw_vers unavailable — skip the line, the permission checks still stand */ }
-
-  const passed = checks.filter((c) => c.ok).length;
-  const lines = [`Safari MCP doctor — ${passed}/${checks.length} checks passed`, ""];
-  if (osLine) lines.push(osLine, "");
-  const nodeNote = staleNodeNote();
-  if (nodeNote) lines.push(nodeNote, "");
-  // Not a pass/fail check — a state the user has to be able to see here rather than dig out
-  // of the host's env, so "why did it touch my tab" has an answer in the same report (#92).
-  lines.push(
-    allowUserTabs()
-      ? "ℹ️ Tab adoption (SAFARI_MCP_ALLOW_USER_TABS): ON — safari_switch_tab may adopt a tab you already had open. safari_close_tab still refuses an adopted tab."
-      : "ℹ️ Tab adoption (SAFARI_MCP_ALLOW_USER_TABS): off (default) — the session acts only on tabs it opened itself.",
-    "",
-  );
-  // Also not pass/fail: whether the screen is locked decides which path several tools take
-  // right now, and "why did native_click answer with page events" should be answerable here.
-  lines.push(
-    (await isScreenLocked())
-      ? "🔒 Screen: locked — page tools keep working, screenshots and safari_save_pdf are drawn by the page itself, safari_native_* fall back to page events (isTrusted=false) unless requireTrusted:true."
-      : "🔓 Screen: unlocked — every tool, native input and screen captures included.",
-    "",
-  );
-  for (const c of checks) {
-    lines.push(`${c.ok ? "✅" : "❌"} ${c.label}: ${c.detail}`);
-    if (!c.ok && c.fix) lines.push(`   → ${c.fix}`);
-  }
-  return lines.join("\n");
+/**
+ * The report of safari_doctor (doctor.js has the words). It looks and changes nothing. `extension` is
+ * how the extension stands (setup.js glance), which only index.js knows. `provesProfile`: this server
+ * is the one that asks Safari which window belongs to SAFARI_PROFILE.
+ */
+export async function doctor({ extension = null, provesProfile = false, pause = [] } = {}) {
+  const quiet = (value) => value.catch(() => null);
+  const staleNode = staleNodeNote();
+  const connected = extension?.connected === true;
+  const running = quiet(execFileAsync("pgrep", ["-x", "Safari"], { timeout: 2000 })).then((found) => Boolean(found?.stdout.trim()));
+  const [safariOpen, automation, helper, macos, locked] = await Promise.all([
+    running.then((found) => connected || found),
+    EXTENSION_ONLY ? null : _automation({ needed: provesProfile, running }),
+    EXTENSION_ONLY ? null : _helperState(),
+    // The single most relevant fact for "native clicks silently fail" reports (#29). Best-effort:
+    // sw_vers is absent in sandboxes and CI.
+    quiet(execFileAsync("sw_vers", ["-productVersion"], { timeout: 2000 })).then((found) => (found ? macosCompatNote(found.stdout).line : "")),
+    isScreenLocked(),
+  ]);
+  return doctorReport({
+    extension, safariOpen, profile: SAFARI_PROFILE || "", provesProfile, automation, helper, macos, staleNode, locked, pause,
+    userTabs: allowUserTabs(),
+    // Of interest only without the extension, and asking Safari would need the permission.
+    pageScripts: !connected && automation?.state === "allowed" ? await appleScriptJSAllowed({ fresh: true }) : null,
+    // macOS counts what this server does against whoever started it: the terminal or the editor for a
+    // stdio server, but node itself under launchd (a LaunchAgent has ppid 1), and a Homebrew upgrade
+    // changes that path, so the grant has to follow the new binary.
+    ...(process.ppid === 1 && {
+      launcher: staleNode ? "the node this server runs on after a restart (see the warning above)" : `node at ${process.execPath} (this server runs under launchd)`,
+    }),
+  });
 }
 
 // ========== FORM AUTO-DETECT ==========

@@ -166,7 +166,7 @@ function loadServer(safari, extensionOrFallback) {
     "safari", "extensionOrFallback", "SESSION_ID", "currentSessionId", "process", "console",
     "textResult", "errorResult", "redactPath", "redactUrlFields", "redactRequestList", "pageTextWindow", "compactLinks", "READ_DEFAULT_CHARS", "READ_FETCH_CHARS", "_evictOldestTab", "_trackTab", "_untrackTab", "_openedTabs",
     "_ownedTabURLs", "_addOwnedURL", "_markBlankTabOpened", "_isURLOwned", "_trackedAtIndex",
-    "BLANK_TAB_SENTINEL", "allowUserTabs",
+    "BLANK_TAB_SENTINEL", "allowUserTabs", "_preferAppleScript",
     `${indexParts}
     return {
       run: _runExtensionBatchAction,
@@ -179,7 +179,7 @@ function loadServer(safari, extensionOrFallback) {
     safari, extensionOrFallback, "daemon", () => "s1", { env: {} }, { error() {} },
     textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS, async () => null, own._trackTab, own._untrackTab, own._openedTabs,
     own._ownedTabURLs, own._addOwnedURL, own._markBlankTabOpened, own._isURLOwned,
-    own._trackedAtIndex, own.BLANK_TAB_SENTINEL, own.allowUserTabs
+    own._trackedAtIndex, own.BLANK_TAB_SENTINEL, own.allowUserTabs, false
   );
 }
 

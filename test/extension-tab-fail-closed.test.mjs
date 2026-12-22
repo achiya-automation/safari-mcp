@@ -144,11 +144,11 @@ const safariExports = [...safariParts.matchAll(/^export (?:async )?function (\w+
 function loadSafari(window) {
   const safari = new Function(
     "AsyncLocalStorage", "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
-    "refreshTargetWindow", "SAFARI_PROFILE", "console", "isSafariRunning",
+    "refreshTargetWindow", "SAFARI_PROFILE", "EXTENSION_ONLY", "console", "isSafariRunning",
     `${safariParts.replace(/^export /gm, "")}\nreturn { _st, runJS, ${safariExports.join(", ")} };`
   )(
     AsyncLocalStorage, () => "s1", () => "sess0001-0000-4000-8000-000000000000", window.run, window.run,
-    () => "front window", async () => {}, null, { error() {} }, async () => true
+    () => "front window", async () => {}, null, false, { error() {} }, async () => true
   );
   // What else index.js calls on these paths: focus bookkeeping around each extension command,
   // and the AppleScript fallbacks, which run their JavaScript in the session's tab through runJS.

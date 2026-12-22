@@ -39,6 +39,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import * as extensionOnly from "../extension-only.js";
 import { escAppleScriptString } from "../injected-escape.js";
 import {
   answerCreationScript, answerMarkerScan, answerTabScript, isMarkerScan, isTabScript, scriptWindowRef,
@@ -257,6 +258,7 @@ function loadSafari(app, { fast = app.run } = {}) {
     execFileAsync: async (_cmd, [path]) => ({ stdout: await app.run(files.get(path)) }),
     tmpdir: () => "/tmp", join: (...parts) => parts.join("/"),
     _focusGuardActive: true, _helperGetFrontApp: async () => null, restoreFocusIfStolen: async () => {},
+    ...extensionOnly,
   };
   return new Function(
     "AsyncLocalStorage", "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",

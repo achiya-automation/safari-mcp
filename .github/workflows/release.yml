@@ -42,6 +42,34 @@ jobs:
           done
           echo "No release carries Safari-MCP.app.zip yet"
 
+  # The app's button "Connect Claude" and docs/setup.md open
+  # releases/latest/download/safari-mcp.mcpb, so every release carries one, built from its tag.
+  attach-claude-file:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref_name }}
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Install the packages that go into the file
+        run: npm ci --force --omit=dev --ignore-scripts
+
+      - name: Build the file
+        run: node scripts/build-mcpb.mjs
+
+      - name: Attach it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: gh release upload "$TAG" build/safari-mcp.mcpb --repo "$REPO" --clobber
+
   publish-npm:
     runs-on: ubuntu-latest
     environment: npm-publish

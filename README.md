@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="social-preview.png" alt="Safari MCP Server — 99 native browser automation tools for AI agents on macOS" width="100%">
+<img src="social-preview.png" alt="Safari MCP Server — 100 native browser automation tools for AI agents on macOS" width="100%">
 
 <br/>
 
@@ -20,9 +20,9 @@
 [VS Code Insiders](https://insiders.vscode.dev/redirect?url=vscode-insiders:mcp/install?%7B%22safari-mcp%22%3A%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22safari-mcp%22%5D%7D%7D) ·
 [Install in Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=safari-mcp&config=%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22safari-mcp%22%5D%7D)
 
-**99 tools** · **No Chrome/Puppeteer/Playwright needed** · **~5ms per command** · **60% less CPU than Chrome**
+**100 tools** · **No Chrome/Puppeteer/Playwright needed** · **~5ms per command** · **60% less CPU than Chrome**
 
-[Quick Start](#quick-start) · [All 99 Tools](#tools-99) · [Examples](examples/) · [Why Safari MCP?](#safari-mcp-vs-alternatives) · [Architecture](#architecture) · [Changelog](CHANGELOG.md)
+[Quick Start](#quick-start) · [All 100 Tools](#tools-100) · [Examples](examples/) · [Why Safari MCP?](#safari-mcp-vs-alternatives) · [Architecture](#architecture) · [Changelog](CHANGELOG.md)
 
 ![Safari MCP Demo](https://github.com/achiya-automation/safari-mcp/raw/main/assets/safari-mcp-promo.gif)
 
@@ -40,17 +40,17 @@ Your AI agent needs to browse. So it either:
 
 Your AI drives the **Safari you're already logged into** — Gmail, GitHub, Ahrefs, Slack, banking.
 
-Native WebKit. ~60% less CPU. Background operation. 99 tools. One `npx` command. macOS only.
+Native WebKit. ~60% less CPU. Background operation. 100 tools. One `npx` command. macOS only.
 
 > 📰 **Featured on freeCodeCamp:** [How to Connect Your AI Coding Agent to a Browser on macOS](https://www.freecodecamp.org/news/how-to-connect-your-ai-coding-agent-to-a-browser-on-macos/) · [HackerNoon: Reverse-Engineering React, Shadow DOM, and CSP](https://hackernoon.com/i-had-to-reverse-engineer-react-shadow-dom-and-csp-to-automate-safari-without-chrome)
 
-> 🍎 **Apple ships an official Safari MCP** — `safaridriver --mcp`, first in Safari Technology Preview 247 (July 2026) and in stable Safari since 27.0. It drives an isolated automation session for debugging. safari-mcp drives the **real Safari you're already logged into** — your cookies and sessions, in the background, with 99 tools. See the full comparison below.
+> 🍎 **Apple ships an official Safari MCP** — `safaridriver --mcp`, first in Safari Technology Preview 247 (July 2026) and in stable Safari since 27.0. It drives an isolated automation session for debugging. safari-mcp drives the **real Safari you're already logged into** — your cookies and sessions, in the background, with 100 tools. See the full comparison below.
 
 ---
 
 ## Highlights
 
-- **99 tools** — navigation, clicks, forms, screenshots, network, storage, accessibility, and more
+- **100 tools** — navigation, clicks, forms, screenshots, network, storage, accessibility, and more
 - **Zero heat** — native WebKit on Apple Silicon, ~60% less CPU than Chrome
 - **Your real browser** — keeps all logins, cookies, sessions (Gmail, GitHub, Ahrefs, etc.)
 - **Background operation** — Safari stays in the background, no window stealing
@@ -325,7 +325,7 @@ After a click or a fill, `safari_snapshot` with `diff: true` returns only the li
 - `safari_read_page`, `safari_navigate_and_read` and `safari_click_and_read` return 20,000 characters at a time. A longer page ends with where the part stopped and the `offset` that reads the next one.
 - `safari_extract_links` leaves out the fields that say nothing (empty `rel` and `target`, `false` flags).
 
-The server also tells the agent these habits up front (MCP `instructions`, about 1,600 characters), and marks 66 of its 99 tools with MCP annotations: read-only tools carry `readOnlyHint`, so a client such as Claude Code can run them side by side, and tools that change a page without destroying anything carry `destructiveHint: false`. Tools that click, submit or delete keep the cautious defaults, and tools that read session secrets (cookies, storage, clipboard, captured request headers) are deliberately left unmarked.
+The server also tells the agent these habits up front (MCP `instructions`, about 1,900 characters), and marks 67 of its 100 tools with MCP annotations: read-only tools carry `readOnlyHint`, so a client such as Claude Code can run them side by side, and tools that change a page without destroying anything carry `destructiveHint: false`. Tools that click, submit or delete keep the cautious defaults, and tools that read session secrets (cookies, storage, clipboard, captured request headers) are deliberately left unmarked.
 
 ---
 
@@ -450,7 +450,7 @@ What the flag deliberately does *not* do:
 
 ---
 
-## Tools (99)
+## Tools (100)
 
 <details>
 <summary><b>Click to expand the full tool list — organized by category</b></summary>
@@ -624,7 +624,7 @@ None of the three takes away the tab you are looking at, and all of them work on
 | `safari_extract_images` | Images with dimensions and loading info |
 | `safari_extract_links` | Links with rel, external/nofollow detection |
 
-### Advanced (7)
+### Advanced (8)
 | Tool | Description |
 |------|-------------|
 | `safari_override_geolocation` | Override browser geolocation |
@@ -632,7 +632,8 @@ None of the three takes away the tab you are looking at, and all of them work on
 | `safari_get_indexed_db` | Read IndexedDB records |
 | `safari_css_coverage` | Find unused CSS rules |
 | `safari_analyze_page` | Full page analysis in one call |
-| `safari_doctor` | Diagnose the macOS permission + daemon chain (Apple Events, Accessibility, Screen Recording, codesign) with per-failure fixes |
+| `safari_setup` | Connect Safari one step at a time: finds out by itself what is missing and says the one next step |
+| `safari_doctor` | What works and what is missing: the extension first, then the macOS permissions a few tools need, then the connection in detail |
 | `safari_reload_extension` | Hot-reload the Safari MCP Bridge extension without a manual toggle |
 
 ### Automation (1)
@@ -698,7 +699,7 @@ Safari MCP runs locally on your Mac with minimal attack surface:
 | Your logins | ✅ Yes | ✅ Yes | ❌ No |
 | macOS native | ✅ WebKit | ❌ Chromium | ❌ Chromium/WebKit |
 | Browser dependencies | None | Chrome + debug port | Playwright runtime |
-| Tools | 99 | ~30 | ~25 |
+| Tools | 100 | ~30 | ~25 |
 | File upload | JS (no dialog) | CDP | Playwright API |
 | Image paste | JS (no clipboard) | CDP | Playwright API |
 | Focus steal | ❌ Background | ❌ Background | ❌ Headless |
@@ -722,7 +723,7 @@ On macOS 27.0 with Safari 27.0, `safaridriver --help` lists `--mcp` and its `too
 | **Runs on** | ✅ Stable Safari, every Mac | ⚠️ Safari 27 or later, or Safari Technology Preview 247+ |
 | **Background (no focus steal)** | ✅ Yes | ❌ Dedicated window with a "controlled by automation" banner |
 | **Page sees `navigator.webdriver`** | ✅ `false` — an ordinary tab | ⚠️ `true` — required of every WebDriver session |
-| **Tools** | **99** | 17 |
+| **Tools** | **100** | 17 |
 | **Storage** (cookies, localStorage, IndexedDB) | ✅ 10 tools | ❌ |
 | **Network mocking + throttling** | ✅ Yes | ❌ Read-only network inspection |
 | **Device emulation** (iPhone, iPad) | ✅ Yes | ⚠️ Viewport + media type only |
@@ -739,7 +740,7 @@ There are several "safari-mcp" projects floating around. Here's how they compare
 
 | Feature | **🦁 safari-mcp** *(this repo)* | [lxman/safari-mcp-server](https://github.com/lxman/safari-mcp-server) | [Epistates/MCPSafari](https://github.com/Epistates/MCPSafari) | [HayoDev/safari-devtools-mcp](https://github.com/HayoDev/safari-devtools-mcp) |
 |---------|:------------------------------:|:----------------------:|:------------:|:----------------------:|
-| **Tools** | **99** | ~10 | 23 | ~15 |
+| **Tools** | **100** | ~10 | 23 | ~15 |
 | **Install** | `npx safari-mcp` | Manual | Binary | `npx` |
 | **Engine** | **Dual** (Extension + AppleScript) | WebDriver | Extension only | DevTools Protocol |
 | **Keeps your real Safari logins** | ✅ Yes | ⚠️ Limited | ✅ Yes | ❌ Debug session |

@@ -22,6 +22,7 @@
 import assert from "node:assert";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
+import { doctorReport } from "../doctor.js";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 
@@ -73,16 +74,13 @@ test("close_tab is refused on an adopted tab even with the flag on", () => {
 });
 
 test("safari_doctor reports the flag state either way", () => {
-  // doctor() itself needs the Apple Events grant to run, so lock the report line at source
-  // level: "why did it touch my tab" must be answerable from doctor rather than from the
-  // host's environment (#92, condition 3).
+  // "Why did it touch my tab" must be answerable from doctor rather than from the host's
+  // environment (#92, condition 3).
   const safari = readFileSync(new URL("../safari.js", import.meta.url), "utf8");
   assert.match(safari, /import \{ allowUserTabs \} from "\.\/ownership-state\.js";/);
-  assert.match(
-    safari,
-    /allowUserTabs\(\)\s*\n\s*\? "\u2139\uFE0F Tab adoption \(SAFARI_MCP_ALLOW_USER_TABS\): ON[^"]*"\s*\n\s*: "\u2139\uFE0F Tab adoption \(SAFARI_MCP_ALLOW_USER_TABS\): off \(default\)[^"]*"/,
-    "doctor must print the flag state in both directions"
-  );
+  assert.match(safari, /return doctorReport\(\{[\s\S]*?userTabs: allowUserTabs\(\),/);
+  assert.match(doctorReport({ safariOpen: true, userTabs: true }), /^\u2139\uFE0F Tab adoption \(SAFARI_MCP_ALLOW_USER_TABS\): ON/m);
+  assert.match(doctorReport({ safariOpen: true, userTabs: false }), /^\u2139\uFE0F Tab adoption \(SAFARI_MCP_ALLOW_USER_TABS\): off \(default\)/m);
 });
 
 test("a switch by index drops the previous tab's receipt instead of keeping it", () => {

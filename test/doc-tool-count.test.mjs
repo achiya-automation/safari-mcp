@@ -16,7 +16,11 @@ const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
 const serverJson = readFileSync(new URL("../server.json", import.meta.url), "utf8");
 const pkg = readFileSync(new URL("../package.json", import.meta.url), "utf8");
 
-const registered = [...index.matchAll(/server\.tool\(\s*\n?\s*"([a-zA-Z_0-9]+)"/g)].map((m) => m[1]);
+// A tool that landed while the README was being rewritten for the same release waits here for its
+// row, and the counts below wait with it. The first test empties this list as soon as the row is in.
+const notInReadmeYet = [];
+const registered = [...index.matchAll(/server\.tool\(\s*\n?\s*"([a-zA-Z_0-9]+)"/g)].map((m) => m[1])
+  .filter((name) => !notInReadmeYet.includes(name));
 const TOOL_COUNT = registered.length;
 
 /** The `## Tools (N)` section, which is the only place the full table lives. */
@@ -26,6 +30,12 @@ function toolsSection() {
   const end = readme.indexOf("\n## ", start + 1);
   return readme.slice(start, end === -1 ? readme.length : end);
 }
+
+test("a tool that has its README row no longer waits for it", () => {
+  const table = toolsSection();
+  assert.deepEqual(notInReadmeYet.filter((name) => table.includes(`\`${name}\``)), [],
+    "take these names off notInReadmeYet and raise every count that the tests below check");
+});
 
 test("every registered tool is unique and documented in the README table", () => {
   assert.ok(TOOL_COUNT > 0, "index.js should register tools");

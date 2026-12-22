@@ -222,7 +222,7 @@ describe("the line to Safari", TOGETHER, () => {
       about(47, took);
       assert.equal(isError, true);
       assert.equal(text, "Nothing ran. The Safari extension has not connected since this server started. If Safari is closed, open it. " +
-        "Repeat this call once; if it fails again, run safari_doctor: it says what is missing.");
+        "Repeat this call once; if it fails again, run safari_setup: it says the next step.");
       assert.match((await failures(server)).join("\n"), /^new_tab failed \(ASLEEP\): waited 4\d\.\d s, never started$/);
     });
 

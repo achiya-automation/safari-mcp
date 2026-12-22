@@ -44,7 +44,7 @@ test("run_script dispatches through the extension path and never safari.runScrip
     "\n// ========== CONSOLE =========="
   );
   assert.ok(block.includes("_runExtensionBatchAction"));
-  const profileGuard = block.indexOf("if (!process.env.SAFARI_PROFILE)");
+  const profileGuard = block.indexOf("if (!_preferAppleScript)"); // true with a named profile
   const legacyCall = block.indexOf("safari.runScript(");
   const extensionLoop = block.indexOf("_runExtensionBatchAction", legacyCall + 1);
   assert.ok(profileGuard >= 0 && legacyCall > profileGuard, "legacy batch must be gated to non-profile mode");

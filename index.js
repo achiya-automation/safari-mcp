@@ -54,7 +54,8 @@ import {
 } from "./worker-ledger.js";
 import { Socket } from "node:net";
 import { ignoreTypeOfServiceEinval } from "./node-compat.js";
-import { consumePairingCode } from "./pairing.js";
+import { consumePairingCode, pairingReply } from "./pairing.js";
+import { askHost, connectionSigns, createSetup, hostVersionNote } from "./setup.js";
 import { CHALLENGE_PATH, createChallengeStore, issueChallenge, nonceIsCurrent, verifyRequest } from "./bridge-challenge.js";
 import { profileWindowTest } from "./injected-escape.js";
 import { WAKE_PAGE_PATH, WAKE_PAGE_HTML, wakePageUrl } from "./wake-page.js";
@@ -278,7 +279,7 @@ async function _closeTrackedTab(info) {
   // to a closed user tab. A named profile never closes a tab through AppleScript.
   // A tab blanked instead of closed (its window's last) is open still, but no marker names it any
   // more: it counts as lost, not as closed.
-  if (process.env.SAFARI_PROFILE) return "lost";
+  if (_preferAppleScript) return "lost";
   try {
     return (await safari.closeTabByMarker(info?.marker)) === "closed" ? "closed" : "lost";
   } catch {
@@ -317,10 +318,10 @@ async function _evictOldestTab(sessionId) {
   // session still at the cap because they failed (the profile's worker was away, a close timed out)
   // gets no new tab: the open went ahead, extensionOrFallback waited the worker back, and the tab
   // opened over the cap, with no evictedTab to say so.
-  if (process.env.SAFARI_PROFILE && failed && open >= MAX_TABS) {
+  if (_preferAppleScript && failed && open >= MAX_TABS) {
     throw new Error(
       `Tab cap ${MAX_TABS}/session reached, and this session's oldest tab could not be closed through the ` +
-      "Safari profile extension, so no tab was opened. Retry once safari_doctor shows the extension connected."
+      "Safari profile extension, so no tab was opened. Retry once safari_setup answers \"ready\"."
     );
   }
   return null;
@@ -434,17 +435,24 @@ function _receiptNeedsExtension(tool) {
   return new Error(
     "Tab safety: this call names its tab by a receipt (the one passed, or the current tab's), and only " +
     "the Safari extension can resolve a receipt. It could not take the call, so AppleScript touched no tab. " +
-    `Retry safari_${tool} once safari_doctor shows the extension connected.`
+    `Retry safari_${tool} once safari_setup answers "ready".`
   );
 }
 
 // Close all MCP-opened tabs on process exit
 async function _cleanupTabs() {
   if (_openedTabs.size === 0) return;
+  // The extension-only mode closes them as an HTTP session's end does: the extension, by receipt.
+  if (safari.EXTENSION_ONLY) {
+    console.error(`[Safari MCP] Cleanup: closing ${_openedTabs.size} MCP-opened tabs through the extension`);
+    for (const info of [..._openedTabs.values()]) await _oneCloseAtATime(() => _closeTrackedTab(info));
+    _openedTabs.clear();
+    return;
+  }
   // A named Safari profile is extension-only: never mutate it through the
   // AppleScript compatibility backend during process shutdown. Explicit tab
   // closes are ownership-checked by the extension while the session is alive.
-  if (process.env.SAFARI_PROFILE) {
+  if (_preferAppleScript) {
     console.error(`[Safari MCP] Cleanup: leaving ${_openedTabs.size} profile tabs for extension-safe cleanup`);
     _openedTabs.clear();
     return;
@@ -635,7 +643,8 @@ process.on("exit", () => {
 // accepting whichever extension polls first can cross from Automation into Personal.
 // Once profile verification succeeds, the extension is both profile-pinned and the only
 // backend that still works when macOS temporarily denies Apple Events (-1743).
-const _preferAppleScript = !!process.env.SAFARI_PROFILE;
+// The extension-only mode (extension-only.js) keeps to the extension in the same way.
+const _preferAppleScript = !!process.env.SAFARI_PROFILE || safari.EXTENSION_ONLY;
 let _profileExtensionVerified = !process.env.SAFARI_PROFILE;
 // A same-version .appex replacement leaves Safari running the OLD service worker,
 // which this server refuses by design (see EXTENSION_BRIDGE_PROTOCOL). The refusal is
@@ -679,6 +688,7 @@ function _logProfileVerdict(workerId, verdict) {
 
 // What the extension stored in every Safari profile: its identity, its last heartbeat and the switch in its popup.
 async function _storedExtensionStatuses() {
+  if (safari.EXTENSION_ONLY) return []; // macOS may ask before a program reads another program's data
   const { promisify: pfy } = await import("node:util");
   const { readdir } = await import("node:fs/promises");
   const execFileAsync = pfy(execFile);
@@ -690,6 +700,26 @@ async function _storedExtensionStatuses() {
       { timeout: 2000 })).stdout,
   });
 }
+
+// ========== SETUP (setup.js) ==========
+// How this server stands with the extension, for safari_setup, safari_doctor and a second server.
+function _connectionSigns() {
+  return connectionSigns({
+    ledger: _workerLedger, keyless: _setup.keyless, profile: process.env.SAFARI_PROFILE || "", activeWorkerId: _activeHttpWorkerId,
+  });
+}
+const _setup = createSetup({
+  profile: process.env.SAFARI_PROFILE || "",
+  key: () => BRIDGE_TOKEN, version: () => _pkgVersion, session: currentSessionId, locked: safari.isScreenLocked,
+  wake: (reason) => _wakeWorker(reason),
+  async connection() {
+    if (_isExtensionHost) return { connected: _extensionConnected && _profileExtensionVerified, signs: _connectionSigns() };
+    const host = await askHost({ port: HTTP_PORT, token: PROXY_TOKEN, profile: process.env.SAFARI_PROFILE || "" });
+    // The agent's next call may follow at once, and _checkPrimaryExtension asked up to ten seconds ago.
+    if (host.connected) _primaryHasExtension = _extensionConnected = _profileExtensionVerified = true;
+    return host;
+  },
+});
 
 // What safari_doctor appends about the bridge: this host's role, the lease holder, the
 // workers seen, and what each profile's extension storage holds (read-only sqlite).
@@ -709,6 +739,9 @@ async function _extensionBridgeReport() {
   lines.push(..._wakeReport().map((l) => `   • ${l}`));
   const seen = summarizeWorkerLedger(_workerLedger, { activeWorkerId: _activeHttpWorkerId });
   lines.push(...(seen.length ? seen : ["no worker has reached /connect since this host started"]).map((l) => `   • ${l}`));
+  // What each profile's extension stored says something only to a host with a profile, and macOS
+  // may ask the person before a program reads another program's data.
+  if (!profile) return lines;
   let identities = [];
   let storageError = null;
   try {
@@ -725,6 +758,8 @@ async function _extensionBridgeReport() {
 // Waits for that worker: true once it is here, false when the time is over. It is woken at once, the
 // wait ends the moment it is back, and a pause ends it with the reply every call gets then.
 async function _waitForVerifiedProfileExtension(timeoutMs, type = "") {
+  // Someone who never connected the extension should hear the next step now, not in half a minute.
+  if (safari.EXTENSION_ONLY && !_setup.known()) return false;
   const until = Date.now() + Math.min(timeoutMs, MAX_WAIT_MS);
   return new Promise((resolve, reject) => {
     let timer = null;
@@ -1533,6 +1568,7 @@ try {
     // GET /challenge?c=<nonce> — opens the challenge-response handshake (bridge-challenge.js).
     // Answers with a host nonce and the host's own proof of the token; reveals nothing else.
     if (req.method === "GET" && req.url.split("?")[0] === CHALLENGE_PATH) {
+      _setup.noteKeyless(_httpWorkerId(req));
       const clientNonce = new URL(req.url, `http://127.0.0.1:${HTTP_PORT}`).searchParams.get("c") || "";
       const challenge = issueChallenge(_bridgeChallenges, BRIDGE_TOKEN, clientNonce, HTTP_PORT);
       res.writeHead(challenge ? 200 : 400, { "Content-Type": "application/json", "Cache-Control": "no-store" });
@@ -1564,8 +1600,8 @@ try {
       return;
     }
 
-    // POST /pair — `safari-mcp pair` printed a one-time code; the extension's popup trades
-    // it here for the bridge token, so a downloaded app needs none built in. Unlike the
+    // POST /pair — safari_setup or `safari-mcp pair` showed a one-time code; the extension's popup
+    // trades it here for the bridge token, so a downloaded app needs none built in. Unlike the
     // routes below, a missing Origin is refused too: only an extension page may ask, and a
     // web page cannot send an extension origin. The token goes only into this response body.
     if (req.method === "POST" && req.url === "/pair") {
@@ -1586,12 +1622,7 @@ try {
         let code = "";
         try { code = String(JSON.parse(body)?.code ?? ""); } catch {}
         const verdict = consumePairingCode(code);
-        const reply = {
-          ok: [200, { token: BRIDGE_TOKEN }],
-          invalid: [401, { error: "That pairing code is not valid. Check it, or run npx safari-mcp pair for a new one." }],
-          missing: [401, { error: "No pairing code is waiting. Run npx safari-mcp pair first." }],
-          expired: [410, { error: "That pairing code has expired. Run npx safari-mcp pair for a new one." }],
-        }[verdict];
+        const reply = pairingReply(verdict, BRIDGE_TOKEN);
         if (verdict === "ok") console.error("[Safari MCP] A Safari extension paired with this bridge.");
         res.writeHead(reply[0], { "Content-Type": "application/json", "Cache-Control": "no-store" });
         res.end(JSON.stringify(reply[1]));
@@ -1621,6 +1652,7 @@ try {
       // again or relaunch Safari.
       const nonce = req.headers["x-safari-mcp-nonce"];
       const staleNonce = typeof nonce === "string" && !nonceIsCurrent(_bridgeChallenges, nonce);
+      if (!staleNonce) _setup.noteKeyless(_httpWorkerId(req));
       const logKey = `${staleNonce ? "nonce" : "token"}:${rejectedId}`;
       if (!_rejectedWorkerIdsLogged.has(logKey)) {
         // The id is the caller's own header: a stream of new ones must not grow this set forever.
@@ -1818,6 +1850,7 @@ try {
           _extensionIsBack();
         }
         _scheduleKeepaliveTab();
+        _setup.noteConnected(build);
       }
       if (!process.env.SAFARI_PROFILE) _extensionLastPollTime = Date.now();
       const wake = _waker.tell(workerId, connectUrl.searchParams.get("can"));
@@ -1910,6 +1943,7 @@ try {
       _watchHttpWorker();
       _extensionIsBack();
       _scheduleKeepaliveTab();
+      _setup.noteConnected(connectingWorker.build);
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ status: "verified" }));
       return;
@@ -1967,6 +2001,7 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow", provenId)}
           // first it never caches the verdict, so it re-probes every few seconds — and each probe
           // opens a *new window* in any profile that has none (the personal profile popping up).
           // 1s pgrep + 2.5s osascript = 3.5s worst case, and the catch below still answers 200.
+          safari.needsMacPermission("Asking Safari for a window's profile");
           const { stdout } = await execFileAsync("osascript", ["-e", script], { timeout: 2500 });
           let out = stdout.trim();
           // A window whose name reads back as the bare app name (or nothing) did not tell us
@@ -1996,7 +2031,8 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow", provenId)}
       return;
     }
 
-    // GET /proxy-check — secondary instances check if extension is connected
+    // GET /proxy-check — secondary instances check if extension is connected, and safari_setup in
+    // one of them asks what is missing: which version and profile this host has, and what it saw.
     if (req.method === "GET" && req.url.startsWith("/proxy-check")) {
       // The local token, as for /proxy-command: without it any local process could ask which
       // Safari profile this instance drives, one guess at a time.
@@ -2012,7 +2048,7 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow", provenId)}
       const extensionUsable = _extensionConnected && profileMatch && (!_preferAppleScript || _profileExtensionVerified);
       if (requestUrl.searchParams.has("wanted") && profileMatch) _wakeWorker("another server's call waits");
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ extensionConnected: extensionUsable, profileMatch }));
+      res.end(JSON.stringify({ extensionConnected: extensionUsable, profileMatch, version: _pkgVersion, profile: hostProfile, signs: _connectionSigns() }));
       return;
     }
 
@@ -2120,6 +2156,7 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow", provenId)}
 // When another MCP instance already owns the port, we proxy commands through it
 let _isExtensionHost = false;
 let _primaryHasExtension = false;
+let _hostVersionNoted = false;
 
 // Delayed check: if after 2 seconds we're not the host, try proxy mode
 setTimeout(() => {
@@ -2144,6 +2181,11 @@ async function _checkPrimaryExtension() {
       const data = await res.json();
       if (_isExtensionHost) return; // this process took the port over in the meantime
       if (data.extensionConnected && !_primaryHasExtension) console.error(`[Safari MCP] Primary instance has extension — proxy mode enabled`);
+      const otherVersion = hostVersionNote(String(data.version || ""), _pkgVersion);
+      if (otherVersion && !_hostVersionNoted) {
+        _hostVersionNoted = true;
+        console.error(`[Safari MCP] ${otherVersion}`);
+      }
       _primaryHasExtension = data.extensionConnected;
       if (_primaryHasExtension) {
         _extensionConnected = true; // Enable extension path in extensionOrFallback
@@ -2278,7 +2320,7 @@ const _bells = createBells({
 });
 const _waker = createWaker({
   mode: _WAKE_MODE,
-  hasProfile: !!process.env.SAFARI_PROFILE,
+  hasProfile: _preferAppleScript,
   log: (line) => console.error(`[Safari MCP] ${line}`),
   line: () => ({
     listening: _httpPollWaiters.size > 0 || !!_extensionWs,
@@ -2286,7 +2328,7 @@ const _waker = createWaker({
     running: _line.runsOf(_activeHttpWorkerId, Date.now()).length > 0,
     lifeAt: Math.max(_extensionLastPollTime, _extensionLastHeartbeat),
     connected: _extensionConnected,
-    met: _extensionConnectionGeneration > 0,
+    met: _extensionConnectionGeneration > 0 || _setup.known(),
   }),
   bells: _bells,
   safariRunning: () => _safariSessionHint() !== "",
@@ -2449,8 +2491,8 @@ function _releaseHttpWorker() {
 
 // Drain pending requests and command queue on disconnect — allows fast fallback to AppleScript
 function _drainOnDisconnect() {
-  if (process.env.SAFARI_PROFILE) {
-    _profileExtensionVerified = false;
+  if (_preferAppleScript) {
+    _profileExtensionVerified = !process.env.SAFARI_PROFILE; // without a profile there is nothing to prove
     // ponytail: in a named profile nothing can run a drained command instead, so rejecting
     // queued work only turns "worker parked for a few seconds" into a hard error (seen live
     // 4.9.26: the first new_tab after idle died with "Extension disconnected: HTTP poll
@@ -3039,7 +3081,7 @@ async function _runExtensionBatchAction(action, args = {}) {
       // over the cap (safari_new_tab closes at most one per call). The close goes through the extension,
       // so the profile's worker gets its wake cycle first, as in safari_new_tab.
       const call = { waited: 0 };
-      if (process.env.SAFARI_PROFILE) await _untilExtensionIsBack("new_tab", call);
+      if (_preferAppleScript) await _untilExtensionIsBack("new_tab", call);
       const evicted = await _evictOldestTab(mySession);
       const requestedUrl = String(args.url || "");
       let viaAppleScript = false;
@@ -3958,6 +4000,7 @@ async function _pageTool(op, args, run, flags) {
 // session's current tab is one the extension opened or picked. A tab only AppleScript knows (opened
 // without the extension, or adopted from the user) stays with AppleScript.
 function _extensionReaches(receipt) {
+  if (safari.EXTENSION_ONLY) return true; // the extension's refusal of a tab that is not the session's says what to do
   if (!_preferAppleScript && !_extensionConnected) return false;
   return Boolean(receipt) || (safari.hasOwnedTab() && safari.isTabFromExtension());
 }
@@ -4070,18 +4113,22 @@ function _noWayIn(op, reason) {
       "safari_read_page, safari_click, safari_fill, and safari_evaluate for its DOM, cookies and storage."
     );
   }
-  return new Error(`safari_${op}: the page could not be reached through the Safari extension (${reason}), so nothing was done. safari_doctor says what is wrong.`);
+  return new Error(`safari_${op}: the page could not be reached through the Safari extension (${reason}), so nothing was done. ` +
+    (/not connected/i.test(reason) ? "safari_setup says the next step." : "safari_doctor says what is wrong."));
 }
 
 // AppleScript's own words for a page it may not run scripts in are a hidden Safari setting, or a "lost
 // tab". Neither says what helps: the extension, which needs no setting.
 async function _explainScriptError(err) {
+  // The extension-only mode shares its refusals with a named profile, and here there is no profile.
+  const [, op, why] = (safari.EXTENSION_ONLY && /^Safari profile extension unavailable for "(\w+)"(?:: (.*))?/s.exec(String(err?.message || err))) || [];
+  if (op) return why ? new Error(`safari_${op}: ${why}`, { cause: err }) : _noWayIn(op, _extensionConnected ? "it gave no result" : "the Safari extension is not connected");
   if (!/Allow JavaScript from Apple Events|Tab tracking lost/.test(String(err?.message || err))) return err;
   if (await safari.appleScriptJSAllowed() !== false) return err;
   return new Error(_extensionConnected
     ? "This tab was not opened through the Safari extension, and Safari lets nothing else run scripts in a page on this Mac. " +
       "Open the address with safari_new_tab and call again with the receipt it returns."
-    : "The Safari extension is not connected, so nothing could reach the page. Connect it (safari_doctor says what is missing): " +
+    : "The Safari extension is not connected, so nothing could reach the page. Connect it (safari_setup says the next step): " +
       "it needs no special Safari setting. Without it, only the person at the Mac can allow page scripts from AppleScript, in Safari's Developer settings.",
   { cause: err });
 }
@@ -4090,7 +4137,7 @@ async function _explainScriptError(err) {
 // below, or give a comma list of tool names, "core" allowed among them. Unset or "all" registers
 // every tool. A client that loads every definition up front pays for all of them on each turn.
 const _CORE_TOOLS = `
-  new_tab close_tab list_tabs switch_tab wait_for_new_tab navigate navigate_and_read go_back
+  setup new_tab close_tab list_tabs switch_tab wait_for_new_tab navigate navigate_and_read go_back
   reload snapshot read_page screenshot get_element extract_links click click_and_wait ask_person
   fill fill_form type_text press_key select_option scroll hover upload_file
   handle_dialog wait_for evaluate eval_file run_script get_console network doctor
@@ -4212,8 +4259,8 @@ server.tool(
   async ({ url, receipt }) => {
     // The profile extension can only issue receipts for http(s) pages: after a trip to
     // about:blank or file:// no tool could reach the tab again, not even to close it.
-    if (process.env.SAFARI_PROFILE && !/^https?:\/\//i.test(url.trim())) {
-      throw new Error(`safari_navigate only opens http(s) URLs in a Safari profile ("${url.slice(0, 40)}" would leave the tab unreachable). To free the tab, use safari_close_tab.`);
+    if (_preferAppleScript && !/^https?:\/\//i.test(url.trim())) {
+      throw new Error(`safari_navigate only opens http(s) URLs ${safari.EXTENSION_ONLY ? "through the Safari extension" : "in a Safari profile"} ("${url.slice(0, 40)}" would leave the tab unreachable). To free the tab, use safari_close_tab.`);
     }
     const oldUrl = safari.getActiveTabURL();
     // extensionOrFallback claims the destination for this session once its guard passes.
@@ -4472,10 +4519,11 @@ async function _nativeOrPageEvents(args, native, pageEvents) {
   try {
     return textResult(await native());
   } catch (err) {
-    if (args.requireTrusted || !String(err?.message || "").startsWith("SCREEN_LOCKED")) throw err;
+    const [why] = /^(SCREEN_LOCKED|EXTENSION_ONLY)/.exec(String(err?.message || "")) || [];
+    if (args.requireTrusted || !why) throw err;
     const result = await pageEvents(err);
     const text = typeof result === "string" ? result : JSON.stringify(result);
-    return textResult(`${text}\n[Screen locked: done with page events (isTrusted=false), not native input. requireTrusted:true fails instead.]`);
+    return textResult(`${text}\n[${why === "SCREEN_LOCKED" ? "Screen locked" : "Extension-only mode"}: done with page events (isTrusted=false), not native input. requireTrusted:true fails instead.]`);
   }
 }
 
@@ -4952,7 +5000,7 @@ server.tool(
     // cycle; once connected, the extension creates a background profile window
     // itself when the previous last window was closed.
     const call = { waited: 0 };
-    if (process.env.SAFARI_PROFILE) await _untilExtensionIsBack("new_tab", call);
+    if (_preferAppleScript) await _untilExtensionIsBack("new_tab", call);
 
     // Enforce the tab cap: close this session's oldest tab, by its identity, if at max.
     const mySession = `${SESSION_ID}:${currentSessionId()}`;
@@ -5002,7 +5050,7 @@ server.tool(
         receipt: null,
         via: "applescript",
         note: "The Safari extension was not connected, so AppleScript opened this tab without a receipt. " +
-          "Keep working in it without one, or open a new tab once safari_doctor shows the extension connected.",
+          "Keep working in it without one, or connect the extension (safari_setup says the next step) and open a new tab.",
       };
     }
     return { content: [{ type: "text", text: typeof out === 'string' ? out : JSON.stringify(out) }] };
@@ -5372,7 +5420,7 @@ server.tool(
   async (args) => {
     const result = await extensionOrFallback(
       "list_frames", { ..._explicitReceipt(args) },
-      () => { throw new Error("safari_list_frames needs the extension — AppleScript cannot enumerate frames. Check safari_doctor."); }
+      () => { throw new Error("safari_list_frames needs the extension — AppleScript cannot enumerate frames. safari_setup says how to connect it."); }
     );
     return textResult(redactUrlFields(result));
   }
@@ -5532,6 +5580,7 @@ server.tool(
     // The receipt first: for a caller with no state of its own it is what names the tab, and the
     // guard has to see it. The upload bypasses extensionOrFallback, so assert ownership here.
     _assertTabOwnership("upload_file", _explicitReceipt(args));
+    if (args.forceNative) safari.needsMacPermission("Choosing the file in the Mac's own window (forceNative)");
     // AppleScript carries the file; it finds the tab by its marker in the profile's first window,
     // and the extension can say which of the profile's windows holds it (see _locusWindows).
     const result = await safari.uploadFile({ ...args, locate: _tabLocusFromExtension });
@@ -5646,7 +5695,7 @@ server.tool(
     // Named-profile sessions cannot use it because safari.runScript drives Safari via
     // AppleScript and loses the verified profile/tab-id boundary; they use the
     // extension-only dispatcher below.
-    if (!process.env.SAFARI_PROFILE) {
+    if (!_preferAppleScript) {
       const mySession = `${SESSION_ID}:${currentSessionId()}`;
       const onStep = (action, stepArgs) => {
         _control.beforeStep();
@@ -6281,17 +6330,30 @@ server.tool(
   }
 );
 
-// ========== DIAGNOSTICS ==========
+// ========== SETUP AND DIAGNOSTICS ==========
+
+server.tool(
+  "safari_setup",
+  "Connect Safari, one step at a time: finds out by itself what is missing and returns {step, say, detail}. `say` is for the person: tell them in their language, in your own words. `detail` is for you. Then call it again: it waits up to 50 s and answers the moment the step is done, until step is \"ready\". Use it the first time on a Mac, and whenever a tool says that the Safari extension is not connected.",
+  {
+    open: z.boolean().optional().describe("true opens on their screen what the step needs: the download, the app or Safari. Only after they agreed. Nothing opens without it"),
+  },
+  async ({ open }, { signal }) => {
+    const { step, say, detail } = await _setup.step({ open }, { signal });
+    return jsonResult({ step, say, detail });
+  }
+);
 
 server.tool(
   "safari_doctor",
-  "Diagnose the macOS permission + daemon chain in one shot: Safari running, Apple Events/Automation, native helper daemon, Accessibility (native clicks), Screen Recording, and the helper's codesign identity. Returns a pass/fail checklist with the exact System Settings fix per failure, then the extension bridge: which worker holds the profile lease, every worker that tried and what the profile probe answered it, and what each Safari profile's extension storage holds. Run this FIRST when clicks/screenshots/startup 'don't work even with permissions granted' or when tools answer 'profile extension unavailable'.",
+  "What works and what is missing. First the Safari extension, which every tool goes through, with the one next step while it is not connected. Then what macOS has to allow for a few tools only (real clicks and keys, the size of the window, a PDF): information, and no fault while it is off. Then the connection in detail, for a bug report: the workers that reached this server and what became of each. It changes nothing. Run it when a tool fails for no clear reason; to connect Safari use safari_setup.",
   {},
   async () => {
-    const result = await safari.doctor();
-    // Best-effort: the permission checklist above must never be lost to a bridge error.
+    const extension = await _setup.glance().catch(() => null);
+    const result = await safari.doctor({ extension, provesProfile: _isExtensionHost && Boolean(process.env.SAFARI_PROFILE), pause: _pauseReport() });
+    // Best-effort: the report above must never be lost to a bridge error.
     const bridge = await _extensionBridgeReport().catch((e) => ["", `🔌 Extension bridge: report failed (${String(e.message || e).slice(0, 80)})`]);
-    return textResult([result, ...bridge, ..._lineReport().map((line) => `   ${line}`), ..._pauseReport()].join("\n"));
+    return textResult([result, ...bridge, ..._lineReport().map((line) => `   ${line}`)].join("\n"));
   }
 );
 
@@ -6419,7 +6481,7 @@ try {
 // a grant that breaks invisibly. Warn once on stderr (non-blocking) so it's diagnosable.
 (function warnIfHelperIdentityDrifted() {
   try {
-    if (process.platform !== "darwin") return;
+    if (process.platform !== "darwin" || safari.EXTENSION_ONLY) return; // the helper never starts in this mode
     const helper = join(dirname(fileURLToPath(import.meta.url)), "safari-helper");
     if (!existsSync(helper)) return;
     execFile("codesign", ["-d", "--verbose=2", helper], { timeout: 4000 }, (_err, stdout, stderr) => {
