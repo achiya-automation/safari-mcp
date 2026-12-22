@@ -1707,8 +1707,8 @@ try {
           res.end();
         }, _line.holdOf(pollingWorkerId));
         const done = () => {
+          if (!_httpPollWaiters.delete(check)) return; // a request that got its answer closes as well
           clearTimeout(timer);
-          _httpPollWaiters.delete(check);
           if (pollingWorkerId === _activeHttpWorkerId) _extensionLastPollTime = Date.now(); // it listened until now
         };
         _httpPollWaiters.add(check);

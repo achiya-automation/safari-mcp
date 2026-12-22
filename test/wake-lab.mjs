@@ -24,6 +24,10 @@ const BUILD = readFileSync(join(CHECKOUT, "worker-upgrade.js"), "utf8").match(/E
 
 export const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
+// Safari takes a moment to load a script. Without one the new script would meet the server in the very millisecond
+// in which the old one was last heard of, and nobody could say which of the two came first.
+const LOADS_IN_MS = 5;
+
 // What the server starts instead of the Mac's own programs. They run in the Mac's folder, where:
 //   safari   the process id of the Safari that runs     front    the app in front
 //   locked   the screen is locked: no window says its name, so only a script that knows the window by
@@ -331,6 +335,7 @@ export async function startServer(t, { mac = makeMac(t), port = undefined, profi
          * id of a script that was there before, that one connects again.
          */
         async load(id = randomBytes(16).toString("hex")) {
+          await sleep(LOADS_IN_MS);
           const hello = await connect(id);
           const { code } = hello.code === 200 && profile ? await post(id, "/extension-verified") : hello;
           const worker = {

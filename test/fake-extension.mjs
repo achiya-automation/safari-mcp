@@ -367,8 +367,11 @@ function connectExtension({ port, token, profile, safari }) {
   const start = () => { void loop(); };
   return {
     connect, start, stop: () => { stopped = true; },
-    /** Safari took the background page and gave the extension a new one. What the old one had in hand is never answered. */
-    restart: async () => { headers["X-Safari-MCP-Worker"] = newWorker(); await connect(); start(); },
+    /**
+     * Safari took the background page and gave the extension a new one. What the old one had in hand is never answered.
+     * Loading takes Safari a moment, so the server meets the new one after the last word of the old one.
+     */
+    restart: async () => { headers["X-Safari-MCP-Worker"] = newWorker(); await sleep(5); await connect(); start(); },
   };
 }
 
