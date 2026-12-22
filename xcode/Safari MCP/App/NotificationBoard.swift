@@ -1,7 +1,8 @@
 import UserNotifications
 
 /// The Mac's notification center, in the few words Notices needs. Everything that is decided is decided
-/// there; what is in here cannot be tested without a real, signed app.
+/// there. macOS has a notification center for real, signed apps only, so of what is in here a test can check
+/// what a notice becomes and what a press says, and no more.
 @MainActor
 final class NotificationBoard: NSObject, NoticeBoard {
     /// Carries out a press.
@@ -9,7 +10,7 @@ final class NotificationBoard: NSObject, NoticeBoard {
     /// The person looks at the window right now, which says the same thing.
     var isInFrontOfThem: () -> Bool = { false }
 
-    private let center = UNUserNotificationCenter.current()
+    private lazy var center = UNUserNotificationCenter.current()
     /// Never change these: macOS remembers them for notices that hang there already.
     private enum Name { static let question = "question", done = "done", id = "id", kind = "kind", agent = "agent", thread = "agents" }
 
@@ -36,7 +37,9 @@ final class NotificationBoard: NSObject, NoticeBoard {
         }
     }
 
-    func post(_ notice: ControlStatus.Notice) async -> Bool {
+    func post(_ notice: ControlStatus.Notice) async -> Bool { (try? await center.add(Self.request(for: notice))) != nil }
+
+    static func request(for notice: ControlStatus.Notice) -> UNNotificationRequest {
         let words = notice.words
         let content = UNMutableNotificationContent()
         content.title = words.title
@@ -47,7 +50,7 @@ final class NotificationBoard: NSObject, NoticeBoard {
             content.categoryIdentifier = Name.question
             content.sound = .default
         }
-        return (try? await center.add(UNNotificationRequest(identifier: notice.key, content: content, trigger: nil))) != nil
+        return UNNotificationRequest(identifier: notice.key, content: content, trigger: nil)
     }
 
     func hanging() async -> [HangingNotice] {
@@ -58,23 +61,23 @@ final class NotificationBoard: NSObject, NoticeBoard {
 
     func takeBack(_ keys: [String]) { center.removeDeliveredNotifications(withIdentifiers: keys) }
 
-    private nonisolated static func kind(of content: UNNotificationContent) -> ControlStatus.Notice.Kind? {
+    private static func kind(of content: UNNotificationContent) -> ControlStatus.Notice.Kind? {
         (content.userInfo[Name.kind] as? String).flatMap(ControlStatus.Notice.Kind.init)
     }
 }
 
-extension NotificationBoard: UNUserNotificationCenterDelegate {
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        await isSeen() ? [.list] : [.banner, .list, .sound]
+/// All of it happens on the main thread, the answer to macOS too. macOS takes that answer from any thread, as iOS
+/// did before version 27. Since then an iPhone app that answers from another thread crashes, and people replace
+/// this app too rarely to wait for the same here.
+extension NotificationBoard: @MainActor UNUserNotificationCenterDelegate {
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        isInFrontOfThem() ? [.list] : [.banner, .list, .sound]
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let content = response.notification.request.content
         guard let id = content.userInfo[Name.id] as? String, let kind = Self.kind(of: content) else { return }
         let agent = (content.userInfo[Name.agent] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        await pressed(Notices.Press(id: id, kind: kind, agent: agent, isDone: response.actionIdentifier == Name.done))
+        await onPress(Notices.Press(id: id, kind: kind, agent: agent, isDone: response.actionIdentifier == Name.done))
     }
-
-    private func isSeen() -> Bool { isInFrontOfThem() }
-    private func pressed(_ press: Notices.Press) async { await onPress(press) }
 }

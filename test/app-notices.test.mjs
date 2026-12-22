@@ -1,7 +1,7 @@
 // The Mac tells the person when an agent needs them. Safari MCP decides what is worth telling and starts the
 // app for it; here the app's real code posts, takes back and leaves, with a notification center made of paper.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -20,8 +20,9 @@ const key = (notice) => `${notice.id} ${notice.since}`;
 const cleanup = [];
 after(async () => { for (const stop of cleanup.reverse()) await stop(); });
 
+const NOTICES = ["Shared/TokenFile.swift", "Shared/ControlStatus.swift", "Shared/ControlClient.swift", "App/Guide.swift", "App/GuidePage.swift", "App/Sentence.swift", "App/ControlFeed.swift", "App/Notices.swift"];
 let tool;
-const compiled = () => tool ??= compileTool("background-app", ["Shared/TokenFile.swift", "Shared/ControlStatus.swift", "Shared/ControlClient.swift", "App/Guide.swift", "App/GuidePage.swift", "App/Sentence.swift", "App/ControlFeed.swift", "App/Notices.swift"]);
+const compiled = () => tool ??= compileTool("background-app", NOTICES);
 
 let folders = 0;
 const newFolder = () => temporaryFolder(`notices-${folders++}`);
@@ -287,6 +288,26 @@ describe("the person presses a notification", { skip: noSwift, concurrency: true
     app.say("press d1 done");
     assert.equal(await app.see("next"), "agent");
     assert.ok(Date.now() - pressed >= 1000);
+  });
+});
+
+describe("what macOS gets and gives back", { skip: noSwift }, () => {
+  const said = (notices) => execFileSync(compileTool("pressed-notice", [...NOTICES, "App/NotificationBoard.swift"]), [JSON.stringify({ notices })], { encoding: "utf8" })
+    .trim().split("\n").map((line) => JSON.parse(line));
+
+  test("a press leads back to its notice, and macOS hears on the main thread that it was carried out", () => {
+    const [code, lost, booked, foreign] = said([CODE, { ...LOST, agent: null }, BOOKED]);
+    // macOS remembers these names for what hangs there already, also when the app is replaced.
+    assert.deepEqual([code.key, code.info, code.category], [key(CODE), { id: "a1", kind: "ask", agent: "Claude" }, "question"]);
+    assert.deepEqual(code.pressed, { id: "a1", kind: "ask", agent: "Claude", isDone: false, answeredOnMain: true });
+    assert.deepEqual(code.button, { ...code.pressed, isDone: true });
+    assert.deepEqual(lost.pressed, { id: "t1", kind: "trouble", agent: "", isDone: false, answeredOnMain: true });
+    assert.deepEqual(booked.pressed, { id: "d1", kind: "done", agent: "Claude", isDone: false, answeredOnMain: true });
+    assert.deepEqual(foreign.pressed, { answeredOnMain: true }, "an answer in any case, because macOS waits for one");
+
+    assert.deepEqual([code, lost, booked].map((notice) => [notice.category, notice.hasSound]), [["question", true], ["", false], ["", false]], "only a question has a button and a sound");
+    assert.deepEqual(code.shown, ["banner", "list", "sound"]);
+    assert.deepEqual(code.shownBesideTheWindow, ["list"], "the window in front of them says the same");
   });
 });
 
