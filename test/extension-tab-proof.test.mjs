@@ -257,7 +257,7 @@ function loadSafari(browser) {
     AsyncLocalStorage, currentSessionId, randomUUID: () => "sess0001-0000-4000-8000-000000000000",
     osascript: browser.run, osascriptFast: browser.run, getTargetWindowRef: () => "front window",
     refreshTargetWindow: async () => {}, SAFARI_PROFILE: null, console: { error() {} },
-    raiseWindowForShow: async () => {}, _injectHelpersfast: async () => {},
+    raiseWindowForShow: async () => {}, _injectHelpersfast: async () => {}, isSafariRunning: async () => true,
     writeFile: async (file, content) => void files.set(file, content), unlink: async () => {},
     execFileAsync: async (_cmd, [file]) => ({ stdout: String((await browser.run(files.get(file))) ?? "") }),
     tmpdir: () => "/tmp", join: (...parts) => parts.join("/"),
