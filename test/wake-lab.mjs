@@ -345,10 +345,12 @@ export async function startServer(t, { mac = makeMac(t), port = undefined, profi
             answer: (command, result = "done") => post(id, "/result", { type: "response", id: command.id, ...(result instanceof Error ? { error: result.message } : { result }) }),
             /** Takes the next command; empty polls are asked again, as the real worker does. */
             async take() {
+              const since = Date.now();
               for (;;) {
                 const reply = await worker.poll();
                 if (reply.code === 200) return reply.body;
                 if (reply.code !== 204) throw new Error(`/poll answered ${reply.code}\n${log}`);
+                if (Date.now() - since > 40_000) throw new Error(`no command came\n${log}`);
               }
             },
             /** Takes the next command and answers it. */
