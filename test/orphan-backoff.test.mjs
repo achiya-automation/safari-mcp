@@ -9,6 +9,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
+import "./ask-once.mjs";
 
 const SOURCE = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
 

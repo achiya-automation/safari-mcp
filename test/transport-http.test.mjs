@@ -189,9 +189,9 @@ test("http mode: no idle reaper unless SAFARI_MCP_SESSION_IDLE_MIN is positive",
 
 test("http mode: a positive SAFARI_MCP_SESSION_IDLE_MIN ends only the idle session", async () => {
   const ended = [];
-  // 0.01 min = 600 ms idle, checked every 300 ms. With half of that, a loaded machine ended the
-  // session between the two requests of its own connect().
-  const handle = await startTransport(makeStubServer, httpEnv(9325, { SAFARI_MCP_SESSION_IDLE_MIN: "0.01" }), {
+  // 0.05 min = 3 s idle, checked every 1.5 s. With a fifth of that, a loaded machine ended a session between the two
+  // requests of its own connect(), or the busy one between two of its calls.
+  const handle = await startTransport(makeStubServer, httpEnv(9325, { SAFARI_MCP_SESSION_IDLE_MIN: "0.05" }), {
     onSessionClosed: (id) => ended.push(id),
   });
   try {
@@ -203,8 +203,8 @@ test("http mode: a positive SAFARI_MCP_SESSION_IDLE_MIN ends only the idle sessi
     };
     const idle = await open();
     const busy = await open();
-    const until = Date.now() + 1600;
-    while (Date.now() < until) {
+    const until = Date.now() + 15000;
+    while (!ended.length && Date.now() < until) {
       await busy.client.callTool({ name: "ping", arguments: {} });
       await new Promise((r) => setTimeout(r, 50));
     }

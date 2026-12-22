@@ -8,6 +8,9 @@
 // unload() ends the background as Safari does, and an event it had a listener for loads it again. The page
 // it opens with browser.offscreen (popup/bell.html) is not the background's: it runs its own script and
 // stays. Both reach the test's bridge and nothing else: their fetch refuses every other address.
+//
+// `safari.loses` takes answers away from the extension, and `safari.timersRest` its timers: both happen on a
+// locked and busy Mac.
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { randomBytes, webcrypto } from "node:crypto";
@@ -91,7 +94,7 @@ function makePage(url) {
  * @param {"granted"|"unknown"|"denied"} [options.sites]  what the person said about access to websites
  * @param {string} [options.siteWords]  how Safari wrote down that every website is allowed
  */
-export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteWords = "*://*/*", offscreen = "works", bellPauses = [30, 60, 120, 240] } = {}) {
+export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteWords = "*://*/*", offscreen = "works", bellPauses = [30, 60, 120, 240], loses = null } = {}) {
   const tabs = new Map();
   const windows = new Map(); // id -> { id, focused }
   const pages = new Map(); // tab id -> page
@@ -115,7 +118,7 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
   const kept = { local: {}, session: {}, page: new Map(), scripts: new Map(), alarms: new Map(), bell: null };
   const seen = {
     asked: [], captures: 0, windowsCreated: 0, writes: [], lastTabClosed: 0, loads: 0, maxLoads: 0,
-    badges: [], reloads: [], focused: [], selected: [], injected: [], bells: 0, loaded: 0,
+    badges: [], reloads: [], focused: [], selected: [], injected: [], bells: 0, loaded: 0, reloaded: 0,
     calls: {}, // how often each function of tabs and windows was called, by the extension or by a test
   };
   let access = sites;
@@ -401,6 +404,16 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
   }
   return {
     browser, tabs, windows, pages, events, kept, seen, dialog, openWindow, openTab, background, deliver,
+    /**
+     * Set by a test, and asked at each call the extension makes, with a name such as "tabs.get" and the first thing
+     * the call was given. What it returns says what becomes of the call: "answer", Safari does it and says nothing;
+     * "question", Safari never hears of it; a number, the answer comes that many ms late; anything else, nothing is
+     * lost.
+     * @type {null | ((name: string, what: unknown) => "answer" | "question" | number | undefined | void)}
+     */
+    loses,
+    /** Set by a test: no timer that the extension starts from now on fires. */
+    timersRest: false,
     /** Safari unloads the background, as it does 30 seconds after the last event that it was given. */
     unload() {
       background.heard = new Set(Object.keys(events).filter((name) => background.running.hears(name).length));
@@ -479,6 +492,7 @@ export async function startBridge({ lanes = 3, wake = "bell", profile = null, to
   const state = {
     lanes, wake, profile, holdMs, connects: [], beats: [], late: [], polls: 0, maxPolls: 0, refuse: null, actual: "",
     replyHeaders: {}, connectExtra: {}, requests: [], bells: [], bellSays: 0,
+    ringsAgain: 0, // ms after which it rings again for a command that nobody has asked for. 0: it rings once
     slowBodies: [], // for the next commands handed out: ms between the head of the reply and its text
     taken, turnedAway: 0, // while `taken`, another script leads and this one is sent away
     silent: null, // the path of the requests that get no answer
@@ -610,7 +624,12 @@ export async function startBridge({ lanes = 3, wake = "bell", profile = null, to
     setTimeout(() => waiting.get(id)?.({ error: `the lab: nobody answered ${type} within a minute`, at: Date.now() }), 60000).unref();
     queue.push({ id, type, payload: { sessionId: "S", ...payload }, ...(lane === undefined ? {} : { lane }) });
     for (const done of [...open]) done();
-    setTimeout(() => { if (unheard()) ring(1, "automation"); }, 50);
+    const call = () => { if (unheard()) ring(1, "automation"); };
+    setTimeout(call, 50);
+    if (state.ringsAgain) {
+      const again = setInterval(call, state.ringsAgain);
+      reply.then(() => clearInterval(again));
+    }
     return Object.assign(reply, { id });
   };
   return {
@@ -653,7 +672,7 @@ export const backgroundSource = (names = manifest().background.scripts) => names
  * @param {Record<string, number|string>} [options.tune]  constants of the background to change, e.g. shorter waits
  */
 export function startExtension(options) {
-  const { safari, bridges, known = true, token = bridges[0]?.token, builtIn = "", tune = {}, source = backgroundSource() } = options;
+  const { safari, bridges, known = true, token = bridges[0]?.token, builtIn = "", tune = {}, source = backgroundSource(), life = new Map() } = options;
   let text = source.replace(/^const BRIDGE_PORTS = .*$/m, `const BRIDGE_PORTS = [${bridges.map((bridge) => new URL(bridge.base).port)}];`);
   for (const [name, value] of Object.entries(tune)) {
     const line = new RegExp(`^(const ${name.replace("$", "\\$")} = )[^;]+;`, "m");
@@ -680,6 +699,7 @@ export function startExtension(options) {
     },
     (id) => { timers.delete(id); clear(id); },
   ];
+  const resting = (start) => (...args) => (safari.timersRest ? 0 : start(...args));
   const [startTimer, stopTimer] = timer(setTimeout, clearTimeout);
   const [startBeat, stopBeat] = timer(setInterval, clearInterval);
   // A listener of a background that is gone must not run, so each start has its own view of the events.
@@ -705,11 +725,20 @@ export function startExtension(options) {
   };
   let reloaded = null;
   // What is left of a background that is gone must not act: its calls do nothing and never come back.
-  const living = (api) => new Proxy(api, {
+  const living = (api, path = "") => new Proxy(api, {
     get(target, name) {
       const value = target[name];
-      if (typeof value === "function") return (...args) => (alive ? value(...args) : new Promise(() => {}));
-      return value && typeof value === "object" && !value.addListener ? living(value) : value;
+      if (typeof value !== "function") {
+        return value && typeof value === "object" && !value.addListener ? living(value, `${path}${String(name)}.`) : value;
+      }
+      return (...args) => {
+        const lost = alive ? safari.loses?.(path + String(name), args[0]) : "question";
+        if (lost === "question") return new Promise(() => {});
+        const answer = value(...args);
+        if (!lost) return answer;
+        Promise.resolve(answer).catch(() => {}); // nobody hears of its error either
+        return lost === "answer" ? new Promise(() => {}) : sleep(lost).then(() => (alive ? answer : new Promise(() => {})));
+      };
     },
   });
   const shared = living(safari.browser);
@@ -751,9 +780,14 @@ export function startExtension(options) {
   const said = (...args) => log.push(args.map(String).join(" "));
   const world = vm.createContext({
     browser, chrome: browser, fetch: request, crypto: webcrypto, addEventListener() {},
-    TextEncoder, TextDecoder, URL, URLSearchParams, Headers, Request, Response, AbortController, AbortSignal, Event, Blob, atob, btoa,
-    setTimeout: startTimer, clearTimeout: stopTimer, setInterval: startBeat, clearInterval: stopBeat, structuredClone, performance,
+    TextEncoder, TextDecoder, URL, URLSearchParams, Headers, Request, Response, AbortController, Event, Blob, atob, btoa,
+    AbortSignal: { timeout: (ms) => (safari.timersRest ? new AbortController().signal : AbortSignal.timeout(ms)) },
+    setTimeout: resting(startTimer), clearTimeout: stopTimer, setInterval: resting(startBeat), clearInterval: stopBeat,
+    structuredClone, performance,
     document: { readyState: "complete", addEventListener() {} },
+    // The page of the background can load itself again. What it keeps in sessionStorage stays until Safari unloads it.
+    location: { reload: () => { stop(); safari.seen.reloaded += 1; startExtension({ ...options, known: false, token: "", life }); } },
+    sessionStorage: { getItem: (key) => life.get(key) ?? null, setItem: (key, value) => { life.set(key, String(value)); } },
     localStorage: {
       getItem: (key) => safari.kept.page.get(key) ?? null,
       setItem: (key, value) => { safari.kept.page.set(key, String(value)); },
@@ -784,7 +818,7 @@ export function startExtension(options) {
   };
   Object.assign(safari.background, {
     running: extension, bridges: bridges.map((bridge) => bridge.base),
-    start: () => startExtension({ ...options, known: false, token: "" }), // it finds the rest in storage
+    start: () => startExtension({ ...options, known: false, token: "", life: new Map() }), // it finds the rest in storage
   });
   safari.seen.loaded += 1;
   vm.runInContext(text, world, { filename: "background.js" });

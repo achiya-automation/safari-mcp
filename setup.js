@@ -257,7 +257,7 @@ export function nextStep(facts, told = new Set()) {
     return {
       id: "wake", step: "type_code", codeUntil: expiresAt, say, open: inFront(say),
       detail: "Safari MCP worked here before and does not answer now. A click on its icon wakes it.",
-      hint: `Safari can turn an extension off after an update. ${notOnYet}`,
+      hint: `Safari can turn an extension off after an update. ${notOnYet} If the icon is there and a click on it changes nothing, quit Safari and open it again.`,
     };
   }
 

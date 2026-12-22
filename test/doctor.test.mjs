@@ -10,7 +10,7 @@
  * Run:  node --test test/doctor.test.mjs
  */
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { doctorReport } from "../doctor.js";
@@ -108,6 +108,12 @@ test("whether the Mac is locked, and whether a tab of the person's may be used",
   assert.match(report({ userTabs: false }), /^ℹ️ Tab adoption \(SAFARI_MCP_ALLOW_USER_TABS\): off \(default\)/m);
 });
 
+test("a Safari that macOS slows down is told apart from one that does not work", () => {
+  assert.match(report({ resting: true }), /^🐢 Safari: macOS slows it down right now, .* Every tool works, and a call can take longer\.$/m);
+  assert.match(report({ resting: true }), /^Safari MCP doctor — 2\/2 checks passed\n/);
+  for (const resting of [false, null]) assert.doesNotMatch(report({ resting }), /slows/);
+});
+
 // ── The real server, on a Mac of stand-ins ──────────────────────────────────
 
 const doctor = async (server) => (await server.call("safari_doctor")).content[0].text;
@@ -151,8 +157,14 @@ test("the server's own report: a profile needs Automation, and an extension that
     '✅ Automation: allowed, so Safari says which window belongs to the profile "Work".',
   ]);
   assert.match(text, /^• Accessibility: allowed, /m);
+  assert.doesNotMatch(text, /slows/);
 
+  // With every window covered Safari gets what background work gets.
+  const ps = join(mac.bin, "ps");
+  writeFileSync(ps, '#!/bin/sh\ncase "$*" in "-o pri= -p "*) echo "   4" ;; *) exec /bin/ps "$@" ;; esac\n');
+  chmodSync(ps, 0o755);
   mac.allows({ automation: -1743 });
+  assert.match(await doctor(server), /^🐢 Safari: macOS slows it down right now/m);
   assert.match(await doctor(server), /^❌ Automation: macOS does not let Safari MCP ask Safari which window belongs to the profile "Work"\.\n {3}→ System Settings/m);
 });
 

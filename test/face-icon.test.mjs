@@ -232,6 +232,27 @@ test("a new Safari has forgotten the button and the menu, so both are made again
   assert.deepEqual(browser.menu.map((item) => item.id), ["resume", "show-agent-tabs", "close-idle-agent-tabs", "line", "pointer"]);
 });
 
+test("an answer that Safari loses is asked for again, and the button does not stay behind", async () => {
+  const lose = (name, key) => {
+    const browser = fakeBrowser({ local: { ...LOCAL, mcpFaceAgent: "Claude" }, session: { mcpFaceShown: { icon: "resting" } } });
+    const [area, place] = name === "contains" ? [browser.permissions, "contains"] : [browser.storage[name], "get"];
+    const real = area[place];
+    let lost = 0;
+    area[place] = (what) => (!lost && (!key || what === key) && ++lost ? new Promise(() => {}) : real.call(area, what));
+    return { browser, lost: () => lost };
+  };
+  for (const [name, key] of [["session", "mcpFaceShown"], ["local", "mcpFaceAgent"], ["contains"], ["local", "mcpBridgeUrl"], ["local", "mcpPointer"]]) {
+    const { browser, lost } = lose(name, key);
+    const page = await backgroundPage({ browser, server: fakeServer({ status: at("resting, connected for the first time") }) });
+    await page.time.pass(10_000);
+    assert.equal(lost(), 1, `${key || name}: the test took no answer away`);
+    page.server.change(linkedin);
+    await page.time.pass(6000);
+    assert.equal(shown(page)[0], "needs", `${key || name}: the button still shows what was true before`);
+    assert.equal(browser.menu[0]?.id, "pause", `${key || name}: the menu is not filled`);
+  }
+});
+
 test("without storage for the session it works the same", async () => {
   const page = await backgroundPage({ browser: fakeBrowser({ local: { ...LOCAL }, session: null }), server: fakeServer({ status: at("waiting for the person") }) });
   assert.equal(shown(page)[0], "needs");

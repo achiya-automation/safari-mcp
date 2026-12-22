@@ -3,6 +3,7 @@ import assert from "node:assert";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { redactPath } from "../url-redact.js";
+import "./ask-once.mjs";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");

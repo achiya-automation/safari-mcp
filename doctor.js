@@ -24,18 +24,19 @@ const usedBy = (permission) => NEEDS_MORE_THAN_THE_EXTENSION.filter(({ needs }) 
  *   macos?: string,
  *   staleNode?: string | null,
  *   locked?: boolean,
+ *   resting?: boolean,
  *   userTabs?: boolean,
  *   pause?: string[],
  *   extensionOnly?: boolean,
  * }} facts `extension` is setup.js's glance(). `provesProfile`: this server is the one that asks
  * Safari which window belongs to the profile. `automation.why` is what went wrong when Safari was
  * asked something. `pageScripts` is the hidden setting "Allow JavaScript from Apple Events", or null
- * when nobody looked.
+ * when nobody looked. `resting`: macOS gives Safari only what background work gets (App Nap).
  */
 export function doctorReport({
   extension = null, safariOpen, profile = "", provesProfile = false, automation = null, helper = null, pageScripts = null,
   launcher = "the app that started Safari MCP (your terminal, your editor or Claude)", macos = "", staleNode = "",
-  locked = false, userTabs = false, pause = [], extensionOnly = EXTENSION_ONLY,
+  locked = false, resting = false, userTabs = false, pause = [], extensionOnly = EXTENSION_ONLY,
 }) {
   const checks = [];
   const check = (ok, name, says, todo = "") => checks.push({ ok, lines: [`${ok ? "✅" : "❌"} ${name}: ${says}`, ...(!ok && todo ? [`   → ${todo}`] : [])] });
@@ -116,5 +117,8 @@ export function doctorReport({
       : locked
         ? "🔒 Screen: locked — page tools keep working, screenshots and safari_save_pdf are drawn by the page itself, safari_native_* fall back to page events (isTrusted=false) unless requireTrusted:true."
         : "🔓 Screen: unlocked — every tool, native input and screen captures included.");
+  if (resting) {
+    lines.push("🐢 Safari: macOS slows it down right now, because the screen is locked or its windows are covered. Every tool works, and a call can take longer.");
+  }
   return lines.join("\n");
 }

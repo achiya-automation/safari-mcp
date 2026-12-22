@@ -22,6 +22,7 @@ import {
   PAIRING_TTL_MS,
 } from "../pairing.js";
 import { fakeBrowser, fakeServer, popover } from "./face-harness.mjs";
+import "./ask-once.mjs";
 
 const tempFile = () => join(mkdtempSync(join(tmpdir(), "safari-mcp-pairing-")), "pairing");
 const KEY = "a".repeat(64);
