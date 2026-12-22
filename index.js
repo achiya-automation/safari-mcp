@@ -708,7 +708,7 @@ async function _waitForVerifiedProfileExtension(timeoutMs) {
 }
 
 // Without a profile AppleScript can do most of the work, so a call waits only while a wake is under
-// way that may still bring the extension: a second as a rule, and never longer than 8 (wake.js).
+// way that may still bring the extension, and never longer than 8 seconds (wake.js).
 async function _waitForExtensionToWake(type) {
   _wakeWorker(type);
   while (_waker.busy() && !_extensionConnected) await new Promise((resolve) => setTimeout(resolve, 100));
