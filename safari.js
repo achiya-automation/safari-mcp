@@ -1739,7 +1739,7 @@ function _axStampJs(findExpr, scroll = true, id = "mcpax-0") {
       if (path.indexOf(el) >= 0 || (t && t.nodeType === 1 && t.contains(el))) ax.back();
     };
     var ax = window.__mcpAx = {
-      el: el,
+      el: el, id: '${id}',
       on: function() { el.setAttribute('id', '${id}'); first.forEach(function(t) { view.addEventListener(t, heard, true); }); },
       back: function() {
         first.forEach(function(t) { view.removeEventListener(t, heard, true); });
@@ -1752,7 +1752,13 @@ function _axStampJs(findExpr, scroll = true, id = "mcpax-0") {
       text: (el.innerText || el.textContent || __mcpValue(el, el.value) || '').trim().substring(0, 50)});
   })()`;
 }
-const _AX_UNSTAMP_JS = "(function(){var a=window.__mcpAx;if(a){a.back();delete window.__mcpAx;}})()";
+
+// Puts the id back where no event did: the press failed, or the page never heard of it. Nobody waits
+// for this. After a click that opened another page an answer can take many seconds, and the user's
+// tab would stay away all that time.
+function _axUnstamp(id) {
+  runJS(`(function(){var a=window.__mcpAx;if(a&&a.id==='${id}'){a.back();delete window.__mcpAx;}})()`).catch(() => {});
+}
 
 // The id comes from here and not from the page's reply: a page could name one of another window.
 async function _axStamp(findExpr, scroll = true) {
@@ -2039,6 +2045,7 @@ function _offRoute(fn) { return _pageRoute.run(null, fn); }
 let _appleScriptJS = { allowed: null, at: 0 };
 export async function appleScriptJSAllowed({ fresh = false } = {}) {
   if (!fresh && _appleScriptJS.allowed !== null && Date.now() - _appleScriptJS.at < 60000) return _appleScriptJS.allowed;
+  if (!(await isSafariRunning())) return null; // the question itself would open Safari
   let allowed = null;
   try {
     await execFileAsync("osascript", ["-e", 'tell application "Safari" to do JavaScript "1" in document 1'], { timeout: 8000 });
@@ -2940,7 +2947,7 @@ async function _nativeClickImpl({ selector, text, x, y, ref, doubleClick = false
     if (!clicked) throw err;
     throw Object.assign(new Error(`One click reached ${target.tag}, and the double click was not completed: ${err.message}. Look at the page before you repeat it.`, { cause: err }), { told: true });
   } finally {
-    await runJS(_AX_UNSTAMP_JS).catch(() => {});
+    _axUnstamp(target.id);
   }
   const clickType = doubleClick ? 'Native double-clicked' : 'Native clicked';
   const label = target.tag + (target.text ? ` "${target.text}"` : '');
@@ -3589,7 +3596,7 @@ async function _nativeTypeImpl({ value, selector, ref }) {
     await _helperAxDom(target.id, "value", p.next);
     await runJS(`(function(){try{window.__mcpAx.el.setSelectionRange(${p.caret},${p.caret})}catch(_){}})()`).catch(() => {});
   } finally {
-    await runJS(_AX_UNSTAMP_JS).catch(() => {});
+    _axUnstamp(target.id);
   }
   return `Typed ${value.length} chars into ${target.tag} (accessibility input, isTrusted; Safari stayed in the background)`;
 }

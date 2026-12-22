@@ -7,7 +7,9 @@
  * A script is answered only in the exact form native-window.js writes it, so a change to a script
  * reaches the tests instead of being answered the way the fake assumes. Everything the two were
  * asked is in `log`, in order. `after(what, action)` runs `action` once, right after the first step
- * whose log line matches `what`: the person at the Mac moves things while a call runs.
+ * whose log line matches `what`: the person at the Mac moves things while a call runs. A test that
+ * runs more than this module answers the rest itself: `other(script)` for further scripts, and
+ * `step(line, run)` for steps of its own.
  */
 import { windowsScript } from "../native-window.js";
 
@@ -31,6 +33,7 @@ export function fakeWindows({ windows, session, front = windows[0].id, profile =
       if (at >= 0) app.hooks.splice(at, 1)[0][1](app);
     }
   };
+  app.step = step;
   app.after = (what, action) => { app.hooks.push([what, action]); return app; };
   app.selected = (id) => selected(byId(id));
   app.window = byId;
@@ -89,7 +92,7 @@ export function fakeWindows({ windows, session, front = windows[0].id, profile =
         return `${w.id}:${w.current}:${w.tabs.length}`;
       });
     }
-    if (app.other) return app.other(script, step);
+    if (app.other) return app.other(script);
     throw new Error(`the fake Safari does not answer this script:\n${script}`);
   };
 
