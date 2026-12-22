@@ -3067,7 +3067,9 @@ function _isBatchSemanticFailure(result) {
   if (Array.isArray(result)) return result.some(_isBatchSemanticFailure);
   if (result && typeof result === "object") return result.ok === false;
   if (typeof result !== "string") return false;
-  return /(?:^|\n)\s*(?:\{"error":")?(?:Element not found|Not found|Tab not found|TIMEOUT|No click target|Typed 0 chars|Nothing was chosen)\b/i.test(result) ||
+  // What is not there, what does not take it, and an editor that does not show what it was given.
+  return /(?:^|\n)\s*(?:\{"error":")?(?:(?:Element|Tab|Text|Source|Target) not found|Not found|No click target|TIMEOUT)\b/i.test(result) ||
+    /(?:^|\n)\s*(?:Typed 0 chars|Nothing was chosen|Element is DISABLED|The field took nothing|The text was given to the editor|ERROR: Closure)\b/i.test(result) ||
     /(?:^|\n)\s*Selected:\s*(?:\(index -1\))?\s*$/im.test(result);
 }
 

@@ -85,7 +85,16 @@ test("partial form misses and zero-effect mutations stop a batch", () => {
   assert.equal(failed({ ok: false, error: "missing" }), true);
   assert.equal(failed('Nothing was chosen: this list has no "Berlin". It has: Paris | Rome'), true);
   assert.equal(failed('Filled: #name\nNothing was chosen: this list is disabled'), true, "one field of a form");
+  for (const said of [
+    "Element is DISABLED \u2014 cannot fill",
+    "The field took nothing of the text. Look at the page before you go on",
+    'The text was given to the editor, which now shows "old". Look at the page before you go on',
+    "ERROR: Closure/Medium editor detected \u2014 safari_fill cannot replace existing content",
+    "Text not found: Terms (scrolled to bottom)",
+    "Source not found: #card",
+  ]) assert.equal(failed(said), true, said);
   assert.equal(failed('Selected: "Nothing was chosen" (index 2)'), false);
+  assert.equal(failed("Filled the editor: 5 chars"), false);
   assert.equal(failed("Filled: #field1\nFilled: #field2"), false);
 });
 
