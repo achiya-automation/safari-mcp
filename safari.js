@@ -7128,13 +7128,24 @@ export async function extractTables({ selector, limit = 10 }) {
   const sel = selector ? `'${escJsSingleQuote(selector)}'` : "'table'";
   return runJS(
     `(function(){
-      var tables = [...document.querySelectorAll(${sel})].slice(0, ${Number(limit)});
-      return JSON.stringify(tables.map(function(table, ti) {
-        var headers = [...table.querySelectorAll('thead th, thead td, tr:first-child th')].map(function(th){ return th.textContent.trim(); });
-        var rows = [...table.querySelectorAll('tbody tr, tr')].slice(headers.length ? 0 : 1).map(function(tr) {
-          return [...tr.querySelectorAll('td, th')].map(function(td){ return td.textContent.trim().substring(0, 200); });
-        });
-        return { index: ti, headers: headers, rows: rows.slice(0, 100), rowCount: rows.length };
+      // A selector may name the box around a table. A set, because it may name the table as well.
+      var tables = new Set();
+      document.querySelectorAll(${sel}).forEach(function(el) {
+        (/^(TABLE|THEAD|TBODY|TFOOT)$/.test(el.tagName) ? [el] : el.querySelectorAll('table')).forEach(function(table) { tables.add(table); });
+      });
+      function cells(tr) { return [...tr.cells].map(function(cell){ return cell.textContent.trim(); }); }
+      return JSON.stringify([...tables].slice(0, ${Number(limit)}).map(function(table, ti) {
+        // The table's own rows, those of its head first, and not those of a table inside one of its cells.
+        var rows = [...table.rows];
+        // Without a head, a first row of nothing but header cells is one. In a row like "Mon, 9-17" the header cell
+        // names the row, and stays in it.
+        var head = table.tHead ? table.tHead.rows.length : 0;
+        if (!head && rows[0] && rows[0].cells.length && [...rows[0].cells].every(function(cell){ return cell.tagName === 'TH'; })) head = 1;
+        return {
+          index: ti, headers: rows.slice(0, head).flatMap(cells),
+          rows: rows.slice(head, head + 100).map(function(tr){ return cells(tr).map(function(text){ return text.substring(0, 200); }); }),
+          rowCount: rows.length - head
+        };
       }));
     })()`
   );
