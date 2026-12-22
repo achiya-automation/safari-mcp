@@ -255,12 +255,15 @@ test("from macOS 26 on a whole page is drawn at once, and Safari is not asked ab
 
 // ---------- an extension that does not answer, or does not capture ----------
 
-test("when the extension does not say in time whether the tab is on show, no tab is switched", async () => {
-  const app = session({ extension: new Error("Extension timeout after 10000ms") });
-  const picture = await take(app, "safari_screenshot");
-  assert.equal(picture.drawn, SHOP);
-  assert.match(picture.said, /because the extension did not say in time whether its tab is on show\..* exact: true shows the tab/);
-  assertUntouched(app, "safari_screenshot");
+// The second one is a tab that its page took to another site: the call may go on there with a new receipt.
+test("when the extension does not say whether the tab is on show, no tab is switched", async () => {
+  for (const why of ["Extension timeout after 10000ms", "Tab safety: the receipt is not valid for this origin"]) {
+    const app = session({ extension: new Error(why) });
+    const picture = await take(app, "safari_screenshot");
+    assert.equal(picture.drawn, SHOP, why);
+    assert.match(picture.said, /because it is not certain that its tab is on show\..* exact: true shows the tab/);
+    assertUntouched(app, "safari_screenshot");
+  }
 });
 
 test("an extension too old to say where its tab stands captures, as it always did", async () => {

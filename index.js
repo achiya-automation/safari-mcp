@@ -4013,13 +4013,14 @@ function _drawInPageViaExtension({ fullPage = false, selector = null, how = {} }
 
 // Whether the page draws itself although the screen is not locked. The extension captures what a
 // window shows: its selected tab, and the part of that page in view. It would first select a tab that
-// is behind another one, and so take away the tab the user looks at: that is for `exact` only. An
-// extension too old to say where its tab stands captures, as it always did.
+// is behind another one, and so take away the tab the user looks at: that is for `exact` only. When
+// the answer does not come, the page draws itself as well. An extension too old to say where its tab
+// stands captures, as it always did.
 async function _drawsItself({ fullPage, exact, receipt }, how) {
   if (fullPage) how.drawn = "whole";
   else if (!exact) {
     const at = await _locateTab({ receipt: receipt || _getActiveReceipt() }, 10000)
-      .catch((err) => (/Unknown command|Tab safety:/.test(err.message) ? null : { active: null }));
+      .catch((err) => (/Unknown command/.test(err.message) ? null : { active: null }));
     if (at?.active === false) how.drawn = "behind";
     else if (at?.active === null) how.drawn = "unsure";
   }

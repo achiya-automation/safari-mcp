@@ -4226,7 +4226,7 @@ async function _pictured(capture, what, { exact = false, how = {} } = {}) {
 // What a reply says of a picture the page drew itself: why it did, and what such a picture can lack.
 const _DRAWN_BECAUSE = {
   behind: "another tab is on show in its window, and stays there",
-  unsure: "the extension did not say in time whether its tab is on show",
+  unsure: "it is not certain that its tab is on show",
   whole: "a window shows only a part of a page",
   locked: "the screen is locked",
   refused: "Safari's window could not be captured",
