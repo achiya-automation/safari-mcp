@@ -81,3 +81,21 @@ test("a page restored from the back-forward cache resumes rendering", async () =
   assert.equal(ran, 1);
   assert.equal(document.visibilityState, "visible");
 });
+
+// command-content.js asks the background who owns the tab, and asks again for up to 4.5 s
+// while the worker wakes up. The page can leave in the meantime; an answer that lands
+// afterwards must not arm the document nobody shows.
+test("an ownership answer that lands after the page left does not start it", async () => {
+  const { window, document } = hiddenPage();
+  let ran = 0;
+  window.fire("pagehide", { persisted: true });
+  window.post({ __mcp: "keep_rendering_v1" });
+  window.requestAnimationFrame(() => ran++);
+  await tick();
+  assert.equal(ran, 0, "no frame runs in a page the tab left");
+  assert.equal(document.visibilityState, "hidden");
+  window.fire("pageshow", { persisted: true });
+  await tick();
+  assert.equal(ran, 1, "the answer is remembered for when the tab comes back to it");
+  assert.equal(document.visibilityState, "visible");
+});

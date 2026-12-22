@@ -227,6 +227,7 @@ if (!window.__mcpKeepRendering) {
     // shared, and every later injection in that tab stalled (20.12.2026). On pagehide the
     // page goes back to Safari's own frames, which a page nobody shows never gets.
     var owned = false;
+    var left = false; // between pagehide and a return from the back-forward cache
     function disable() {
       if (!on) return;
       on = false;
@@ -244,13 +245,14 @@ if (!window.__mcpKeepRendering) {
     }
     window.addEventListener("message", function (e) {
       if (e.source === window && e.data && e.data.__mcp === "keep_rendering_v1") {
+        // command-content.js may get its answer seconds later, after the page has left.
         owned = true;
-        enable();
+        if (!left) enable();
       }
     });
-    window.addEventListener("pagehide", function () { disable(); });
+    window.addEventListener("pagehide", function () { left = true; disable(); });
     // Back in the same owned tab from the back-forward cache: render again.
-    window.addEventListener("pageshow", function (e) { if (owned && e && e.persisted) enable(); });
+    window.addEventListener("pageshow", function () { left = false; if (owned) enable(); });
     window.__mcpKeepRendering = true;
   })();
 }
