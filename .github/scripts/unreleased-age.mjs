@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// כמה זמן יושב תיקון שכבר במיין אבל עדיין לא שוחרר.
-// מדפיס age_hours=<n> ל-GITHUB_OUTPUT. 0 = אין מה לשחרר.
+// How long a fix has been on main without a release.
+// Prints age_hours=<n> for GITHUB_OUTPUT. 0 means that there is nothing to release.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
-/** תוכן הסעיף [Unreleased] בלבד, בלי הכותרת ובלי הגרסה שאחריו. */
+/** Only what the [Unreleased] section holds, without its heading and the version after it. */
 export function unreleasedBody(changelog) {
   const start = changelog.search(/^## \[Unreleased\]\s*$/m);
   if (start === -1) return "";
@@ -22,12 +22,12 @@ function main() {
     console.log("age_hours=0");
     return;
   }
-  // ponytail: התג האחרון לפי תאריך, לא לפי semver — התגים כאן נוצרים בסדר כרונולוגי.
+  // The last tag by date, not by semver: the tags here are made one after the other.
   let tag = null;
   try {
     tag = git("describe", "--tags", "--abbrev=0");
   } catch {
-    /* ריפו בלי תגים */
+    /* a repository without tags */
   }
   const range = tag ? `${tag}..HEAD` : "HEAD";
   const since = (...paths) =>
@@ -36,8 +36,8 @@ function main() {
       .filter(Boolean)
       .at(-1);
 
-  // נופלים אחורה ולא לאפס: [Unreleased] עם תוכן זה תמיד משהו שלא הופץ, וכשל-פתוח
-  // כאן פירושו משקיף שותק בדיוק במקרה שהוא נועד לתפוס.
+  // Falls back to an earlier date, never to zero: text under [Unreleased] always stands for something that did
+  // not ship, and a watcher that gives up here is silent in the one case it is there for.
   const oldest = since("CHANGELOG.md") ?? since() ?? (tag && git("log", "-1", "--format=%cI", tag));
   if (!oldest) {
     console.log("age_hours=0");
