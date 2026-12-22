@@ -5,7 +5,7 @@
 // The agent does not choose the path. The text comes from a page, and a page that could talk an
 // agent into a path could plant a file anywhere the user can write. Every file goes to one
 // private folder, gets a fresh name, is readable by this account only, and is deleted after an
-// hour.
+// hour. The process that wrote it does that. When it ended before, the next one that writes does.
 
 import { chmodSync, lstatSync, mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -26,8 +26,8 @@ function _privateDir(dir) {
   if ((st.mode & 0o077) !== 0) chmodSync(dir, 0o700);
 }
 
-// Old files first, so the folder stays small however often this runs.
-function _prune(dir, now) {
+// Old files first, so the folder stays small however often this runs. `room` is for a file that is about to be written.
+function _prune(dir, now, room = 0) {
   let files = [];
   try {
     files = readdirSync(dir)
@@ -39,7 +39,7 @@ function _prune(dir, now) {
       .sort((a, b) => a.at - b.at);
   } catch { return; }
   files.forEach((file, i) => {
-    if (now - file.at > OUTPUT_KEEP_MS || files.length - i >= OUTPUT_KEEP_FILES) {
+    if (now - file.at > OUTPUT_KEEP_MS || files.length - i > OUTPUT_KEEP_FILES - room) {
       try { unlinkSync(join(dir, file.name)); } catch { /* already gone */ }
     }
   });
@@ -49,10 +49,11 @@ function _prune(dir, now) {
 export function saveOutput(text, kind, { dir = outputDir(), now = Date.now() } = {}) {
   const body = String(text ?? "");
   _privateDir(dir);
-  _prune(dir, now);
+  _prune(dir, now, 1);
   const safeKind = String(kind).replace(/[^a-z0-9_-]/gi, "") || "output";
   const file = join(dir, `${safeKind}-${now}-${randomBytes(4).toString("hex")}.txt`);
   writeFileSync(file, body, { mode: 0o600, flag: "wx" });
+  setTimeout(() => _prune(dir, Date.now()), OUTPUT_KEEP_MS + 1000).unref(); // the last file of a day would stay else
   const lines = body ? body.split("\n").length : 0;
   return `Saved to ${file} (${body.length.toLocaleString("en-US")} characters, ${lines.toLocaleString("en-US")} lines). Search or read it with your own file tools; it is deleted after an hour.`;
 }

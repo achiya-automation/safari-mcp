@@ -9,10 +9,10 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync, utimesSync, chmodSync, symlinkSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync, utimesSync, chmodSync, symlinkSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { saveOutput, pageAsText, OUTPUT_KEEP_FILES } from "../output-file.js";
+import { saveOutput, pageAsText, OUTPUT_KEEP_FILES, OUTPUT_KEEP_MS } from "../output-file.js";
 
 const scratch = () => mkdtempSync(join(tmpdir(), "safari-mcp-output-test-"));
 
@@ -51,6 +51,26 @@ test("files older than an hour go, and the folder keeps at most 50", () => {
   const left = readdirSync(dir);
   assert.ok(!left.includes("page-1-aaaa.txt"));
   assert.equal(left.length, OUTPUT_KEEP_FILES);
+});
+
+test("a file goes after its hour, also when no other one is saved, and not before", (t) => {
+  // The reply says that it is deleted after an hour. It stayed until the next save, which may never come.
+  const dir = join(scratch(), "output");
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now });
+  const save = () => {
+    const [, file] = saveOutput("what a page said", "page", { dir }).match(/^Saved to (\S+) /);
+    utimesSync(file, Date.now() / 1000, Date.now() / 1000); // the disk has a clock of its own
+    return file;
+  };
+  const files = Array.from({ length: OUTPUT_KEEP_FILES }, save);
+  t.mock.timers.tick(OUTPUT_KEEP_MS);
+  assert.ok(files.every(existsSync), "it is there for the whole hour");
+  const later = save(); // makes room for itself, and deletes nothing else
+  assert.equal(readdirSync(dir).length, OUTPUT_KEEP_FILES);
+  t.mock.timers.tick(2000);
+  assert.equal(readdirSync(dir).length, 1);
+  assert.ok(existsSync(later), "the one from a second ago has its hour before it");
 });
 
 test("a folder another account could read is made private; a link in its place is refused", () => {
