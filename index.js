@@ -4577,7 +4577,7 @@ server.tool(
 
 server.tool(
   "safari_wait_for_new_tab",
-  "Wait for a tab that opens from now on, and return its title and address. Without the Safari extension it becomes this session's current tab; with it, only a tab that this session opened does, and its receipt is returned. To click what opens a window and work in it, take safari_run_script's step click_and_open_popup.",
+  "Wait for a tab that opens from now on, such as a popup or a sign-in window, and return its title and address. Without the Safari extension it becomes this session's current tab; with it, only a tab that this session opened does, and its receipt is returned. To click what opens a window and work in it, take safari_run_script's step click_and_open_popup.",
   {
     timeout: z.coerce.number().optional().describe("Timeout in ms (default: 10000)"),
     urlContains: z.string().optional().describe("Only match new tabs whose URL contains this string"),
@@ -5008,7 +5008,7 @@ server.tool(
 
 server.tool(
   "safari_run_script",
-  "Look at a page, or take several steps in it, in one call. With `url` it opens its own background tab, waits for the page, runs the steps and closes the tab, also after a failure (keepOpen:true leaves it open and returns its receipt). With `receipt` it works in your tab. A step is {do:\"<action>\", …its parameters}: any safari_* tool by name, or read, see (snapshot), shot, eval, go, wait {text | selector | js | url | ms}. Stops at the first step that fails and says what ran. Returns what the steps read, pictures included; return:\"all\" adds the replies of the others. {do:\"help\", tool:\"<name>\"} lists an action's parameters.",
+  "Look at a page, or run a batch of steps in it, in one call. With `url` it opens its own background tab, waits for the page, runs the steps and closes the tab, also after a failure (keepOpen:true leaves it open and returns its receipt). With `receipt` it works in your tab. A step is {do:\"<action>\", …its parameters}: any safari_* tool by name, or read, see (snapshot), shot, eval, go, wait {text | selector | js | url | ms}. Stops at the first step that fails and says what ran. Returns what the steps read, pictures included; return:\"all\" adds the replies of the others. {do:\"help\", tool:\"<name>\"} lists an action's parameters.",
   {
     url: z.string().optional().describe("Open this address in a tab of its own"),
     receipt: _RECEIPT_PARAM,

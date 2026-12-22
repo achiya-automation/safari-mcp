@@ -170,7 +170,7 @@ export async function runBatch({ url, receipt, steps, keepOpen, return: tell, ti
   if (url && !/^https?:\/\//i.test(url)) throw unusable(`\`url\` has to be a whole web address, with its https:// or http://. This is "${url.slice(0, 40)}".`);
   const actions = new Map([...host.tools, ...OWN]);
   actions.delete("safari_run_script"); // it runs the steps, and cannot be one
-  const plan = planOf(steps ?? (url ? [{ do: "read" }] : []), actions);
+  const plan = planOf(steps?.length ? steps : url ? [{ do: "read" }] : [], actions);
   const time = timeFor(Math.min(Math.max(Number(timeout) || 45_000, 1000), 110_000), host.cancelled);
   try {
     const place = url && !keepOpen ? await host.look(time.signal) : host.here;

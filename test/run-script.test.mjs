@@ -56,6 +56,7 @@ for (const [mode, options] of [["with a profile", { profile: "Automation" }], ["
       assert.deepEqual([reply.isError, reply.content.length], [false, 1]);
       assert.deepEqual(s.safari.commands.map((command) => command.type), ["new_tab", "evaluate", "read_page", "close_tab"]);
       assert.equal(s.safari.opened.length, 0);
+      assert.deepEqual(page(await run(s, { url: SHOP, steps: [] })), page(reply), "an empty list of steps is one left out");
     });
 
     test("what the steps read comes back in their order, the picture too, and the clicks between them say nothing", async () => {
