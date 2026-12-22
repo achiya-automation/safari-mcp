@@ -251,12 +251,14 @@ export async function startServer(t, { mac = makeMac(t), port = undefined, profi
 
     /**
      * A command, the way the server of a second client sends it. Resolves to { result } or
-     * { error, dispatched, code, ran }.
+     * { error, dispatched, code, ran }, whatever else the reply says.
      */
     async send(type, payload = {}) {
       const headers = { ...json, "x-local-token": mac.secret(".safari-mcp-proxy-token") };
-      const { code, body } = await call(bridge, "POST", "/proxy-command", headers, { type, payload, profile });
-      return code === 200 ? body : { status: code, ...body };
+      const reply = await call(bridge, "POST", "/proxy-command", headers, { type, payload, profile });
+      if (reply.code !== 200) return { status: reply.code, ...reply.body };
+      const { result, error, dispatched, code, ran } = reply.body;
+      return error ? { error, dispatched, code, ran } : { result };
     },
 
     /** An agent with the tools: agent(name, args) resolves to { text, isError }. */
@@ -298,9 +300,11 @@ export async function startServer(t, { mac = makeMac(t), port = undefined, profi
           asked.catch(() => {}); // a test may end with the page still waiting
           return asked;
         },
-        /** Safari loads its background script, which connects. `code` is the end of the handshake. */
-        async load() {
-          const id = randomBytes(16).toString("hex");
+        /**
+         * Safari loads its background script, which connects. `code` is the end of the handshake. With the
+         * id of a script that was there before, that one connects again.
+         */
+        async load(id = randomBytes(16).toString("hex")) {
           const hello = await connect(id);
           const { code } = hello.code === 200 && profile ? await post(id, "/extension-verified") : hello;
           const worker = {

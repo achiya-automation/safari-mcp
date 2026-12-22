@@ -1431,7 +1431,6 @@ try {
           const cmd = _dequeueHttpCommand(pollingWorkerId);
           if (cmd) {
             done();
-            _extensionLastPollTime = Date.now(); // its request was open until now
             res.writeHead(200, { "Content-Type": "application/json" });
             res.end(JSON.stringify(cmd));
           }
@@ -1444,6 +1443,7 @@ try {
         const done = () => {
           clearTimeout(timer);
           _httpPollWaiters.delete(check);
+          if (pollingWorkerId === _activeHttpWorkerId) _extensionLastPollTime = Date.now(); // it listened until now
         };
         _httpPollWaiters.add(check);
         req.on("close", done); // client went away

@@ -120,6 +120,29 @@ test("a read whose worker is gone is answered by the next one, and is not sent a
   assert.equal(ran, "no");
 });
 
+test("one that was met while the leader still listened proves nothing when that request is over", async (t) => {
+  const { server, extension, worker } = await connected(t);
+  const asks = worker.poll();
+  await server.secs(0.2);
+  const older = await extension.load(); // a script of this extension that outlived a reload
+  assert.equal(older.code, 423, "the leader listens");
+  const click = server.send("click", { selector: "#buy" });
+  const command = (await asks).body;
+  assert.equal((await extension.load(older.id)).code, 423, "the leader was heard of after it");
+  await worker.answer(command, "clicked");
+  assert.deepEqual(await click, { result: "clicked" });
+
+  const last = worker.poll();
+  await server.secs(0.2);
+  const another = await extension.load();
+  assert.equal(another.code, 423);
+  last.catch(() => {});
+  last.gone(); // Safari has ended the leader
+  await server.secs(0.2);
+  assert.equal((await extension.load(another.id)).code, 423);
+  assert.equal((await extension.load()).code, 200, "one that comes after it has taken its place");
+});
+
 test("a worker of another profile never proves anything, and waits as before", async (t) => {
   const { server, worker } = await connected(t);
   const click = server.send("click", { selector: "#buy" });
