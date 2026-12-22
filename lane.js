@@ -285,7 +285,13 @@ export function patience({ since, budget, holder, now }) {
 
 const secs = (ms) => `${Math.max(1, Math.round(ms / 1000))} s`;
 const mins = (ms) => `${Math.round(ms / 60_000)} min`;
-const plain = (type) => String(type).replace(/_/g, " ");
+// Parts of a tool that are no tool themselves. The agent never asked for them by these names.
+const PARTS = new Map([
+  ["get_tab_receipt", "question about this tab"], ["get_tab_locus", "question about this tab"],
+  ["mark_tab", "mark on this tab"], ["click_open_popup", "click"],
+]);
+const plain = (type) => PARTS.get(type) ?? String(type).replace(/_/g, " ");
+const tool = (type) => (PARTS.has(type) ? `the ${plain(type)}` : `safari_${type}`);
 const ABOUT_TABS = new Set([
   "new_tab", "close_tab", "switch_tab", "list_tabs", "get_tab_receipt", "get_tab_locus", "mark_tab", "show_tab", "reload_extension",
 ]);
@@ -315,8 +321,8 @@ function taken({ type, reads, gone, waited }) {
   const what = type === "evaluate" ? "script" : plain(type);
   if (reads) {
     const happened = gone
-      ? `The connection to the Safari extension was lost during safari_${type}.`
-      : `${aboutTabs ? "The Safari extension" : "The page"} did not answer safari_${type} within ${secs(waited)}.`;
+      ? `The connection to the Safari extension was lost during ${tool(type)}.`
+      : `${aboutTabs ? "The Safari extension" : "The page"} did not answer ${tool(type)} within ${secs(waited)}.`;
     const next = gone || aboutTabs
       ? "If it repeats, run safari_doctor."
       : "If it repeats, the page is stuck: reload it or open it in a new tab.";
@@ -377,7 +383,7 @@ function neverStarted({ session, waited, running, waiting, lanes, pollAgo, now }
  */
 export function emptyAnswer({ type, reads = false }) {
   return reads
-    ? { code: "MAYBE_RAN", ran: "no", message: `The page gave safari_${type} no answer: it is loading, or it moved on in that moment. Nothing changed; call again in a moment.` }
+    ? { code: "MAYBE_RAN", ran: "no", message: `The page gave ${tool(type)} no answer: it is loading, or it moved on in that moment. Nothing changed; call again in a moment.` }
     : { code: "MAYBE_RAN", ran: "maybe", message: `The page took the ${plain(type)} and gave no answer: it may have moved on in that moment. It may have happened: look at the page before repeating it.` };
 }
 
