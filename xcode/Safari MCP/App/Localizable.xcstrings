@@ -44,6 +44,17 @@
         }
       }
     },
+    "%@ is done" : {
+      "comment" : "Title of a notification: the agent finished a job. The variable is its name.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ סיים"
+          }
+        }
+      }
+    },
     "%@ is opening" : {
       "comment" : "The state in one sentence. The variable is the name of an AI agent, which is also an app.",
       "localizations" : {
@@ -85,16 +96,16 @@
                   "value" : "%1$@ עובד בדף אחד"
                 }
               },
-              "two" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%1$@ עובד בשני דפים"
-                }
-              },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "%1$@ עובד ב‑%2$lld דפים"
+                }
+              },
+              "two" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%1$@ עובד בשני דפים"
                 }
               }
             }
@@ -157,6 +168,70 @@
         }
       }
     },
+    "%@, and %lld more" : {
+      "comment" : "A notification: a job the agent finished, and how many others ended at the same time.",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%1$@, and one more"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%1$@, and %2$lld more"
+                }
+              }
+            }
+          }
+        },
+        "he" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%1$@, ועוד אחת"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%1$@, ועוד %2$lld"
+                }
+              },
+              "two" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%1$@, ועוד שתיים"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%@, on %@" : {
+      "comment" : "A notification: what the agent needs from the person, and the website it is about. For example “The code from your phone, on clinic.example”.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@, on %2$@"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@, ב‑%2$@"
+          }
+        }
+      }
+    },
     "%lld jobs are waiting." : {
       "comment" : "How many agents were stopped in the middle of something.",
       "localizations" : {
@@ -187,16 +262,16 @@
                   "value" : "עבודה אחת מחכה."
                 }
               },
-              "two" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "שתי עבודות מחכות."
-                }
-              },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "%lld עבודות מחכות."
+                }
+              },
+              "two" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "שתי עבודות מחכות."
                 }
               }
             }
@@ -234,16 +309,16 @@
                   "value" : "ועוד דבר אחד מחכה לך"
                 }
               },
-              "two" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "ועוד שני דברים מחכים לך"
-                }
-              },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "ועוד %lld דברים מחכים לך"
+                }
+              },
+              "two" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "ועוד שני דברים מחכים לך"
                 }
               }
             }
@@ -281,16 +356,16 @@
                   "value" : "דף אחד נשאר פתוח, ואף אחד לא משתמש בו"
                 }
               },
-              "two" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "שני דפים נשארו פתוחים, ואף אחד לא משתמש בהם"
-                }
-              },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "%lld דפים נשארו פתוחים, ואף אחד לא משתמש בהם"
+                }
+              },
+              "two" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "שני דפים נשארו פתוחים, ואף אחד לא משתמש בהם"
                 }
               }
             }
@@ -316,6 +391,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "נפתח חלון של ספארי, ושם מאשרים"
+          }
+        }
+      }
+    },
+    "About %@" : {
+      "comment" : "Menu item. The variable is the name of the app.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "מידע על %@"
           }
         }
       }
@@ -361,19 +447,30 @@
                   "value" : "ועוד דף אחד"
                 }
               },
-              "two" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "ועוד שני דפים"
-                }
-              },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "ועוד %lld דפים"
                 }
+              },
+              "two" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "ועוד שני דפים"
+                }
               }
             }
+          }
+        }
+      }
+    },
+    "Bigger Text" : {
+      "comment" : "Menu item in the View menu.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "טקסט גדול יותר"
           }
         }
       }
@@ -385,6 +482,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "מביא את הדף הזה לחזית"
+          }
+        }
+      }
+    },
+    "Call me when Claude needs me" : {
+      "comment" : "A switch: macOS shows a notification when the agent waits for the person.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "לקרוא לי כשקלוד צריך אותי"
           }
         }
       }
@@ -488,6 +596,17 @@
         }
       }
     },
+    "Click here to connect them again." : {
+      "comment" : "A notification, below “Claude can’t reach Safari”. “Them” are the agent and Safari.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "לוחצים כאן כדי לחבר ביניהם מחדש."
+          }
+        }
+      }
+    },
     "Clicking on %@" : {
       "comment" : "What an agent does right now. The variable is the name of a website.",
       "localizations" : {
@@ -495,6 +614,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "לוחץ ב‑%@"
+          }
+        }
+      }
+    },
+    "Close" : {
+      "comment" : "Menu item in the Window menu: closes the window.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "סגירה"
           }
         }
       }
@@ -555,12 +685,12 @@
       }
     },
     "Done" : {
-      "comment" : "Button: ends the setup.",
+      "comment" : "Button: the person did what the agent was waiting for, or is through with the setup.",
       "localizations" : {
         "he" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "סיום"
+            "value" : "סיימתי"
           }
         }
       }
@@ -620,6 +750,39 @@
         }
       }
     },
+    "Help" : {
+      "comment" : "Title of a menu.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "עזרה"
+          }
+        }
+      }
+    },
+    "Hide %@" : {
+      "comment" : "Menu item: hides this app. The variable is the name of the app.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "הסתרת %@"
+          }
+        }
+      }
+    },
+    "Hide Others" : {
+      "comment" : "Menu item: hides all other apps.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "הסתרת יישומים אחרים"
+          }
+        }
+      }
+    },
     "Hide This Tip" : {
       "comment" : "Quiet button below a tip.",
       "localizations" : {
@@ -675,6 +838,17 @@
         }
       }
     },
+    "Minimize" : {
+      "comment" : "Menu item in the Window menu: moves the window into the Dock.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "מזעור"
+          }
+        }
+      }
+    },
     "Move Safari MCP to the Applications folder" : {
       "comment" : "The app was opened from where it was downloaded.",
       "localizations" : {
@@ -693,6 +867,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "החלון לא נפתח? לפתוח שוב"
+          }
+        }
+      }
+    },
+    "Normal Text Size" : {
+      "comment" : "Menu item in the View menu.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "גודל טקסט רגיל"
           }
         }
       }
@@ -752,6 +937,17 @@
         }
       }
     },
+    "Open Wikipedia in Safari and tell me in one sentence what today’s featured article is" : {
+      "comment" : "The first question for Claude. It is written into Claude’s window, and the person sends it.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "לפתוח את ויקיפדיה בספארי ולספר לי במשפט אחד מה הערך המומלץ של היום"
+          }
+        }
+      }
+    },
     "Opening %@" : {
       "comment" : "What an agent does right now. The variable is the name of a website.",
       "localizations" : {
@@ -763,6 +959,28 @@
         }
       }
     },
+    "Privacy and Security" : {
+      "comment" : "Menu item in the Help menu.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "פרטיות ואבטחה"
+          }
+        }
+      }
+    },
+    "Quit %@" : {
+      "comment" : "Menu item. The variable is the name of the app.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "סיום %@"
+          }
+        }
+      }
+    },
     "Reading %@" : {
       "comment" : "What an agent does right now. The variable is the name of a website.",
       "localizations" : {
@@ -770,6 +988,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "קורא ב‑%@"
+          }
+        }
+      }
+    },
+    "Report a Problem" : {
+      "comment" : "Menu item in the Help menu.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "דיווח על בעיה"
           }
         }
       }
@@ -840,6 +1069,17 @@
         }
       }
     },
+    "Safari MCP Help" : {
+      "comment" : "Menu item in the Help menu. “Safari MCP” is the name of the app.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "עזרה ל‑Safari MCP"
+          }
+        }
+      }
+    },
     "Safari turned the extension off after an update" : {
       "comment" : "Why the first step has to be done again.",
       "localizations" : {
@@ -847,6 +1087,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ספארי כיבה את ההרחבה אחרי עדכון"
+          }
+        }
+      }
+    },
+    "Show All" : {
+      "comment" : "Menu item: shows all hidden apps again.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "הצגת כל היישומים"
+          }
+        }
+      }
+    },
+    "Smaller Text" : {
+      "comment" : "Menu item in the View menu.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "טקסט קטן יותר"
           }
         }
       }
@@ -1104,6 +1366,17 @@
         }
       }
     },
+    "Turn on in System Settings" : {
+      "comment" : "Quiet button: opens the page where macOS lets this app show notifications.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "להדליק בהגדרות המערכת"
+          }
+        }
+      }
+    },
     "Two clicks and Claude is in Safari" : {
       "comment" : "Heading of the setup window.",
       "localizations" : {
@@ -1148,6 +1421,17 @@
         }
       }
     },
+    "View" : {
+      "comment" : "Title of a menu.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "תצוגה"
+          }
+        }
+      }
+    },
     "Waiting for **Install** in Claude’s window" : {
       "comment" : "The words between ** are bold. “Install” is the button in Claude’s own window, which is in English.",
       "localizations" : {
@@ -1166,6 +1450,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "מחכה לטעינה של %@"
+          }
+        }
+      }
+    },
+    "Window" : {
+      "comment" : "Title of a menu.",
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "חלון"
           }
         }
       }
