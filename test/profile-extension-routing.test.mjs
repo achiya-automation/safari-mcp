@@ -11,6 +11,7 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { leaseBuildVerdict } from "../worker-upgrade.js";
+import { createLine } from "../lane.js";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
@@ -196,7 +197,7 @@ test("a healthy HTTP worker keeps its lease unless reload grants an exact one-sh
   );
   assert.ok(
     staleTimer.indexOf("_activeHttpWorkerHasDispatchedRequest()") <
-      staleTimer.indexOf('_drainOnDisconnect("HTTP poll timeout")'),
+      staleTimer.indexOf("_drainOnDisconnect()"),
     "stale cleanup must not drain a dispatched command"
   );
   assert.match(staleTimer, /pending\.reloadHandoff === _reloadHttpWorkerHandoff/);
@@ -293,29 +294,29 @@ test("HTTP command dispatch and results stay bound to exactly one worker", () =>
   const events = [];
   const harness = Function(
     "clearTimeout", "_armReloadHttpWorkerHandoff", "_cancelReloadHttpWorkerHandoff", "events",
+    "_line", "_pauseHold", "_commandsAtOnce",
     `const _pendingRequests = new Map();
      const _commandQueue = [];
+     let _reloadHttpWorkerHandoff = null;
      ${dequeueSource}
      ${responseSource}
+     const request = (cmd) => ({
+       as: cmd.type, call: {}, since: Date.now(), timeoutMs: 30000,
+       dispatchedWorkerId: "",
+       startedAt: 0,
+       timer: null,
+       armTimer: () => "armed",
+       reloadHandoff: null,
+       resolve: (value) => events.push(["resolved", cmd.id, value]),
+       reject: (error) => events.push(["rejected", cmd.id, error.message]),
+     });
      return {
        add: (cmd) => {
-         _pendingRequests.set(cmd.id, {
-           dispatchedWorkerId: "",
-           timer: 1,
-           reloadHandoff: null,
-           resolve: (value) => events.push(["resolved", cmd.id, value]),
-           reject: (error) => events.push(["rejected", cmd.id, error.message]),
-         });
+         _pendingRequests.set(cmd.id, request(cmd));
          _commandQueue.push(cmd);
        },
        addWebSocket: (cmd) => {
-         _pendingRequests.set(cmd.id, {
-           dispatchedWorkerId: "",
-           timer: 1,
-           reloadHandoff: null,
-           resolve: (value) => events.push(["resolved", cmd.id, value]),
-           reject: (error) => events.push(["rejected", cmd.id, error.message]),
-         });
+         _pendingRequests.set(cmd.id, request(cmd));
        },
        addOrphan: (cmd) => _commandQueue.push(cmd),
        dequeue: _dequeueHttpCommand,
@@ -327,14 +328,24 @@ test("HTTP command dispatch and results stay bound to exactly one worker", () =>
     () => {},
     () => true,
     () => {},
-    events
+    events,
+    createLine(),
+    () => null,
+    () => 1
   );
 
   harness.addOrphan({ id: "expired", type: "click" });
   harness.add({ id: "click-1", type: "click" });
+  assert.deepEqual(
+    [harness.pending("click-1").startedAt, harness.pending("click-1").timer],
+    [0, null],
+    "the time a command may run does not start while it stands in line"
+  );
   const command = harness.dequeue("worker-a");
   assert.equal(command.id, "click-1");
   assert.equal(harness.pending("click-1").dispatchedWorkerId, "worker-a");
+  assert.ok(harness.pending("click-1").startedAt > 0);
+  assert.equal(harness.pending("click-1").timer, "armed");
   assert.equal(harness.dequeue("worker-b"), null, "the same click must never be delivered twice");
 
   assert.equal(

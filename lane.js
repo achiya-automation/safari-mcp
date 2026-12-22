@@ -42,6 +42,8 @@ export const RUN_FORGOTTEN_MS = 360_000;
 export const NO_BEAT_MS = 20_000;
 /** A session served within this time is around, and the others leave one lane for it. */
 export const COMPANY_MS = 60_000;
+/** An extension that sleeps wakes within a minute. After this much silence it is not asleep. */
+const LONG_SILENCE_MS = 180_000;
 
 const sessionOf = (command) => command.payload?.sessionId ?? "";
 const receiptOf = (command) => command.payload?.receipt ?? "";
@@ -166,14 +168,14 @@ export function nextAmongLanes(queue, servedAt, runs, state) {
 export function createLine() {
   /** @type {Map<string, number>} */
   const servedAt = new Map(); // session -> its last turn, the session served longest ago first
-  /** @type {Map<string, number>} */
-  const lanes = new Map(); // worker -> how many commands it runs at once, when that is more than one
+  /** @type {Map<string, { count: number, named: boolean }>} */
+  const offers = new Map(); // worker -> what it was promised, when that is more than every worker gets
   /** @type {Map<string, Run>} */
   const runs = new Map(); // command id -> its run
   let lastTurn = 0;
   let beatAt = 0;
 
-  const lanesOf = (worker) => lanes.get(worker) || 1;
+  const lanesOf = (worker) => offers.get(worker)?.count || 1;
 
   // The runs of the other workers do not count: they lost the lease, and nothing is sent to them.
   function runsOf(worker, now) {
@@ -187,15 +189,20 @@ export function createLine() {
   return {
     lanesOf,
     runsOf,
+    /** Whether its commands carry the name of the agent, for the pointer on the page. */
+    isNamed: (worker) => Boolean(offers.get(worker)?.named),
 
-    /** How many commands at once this worker was promised on /connect. `leader` holds the lease. */
-    offer(worker, count, leader = "") {
-      lanes.delete(worker);
-      if (count > 1) lanes.set(worker, count);
+    /**
+     * What this worker was promised on /connect: how many commands at once, and the agent's name
+     * beside each of them. `leader` holds the lease.
+     */
+    offer(worker, count, { leader = "", named = false } = {}) {
+      offers.delete(worker);
+      if (count > 1 || named) offers.set(worker, { count, named });
       // Safari starts a new worker for every profile whenever it wakes the extension.
-      for (const other of lanes.keys()) {
-        if (lanes.size <= 64) break;
-        if (other !== leader && other !== worker) lanes.delete(other);
+      for (const other of offers.keys()) {
+        if (offers.size <= 64) break;
+        if (other !== leader && other !== worker) offers.delete(other);
       }
     },
 
@@ -212,10 +219,13 @@ export function createLine() {
       if (next < 0) return null;
       const [command] = queue.splice(next, 1);
       const session = sessionOf(command);
-      lastTurn = Math.max(now, lastTurn + 1); // two turns in one millisecond still have an order
-      servedAt.delete(session);
-      servedAt.set(session, lastTurn);
-      if (servedAt.size > 500) servedAt.delete(servedAt.keys().next().value);
+      // Drawing the pointer is no call of the agent, so it does not cost the session its turn.
+      if (command.type !== "pointer") {
+        lastTurn = Math.max(now, lastTurn + 1); // two turns in one millisecond still have an order
+        servedAt.delete(session);
+        servedAt.set(session, lastTurn);
+        if (servedAt.size > 500) servedAt.delete(servedAt.keys().next().value);
+      }
       let lane = laneOf(command);
       // It passes a run that may never end. Under the same name the worker would put it behind that one.
       if (running.some((run) => run.lane === lane)) lane = `${lane}~${String(command.id).slice(0, 8)}`;
@@ -272,6 +282,7 @@ export function patience({ since, budget, holder, now }) {
 // ---------- what a call without an answer is told ----------
 
 const secs = (ms) => `${Math.max(1, Math.round(ms / 1000))} s`;
+const mins = (ms) => `${Math.round(ms / 60_000)} min`;
 const plain = (type) => String(type).replace(/_/g, " ");
 const ABOUT_TABS = new Set([
   "new_tab", "close_tab", "switch_tab", "list_tabs", "get_tab_receipt", "get_tab_locus", "mark_tab", "show_tab", "reload_extension",
@@ -286,9 +297,9 @@ const ABOUT_TABS = new Set([
  *   running?: { type: string, session: string, at: number, sameTab?: boolean } | null,
  *   waiting?: number, lanes?: number, pollAgo?: number | null, now?: number,
  * }} call
- *   `gone`: the worker that had the command is no longer there. `waited`: how long the page had it,
- *   or how long the call stood in line. `pollAgo`: null when no extension ever asked for work here,
- *   undefined when this process cannot know.
+ *   `gone`: the worker that had the command, or the server it went through, is no longer there.
+ *   `waited`: how long the page had it, or how long the call stood in line. `pollAgo`: null when no
+ *   extension ever asked for work here, undefined when this process cannot know.
  * @returns {Answer}
  */
 export function noAnswer({ type, session = "", reads = false, dispatched, gone = false, waited, running = null, waiting = 0, lanes = 1, pollAgo, now = 0 }) {
@@ -302,7 +313,7 @@ function taken({ type, reads, gone, waited }) {
   const what = type === "evaluate" ? "script" : plain(type);
   if (reads) {
     const happened = gone
-      ? `The Safari extension restarted during safari_${type}.`
+      ? `The connection to the Safari extension was lost during safari_${type}.`
       : `${aboutTabs ? "The Safari extension" : "The page"} did not answer safari_${type} within ${secs(waited)}.`;
     const next = gone || aboutTabs
       ? "If it repeats, run safari_doctor."
@@ -310,7 +321,7 @@ function taken({ type, reads, gone, waited }) {
     return { code: "MAYBE_RAN", ran: "no", message: `${happened} Nothing changed; reading again is safe. ${next}` };
   }
   const happened = gone
-    ? `The Safari extension restarted during the ${what}.`
+    ? `The connection to the Safari extension was lost during the ${what}.`
     : `${aboutTabs ? "The Safari extension" : "The page"} took the ${what} and did not answer within ${secs(waited)}.`;
   const next = type === "reload_extension"
     ? "wait a few seconds, then run safari_doctor."
@@ -343,12 +354,29 @@ function neverStarted({ session, waited, running, waiting, lanes, pollAgo, now }
         "Repeat this call once; if it fails again, run safari_doctor: it says what is missing.",
     };
   }
+  if (pollAgo > LONG_SILENCE_MS) {
+    return {
+      code: "ASLEEP", ran: "no",
+      message: `Nothing ran. The Safari extension has not asked for work for ${mins(pollAgo)}. If Safari is closed, open it. ` +
+        "Repeat this call once; if it fails again, run safari_doctor: it says what is missing.",
+    };
+  }
   const silent = pollAgo === undefined ? "is not connected right now" : `has not asked for work for ${secs(pollAgo)}`;
   return {
     code: "ASLEEP", ran: "no",
     message: `Nothing ran. The Safari extension ${silent}: Safari puts it to sleep, and it wakes within a minute. ` +
       "Repeat this call once; if it fails again, run safari_doctor.",
   };
+}
+
+/**
+ * The page answered with nothing where an answer is due. That is a page which was replaced or
+ * closed while the command ran in it, so what an action did there cannot be known from here.
+ */
+export function emptyAnswer({ type, reads = false }) {
+  return reads
+    ? { code: "MAYBE_RAN", ran: "no", message: `The page gave safari_${type} no answer: it is loading, or it moved on in that moment. Nothing changed; call again in a moment.` }
+    : { code: "MAYBE_RAN", ran: "maybe", message: `The page took the ${plain(type)} and gave no answer: it may have moved on in that moment. It may have happened: look at the page before repeating it.` };
 }
 
 /** What every call is told while the person at the Mac has paused the agents. */

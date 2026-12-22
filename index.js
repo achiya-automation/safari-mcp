@@ -36,6 +36,10 @@ import { redactUrl, redactPath, redactUrlFields, redactRequestList, redactLinks 
 import { createSafariSessionHintReader } from "./safari-session-hint.js";
 import { createStaleWorkerPolicy, leaseBuildVerdict, LEASE_BUILD_PREFERENCE_MS, HOME_CONTEXT_ALIVE_MS } from "./worker-upgrade.js";
 import {
+  LINE_TICK_MS, MAX_LANES, MAX_WAIT_MS,
+  createLine, failureLine, lineError, noAnswer, patience, pausedAnswer, withAnswer,
+} from "./lane.js";
+import {
   createLedger as createWorkerLedger,
   noteConnect as ledgerNoteConnect,
   noteVerdict as ledgerNoteVerdict,
@@ -1070,17 +1074,129 @@ const _pendingRequests = new Map();
 // Command queue: commands waiting to be picked up by HTTP-polling extension
 const _commandQueue = [];
 
+// ========== THE LINE (lane.js) ==========
+// Who goes next, how long a call waits and what it is told when no answer comes is decided in
+// lane.js. This part keeps the queue and the clock, and does what was decided.
+const _line = createLine();
+
+function _wakeWorker(_reason) {} // provided by polish/wake
+function _pauseHold() { return null; } // provided by polish/control
+
+// Closing its own tab, asking whose tab it is and drawing the pointer go on while the agents are paused.
+const _RUNS_WHILE_PAUSED = new Set(["close_tab", "get_tab_receipt", "get_tab_locus", "show_tab", "reload_extension", "pointer"]);
+
+/** How long ago the extension asked for work: null when it never did, undefined when only the primary knows. */
+function _pollAgo(now = Date.now()) {
+  if (!_isExtensionHost) return undefined;
+  return _extensionLastPollTime ? now - _extensionLastPollTime : null;
+}
+
+/** Side by side, commands heat the Mac faster: close to the limit of the thermal gate they go one by one. */
+function _commandsAtOnce() {
+  return _THERMAL_FILE && _chipTemp() >= _THERMAL_MAX - 5 ? 1 : MAX_LANES;
+}
+
 function _dequeueHttpCommand(workerId) {
-  while (_commandQueue.length > 0) {
-    const cmd = _commandQueue.shift();
-    const pending = _pendingRequests.get(cmd.id);
-    // A request timer can expire while its command is at the head of the queue.
-    // Never deliver an orphaned or already-claimed mutation out of band.
-    if (!pending || pending.dispatchedWorkerId) continue;
-    pending.dispatchedWorkerId = workerId;
-    return cmd;
+  _heedThePause();
+  const now = Date.now();
+  // A worker that answered its reload is on its way out, and what it took now would go with it.
+  if (_reloadHttpWorkerHandoff?.armed && _reloadHttpWorkerHandoff.expiresAt >= now) return null;
+  // Never deliver an orphaned or already-claimed mutation out of band.
+  for (let i = _commandQueue.length - 1; i >= 0; i--) {
+    const pending = _pendingRequests.get(_commandQueue[i].id);
+    if (!pending || pending.dispatchedWorkerId) _commandQueue.splice(i, 1);
   }
-  return null;
+  const command = _line.take(_commandQueue, workerId, {
+    now, atOnce: _commandsAtOnce(), nameOf: ({ id }) => _pendingRequests.get(id).as,
+  });
+  if (command) _startRun(_pendingRequests.get(command.id), workerId, now);
+  return command;
+}
+
+/** A worker has the command now. Until here it waited, from here on it runs, on a clock of its own. */
+function _startRun(pending, workerId, now) {
+  pending.dispatchedWorkerId = workerId;
+  pending.startedAt = now;
+  pending.call.waited = now - pending.since;
+  // A heavy DOM (facebook.com, business.facebook.com) can take well past 30s for a single
+  // read_page/snapshot. Rather than raise every timeout — which would make a genuinely stuck
+  // worker hang for just as long — let the extension's mid-command heartbeat re-arm this
+  // deadline. No heartbeat, no extension: it still fails fast. hardDeadline is the ceiling, so
+  // a worker that beats forever cannot hang us.
+  pending.hardDeadline = now + Math.max(pending.timeoutMs * 4, 180000);
+  pending.timer = pending.armTimer();
+}
+
+/** Ends a command without an answer from the page: its caller gets the error. */
+function _failCommand(id, error) {
+  const pending = _pendingRequests.get(id);
+  if (!pending) return;
+  clearTimeout(pending.timer);
+  _pendingRequests.delete(id);
+  // Out of the queue as well, or the extension could take a click long after its caller gave up.
+  const at = _commandQueue.findIndex((command) => command.id === id);
+  if (at >= 0) _commandQueue.splice(at, 1);
+  if (pending.reloadHandoff) _cancelReloadHttpWorkerHandoff(pending.reloadHandoff);
+  pending.reject(error);
+}
+
+/** Takes the commands that no worker has yet out of the line. They never run, and `error()` is what their callers get. */
+function _dropQueuedCommands(matches, error) {
+  for (const { id, type } of [..._commandQueue]) if (matches(type)) _failCommand(id, error());
+}
+
+/** The worker is gone, and with it whatever it had in its hands. */
+function _loseRunningCommands() {
+  const now = Date.now();
+  for (const [id, { startedAt, as, reads }] of [..._pendingRequests]) {
+    if (startedAt) _failCommand(id, lineError(noAnswer({ type: as, reads, dispatched: true, gone: true, waited: now - startedAt }), true));
+  }
+  _line.clear();
+}
+
+/** For a call that waits before it has a command in the line: throws when the person paused the agents. */
+function _endIfPaused() {
+  const hold = _pauseHold();
+  if (hold) throw lineError(pausedAnswer(hold));
+}
+
+/** Waiting ends at once when the person pauses the agents. What runs already is not taken back. */
+function _heedThePause() {
+  const hold = _commandQueue.length ? _pauseHold() : null;
+  if (hold) _dropQueuedCommands((type) => !_RUNS_WHILE_PAUSED.has(type), () => lineError(pausedAnswer(hold)));
+}
+
+// Looks at the calls that wait: once a second, and only while any do. What ends a wait is its own
+// time, a command that holds Safari for long, or a pause, and none of them comes with an event.
+let _lineTimer = null;
+function _lookAtTheLine() {
+  clearTimeout(_lineTimer);
+  _heedThePause();
+  const now = Date.now();
+  const atOnce = _commandsAtOnce();
+  const waiting = _commandQueue.length;
+  let next = LINE_TICK_MS;
+  for (const command of [..._commandQueue]) {
+    const pending = _pendingRequests.get(command.id);
+    if (!pending) continue;
+    const holder = _line.inTheWay(command, _activeHttpWorkerId, { now, atOnce });
+    const left = patience({ since: pending.since, budget: pending.budget, holder, now });
+    if (left > 0) {
+      next = Math.min(next, left);
+      continue;
+    }
+    _failCommand(command.id, lineError(noAnswer({
+      type: pending.as, session: pending.session, reads: pending.reads, dispatched: false, waited: now - pending.since,
+      running: holder && {
+        type: holder.as, session: holder.command.payload.sessionId || "", at: holder.at,
+        sameTab: Boolean(command.payload.receipt) && command.payload.receipt === holder.command.payload.receipt,
+      },
+      waiting, lanes: _line.lanesOf(_activeHttpWorkerId), pollAgo: _pollAgo(now), now,
+    })));
+  }
+  // Time alone lets some commands start: a stuck tab may be closed, a session is alone again.
+  _wakeHttpPolls();
+  if (_commandQueue.length) _lineTimer = setTimeout(_lookAtTheLine, next);
 }
 
 // ========== WEBSOCKET SERVER (for Chrome extensions / direct WebSocket) ==========
@@ -1109,7 +1225,7 @@ try {
     ws.on("close", () => {
       _extensionConnected = false;
       _extensionWs = null;
-      _drainOnDisconnect("WebSocket close");
+      _drainOnDisconnect();
       console.error("[Safari MCP] Extension disconnected (WebSocket)");
     });
   });
@@ -1460,10 +1576,12 @@ try {
         let accepted = false;
         try {
           const msg = JSON.parse(body);
+          _line.end(msg.id); // also when its caller has given up: the page is free again
           accepted = _handleExtensionResponse(msg, respondingWorkerId);
         } catch {}
         res.writeHead(accepted ? 200 : 409);
         res.end(accepted ? "ok" : "Result was not accepted");
+        _wakeHttpPolls(); // what waited for this one may go now
       });
       return;
     }
@@ -1732,8 +1850,10 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow")}
       req.on("data", (chunk) => { if (bodyTooLarge || res.headersSent) return; body += chunk; if (body.length > MAX_BODY_SIZE) { bodyTooLarge = true; res.writeHead(413); res.end("Payload too large"); req.destroy(); } });
       req.on("end", async () => {
         if (bodyTooLarge) return;
+        let asked = "";
         try {
           const { type, payload, profile = "" } = JSON.parse(body);
+          asked = type;
           const hostProfile = process.env.SAFARI_PROFILE || "";
           if (profile !== hostProfile) {
             res.writeHead(409, { "Content-Type": "application/json" });
@@ -1776,8 +1896,9 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow")}
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ result }));
         } catch (err) {
+          const { message, dispatched, code, ran } = withAnswer(err, { type: asked });
           res.writeHead(200, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: err.message, dispatched: err.dispatched }));
+          res.end(JSON.stringify({ error: message, dispatched, code, ran }));
         }
       });
       return;
@@ -1920,7 +2041,7 @@ const _staleHttpTimer = setInterval(() => {
       _connectingHttpWorkers.clear();
       _reloadHttpWorkerHandoff = null;
       _wakeHttpPolls();
-      _drainOnDisconnect("HTTP poll timeout");
+      _drainOnDisconnect();
       console.error("[Safari MCP] Extension disconnected (HTTP poll timeout)");
     }
   }
@@ -1938,29 +2059,29 @@ function _dropWedgedHttpWorker(reason) {
   _connectingHttpWorkers.clear();
   _reloadHttpWorkerHandoff = null;
   _wakeHttpPolls();
-  _drainOnDisconnect(`wedged worker: ${reason}`);
+  _drainOnDisconnect();
   console.error(`[Safari MCP] Extension worker dropped as wedged (${reason})`);
 }
 
 // Drain pending requests and command queue on disconnect — allows fast fallback to AppleScript
-function _drainOnDisconnect(reason) {
+function _drainOnDisconnect() {
   if (process.env.SAFARI_PROFILE) {
     _profileExtensionVerified = false;
     // ponytail: in a named profile nothing can run a drained command instead, so rejecting
     // queued work only turns "worker parked for a few seconds" into a hard error (seen live
     // 4.9.26: the first new_tab after idle died with "Extension disconnected: HTTP poll
     // timeout"). Leave the queue alone — the next verified worker polls it, and every request
-    // still dies on its own timer, which also removes it from the queue.
+    // still ends when its patience does (_lookAtTheLine), which also removes it from the queue.
+    // What the worker had taken is another matter: nobody will ever answer it.
+    _loseRunningCommands();
     return;
   }
   // Reject all in-flight requests immediately (instead of waiting for timeout)
-  const queued = new Set(_commandQueue.map((c) => c.id));
-  for (const [id, pending] of _pendingRequests) {
-    clearTimeout(pending.timer);
-    if (pending.reloadHandoff) _cancelReloadHttpWorkerHandoff(pending.reloadHandoff);
-    pending.reject(Object.assign(new Error(`Extension disconnected: ${reason}`), { dispatched: !queued.has(id) }));
+  _loseRunningCommands();
+  for (const { id } of [..._commandQueue]) {
+    const pending = _pendingRequests.get(id);
+    if (pending) _failCommand(id, lineError(noAnswer({ type: pending.as, dispatched: false, waited: Date.now() - pending.since, pollAgo: _pollAgo() })));
   }
-  _pendingRequests.clear();
   // Clear queued commands that will never be picked up
   _commandQueue.length = 0;
 }
@@ -2017,35 +2138,48 @@ function _chipTemp() {
   }
 }
 
-async function _thermalGate(type) {
+async function _thermalGate(type, call = {}) {
   if (!_THERMAL_FILE || _THERMAL_FREE.has(type) || _chipTemp() < _THERMAL_MAX) return;
+  const from = Date.now();
   console.error(`[Safari MCP] chip at ${Math.round(_chipTemp())}°C — holding "${type}" up to ${_THERMAL_WAIT_MS / 1000}s so the Mac can cool`);
   const until = Date.now() + _THERMAL_WAIT_MS;
   while (Date.now() < until && _chipTemp() >= _THERMAL_MAX - 2) {
+    _endIfPaused();
     await new Promise((r) => setTimeout(r, 1000));
   }
+  call.waited = (call.waited || 0) + Date.now() - from;
 }
 
-function sendToExtension(type, payload = {}, timeoutMs = 30000) {
+/**
+ * Sends a command to the extension and resolves with its result. A command that ends without one
+ * rejects with { code, ran, dispatched, message } (lane.js): whether anything ran, and what to do next.
+ *
+ * `call` is the tool call the command belongs to: { as, reads, waited }. `as` is the name to give it
+ * in messages when the command's own is another one, `reads` whether it changes nothing, and `waited`
+ * how long the call has waited so far. It is brought up to date here, so that a tool that sends more
+ * than one command still waits no longer than one call may.
+ */
+function sendToExtension(type, payload = {}, timeoutMs = 30000, call = {}) {
   const reply = !_THERMAL_FILE || _THERMAL_FREE.has(type)
-    ? _sendToExtension(type, payload, timeoutMs)
-    : _thermalGate(type).then(() => _sendToExtension(type, payload, timeoutMs));
+    ? _sendToExtension(type, payload, timeoutMs, call)
+    : _thermalGate(type, call).then(() => _sendToExtension(type, payload, timeoutMs, call));
   // A password, one-time-code or card field is reported masked even by an extension built
   // before its page functions masked them (an installed app updates later than this server).
   return reply.then((result) => type === "read_page" && payload.selector
-    ? redactReadPage(result, () => _sendToExtension("get_element", payload, timeoutMs))
+    ? redactReadPage(result, () => _sendToExtension("get_element", payload, timeoutMs, call))
     : redactFieldValues(type, result));
 }
 
-function _sendToExtension(type, payload = {}, timeoutMs = 30000) {
+function _sendToExtension(type, payload = {}, timeoutMs = 30000, call = {}) {
   // If we're a secondary instance, proxy through primary
   if (!_isExtensionHost && _primaryHasExtension) {
     return _proxyToExtension(type, payload, timeoutMs);
   }
 
+  const { as = type, reads = _onlyReads(type) } = call;
   return new Promise((resolve, reject) => {
     if (!_extensionConnected) {
-      reject(Object.assign(new Error("Extension not connected"), { dispatched: false }));
+      reject(lineError(noAnswer({ type: as, dispatched: false, waited: 0, pollAgo: _pollAgo() })));
       return;
     }
     const reloadHandoff = type === "reload_extension" &&
@@ -2053,57 +2187,66 @@ function _sendToExtension(type, payload = {}, timeoutMs = 30000) {
       ? _reloadHttpWorkerHandoff
       : null;
     if (type === "reload_extension" && !reloadHandoff) {
-      reject(new Error("Extension reload handoff is unavailable"));
+      reject(withAnswer(new Error("Extension reload handoff is unavailable"), { type }));
       return;
     }
     const id = randomUUID();
-    // A heavy DOM (facebook.com, business.facebook.com) can take well past 30s for a
-    // single read_page/snapshot. Rather than raise every timeout — which would make a
-    // genuinely stuck worker hang for just as long — let the extension's mid-command
-    // heartbeat re-arm this deadline. No heartbeat, no extension: it still fails fast.
-    // hardDeadline is the ceiling, so a worker that beats forever cannot hang us.
-    const hardDeadline = Date.now() + Math.max(timeoutMs * 4, 180000);
+    const now = Date.now();
+    const since = now - (call.waited || 0);
+    // The page took this command and did not answer in time.
     const expire = () => {
-      const pending = _pendingRequests.get(id);
-      _pendingRequests.delete(id);
-      if (reloadHandoff) _cancelReloadHttpWorkerHandoff(reloadHandoff);
-      // Also drop it from the HTTP poll queue — otherwise the extension could poll this command
-      // long after the caller gave up and run a stale navigate/click out of band.
-      const qi = _commandQueue.findIndex(c => c.id === id);
-      if (qi >= 0) _commandQueue.splice(qi, 1);
-      // Still queued = never polled, so nothing ran; callers may retry elsewhere only then.
-      reject(Object.assign(new Error(`Extension timeout after ${timeoutMs}ms`), { dispatched: qi < 0 }));
-      // The worker took this command and never answered, even past the hard ceiling: it is
-      // wedged (see /heartbeat). Drop its lease now instead of waiting for the stale timer,
-      // so a fresh worker — or Safari re-spawning this one — can connect at once.
-      if (
-        pending && pending.dispatchedWorkerId && pending.dispatchedWorkerId === _activeHttpWorkerId &&
-        Date.now() >= pending.hardDeadline
-      ) {
+      const { startedAt, dispatchedWorkerId, hardDeadline } = pending;
+      const ended = Date.now();
+      _line.abandon(id);
+      _failCommand(id, lineError(noAnswer({ type: as, reads, dispatched: true, waited: ended - startedAt }), true));
+      // It never answered, even past the hard ceiling: the worker is wedged (see /heartbeat). Drop
+      // its lease now instead of waiting for the stale timer, so a fresh worker — or Safari
+      // re-spawning this one — can connect at once. One that runs several commands side by side is
+      // stuck only when every one of its places is.
+      if (dispatchedWorkerId && dispatchedWorkerId === _activeHttpWorkerId && ended >= hardDeadline && !_line.hasRoom(dispatchedWorkerId, ended)) {
         _dropWedgedHttpWorker(`${type} exceeded its hard deadline`);
       }
+      _wakeHttpPolls();
     };
-    const armTimer = () => setTimeout(expire, Math.min(timeoutMs, Math.max(0, hardDeadline - Date.now())));
-    _pendingRequests.set(id, {
+    const pending = {
+      as, reads, session: payload.sessionId || "", call, since, timeoutMs,
+      // A short timeout is a caller that would rather go on without the answer.
+      budget: timeoutMs < 30000 ? timeoutMs : MAX_WAIT_MS,
       resolve,
-      reject,
-      timer: armTimer(),
-      armTimer,
-      hardDeadline,
+      reject: (error) => {
+        const answer = withAnswer(error, { type: as, reads });
+        const { startedAt } = pending;
+        const waitedMs = (startedAt || Date.now()) - since;
+        if (type !== "pointer") console.error(`[Safari MCP] ${failureLine({ type: as, code: answer.code, waitedMs, ranMs: startedAt ? Date.now() - startedAt : null })}`);
+        reject(answer);
+      },
+      // Both clocks start when a worker takes the command (_startRun). Until then _lookAtTheLine
+      // decides how long the call waits.
+      startedAt: 0,
+      hardDeadline: 0,
+      timer: null,
+      armTimer: () => setTimeout(expire, Math.min(timeoutMs, Math.max(0, pending.hardDeadline - Date.now()))),
       reloadHandoff,
       dispatchedWorkerId: "",
-    });
+    };
+    _pendingRequests.set(id, pending);
 
     const command = { id, type, payload };
 
     // If WebSocket is connected, use it (faster)
     if (_extensionWs) {
+      _startRun(pending, "", now);
       _extensionWs.send(JSON.stringify(command));
     } else {
       // Otherwise, queue for HTTP polling
       _commandQueue.push(command);
       _wakeHttpPolls();
-      _releaseContentWakePolls();
+      if (_commandQueue.length) _lookAtTheLine();
+      // The pointer is drawn where a page is awake anyway. It is not worth waking anything for.
+      if (type !== "pointer") {
+        _wakeWorker("command");
+        _releaseContentWakePolls();
+      }
     }
   });
 }
@@ -2123,10 +2266,8 @@ const _commandTimeouts = {
   double_click: 30000, right_click: 30000, clear_field: 30000, select_option: 30000, fill_form: 30000,
   replace_editor: 30000, get_url: 30000, get_title: 30000,
 };
-// A parked profile worker wakes on Safari's 1-minute alarm at the latest (sooner when an
-// http(s) tab of the profile is open — its content script relays the wake). The two commands
-// that typically arrive first after idle must outlive that cycle instead of failing at 30s.
-if (process.env.SAFARI_PROFILE) { _commandTimeouts.new_tab = 75000; _commandTimeouts.list_tabs = 75000; }
+// These count from the moment the worker takes the command. The wait before that, for a parked
+// worker that Safari's 1-minute alarm wakes or for other sessions' commands, has a limit of its own.
 
 // ========== KEEPALIVE TAB (opt-in) ==========
 // Safari parks an idle extension worker; the first command afterwards then waits for the
@@ -2203,6 +2344,16 @@ const _noOwnershipCheck = new Set([
   "inspect_viewport", "safe_area_insets", "check_pwa", "webkit_compat",
   "verify_state", "react_select_list_options",
 ]);
+
+// Commands that change nothing, neither in the page nor in the tabs: when no answer comes, asking
+// again is safe, and the message says so.
+const _READS_STORED_DATA = new Set([
+  "get_tab_receipt", "get_tab_locus", "wait_for", "get_cookies", "local_storage", "session_storage", "export_storage",
+  "get_console", "console_filter", "network", "network_details", "list_indexed_dbs", "get_indexed_db",
+]);
+function _onlyReads(type) {
+  return _READS_STORED_DATA.has(type) || (_noOwnershipCheck.has(type) && !["new_tab", "switch_tab", "reload_extension"].includes(type));
+}
 
 // run_script action names (camelCase) that don't require an owned tab — strictly
 // read-only steps, plus newTab/switchTab/listTabs which mirror _noOwnershipCheck

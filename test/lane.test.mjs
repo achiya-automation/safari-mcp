@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
-  createLine, nextInLine, nextAmongLanes, inTheWay, laneOf, patience, noAnswer, pausedAnswer, lineError, withAnswer, failureLine, lineReport,
+  createLine, nextInLine, nextAmongLanes, inTheWay, laneOf, patience, noAnswer, emptyAnswer, pausedAnswer, lineError, withAnswer, failureLine, lineReport,
   COMPANY_MS, MAX_WAIT_MS, NO_BEAT_MS, POLL_HOLD_MS, RUN_FORGOTTEN_MS, STUCK_AFTER_MS,
 } from "../lane.js";
 
@@ -248,7 +248,7 @@ describe("what the workers have in their hands", () => {
   test("a new worker starts with nothing in its hands", () => {
     const { line, queue, take } = lineOf(3, tab("A", "a1", "r1"));
     take();
-    line.offer("w2", 3, "w");
+    line.offer("w2", 3, { leader: "w" });
     queue.push(tab("A", "a2", "r1"));
     assert.equal(line.take(queue, "w2", { now: 0 }).id, "a2");
     line.clear();
@@ -268,11 +268,25 @@ describe("what the workers have in their hands", () => {
 
   test("the worker that leads keeps its lanes however many others connect", () => {
     const { line } = lineOf(3);
-    for (let i = 0; i < 200; i++) line.offer(`other${i}`, 3, "w");
+    for (let i = 0; i < 200; i++) line.offer(`other${i}`, 3, { leader: "w" });
     assert.equal(line.lanesOf("w"), 3);
     assert.equal(line.lanesOf("other0"), 1);
-    line.offer("w", 1, "w");
+    line.offer("w", 1, { leader: "w" });
     assert.equal(line.lanesOf("w"), 1, "it connected again without them");
+  });
+
+  test("a worker is given the agent's name when it asked for it, with lanes or without", () => {
+    const line = createLine();
+    assert.equal(line.isNamed("w"), false);
+    line.offer("w", 1, { named: true });
+    assert.deepEqual([line.isNamed("w"), line.lanesOf("w")], [true, 1]);
+    line.offer("w", 3);
+    assert.deepEqual([line.isNamed("w"), line.lanesOf("w")], [false, 3], "it connected again and did not ask");
+  });
+
+  test("drawing the pointer does not cost a session its turn", () => {
+    const { take } = lineOf(1, cmd("A", "a1"), cmd("B", "b1"), cmd("A", "point", { type: "pointer" }), cmd("A", "a2"), cmd("B", "b2"));
+    assert.deepEqual([take(1), take(2), take(3), take(4), take(5)].map((command) => command.id), ["a1", "b1", "point", "a2", "b2"]);
   });
 });
 
@@ -332,6 +346,19 @@ describe("what a call without an answer is told", () => {
       "within a minute. Repeat this call once; if it fails again, run safari_doctor.");
     assert.match(noAnswer({ ...base, pollAgo: null, dispatched: false }).message, /^Nothing ran\. .*has not connected since this server started/);
     assert.match(noAnswer({ ...base, pollAgo: undefined, dispatched: false }).message, /^Nothing ran\. .*is not connected right now/);
+    const gone = noAnswer({ ...base, pollAgo: 11 * 60_000, dispatched: false });
+    assert.deepEqual([gone.code, gone.ran], ["ASLEEP", "no"]);
+    assert.match(gone.message, /^Nothing ran\. The Safari extension has not asked for work for 11 min\. If Safari is closed, open it\./);
+    assert.doesNotMatch(gone.message, /wakes within a minute/, "it would have, ten times over");
+  });
+
+  test("a page that answered with nothing: a read changed nothing, an action may have happened", () => {
+    const read = emptyAnswer({ type: "read_page", reads: true });
+    assert.deepEqual([read.code, read.ran], ["MAYBE_RAN", "no"]);
+    assert.match(read.message, /^The page gave safari_read_page no answer.* Nothing changed; call again in a moment\.$/);
+    const action = emptyAnswer({ type: "double_click" });
+    assert.deepEqual([action.code, action.ran], ["MAYBE_RAN", "maybe"]);
+    assert.match(action.message, /^The page took the double click and gave no answer.* look at the page before repeating it\.$/);
   });
 
   test("the page took it and never answered: an action may have happened, a read changed nothing", () => {
@@ -352,7 +379,7 @@ describe("what a call without an answer is told", () => {
   test("a worker that is gone is named instead of a time", () => {
     const gone = noAnswer({ ...base, dispatched: true, gone: true });
     assert.deepEqual([gone.code, gone.ran], ["MAYBE_RAN", "maybe"]);
-    assert.match(gone.message, /^The Safari extension restarted during the click\. It may have happened/);
+    assert.match(gone.message, /^The connection to the Safari extension was lost during the click\. It may have happened/);
     assert.equal(noAnswer({ ...base, type: "snapshot", reads: true, dispatched: true, gone: true }).ran, "no");
   });
 
