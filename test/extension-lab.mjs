@@ -5,7 +5,9 @@
 // startBridge()     the server's side of the bridge on a free port, with the real proof of the shared token
 // startExtension()  extension/background.js and whatever else the manifest loads, in one context
 //
-// The extension reaches the test's bridge and nothing else: its fetch refuses every other address.
+// unload() ends the background as Safari does, and an event it had a listener for loads it again. The page
+// it opens with browser.offscreen (popup/bell.html) is not the background's: it runs its own script and
+// stays. Both reach the test's bridge and nothing else: their fetch refuses every other address.
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { randomBytes, webcrypto } from "node:crypto";
@@ -81,18 +83,30 @@ function makePage(url) {
  * @param {"granted"|"unknown"|"denied"} [options.sites]  what the person said about access to websites
  * @param {string} [options.siteWords]  how Safari wrote down that every website is allowed
  */
-export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteWords = "*://*/*" } = {}) {
+export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteWords = "*://*/*", offscreen = "works", bellPauses = [30, 60, 120, 240] } = {}) {
   const tabs = new Map();
   const windows = new Map(); // id -> { id, focused }
   const pages = new Map(); // tab id -> page
   const events = {
     onUpdated: event(), onRemoved: event(), onActivated: event(), onCreated: event(), storageChanged: event(),
     onAlarm: event(), permissionAdded: event(), permissionRemoved: event(),
+    onMessage: event(), onConnect: event(), onStartup: event(), onInstalled: event(),
   };
+  // The background that is loaded, how to load it again, and whom it may reach: startExtension() fills
+  // these in. `heard`: the events that load it when it is not there.
+  const background = { running: null, start: null, bridges: [], heard: new Set() };
+  const rouse = (name) => {
+    if (background.running || !background.heard.has(name)) return null;
+    background.start();
+    return background.running;
+  };
+  for (const [name, shared] of Object.entries(events)) {
+    shared.addListener((...args) => { for (const call of rouse(name)?.hears(name) || []) call(...args); });
+  }
   const kept = { local: {}, session: {}, page: new Map(), scripts: new Map(), alarms: new Map(), bell: null };
   const seen = {
     asked: [], captures: 0, windowsCreated: 0, writes: [], lastTabClosed: 0, loads: 0, maxLoads: 0,
-    badges: [], reloads: [], focused: [], selected: [], injected: [],
+    badges: [], reloads: [], focused: [], selected: [], injected: [], bells: 0, loaded: 0,
   };
   let access = sites;
   let nextTab = 100;
@@ -316,11 +330,18 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
     offscreen: {
       createDocument: async (options) => {
         await wait();
+        if (offscreen === "fails") throw new Error("Unable to create the offscreen document.");
         if (kept.bell) throw new Error("Only a single offscreen document may be created.");
-        kept.bell = { ...options };
+        kept.bell = { ...options, close: runPage(options.url, { reach: background.bridges, tell: deliver, pauses: bellPauses }) };
+        seen.bells += 1;
       },
       hasDocument: async () => { await wait(); return Boolean(kept.bell); },
-      closeDocument: async () => { await wait(); kept.bell = null; },
+      closeDocument: async () => {
+        await wait();
+        if (!kept.bell) throw new Error("No current offscreen document.");
+        kept.bell.close();
+        kept.bell = null;
+      },
     },
     storage: { local: area("local"), session: area("session"), onChanged: events.storageChanged },
     alarms: {
@@ -336,8 +357,33 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
     },
   };
 
+  if (offscreen === "missing") delete browser.offscreen; // Safari before 27.3
+
+  /** A message to the background, which Safari loads for it when it is not there. */
+  async function deliver(message, sender) {
+    await wait();
+    return (background.running || rouse("onMessage"))?.message(message, sender);
+  }
+
   return {
-    browser, tabs, windows, pages, events, kept, seen, dialog, openWindow, openTab,
+    browser, tabs, windows, pages, events, kept, seen, dialog, openWindow, openTab, background, deliver,
+    /** Safari unloads the background, as it does 30 seconds after the last event that it was given. */
+    unload() {
+      background.heard = new Set(Object.keys(events).filter((name) => background.running.hears(name).length));
+      background.running.stop();
+    },
+    /** Safari quits. What was stored stays, the background and the page of browser.offscreen do not. */
+    quit() {
+      background.running?.stop();
+      background.heard = new Set();
+      kept.bell?.close();
+      kept.bell = null;
+    },
+    /** Safari starts, and loads the background once in every profile. */
+    launch() {
+      background.start();
+      events.onStartup.emit();
+    },
     asPerson: (act) => { person = true; try { return act({ select, removeTab }); } finally { person = false; } },
     // The page changes its own address without a load, as single-page apps do. Safari says so later, or never.
     moveQuietly: (id, url) => { need(id).url = url; pages.get(id).world.location.href = url; },
@@ -347,6 +393,32 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
       (answer === "granted" ? events.permissionAdded : events.permissionRemoved).emit(change);
     },
   };
+}
+
+/**
+ * One of the extension's own pages, with its script and without anything to look at.
+ * @param {string} name  below extension/
+ * @param {{ reach: string[], tell: (message: any, sender: any) => Promise<any>, pauses: number[] }} options
+ * @returns {() => void} closes it
+ */
+function runPage(name, { reach, tell, pauses }) {
+  const folder = new URL(name, ROOT);
+  const script = new URL(/<script src="([^"]+)"/.exec(readFileSync(folder, "utf8"))[1], folder);
+  const pausesLine = /const PAUSES = \[[^\]]*\];/;
+  const text = readFileSync(script, "utf8");
+  if (!pausesLine.test(text)) throw new Error(`${script.pathname} has no PAUSES`);
+  const gone = new AbortController();
+  const world = vm.createContext({
+    browser: { runtime: { sendMessage: async (message) => (gone.signal.aborted ? undefined : tell(message, { url: address(name) })) } },
+    fetch: async (url, init = {}) => {
+      if (!reach.some((base) => String(url).startsWith(base + "/"))) throw new TypeError("nothing listens at " + new URL(url).origin);
+      return fetch(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, gone.signal]) : gone.signal });
+    },
+    setTimeout: (act, ms) => setTimeout(() => { if (!gone.signal.aborted) act(); }, ms).unref(),
+    AbortSignal, URL,
+  });
+  vm.runInContext(text.replace(pausesLine, `const PAUSES = [${pauses}];`), world, { filename: script.pathname });
+  return () => gone.abort();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -359,15 +431,16 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
  * @param {object} [options]
  * @param {number|null} [options.lanes]  what /connect answers; null = a server from before lanes
  * @param {string|null} [options.wake]   "legacy", "tab" or "bell"; null = a server from before the bell
+ * @param {number} [options.port]        a server that comes back where another one was
  */
-export async function startBridge({ lanes = 3, wake = "bell", profile = null, token = randomBytes(32).toString("hex"), holdMs = 400 } = {}) {
+export async function startBridge({ lanes = 3, wake = "bell", profile = null, token = randomBytes(32).toString("hex"), holdMs = 400, port: wanted = 0 } = {}) {
   const store = createChallengeStore();
   // The control routes know another key, made from the same token.
   const controlKey = hmacHex(token, "safari-mcp-control-v1");
   const controlStore = createChallengeStore();
   const state = {
     lanes, wake, profile, holdMs, connects: [], beats: [], late: [], polls: 0, maxPolls: 0, refuse: null, actual: "",
-    replyHeaders: {}, connectExtra: {}, requests: [], bells: [],
+    replyHeaders: {}, connectExtra: {}, requests: [], bells: [], bellSays: 0,
     slowBodies: [], // for the next commands handed out: ms between the head of the reply and its text
   };
   const queue = [];
@@ -394,12 +467,16 @@ export async function startBridge({ lanes = 3, wake = "bell", profile = null, to
     if (url.pathname === "/challenge") return answer(200, issueChallenge(store, token, url.searchParams.get("c"), port));
     if (url.pathname === "/control/v1/challenge") return answer(200, issueChallenge(controlStore, controlKey, url.searchParams.get("c"), port));
     if (url.pathname === "/bell") {
-      if (state.wake !== "bell") return answer(404);
       const ctx = url.searchParams.get("ctx");
       const cap = hmacHex(token, `safari-mcp-bell-v1|${ctx}|${port}`);
-      state.bells.push({ at: Date.now(), ctx, on: url.searchParams.get("on"), ok: url.searchParams.get("cap") === cap });
-      if (url.searchParams.get("cap") !== cap) return answer(403);
-      const held = { ring: (n) => answer(200, { ring: n }), retire: () => answer(200, { retire: true }) };
+      const on = url.searchParams.get("on");
+      state.bells.push({ at: Date.now(), ctx, on, ok: url.searchParams.get("cap") === cap, url: url.href });
+      if (state.wake === null) return answer(404);
+      if (state.bellSays) return answer(state.bellSays);
+      if (url.searchParams.get("cap") !== cap) return answer(401);
+      if (state.wake !== "bell") return answer(200, { retire: true });
+      if (on === "automation" && unheard()) return answer(200, { ring: 1 }); // it came between two requests
+      const held = { on, ring: (n) => answer(200, { ring: n }), drop: () => res.destroy() };
       rings.add(held);
       const timer = setTimeout(() => answer(204), 50000);
       res.on("close", () => { clearTimeout(timer); rings.delete(held); });
@@ -469,10 +546,12 @@ export async function startBridge({ lanes = 3, wake = "bell", profile = null, to
     return answer(404);
   });
   server.keepAliveTimeout = 60000;
-  server.listen(0, "127.0.0.1");
+  server.listen(wanted, "127.0.0.1");
   await once(server, "listening");
   const base = `http://127.0.0.1:${server.address().port}`;
 
+  const unheard = () => queue.length > 0 && open.size === 0;
+  const ring = (n = 1, on = null) => { for (const bell of [...rings]) if (!on || bell.on === on) bell.ring(n); };
   /** Queues a command; resolves to { result, error, ms }. */
   const send = (type, payload = {}, lane) => {
     const id = `c${nextId++}`;
@@ -480,14 +559,15 @@ export async function startBridge({ lanes = 3, wake = "bell", profile = null, to
     const reply = new Promise((resolve) => { waiting.set(id, resolve); }).then((answer) => ({ ...answer, ms: answer.at - started }));
     queue.push({ id, type, payload: { sessionId: "S", ...payload }, ...(lane === undefined ? {} : { lane }) });
     for (const done of [...open]) done();
+    setTimeout(() => { if (unheard()) ring(1, "automation"); }, 50);
     return Object.assign(reply, { id });
   };
   return {
-    base, token, controlKey, state, send,
+    base, token, controlKey, state, send, ring,
     polling: () => open.size > 0,
     held: () => rings.size,
-    ring: (n = 1) => { for (const bell of [...rings]) bell.ring(n); },
-    retire: () => { for (const bell of [...rings]) bell.retire(); },
+    /** The held requests end without an answer, as when the server is replaced. */
+    drop: () => { for (const bell of [...rings]) bell.drop(); },
     /** Opens a tab for a session and gives the way to send commands to it. */
     async open(sessionId, url, lane = sessionId) {
       const { result, error } = await send("new_tab", { url, sessionId }, lane);
@@ -507,6 +587,7 @@ export async function startBridge({ lanes = 3, wake = "bell", profile = null, to
 // The extension
 
 const ROOT = new URL("../extension/", import.meta.url);
+const address = (path) => "safari-web-extension://0123ABCD-test/" + String(path).replace(/^\//, "");
 export const manifest = () => JSON.parse(readFileSync(new URL("manifest.json", ROOT), "utf8"));
 
 /** The background scripts as one text, for tests that change a line of it first. */
@@ -520,7 +601,8 @@ export const backgroundSource = () => manifest().background.scripts
  * @param {object[]} options.bridges  the first is the one this profile already knows, unless `known` is false
  * @param {Record<string, number|string>} [options.tune]  constants of the background to change, e.g. shorter waits
  */
-export function startExtension({ safari, bridges, known = true, token = bridges[0]?.token, builtIn = "", tune = {}, source = backgroundSource() }) {
+export function startExtension(options) {
+  const { safari, bridges, known = true, token = bridges[0]?.token, builtIn = "", tune = {}, source = backgroundSource() } = options;
   let text = source.replace(/^const BRIDGE_PORTS = .*$/m, `const BRIDGE_PORTS = [${bridges.map((bridge) => new URL(bridge.base).port)}];`);
   for (const [name, value] of Object.entries(tune)) {
     const line = new RegExp(`^(const ${name.replace("$", "\\$")} = )[^;]+;`, "m");
@@ -531,13 +613,20 @@ export function startExtension({ safari, bridges, known = true, token = bridges[
   if (token) safari.kept.local.mcpPairedBridgeTokenV1 = token;
 
   let alive = true;
-  const timers = new Set();
+  const timers = new Map(); // the ones that still run: id -> what stops it
   const log = [];
   const requests = [];
   const gone = new AbortController();
   const timer = (make, clear) => [
-    (act, ms, ...args) => { const id = make(() => { if (alive) act(...args); }, ms); timers.add([clear, id]); return id; },
-    (id) => clear(id),
+    (act, ms, ...args) => {
+      const id = make(() => {
+        if (make === setTimeout) timers.delete(id);
+        if (alive) act(...args);
+      }, ms);
+      timers.set(id, clear);
+      return id;
+    },
+    (id) => { timers.delete(id); clear(id); },
   ];
   const [startTimer, stopTimer] = timer(setTimeout, clearTimeout);
   const [startBeat, stopBeat] = timer(setInterval, clearInterval);
@@ -555,13 +644,23 @@ export function startExtension({ safari, bridges, known = true, token = bridges[
       hasListener: (listener) => mine.has(listener),
     };
   };
-  const { browser: shared, events } = safari;
+  const { events } = safari;
+  const heard = Object.fromEntries(Object.entries(events).map(([name, all]) => [name, own(all)]));
   const listeners = {
-    updated: own(events.onUpdated), removed: own(events.onRemoved), activated: own(events.onActivated), created: own(events.onCreated),
-    storage: own(events.storageChanged), alarm: own(events.onAlarm), sitesAdded: own(events.permissionAdded), sitesRemoved: own(events.permissionRemoved),
-    message: own(event()), connect: own(event()), startup: own(event()), installed: own(event()),
+    updated: heard.onUpdated, removed: heard.onRemoved, activated: heard.onActivated, created: heard.onCreated,
+    storage: heard.storageChanged, alarm: heard.onAlarm, sitesAdded: heard.permissionAdded, sitesRemoved: heard.permissionRemoved,
+    message: heard.onMessage, connect: heard.onConnect, startup: heard.onStartup, installed: heard.onInstalled,
   };
   let reloaded = null;
+  // What is left of a background that is gone must not act: its calls do nothing and never come back.
+  const living = (api) => new Proxy(api, {
+    get(target, name) {
+      const value = target[name];
+      if (typeof value === "function") return (...args) => (alive ? value(...args) : new Promise(() => {}));
+      return value && typeof value === "object" && !value.addListener ? living(value) : value;
+    },
+  });
+  const shared = living(safari.browser);
   const browser = {
     ...shared,
     tabs: { ...shared.tabs, onUpdated: listeners.updated, onRemoved: listeners.removed, onActivated: listeners.activated, onCreated: listeners.created },
@@ -569,7 +668,7 @@ export function startExtension({ safari, bridges, known = true, token = bridges[
     alarms: { ...shared.alarms, onAlarm: listeners.alarm },
     permissions: shared.permissions && { ...shared.permissions, onAdded: listeners.sitesAdded, onRemoved: listeners.sitesRemoved },
     runtime: {
-      id: "test", getURL: (path) => "safari-web-extension://0123ABCD-test/" + String(path).replace(/^\//, ""),
+      id: "test", getURL: address,
       getManifest: () => manifest(), reload: () => { stop(); reloaded?.(); },
       onMessage: listeners.message, onConnect: listeners.connect, onStartup: listeners.startup, onInstalled: listeners.installed,
     },
@@ -589,7 +688,9 @@ export function startExtension({ safari, bridges, known = true, token = bridges[
   };
   function stop() {
     alive = false;
-    for (const [clear, id] of timers) clear(id);
+    if (safari.background.running === extension) safari.background.running = null;
+    for (const [id, clear] of timers) clear(id);
+    timers.clear();
     gone.abort();
     for (const view of Object.values(listeners)) for (const listener of [...view.mine.keys()]) view.removeListener(listener);
   }
@@ -607,10 +708,11 @@ export function startExtension({ safari, bridges, known = true, token = bridges[
     console: { log: said, warn: said, error: said, debug: said },
   });
   world.self = world.window = world;
-  vm.runInContext(text, world, { filename: "background.js" });
-
-  return {
+  const extension = {
     log, requests, listeners, stop,
+    /** What it does with an event of that name, and how many of its timers run. */
+    hears: (name) => [...heard[name].mine.values()],
+    timers: () => timers.size,
     /** Reads an expression inside the background. */
     peek: (expression) => vm.runInContext(expression, world),
     /** A message from one of the extension's own pages, or from a page of a tab. */
@@ -626,6 +728,13 @@ export function startExtension({ safari, bridges, known = true, token = bridges[
     alarm: (name) => { for (const call of [...listeners.alarm.mine.values()]) call({ name }); },
     onReload: (act) => { reloaded = act; },
   };
+  Object.assign(safari.background, {
+    running: extension, bridges: bridges.map((bridge) => bridge.base),
+    start: () => startExtension({ ...options, known: false, token: "" }), // it finds the rest in storage
+  });
+  safari.seen.loaded += 1;
+  vm.runInContext(text, world, { filename: "background.js" });
+  return extension;
 }
 
 /**
@@ -644,10 +753,11 @@ export async function startLab({ bridge: bridgeOptions, safari: safariOptions, w
     await bridge.stop(); // or the open server would keep the test file running for ever
     throw error;
   }
-  const lab = {
-    safari, bridge, extension, mine,
+  return {
+    safari, bridge, mine,
+    /** The background that runs now, or the one that ran last. */
+    get extension() { extension = safari.background.running || extension; return extension; },
     connected: () => until(() => bridge.polling(), "the extension's first poll"),
-    async stop() { extension.stop(); await bridge.stop(); },
+    async stop() { safari.quit(); await bridge.stop(); },
   };
-  return lab;
 }

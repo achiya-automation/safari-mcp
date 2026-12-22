@@ -711,6 +711,10 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       owned: _tokenByTabId.has(tabId) || [..._sessionOwnedTabs.values()].some((ids) => ids.has(tabId)),
     }));
   }
+  // The bell (popup/bell.js) says no more than that the server has something for this profile.
+  if (msg.type === "mcpRing" || msg.type === "mcpBell" || msg.type === "mcpBellRetire") {
+    return _fromBell(sender) ? _answerBell(msg.type) : false; // a Promise, like the others
+  }
   if (msg.action === "setEnabled") {
     _enabled = msg.enabled;
     if (!_enabled) {
@@ -725,7 +729,7 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     } else {
       updateBadge("");
       // Switching the bridge on by hand is a reason to look now, orphan pause or not.
-      connect({ fresh: true });
+      _lookNow();
     }
     sendResponse({ ok: true });
     return false;
@@ -854,9 +858,90 @@ async function _requireSites(type) {
 }
 
 browser.permissions?.onAdded?.addListener(() => {
-  // A profile that could not be told apart without it can be now.
-  if (!isConnected) connect({ fresh: true });
+  _lookNow(); // a profile that could not be told apart without it can be now
 });
+
+// ========== THE BELL ==========
+// popup/bell.html, which browser.offscreen keeps open (Safari 27.3 and later) while this script sleeps.
+// A server that rings gets one for each profile that it accepted, and bell.js says how it works. It is
+// opened after that, and stays until Safari quits, the server says it is not used, or what it was told is
+// no longer right. Where it cannot be, the server opens a page of its own to wake this script.
+const _BELL_PAGE = "popup/bell.html";
+const _BELL_KEY = "mcpBellV1"; // what the page was last told: { ctx, url, on, cap }
+let _bellBroken = false; // no page could be opened, or it was sent away: no server is promised one
+let _bellWork = Promise.resolve();
+
+function _bellPossible() {
+  return typeof browser.offscreen?.createDocument === "function" && !_bellBroken;
+}
+
+function _fromBell(sender) {
+  return !sender?.tab && sender?.url === browser.runtime.getURL(_BELL_PAGE);
+}
+
+/** Opens the page for the server in use, or another one when it was told something else. False when it is not there. */
+function _ensureBell(on) {
+  const url = HTTP_URL;
+  _bellWork = _bellWork.then(async () => {
+    const told = (await browser.storage.local.get(_BELL_KEY))[_BELL_KEY];
+    const ctx = /^[0-9a-f]{32}$/.test(told?.ctx) ? told.ctx
+      : Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    // Instead of the key itself, which stays in this script.
+    const cap = await _bridgeHmacHex(`safari-mcp-bell-v1|${ctx}|${Number(new URL(url).port)}`);
+    const there = await browser.offscreen.hasDocument();
+    if (there && told?.cap === cap && told.url === url && told.on === on) return true;
+    await browser.storage.local.set({ [_BELL_KEY]: { ctx, url, on, cap } }); // read by the page as it opens
+    if (there) await browser.offscreen.closeDocument();
+    await browser.offscreen.createDocument({
+      url: _BELL_PAGE, reasons: ["WORKERS"],
+      justification: "Waits for the Safari MCP server on this Mac to call, so that nothing else has to run.",
+    });
+    return true;
+  }).catch((error) => {
+    console.warn("Safari MCP: no bell in this Safari:", error?.message || error);
+    _bellBroken = true;
+    return false;
+  });
+  return _bellWork;
+}
+
+function _closeBell() {
+  if (typeof browser.offscreen?.closeDocument !== "function") return Promise.resolve();
+  _bellWork = _bellWork.then(async () => {
+    if (await browser.offscreen.hasDocument()) await browser.offscreen.closeDocument();
+  }).catch(() => {});
+  return _bellWork;
+}
+
+async function _answerBell(type) {
+  if (type === "mcpBell") return (await browser.storage.local.get(_BELL_KEY))[_BELL_KEY] || null;
+  if (type === "mcpBellRetire") {
+    // The server does not ring, or it is one from before the bell. Its reply to /connect says what else
+    // wakes this script. Until this script starts again it is not promised a bell, or the two of them
+    // could open and close the page without end.
+    _bellBroken = true;
+    await _closeBell();
+  }
+  _lookNow();
+  return { ok: true };
+}
+
+// A server has accepted this profile, and says how it wakes this script (null: a server from before that).
+function _settle(wake) {
+  if (wake === "bell" && _bellPossible()) _ensureBell("automation");
+  else _closeBell();
+}
+
+// A reason to look for a server now, whatever was found before: the person did something, or the server
+// itself called.
+async function _lookNow() {
+  await _startupReady.catch(() => {}); // a script that has just been loaded for this does not know yet whether it is on
+  if (isConnected || _connecting || !_enabled) return;
+  if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
+  _reconnectDelay = 3000;
+  _appKeyAskedAt = 0;
+  await connect({ fresh: true });
+}
 
 // ========== HTTP LONG-POLLING TRANSPORT ==========
 
@@ -909,7 +994,7 @@ async function _clearOrphanPause() {
 // What this worker can do beyond what every host knows, told on /connect. A host from before this
 // ignores the parameter, and its reply then says nothing about any of it.
 function _capabilities() {
-  return ["lanes", "show"].join(",");
+  return [...(_bellPossible() ? ["bell"] : []), "lanes", "show"].join(",");
 }
 
 // `fresh`: the user just paired or switched the bridge on, a reason to look now.
@@ -1037,6 +1122,7 @@ async function connect({ fresh = false } = {}) {
       _clearOrphanPause();
       updateBadge("ON");
       _startHeartbeat(); // Keep service worker alive between polls
+      _settle(data.wake);
       _connecting = false;
       pollForCommands(pollGeneration, lanes);
       return;

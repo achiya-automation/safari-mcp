@@ -726,6 +726,8 @@ test("OFF→ON during connect starts one fresh generation after prior command ex
      const _showPairingNeeded = (problem) => { _bridgeAuthProblem = problem; };
      const _running = new Set();
      const _lanesFrom = () => 1;
+     const _bellPossible = () => false;
+     const _settle = () => {};
      ${connectSource}
      return {
        connect,

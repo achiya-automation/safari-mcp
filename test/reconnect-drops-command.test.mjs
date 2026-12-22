@@ -73,6 +73,8 @@ test("a reconnect scheduled before a successful connect never runs after it", as
      const _showPairingNeeded = (problem) => { _bridgeAuthProblem = problem; };
      const _running = new Set();
      const _lanesFrom = () => 1;
+     const _bellPossible = () => false;
+     const _settle = () => {};
      ${sourceBetween("let _connecting = false", "async function pollForCommands(")}
      return { connect, scheduleReconnect, state: () => ({ isConnected, generation: _pollLoopGeneration }) };`
   )(
@@ -138,6 +140,8 @@ function connectHarness(answers, { token = "0".repeat(64) } = {}) {
      const _showPairingNeeded = (problem) => { _bridgeAuthProblem = problem; };
      const _running = new Set();
      const _lanesFrom = () => 1;
+     const _bellPossible = () => false;
+     const _settle = () => {};
      ${sourceBetween("let _connecting = false", "async function pollForCommands(")}
      return { connect, state: () => ({ isConnected, auth: _bridgeAuthProblem }) };`
   )(

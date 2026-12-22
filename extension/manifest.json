@@ -22,14 +22,15 @@
     }
   },
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; connect-src 'self' http://localhost:9224 http://127.0.0.1:9224 http://localhost:9228 http://127.0.0.1:9228 http://localhost:9232 http://127.0.0.1:9232 http://localhost:9236 http://127.0.0.1:9236"
+    "extension_pages": "script-src 'self'; connect-src 'self' http://localhost:9224 http://127.0.0.1:9224 http://localhost:9228 http://127.0.0.1:9228 http://localhost:9232 http://127.0.0.1:9232 http://localhost:9236 http://127.0.0.1:9236 ws://127.0.0.1:9224 ws://127.0.0.1:9228 ws://127.0.0.1:9232 ws://127.0.0.1:9236"
   },
   "permissions": [
     "activeTab",
     "scripting",
     "tabs",
     "alarms",
-    "storage"
+    "storage",
+    "offscreen"
   ],
   "host_permissions": [
     "<all_urls>"
