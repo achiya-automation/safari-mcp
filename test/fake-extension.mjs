@@ -458,6 +458,8 @@ export async function startSafari({ profile = "", http = false, extension = true
   const serverEnv = {
     ...inherited, HOME: join(root, "home"), PATH: `${bin}:/usr/bin:/bin`, SAFARI_MCP_QUIET: "1",
     SAFARI_MCP_BRIDGE_PORT: String(port), SAFARI_MCP_BRIDGE_WS_PORT: String(wsPort),
+    // On a busy Mac this extension can ask for its next command a moment late, and waking it goes through AppleScript.
+    SAFARI_MCP_WAKE: "legacy",
     ...(profile ? { SAFARI_PROFILE: profile } : {}), ...(http ? { SAFARI_MCP_HTTP: "1", SAFARI_MCP_HTTP_PORT: String(httpPort) } : {}), ...env,
   };
   const safari = new FakeSafari(options);
