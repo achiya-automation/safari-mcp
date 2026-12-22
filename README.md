@@ -498,11 +498,11 @@ What the flag deliberately does *not* do:
 ### Screenshots & PDF (3)
 | Tool | Description |
 |------|-------------|
-| `safari_screenshot` | Screenshot as PNG (viewport or full page) |
+| `safari_screenshot` | Screenshot of the viewport or the full page |
 | `safari_screenshot_element` | Screenshot a specific element |
 | `safari_save_pdf` | Export page as PDF |
 
-All three work on a locked Mac: the page draws itself with html2canvas-pro instead of being captured (no video frames, and cross-origin images without CORS are left out). Icons drawn with a CSS mask or an SVG `<use>` keep their own colour and size, and an SVG element is drawn inside its nearest HTML parent, cropped to its box.
+None of the three takes away the tab you are looking at, and all of them work on a locked Mac. A tab behind another one, a whole page and any tab of a locked Mac cannot be captured as they are, so there the page draws itself with html2canvas-pro, and the reply says so. Such a picture can lack videos, frames of other sites, closed web components and images that other sites do not share (no CORS). On an unlocked Mac, `exact: true` on the two screenshot tools shows the tab for a moment instead and captures what is in view. Icons drawn with a CSS mask or an SVG `<use>` keep their own colour and size, and an SVG element is drawn inside its nearest HTML parent, cropped to its box.
 
 ### Scroll (3)
 | Tool | Description |
@@ -563,7 +563,7 @@ All three work on a locked Mac: the page draws itself with html2canvas-pro inste
 | Tool | Description |
 |------|-------------|
 | `safari_handle_dialog` | Handle alert/confirm/prompt |
-| `safari_resize` | Resize browser window |
+| `safari_resize` | Resize the window the agent's tab is in |
 
 ### Device Emulation (2)
 | Tool | Description |
@@ -656,6 +656,8 @@ A step is any tool by its name (`read`, `see`, `shot`, `eval`, `go` and `wait` a
 | `safari_native_type` | Insert text via the real paste pipeline — ProseMirror/Slate/Draft.js process it natively so Submit sends real data |
 | `safari_native_keyboard` | OS-level keypress + modifiers to Safari, no focus steal — reaches React trust-gated handlers (Discord/Slack send) |
 
+With the extension connected, the native tools need no "Allow JavaScript from Apple Events": the extension reads the page and says where its tab stands, and the window is found from that. Right before a real event the tab is checked once more. When it is not the one on show in its window, or when a key or text would go to another Safari window that is in front, nothing is sent, and the reply says why and what to do.
+
 macOS does not deliver OS-level input to a locked screen, so the native tools check the lock first and send nothing native while it is locked. They then do the same thing with page events (`isTrusted: false`) and say so in the reply; pass `requireTrusted: true` to get an error instead. A few in-page tools reach for native input on their own: typing into a cross-origin iframe, a rich editor that ignores a scripted paste, and `safari_upload_file` with `forceNative`. On a locked screen those stop with `SCREEN_LOCKED` and send nothing.
 
 ### iOS & WebKit Validation (4)
@@ -677,7 +679,7 @@ Safari MCP runs locally on your Mac with minimal attack surface:
 | Aspect | Detail |
 |--------|--------|
 | Network | **No remote connections** — all communication is local (stdio + localhost) |
-| Permissions | macOS system permissions required (Screen Recording for screenshots) |
+| Permissions | macOS Automation for Safari, Accessibility for the native tools, and Screen Recording for captures without the extension |
 | Data | No telemetry, no analytics, no data sent anywhere |
 | Extension | Communicates only with the local profile bridges (`localhost:9224/9228/9232/9236`), validated by Safari |
 | Pairing | The bridge token never leaves your Mac and is not in the app. `npx safari-mcp pair` prints a one-time 8-character code (10 minutes, 5 tries); the bridge hands its token only to an extension origin that presents it |
@@ -798,9 +800,9 @@ The Safari MCP Extension is **optional but recommended**. Without it, ~80% of fu
 | Strict CSP sites | ✅ Bypasses via MAIN world | ❌ Often blocked |
 | React/Vue/Angular state manipulation | ✅ Deep (Fiber, ProseMirror) | ⚠️ Basic |
 | Loading state detection (spinners, skeletons) | ✅ Smart detection | ❌ No |
-| Dialog handling (alert/confirm) | ❌ | ✅ Only AppleScript |
-| Native OS-level click (CGEvent) | ❌ | ✅ Only AppleScript |
-| PDF export | ❌ | ✅ Only AppleScript |
+| Dialog handling (alert/confirm) | ✅ Yes | ⚠️ With JavaScript from Apple Events |
+| Native clicks, keys, hover and text | ✅ Yes | ⚠️ With JavaScript from Apple Events |
+| PDF export | ✅ Yes | ⚠️ With JavaScript from Apple Events |
 
 > **When do you need the extension?** If you're automating modern SPAs with closed shadow DOM (e.g., Reddit), sites with strict Content Security Policy, or framework-heavy editors (Draft.js, ProseMirror, Slate).
 
@@ -885,8 +887,8 @@ Safari MCP needs these one-time permissions:
 |-----------|-------|-----|
 | JavaScript from Apple Events | Safari → Settings → Developer | Required for `do JavaScript` |
 | Automation → Safari | System Settings → Privacy & Security → Automation | Required for all AppleScript-backed tools |
-| Screen Recording | System Settings → Privacy & Security → Screen & System Audio Recording | Required for `safari_screenshot` without the extension, and for `safari_save_pdf` |
-| Accessibility (safari-helper) | System Settings → Privacy & Security → Accessibility (named **Device Control and Data Access** on macOS 27) | Required for `safari_native_click`, `safari_native_keyboard`, `safari_native_hover` and `safari_save_pdf` |
+| Screen Recording | System Settings → Privacy & Security → Screen & System Audio Recording | Captures Safari's window for a session without the extension. Without this permission the page draws itself |
+| Accessibility (safari-helper) | System Settings → Privacy & Security → Accessibility (named **Device Control and Data Access** on macOS 27) | Required for `safari_native_click`, `safari_native_keyboard`, `safari_native_type` and `safari_native_hover` |
 
 ### Granting Accessibility to safari-helper (required for `safari_native_*`)
 
@@ -988,7 +990,7 @@ One process binds the extension bridge port; the others proxy through it and tak
 
 No. `safari_new_tab` opens a **background** tab and never steals focus, and the few commands macOS forces an implicit activate on restore your previous frontmost app afterwards — with a guard that leaves focus alone if you were typing in Safari yourself a moment earlier.
 
-The two exceptions are the deliberately native tools — `safari_native_click`, `safari_native_keyboard`, `safari_native_hover` — which post real OS events and therefore land wherever the frontmost window is. Do not use those while you are working in another Safari tab.
+The exceptions are the deliberately native tools, which send real OS input. `safari_native_click` presses the element in its own window, and shows the agent's tab there for that moment. `safari_native_hover` moves the pointer. Safari gives a key to its front window, whatever window it was meant for, so `safari_native_keyboard` and `safari_native_type` send nothing unless that window is the agent's, and say so. While you work in Safari yourself, `safari_click`, `safari_type_text` and `safari_press_key` need no window in front.
 </details>
 
 <details>
@@ -996,7 +998,7 @@ The two exceptions are the deliberately native tools — `safari_native_click`, 
 
 Your existing extensions keep running normally; safari-mcp drives the same Safari you use, so content blockers and password managers behave exactly as they do for you.
 
-safari-mcp also ships **its own optional extension**. Without it roughly 80% of the tools still work over AppleScript alone; with it you additionally get closed shadow DOM, strict-CSP sites, deep framework state and loading-state detection. Dialog handling, native clicks and PDF export go the other way — those are AppleScript-only. The full split is in [Safari Extension (Optional)](#safari-extension-optional).
+safari-mcp also ships **its own optional extension**. Without it roughly 80% of the tools still work over AppleScript alone; with it you additionally get closed shadow DOM, strict-CSP sites, deep framework state and loading-state detection, and the tools that read or change a page run without "Allow JavaScript from Apple Events". The full split is in [Safari Extension (Optional)](#safari-extension-optional).
 </details>
 
 <details>

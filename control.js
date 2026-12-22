@@ -657,12 +657,13 @@ export function createControl(deps) {
     countStarted();
   }
 
-  // Before something the extension could not do is done through AppleScript instead.
-  async function beforeAppleScript() {
+  // Before something is done without the extension: through AppleScript, or as real input. `acts: false` only asks,
+  // for a call that waited and has not come to its act yet.
+  async function beforeAppleScript({ acts = true } = {}) {
     if (currentCall.getStore()?.exempt) return;
     const hold = pauseHold() || (extensionIsHere() ? null : await pauseHoldWithSwitch());
     if (hold) throw stopped(hold);
-    countStarted();
+    if (acts) countStarted();
   }
 
   // ---------- commands of other safari-mcp processes ----------

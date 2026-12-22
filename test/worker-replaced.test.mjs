@@ -172,7 +172,7 @@ test("the agent hears it in the same words, also through the server of a second 
   const press = other("safari_press_key", { key: "Enter" });
   await next.take();
   await extension.load();
-  assert.ok((await press).text.includes(MAY_HAVE_RUN), second.log());
+  assert.ok((await press).text.includes(MAY_HAVE_RUN), `${server.log()}\n${second.log()}`);
 });
 
 test("a tool that only reads through page scripts asks once more", async (t) => {

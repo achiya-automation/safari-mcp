@@ -390,6 +390,20 @@ test("the pause covers AppleScript too, and a failure that follows from it is th
   await assert.rejects(w.tool("safari_wait", async () => { throw new Error("Element not found"); })({}, {}), /Element not found/);
 });
 
+test("a call that asked whether it may act, and then waited, has not started anything", async () => {
+  for (const acts of [false, true]) {
+    const w = world();
+    const click = w.tool("safari_native_click", async () => {
+      await w.control.beforeAppleScript({ acts });
+      w.person.pause(0);
+      await sleep(300);
+      await w.control.beforeAppleScript();
+      return ok("clicked");
+    });
+    assert.equal(text(await click({}, {})), pauseText("until the user resumes", { started: acts }));
+  }
+});
+
 test("the pause of the process that holds the extension reaches the agent as the same reply", async () => {
   const w = world({ bridge: { host: false, ready: true, present: true, generation: 1, refused: false } });
   const refused = Object.assign(new Error(`Tab safety: ${pauseText("until 14:30")}`), { dispatched: false });

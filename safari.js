@@ -5,7 +5,7 @@
 
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
-import { tmpdir, homedir } from "node:os";
+import { tmpdir, homedir, release } from "node:os";
 import { join, dirname, basename, resolve as resolvePath } from "node:path";
 import { readFile, writeFile, unlink, appendFile, mkdir } from "node:fs/promises";
 import { existsSync, readFileSync, realpathSync, statSync, openSync, readSync, closeSync } from "node:fs";
@@ -21,6 +21,7 @@ import { PAGE_FIELD_JS, redactMarkupFieldValues } from "./sensitive-fields.js";
 import { currentSessionId } from "./session-context.js";
 import { parses } from "./script-repair.js";
 import { allowUserTabs } from "./ownership-state.js";
+import { safariWindows, oneAtATime, sayWhatHappened, unproven, behind } from "./native-window.js";
 // Extension bridge is handled by index.js (WebSocket server on port 9223)
 
 const execFileAsync = promisify(execFile);
@@ -1737,13 +1738,17 @@ async function _helperNativeKeyboardRaw(keyCode, flags = [], windowId = 0, timeo
 // beforeinput/input. Never activates Safari, raises a window or moves the cursor.
 // The element must carry DOM id `domId` and sit in its window's selected tab.
 // A tab just selected in a background window reaches the accessibility tree a beat later
-// (measured: not there after the 120ms tab settle, there after ~1s), so a miss is retried.
+// (measured: not there after the 120ms tab settle, there after ~1s), so a miss is retried. The
+// helper may look for 8 s on a page with a very large tree, so not every miss is.
+const AX_RETRY_MS = 8000;
 async function _helperAxDom(domId, action, value, timeout = 12000) {
+  const started = Date.now();
   for (const wait of [250, 500, 1000, 0]) {
+    await _assertSessionTabSelected();
     try {
       return await _helperAxDomOnce(domId, action, value, timeout);
     } catch (e) {
-      if (!wait || !/^ax-dom-not-found/.test(e.message)) throw e;
+      if (!wait || !/^ax-dom-not-found/.test(e.message) || Date.now() - started > AX_RETRY_MS) throw e;
       await new Promise((r) => setTimeout(r, wait));
     }
   }
@@ -1790,30 +1795,53 @@ async function _helperAxDomOnce(domId, action, value, timeout) {
   }));
 }
 
-// JS that finds an element, and stamps it with a DOM id the helper can find in the AX
-// tree (WebKit exposes ids as AXDOMIdentifier). A unique existing id is reused; otherwise
-// a temporary one goes on, and _axUnstampJs puts the original back.
-function _axStampJs(findExpr, scroll = true) {
+// JS that finds an element and gives it a DOM id the helper can find in the accessibility tree
+// (WebKit exposes ids as AXDOMIdentifier). The helper looks through every Safari window and takes
+// the first element with that id, and pages share ids: "submit" or "search" may stand in the page
+// the user looks at as well. So the element carries an id nobody else has, until the first event
+// that reaches it: a listener on the window, which hears it before any handler on an element does,
+// puts its id back, and those see the id they know. window.__mcpAx keeps the element for what
+// follows the press.
+function _axStampJs(findExpr, scroll = true, id = "mcpax-0") {
   return `(function(){
     ${PAGE_FIELD_JS}
     var el = ${findExpr};
     if (!el || el.nodeType !== 1) return JSON.stringify({error: 'not found'});
     ${scroll ? "el.scrollIntoView({block:'center', behavior:'instant'});" : ""}
-    var id = el.id, tmp = false;
-    if (!id || document.querySelectorAll('#' + CSS.escape(id)).length !== 1) {
-      el.setAttribute('data-mcpax-prev-id', el.id || '');
-      id = 'mcpax-' + Math.random().toString(36).slice(2, 10);
-      el.id = id; tmp = true;
-    }
-    return JSON.stringify({id: id, tmp: tmp, tag: el.tagName,
+    if (window.__mcpAx) window.__mcpAx.back();
+    var own = el.getAttribute('id'), view = el.ownerDocument.defaultView || window;
+    var first = ['pointerdown', 'mousedown', 'focus', 'focusin', 'beforeinput', 'input', 'click'];
+    var heard = function(e) {
+      var t = e.target, path = e.composedPath ? e.composedPath() : [t];
+      if (path.indexOf(el) >= 0 || (t && t.nodeType === 1 && t.contains(el))) ax.back();
+    };
+    var ax = window.__mcpAx = {
+      el: el, id: '${id}',
+      on: function() { el.setAttribute('id', '${id}'); first.forEach(function(t) { view.addEventListener(t, heard, true); }); },
+      back: function() {
+        first.forEach(function(t) { view.removeEventListener(t, heard, true); });
+        if (el.getAttribute('id') !== '${id}') return;
+        if (own === null) el.removeAttribute('id'); else el.setAttribute('id', own);
+      }
+    };
+    ax.on();
+    return JSON.stringify({tag: el.tagName,
       text: (el.innerText || el.textContent || __mcpValue(el, el.value) || '').trim().substring(0, 50)});
   })()`;
 }
 
-function _axUnstampJs(id) {
-  return `(function(){var el=document.getElementById('${id}');if(!el)return;` +
-    `var p=el.getAttribute('data-mcpax-prev-id');el.removeAttribute('data-mcpax-prev-id');` +
-    `if(p)el.id=p;else el.removeAttribute('id');})()`;
+// Puts the id back where no event did: the press failed, or the page never heard of it. Nobody waits
+// for this. After a click that opened another page an answer can take many seconds, and the user's
+// tab would stay away all that time.
+function _axUnstamp(id) {
+  runJS(`(function(){var a=window.__mcpAx;if(a&&a.id==='${id}'){a.back();delete window.__mcpAx;}})()`).catch(() => {});
+}
+
+// The id comes from here and not from the page's reply: a page could name one of another window.
+async function _axStamp(findExpr, scroll = true) {
+  const id = `mcpax-${randomUUID().slice(0, 8)}`;
+  const raw = await runJS(_axStampJs(findExpr, scroll, id));
+  try { return { ...JSON.parse(raw), id }; } catch { throw new Error("Failed to locate element: " + raw); }
 }
 
 // ========== NATIVE FOCUS OPERATIONS VIA DAEMON ==========
@@ -1846,47 +1874,35 @@ function _helperGetFrontApp(timeout = 2000) {
   }));
 }
 
-// Get Safari window bounds, toolbar height, and window ID for coordinate calculation
-async function _getSafariWindowGeometry() {
-  // A locus-pinned native click measures the window the session's tab actually lives
-  // in — not the first window matching the profile name, which with several profile
-  // windows open produced coordinates for one window and a click in another.
-  if (_pinnedWindowOverride) {
-    const windowRef = _pinnedWindowOverride.winRef;
-    const boundsResult = await osascriptFast(
-      `tell application "Safari"\n  set b to bounds of ${windowRef}\n  set wid to id of ${windowRef}\n  return (item 1 of b as text) & "," & (item 2 of b as text) & "," & (item 3 of b as text) & "," & (item 4 of b as text) & "," & (wid as text)\nend tell`
-    );
-    const parts = boundsResult.split(",").map(s => Number(s.trim()));
-    if (parts.length === 5 && !parts.some(isNaN)) {
-      let toolbarHeight = 74;
-      try {
-        const chromeStr = await runJS(`(window.outerHeight - window.innerHeight) + ''`);
-        const chrome = Number(chromeStr);
-        if (Number.isFinite(chrome) && chrome >= 50 && chrome <= 200) toolbarHeight = chrome;
-      } catch (_e) { /* keep fallback */ }
-      return {
-        windowX: parts[0], windowY: parts[1], windowRight: parts[2], windowBottom: parts[3],
-        toolbarHeight, windowId: parts[4],
-      };
-    }
-    // fall through to the name-based path if the pinned window vanished mid-call
-  }
-  await refreshTargetWindow();
-  const windowRef = getTargetWindowRef();
-  // Get window bounds + window ID via the helper daemon. The daemon is TCC-granted
-  // under safari-helper's STABLE path, so this never falls back to osascript-under-claude
-  // — which re-prompts for Apple Events on every claude version bump (the binary lives in
-  // a version-numbered folder). The script returns a plain comma-joined string (not a list),
-  // which the daemon's stringValue handles fine. osascriptFast itself falls back to a fresh
-  // osascript subprocess only if the daemon is dead — a rare hiccup, not the steady state.
+// A window's bounds and id: [left, top, right, bottom, id].
+// Get them via the helper daemon. The daemon is TCC-granted
+// under safari-helper's STABLE path, so this never falls back to osascript-under-claude
+// — which re-prompts for Apple Events on every claude version bump (the binary lives in
+// a version-numbered folder). The script returns a plain comma-joined string (not a list),
+// which the daemon's stringValue handles fine. osascriptFast itself falls back to a fresh
+// osascript subprocess only if the daemon is dead — a rare hiccup, not the steady state.
+async function _windowBox(windowRef) {
   const boundsResult = await osascriptFast(
     `tell application "Safari"\n  set b to bounds of ${windowRef}\n  set wid to id of ${windowRef}\n  return (item 1 of b as text) & "," & (item 2 of b as text) & "," & (item 3 of b as text) & "," & (item 4 of b as text) & "," & (wid as text)\nend tell`
   );
-  // boundsResult = "x1, y1, x2, y2, windowId"
   const parts = boundsResult.split(",").map(s => Number(s.trim()));
   if (parts.length !== 5 || parts.some(isNaN)) {
     throw new Error("Failed to parse Safari window geometry: " + boundsResult);
   }
+  return parts;
+}
+
+// Get Safari window bounds, toolbar height, and window ID for coordinate calculation
+async function _getSafariWindowGeometry() {
+  // A fronted section measures the window the session's tab is on show in — not the first window
+  // matching the profile name, which with several profile windows open produced coordinates for
+  // one window and a click in another.
+  let windowRef = _fronted.getStore()?.winRef;
+  if (!windowRef) {
+    await refreshTargetWindow();
+    windowRef = getTargetWindowRef();
+  }
+  const parts = await _windowBox(windowRef);
   // Dynamic toolbar height: outerHeight - innerHeight gives total chrome above content
   // (title bar + URL bar + tab strip + optional bookmarks bar). Hardcoded 74 was wrong
   // for modern Safari (Sequoia+) where chrome is ~90px. Fall back to 74 if JS unreachable.
@@ -1924,19 +1940,72 @@ const NATIVE_TAB_SETTLE_MS = 120; // let the selected tab paint before the event
 // Re-entrancy: the guard sits on both the public native* fns (so coordinates are measured
 // against a fronted tab) and the low-level _helperNative* calls (so no caller can slip past
 // it). A multi-event op like replaceEditorContent — Cmd+A then Cmd+V — must not flip tabs
-// between keystrokes, so nested calls run inside the selection the outermost one took.
-let _tabFrontedDepth = 0;
+// between keystrokes, so nested calls run inside the section the outermost one opened.
+//
+// The section belongs to the one call that opened it, and holds what is known about its window:
+//   winRef, winId  the window the tab is on show in: geometry, captures and the checks use it
+//   marker         the marker that proved the tab there (the AppleScript way)
+//   notOnShow      asks whether the tab is still on show there (the extension's way)
+// It was a global once: a call of another session that ran at that moment counted as nested, and
+// its key went into a tab it did not own. Now such a call waits for its turn.
+const _fronted = new AsyncLocalStorage();
+const _tabTurn = oneAtATime();
+const TAB_TURN_MS = 15000;
 
-async function _withTargetTabFronted(fn) {
-  if (_tabFrontedDepth > 0) return await fn(); // already inside a fronted section
+// A call may wait here, for its turn or for the extension, and the person can pause the agents in the
+// meantime. A command of the extension is refused then (control.js). What a native tool does is none, so
+// it asks: this throws while they are paused. `acts: false` asks before the tool's own act has come.
+let _mayAct = async (_how) => {};
+export function setPauseCheck(check) { _mayAct = check; }
 
+// Runs `fn` with this session's tab on show, and gives the user's tab back. `prepare` runs once,
+// before anything changes on the screen, for what can be done to a page in the background. With
+// `switches: false` a tab behind another one stays there, and the error says so (`behind`).
+async function _withTargetTabFronted(fn, { prepare = async () => {}, switches = true } = {}) {
+  if (_fronted.getStore()) return await fn(); // already inside a fronted section
+  const done = await _tabTurn(TAB_TURN_MS);
+  try {
+    await _mayAct({ acts: false });
+    const { giveBack, ...section } = await _showSessionTab({ prepare, switches });
+    try {
+      await _mayAct();
+      return await _fronted.run(section, fn);
+    } finally {
+      await giveBack(); // always, even if the event threw, and never masking the real result
+    }
+  } finally {
+    done();
+  }
+}
+
+// Two ways prove which window and tab are this session's. On a page route the extension names them
+// (native-window.js), which needs no Safari setting. The marker is the other one: it works where
+// Safari lets AppleScript read it, without the extension too.
+const _windows = safariWindows({ apple: osascriptFast, profile: SAFARI_PROFILE || "", settleMs: NATIVE_TAB_SETTLE_MS });
+async function _showSessionTab(how) {
+  const { locate } = _pageRoute.getStore() || {};
+  if (!locate) return _showMarkedTab(how);
+  try {
+    const shown = await _windows.show(locate, how);
+    return {
+      winRef: _windows.ref(shown.id), winId: shown.id,
+      notOnShow: (how) => _windows.notOnShow(shown, locate, how), giveBack: shown.giveBack,
+    };
+  } catch (err) {
+    if (!err.unproven || await appleScriptJSAllowed() === false) throw err;
+    return _showMarkedTab(how).catch((other) => { throw other.unproven ? err : other; });
+  }
+}
+
+async function _showMarkedTab({ prepare, switches }) {
   // Only a tab this session can prove is its own gets the event. Without that proof the event
   // would land in whatever tab is selected — the user's.
   const { idx, win, marker } = _st().hasOwnedTab ? await _resolveSessionTab() : { idx: _st().activeTabIndex, win: null };
   if (!idx && _st().hasOwnedTab) {
-    throw new Error("Tab tracking lost — refusing to act in the selected tab (native input, screenshot): it is the user's. Call safari_new_tab to reopen.");
+    throw unproven("Tab tracking lost — refusing to act in the selected tab (native input, screenshot): it is the user's. Call safari_new_tab to reopen.");
   }
-  if (!idx) return await fn(); // no owned tab — nothing to front
+  const asItIs = async () => { await prepare(); return { giveBack: async () => {} }; };
+  if (!idx) return asItIs(); // no owned tab — nothing to front
 
   // The window the marker was found in: one of the profile's windows, not always the first.
   const winRef = win || getTargetWindowRef();
@@ -1946,41 +2015,52 @@ async function _withTargetTabFronted(fn) {
   if (!Number.isFinite(prev)) {
     // Can't read the selection: switching blind risks stranding the user on our tab, and as things
     // are the event would reach the tab selected now. That is the user's, for a session with a tab.
-    if (win) throw new Error("Tab tracking lost — could not read which tab is selected in this session's window, so native input or a capture would reach the user's tab. Retry, or call safari_new_tab to reopen.");
-    return await fn();
+    if (win) throw unproven("Tab tracking lost — could not read which tab is selected in this session's window, so native input or a capture would reach the user's tab. Retry, or call safari_new_tab to reopen.");
+    return asItIs();
   }
 
-  // Already selected? Then no switch and no restore — but still mark the section, so nested
-  // _helperNative* calls skip re-checking the selection on every keystroke.
-  const mustSwitch = prev !== idx;
+  const mustSwitch = prev !== idx; // already selected: no switch and no restore
+  if (mustSwitch && !switches) throw behind();
+  await prepare();
   if (mustSwitch) {
     await osascriptFast(`tell application "Safari" to tell ${winRef} to set current tab to tab ${idx}`);
     await new Promise((r) => setTimeout(r, NATIVE_TAB_SETTLE_MS));
   }
-
-  _tabFrontedDepth++;
-  // Geometry, captures and the front-window check use that same window.
-  const prevOverride = _pinnedWindowOverride;
-  if (win) _pinnedWindowOverride = { winRef, winId: Number(/\d+/.exec(winRef)[0]), tabIndex: idx, marker };
-  try {
-    return await fn();
-  } finally {
-    _pinnedWindowOverride = prevOverride;
-    _tabFrontedDepth--;
-    // Always hand the user's tab back — even if the event threw.
-    if (mustSwitch) {
-      try {
-        await osascriptFast(`tell application "Safari" to tell ${winRef} to set current tab to tab ${prev}`);
-      } catch (_e) { /* restore is best-effort; never mask the real result */ }
-    }
-  }
+  return {
+    ...(win ? { winRef, winId: Number(/\d+/.exec(winRef)[0]), marker } : {}),
+    giveBack: async () => {
+      if (mustSwitch) await osascriptFast(`tell application "Safari" to tell ${winRef} to set current tab to tab ${prev}`).catch(() => {});
+    },
+  };
 }
 
 // The window a fronted section proved the session's tab in, else the target window. Screenshots and
 // the PDF measure, resize and capture this one: every script resolves 'front window' again, and a
 // profile's target window is only the first of its windows.
 function _frontedWindowRef() {
-  return _pinnedWindowOverride?.winRef || getTargetWindowRef();
+  return _fronted.getStore()?.winRef || getTargetWindowRef();
+}
+
+// The window this session's tab is in, for what needs no tab on show: its size. Proven in the same
+// two ways. A session that AppleScript alone serves has the target window, as it always had.
+async function _sessionWindowRef() {
+  const { locate } = _pageRoute.getStore() || {};
+  if (!locate) {
+    await refreshTargetWindow();
+    return getTargetWindowRef();
+  }
+  try {
+    return _windows.ref((await _windows.find(locate)).window.id);
+  } catch (err) {
+    if (!err.unproven || await appleScriptJSAllowed() === false) throw err;
+    const { win } = _st().hasOwnedTab ? await _resolveSessionTab() : {};
+    if (!win) throw err;
+    return win;
+  }
+}
+
+function _notSent(why) {
+  return new Error(`${why}, so native input or a screen capture could reach the user's page — not sent. Use safari_click / safari_type_text / safari_press_key, which need no window in front, or call again later.`);
 }
 
 // A key event goes to Safari's FRONT window, whatever window id it names, and so does a click at a
@@ -1989,7 +2069,12 @@ function _frontedWindowRef() {
 // runs. So one script right before asks Safari for both, and refuses what would reach the user's
 // page. Nothing is raised or activated to make it ours.
 async function _assertSessionTabInFront(windowId) {
-  const { winId = Number(windowId), marker } = _pinnedWindowOverride || {};
+  const { winId = Number(windowId), marker, notOnShow } = _fronted.getStore() || {};
+  if (notOnShow) {
+    const why = await notOnShow({ front: true });
+    if (why) throw _notSent(why);
+    return;
+  }
   if (!winId) return;
   const front = await osascriptFast(`tell application "Safari"
   set w to front window
@@ -2000,7 +2085,14 @@ end tell`, { noFocusGuard: true }).catch(() => "");
   if (front === "tab") why = "another tab is selected in this session's window";
   else if (!Number(front)) why = marker && "could not check which Safari window is in front";
   else if (Number(front) !== winId) why = `another Safari window (id ${front}) is in front of this session's (id ${winId})`;
-  if (why) throw new Error(`${why}, so native input or a screen capture could reach the user's page — not sent. Use safari_press_key / safari_type_text, or retry later.`);
+  if (why) throw _notSent(why);
+}
+
+// Input that names its window or its element needs the tab only to be selected in that window. The
+// marker way has no such check: the element's id is one no other page has (_axStamp).
+async function _assertSessionTabSelected() {
+  const why = await _fronted.getStore()?.notOnShow?.({ front: false });
+  if (why) throw _notSent(why);
 }
 
 // Atomic tab-identity guard, as a JS prefix. Belongs here and not at a call site: it is the
@@ -2063,6 +2155,9 @@ function _offRoute(fn) { return _pageRoute.run(null, fn); }
 let _appleScriptJS = { allowed: null, at: 0 };
 export async function appleScriptJSAllowed({ fresh = false } = {}) {
   if (!fresh && _appleScriptJS.allowed !== null && Date.now() - _appleScriptJS.at < 60000) return _appleScriptJS.allowed;
+  // The question itself would open Safari. "is running" inside the script is no way around that:
+  // macOS 27 opened an app while it compiled a script that asked this first.
+  if (!(await isSafariRunning())) return null;
   let allowed = null;
   try {
     await execFileAsync("osascript", ["-e", 'tell application "Safari" to do JavaScript "1" in document 1'], { timeout: 8000 });
@@ -2675,17 +2770,23 @@ async function ensureHelpers() {
   const now = Date.now();
   if (!routed && _st().activeTabURL && _helpersInjectedForUrl === _st().activeTabURL && (now - _helpersInjectedAt) < HELPERS_CACHE_MS) return;
 
+  // A refusal over the tab itself goes to the caller in its own words, and this page is asked nothing
+  // more. Any other failure means that the helpers are not there yet, or cannot be put there.
+  const orElse = (then) => (err) => {
+    if (String(err.message).includes("Tab safety:")) throw err;
+    return then(err);
+  };
   // Check that helpers are present and current: functions alone would keep an older copy
   // (for example the one that clicked twice, #208) alive in a tab opened before an upgrade.
-  const check = await runJS(`(window.__mcpVersion===${MCP_HELPERS_VERSION}&&typeof mcpClickWithReact==='function'&&typeof mcpFindText==='function'&&typeof mcpReactSelectSet==='function')?'ok':'missing'`).catch(() => 'missing');
+  const check = await runJS(`(window.__mcpVersion===${MCP_HELPERS_VERSION}&&typeof mcpClickWithReact==='function'&&typeof mcpFindText==='function'&&typeof mcpReactSelectSet==='function')?'ok':'missing'`).catch(orElse(() => 'missing'));
   if (check === 'ok') {
     if (!routed) { _helpersInjectedForUrl = _st().activeTabURL; _helpersInjectedAt = now; }
     return;
   }
   // Reset version to force re-injection
-  await runJS("window.__mcpVersion=0").catch(() => {});
+  await runJS("window.__mcpVersion=0").catch(orElse(() => {}));
   // Use precomputed escaped string + osascriptFast directly (~5ms vs ~80ms subprocess)
-  const result = await _injectHelpersfast().catch(err => 'INJECT_ERR:' + err.message);
+  const result = await _injectHelpersfast().catch(orElse((err) => 'INJECT_ERR:' + err.message));
   if (typeof result === 'string' && result.startsWith('INJECT_ERR:')) {
     throw new Error('ensureHelpers failed: ' + result);
   }
@@ -2820,29 +2921,48 @@ export async function rightClick({ selector, x, y }) {
 // Safari and moved the cursor — stealing the user's focus on every call.)
 
 export async function nativeClick(args) {
-  // Locked: refuse before anything else runs. Fronting the tab and finding the element are
-  // changes the user would see, made for an input that cannot arrive (see SCREEN LOCK GATE).
-  await assertScreenUnlocked();
-  // Helpers are only needed to LOCATE an element (ref/selector/text). With explicit
-  // x/y there is nothing to look up, and demanding injection anyway made native_click
-  // unusable on exactly the pages that need it: business.facebook.com stalls injection,
-  // so ensureHelpers threw INJECT_ERR and the OS-level click — the one thing React's
-  // isTrusted-gated handlers do accept — never got to fire.
-  const needsLookup = !!(args?.ref || args?.selector || args?.text);
-  if (needsLookup) await ensureHelpers();
-  // When the extension told us exactly which window+tab holds this session's page,
-  // pin everything to it. Otherwise fall back to the profile-name lookup — which
-  // picks the FIRST matching window and silently misses when the profile has several.
-  if (args?.locus) {
-    const pinned = await _pinWindowFromLocus(args.locus);
-    if (pinned) {
-      const out = await _withPinnedTabFronted(pinned, () => _nativeClickImpl(args));
-      return `${out} [pinned win ${pinned.winId} tab ${pinned.tabIndex}]`;
-    }
-    return `${await _withTargetTabFronted(() => _nativeClickImpl(args))} [locus unmatched: win ${args.locus.windowId} tab ${args.locus.index}]`;
+  return _saying("Nothing was clicked", async () => {
+    // Locked: refuse before anything else runs. Fronting the tab and finding the element are
+    // changes the user would see, made for an input that cannot arrive (see SCREEN LOCK GATE).
+    await assertScreenUnlocked();
+    // Helpers are only needed to LOCATE an element (ref/selector/text). With explicit
+    // x/y there is nothing to look up, and demanding injection anyway made native_click
+    // unusable on exactly the pages that need it: business.facebook.com stalls injection,
+    // so ensureHelpers threw INJECT_ERR and the OS-level click — the one thing React's
+    // isTrusted-gated handlers do accept — never got to fire.
+    const needsLookup = !!(args?.ref || args?.selector || args?.text);
+    if (needsLookup) await ensureHelpers();
+    // The event is routed to the window's SELECTED tab, so ours has to be it. See _withTargetTabFronted.
+    return await _withTargetTabFronted(() => _nativeClickImpl(args), { prepare: () => _assertOnPage(args) });
+  });
+}
+
+// Runs a native tool so that its error says whether anything happened (native-window.js).
+async function _saying(nothing, run) {
+  try { return await run(); } catch (err) { throw sayWhatHappened(nothing, err); }
+}
+
+// How the page finds what a native tool was asked to act on, and its name in a message.
+function _nativeTarget({ ref, selector, text, x, y } = {}) {
+  if (ref) return { find: `mcpFindRef('${escJsSingleQuote(ref)}')`, what: `ref=${ref}` };
+  if (selector) return { find: `document.querySelector('${escJsSingleQuote(selector)}')`, what: selector };
+  if (text) {
+    const t = escJsSingleQuote(text);
+    return { find: `(mcpFindText('${t}', true) || mcpFindText('${t}', false))`, what: `text "${text}"` };
   }
-  // The event is routed to the window's SELECTED tab, so ours has to be it. See _withTargetTabFronted.
-  return await _withTargetTabFronted(() => _nativeClickImpl(args));
+  if (x !== undefined && y !== undefined) {
+    return { find: `document.elementFromPoint(${Number(x)}, ${Number(y)})`, what: `point (${x},${y})`, point: true };
+  }
+  throw new Error("it needs a selector, text, ref, or x/y coordinates");
+}
+
+// An element that is not there is said while the user's tab is still in place. A point is looked up
+// once the tab is on show: only then does it have the layout the caller means.
+async function _assertOnPage(args) {
+  const { find, what, point } = _nativeTarget(args);
+  if (!point && await runJS(`(function(){return ${find}?'there':'missing'})()`) === "missing") {
+    throw new Error(`Element not found: ${what}`);
+  }
 }
 
 // Translate an extension locus ({windowId (extension-side), index, url, title}) into an
@@ -2923,70 +3043,29 @@ function _locusWindows(locate) {
     .then((pinned) => (pinned ? [pinned.winRef] : []), () => []));
 }
 
-// Like _withTargetTabFronted, but for an explicit window+tab. Selects the session's tab
-// in ITS OWN window (not whichever window matched the profile name first), runs fn, and
-// restores the previous selection.
-async function _withPinnedTabFronted(pinned, fn) {
-  const { winRef, tabIndex } = pinned;
-  let prev = null;
-  try {
-    prev = Number(await osascriptFast(`tell application "Safari" to tell ${winRef} to return (index of current tab) as text`));
-  } catch (_e) { /* window may refuse — run anyway; the click itself will fail loudly */ }
-  const mustSwitch = Number.isFinite(prev) && prev !== tabIndex;
-  if (mustSwitch) {
-    await osascriptFast(`tell application "Safari" to tell ${winRef} to set current tab to tab ${tabIndex}`);
-    await new Promise((r) => setTimeout(r, NATIVE_TAB_SETTLE_MS));
-  }
-  // No window raise and no Safari activation: the accessibility press reaches the selected
-  // tab of a background window. (The CGEvent click needed both, which stole the user's
-  // focus on every pinned click.) _getSafariWindowGeometry still resolves the pinned
-  // window for the callers that measure geometry (hover, keyboard).
-  const prevOverride = _pinnedWindowOverride;
-  _pinnedWindowOverride = pinned;
-  try {
-    return await fn();
-  } finally {
-    _pinnedWindowOverride = prevOverride;
-    if (mustSwitch) {
-      try { await osascriptFast(`tell application "Safari" to tell ${winRef} to set current tab to tab ${prev}`); }
-      catch (_e) { /* restore is best-effort */ }
-    }
-  }
-}
-let _pinnedWindowOverride = null;
-
 async function _nativeClickImpl({ selector, text, x, y, ref, doubleClick = false }) {
-  let findExpr, what;
-  if (ref) {
-    findExpr = `mcpFindRef('${escJsSingleQuote(ref)}')`; what = `ref=${ref}`;
-  } else if (selector) {
-    findExpr = `document.querySelector('${escJsSingleQuote(selector)}')`; what = selector;
-  } else if (text) {
-    const t = escJsSingleQuote(text);
-    findExpr = `(mcpFindText('${t}', true) || mcpFindText('${t}', false))`; what = `text "${text}"`;
-  } else if (x !== undefined && y !== undefined) {
-    findExpr = `document.elementFromPoint(${Number(x)}, ${Number(y)})`; what = `point (${x},${y})`;
-  } else {
-    throw new Error("nativeClick requires selector, text, ref, or x/y coordinates");
-  }
+  const { find, what, point } = _nativeTarget({ selector, text, x, y, ref });
   // A point is already in view — scrolling would move the element out from under it.
-  const raw = await runJS(_axStampJs(findExpr, x === undefined || !!(ref || selector || text)));
-  let target;
-  try { target = JSON.parse(raw); } catch { throw new Error("Failed to locate element: " + raw); }
+  const target = await _axStamp(find, !point);
   if (target.error) throw new Error(`Element not found: ${what}`);
 
-  let how;
+  let how, clicked = false;
   try {
     how = await _helperAxDom(target.id, "press");
+    clicked = true;
     if (doubleClick) {
       // AX has no double press: two trusted clicks, then the dblclick event itself
       // (synthetic — WebKit offers no trusted way to produce one without the mouse).
+      const again = await runJS("(function(){var a=window.__mcpAx;if(!a||!a.el.isConnected)return 'gone';a.on();return 'here';})()");
+      if (again !== "here") throw new Error("the first click took the element off the page");
       await _helperAxDom(target.id, "press");
-      await runJS(`(function(){var el=document.getElementById('${target.id}');` +
-        `if(el)el.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,detail:2}));})()`);
+      await runJS("(function(){var a=window.__mcpAx;if(a)a.el.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,detail:2}));})()");
     }
+  } catch (err) {
+    if (!clicked) throw err;
+    throw Object.assign(new Error(`One click reached ${target.tag}, and the double click was not completed: ${err.message}. Look at the page before you repeat it.`, { cause: err }), { told: true });
   } finally {
-    if (target.tmp) await runJS(_axUnstampJs(target.id)).catch(() => {});
+    _axUnstamp(target.id);
   }
   const clickType = doubleClick ? 'Native double-clicked' : 'Native clicked';
   const label = target.tag + (target.text ? ` "${target.text}"` : '');
@@ -3000,74 +3079,36 @@ async function _nativeClickImpl({ selector, text, x, y, ref, doubleClick = false
 // moves the physical cursor to the target, dwells for tooltips to render,
 // then optionally restores the cursor to its original position.
 export async function nativeHover(args) {
-  await assertScreenUnlocked();
-  await ensureHelpers();
-  return await _withTargetTabFronted(() => _nativeHoverImpl(args));
+  return _saying("Nothing was hovered", async () => {
+    await assertScreenUnlocked();
+    if (args?.ref || args?.selector || args?.text) await ensureHelpers();
+    return await _withTargetTabFronted(() => _nativeHoverImpl(args), { prepare: () => _assertOnPage(args) });
+  });
 }
 
 async function _nativeHoverImpl({ selector, text, x, y, ref, dwellMs = 500, restoreMouse = true }) {
-
   // Step 1: Get element's viewport coordinates via JavaScript
-  let viewportCoords;
-  if (ref || selector || text) {
-    let jsExpr;
-    if (ref) {
-      const safeRef = escJsSingleQuote(ref);
-      jsExpr = `(function(){
-        var el = mcpFindRef('${safeRef}');
-        if (!el) return JSON.stringify({error: 'Element not found: ref=${safeRef}'});
-        el.scrollIntoView({block:'center', behavior:'instant'});
-        var rect = el.getBoundingClientRect();
-        return JSON.stringify({
-          x: Math.round(rect.left + rect.width / 2),
-          y: Math.round(rect.top + rect.height / 2),
-          tag: el.tagName,
-          text: (el.innerText || el.textContent || '').trim().substring(0, 50)
-        });
-      })()`;
-    } else if (selector) {
-      const sel = escJsSingleQuote(selector);
-      jsExpr = `(function(){
-        var el = document.querySelector('${sel}');
-        if (!el) return JSON.stringify({error: 'Element not found: ${sel}'});
-        el.scrollIntoView({block:'center', behavior:'instant'});
-        var rect = el.getBoundingClientRect();
-        return JSON.stringify({
-          x: Math.round(rect.left + rect.width / 2),
-          y: Math.round(rect.top + rect.height / 2),
-          tag: el.tagName,
-          text: (el.innerText || el.textContent || '').trim().substring(0, 50)
-        });
-      })()`;
-    } else {
-      const safeText = escJsSingleQuote(text);
-      jsExpr = `(function(){
-        var el = mcpFindText('${safeText}', true) || mcpFindText('${safeText}', false);
-        if (!el) return JSON.stringify({error: 'Element not found with text: ${safeText}'});
-        el.scrollIntoView({block:'center', behavior:'instant'});
-        var rect = el.getBoundingClientRect();
-        return JSON.stringify({
-          x: Math.round(rect.left + rect.width / 2),
-          y: Math.round(rect.top + rect.height / 2),
-          tag: el.tagName,
-          text: (el.innerText || el.textContent || '').trim().substring(0, 50)
-        });
-      })()`;
-    }
-
-    const result = await runJS(jsExpr);
+  const { find, what, point } = _nativeTarget({ selector, text, x, y, ref });
+  let viewportCoords = { x: Number(x), y: Number(y), tag: 'point', text: '' };
+  if (!point) {
+    const result = await runJS(`(function(){
+      var el = ${find};
+      if (!el) return JSON.stringify({error: 'not found'});
+      el.scrollIntoView({block:'center', behavior:'instant'});
+      var rect = el.getBoundingClientRect();
+      return JSON.stringify({
+        x: Math.round(rect.left + rect.width / 2),
+        y: Math.round(rect.top + rect.height / 2),
+        tag: el.tagName,
+        text: (el.innerText || el.textContent || '').trim().substring(0, 50)
+      });
+    })()`);
     try {
       viewportCoords = JSON.parse(result);
     } catch {
       throw new Error("Failed to get element coordinates: " + result);
     }
-    if (viewportCoords.error) {
-      throw new Error(viewportCoords.error);
-    }
-  } else if (x !== undefined && y !== undefined) {
-    viewportCoords = { x: Number(x), y: Number(y), tag: 'point', text: '' };
-  } else {
-    throw new Error("nativeHover requires selector, text, ref, or x/y coordinates");
+    if (viewportCoords.error) throw new Error(`Element not found: ${what}`);
   }
 
   const geo = await _getSafariWindowGeometry();
@@ -3075,6 +3116,7 @@ async function _nativeHoverImpl({ selector, text, x, y, ref, dwellMs = 500, rest
   const screenY = geo.windowY + geo.toolbarHeight + viewportCoords.y;
 
   if (!geo.windowId) throw new Error("Cannot native-hover without Safari window ID — would move mouse and steal focus");
+  await _assertSessionTabSelected();
   await _helperNativeHover(screenX, screenY, geo.windowId, dwellMs, restoreMouse);
 
   const label = viewportCoords.tag + (viewportCoords.text ? ` "${viewportCoords.text}"` : '');
@@ -3631,11 +3673,15 @@ const macKeyCodeMap = {
 // model state, so subsequent operations (like pressing Enter to submit in Discord)
 // see the text as "really there".
 export async function nativeType(args) {
-  // Before the probe focuses the field, and before any text reaches the clipboard.
-  await assertScreenUnlocked();
-  await ensureHelpers();
-  if (!args || !args.value) throw new Error("nativeType requires 'value'");
-  return await _withTargetTabFronted(() => _nativeTypeImpl(args));
+  return _saying("Nothing was typed", async () => {
+    // Before the probe focuses the field, and before any text reaches the clipboard.
+    await assertScreenUnlocked();
+    if (!args || !args.value) throw new Error("nativeType requires 'value'");
+    await ensureHelpers();
+    const { ref, selector } = args;
+    const prepare = ref || selector ? () => _assertOnPage({ selector: ref ? refSelector(ref) : selector }) : undefined;
+    return await _withTargetTabFronted(() => _nativeTypeImpl(args), { prepare });
+  });
 }
 
 async function _nativeTypeImpl({ value, selector, ref }) {
@@ -3662,31 +3708,36 @@ async function _nativeTypeImpl({ value, selector, ref }) {
   if (p.kind === "missing") throw new Error(`Element not found: ${sel}`);
   if (p.kind !== "value") return await _nativeTypeViaClipboard(value);
 
-  const target = JSON.parse(await runJS(_axStampJs(findExpr, false)));
+  const target = await _axStamp(findExpr, false);
   if (target.error) throw new Error(`Element not found: ${sel || "focused element"}`);
   try {
     await _helperAxDom(target.id, "value", p.next);
-    await runJS(`(function(){var el=document.getElementById('${target.id}');` +
-      `try{el.setSelectionRange(${p.caret},${p.caret})}catch(_){}})()`).catch(() => {});
+    await runJS(`(function(){try{window.__mcpAx.el.setSelectionRange(${p.caret},${p.caret})}catch(_){}})()`).catch(() => {});
   } finally {
-    if (target.tmp) await runJS(_axUnstampJs(target.id)).catch(() => {});
+    _axUnstamp(target.id);
   }
   return `Typed ${value.length} chars into ${target.tag} (accessibility input, isTrusted; Safari stayed in the background)`;
 }
 
 export async function nativeKeyboard(args) {
-  await assertScreenUnlocked();
-  await ensureHelpers();
-  if (!args || !args.key) throw new Error("nativeKeyboard requires 'key'");
-  return await _withTargetTabFronted(() => _nativeKeyboardImpl(args));
+  return _saying("No key was sent", async () => {
+    await assertScreenUnlocked();
+    if (!args || !args.key) throw new Error("nativeKeyboard requires 'key'");
+    return await _withTargetTabFronted(() => _nativeKeyboardImpl(args), { prepare: async () => { _macKeyCode(args.key); } });
+  });
+}
+
+function _macKeyCode(key) {
+  const keyCode = macKeyCodeMap[String(key).toLowerCase()];
+  if (keyCode === undefined) {
+    throw new Error(`nativeKeyboard: unsupported key "${key}". Supported: ${Object.keys(macKeyCodeMap).join(", ")}`);
+  }
+  return keyCode;
 }
 
 async function _nativeKeyboardImpl({ key, modifiers = [] }) {
   const k = String(key).toLowerCase();
-  const keyCode = macKeyCodeMap[k];
-  if (keyCode === undefined) {
-    throw new Error(`nativeKeyboard: unsupported key "${key}". Supported: ${Object.keys(macKeyCodeMap).join(", ")}`);
-  }
+  const keyCode = _macKeyCode(key);
   const geo = await _getSafariWindowGeometry();
   if (!geo.windowId) throw new Error("Cannot native-key without Safari window ID — would steal focus");
   const normalized = (modifiers || []).map(m => String(m).toLowerCase());
@@ -3871,6 +3922,7 @@ export async function pressKey({ key, modifiers = [] }) {
 async function _nativeTypeViaClipboard(text) {
   // The text would sit on the clipboard (and Universal Clipboard) for an input that cannot land.
   await assertScreenUnlocked();
+  await _assertSessionTabInFront();
   await _acquireClipboardLock();
   let savedClipboard;
   try {
@@ -4234,12 +4286,57 @@ export async function replaceEditorContent({ text }) {
 
 // ========== SCREENSHOT ==========
 
-export async function screenshot({ fullPage = false } = {}) {
-  await refreshTargetWindow();
-  // A locked Mac hides every window behind the lock screen: screencapture returns the
-  // lock screen and ScreenCaptureKit refuses to start. The page can still paint itself.
-  if (await isScreenLocked()) return domScreenshot({ fullPage });
-  return _withTargetTabFronted(() => _screenshotFronted({ fullPage }));
+// A picture of the session's tab. `capture` takes what the screen shows of it, and where that is not
+// possible the page draws itself (domScreenshot). A window shows only its selected tab, so a capture
+// of a tab behind another one selects it first, which takes away the tab the user looks at. Only a
+// call that asks for exactly what the screen shows (`exact`) does that: any other tab stays behind
+// and draws itself. So does a whole page where there is no `capture` of it, every tab of a locked
+// Mac, where a capture gives the lock screen, and one whose window macOS does not let be captured.
+// `how.drawn` says which of these it was.
+async function _pictured(capture, what, { exact = false, how = {} } = {}) {
+  delete how.drawn;
+  let failed = null;
+  const locked = Boolean(capture) && await isScreenLocked();
+  if (capture && !locked) {
+    if (!_pageRoute.getStore()) await refreshTargetWindow();
+    try {
+      return await _withTargetTabFronted(capture, { switches: exact });
+    } catch (err) {
+      if (err.message.includes("Tab safety:")) throw err; // not this tab, or not now: the page is not asked either
+      failed = err;
+    }
+  }
+  how.drawn = !capture ? "whole" : locked ? "locked" : failed.behind ? "behind" : "refused";
+  try {
+    if (how.failed) throw how.failed; // index.js asked the page already (_drawInPageViaExtension)
+    return await domScreenshot({ ...what, how });
+  } catch (err) {
+    if (!failed || failed.behind) throw err;
+    if (/^Tab tracking lost/.test(err.message)) throw failed; // the drawing did not even reach the page
+    throw new Error(`${err.message}. Its window was not captured either: ${failed.message}`, { cause: err });
+  }
+}
+
+// What a reply says of a picture the page drew itself: why it did, and what such a picture can lack.
+const _DRAWN_BECAUSE = {
+  behind: "another tab is on show in its window, and stays there",
+  unsure: "it is not certain that its tab is on show",
+  whole: "a window shows only a part of a page",
+  locked: "the screen is locked",
+  refused: "Safari's window could not be captured",
+};
+export function drawnNote(how) {
+  if (!how.drawn) return "";
+  return `Drawn by the page itself, because ${_DRAWN_BECAUSE[how.drawn]}. Videos, frames of other sites, closed web components and images that other sites do not share can be missing.` +
+    (how.of ? ` It ends after ${how.most} of the page's ${how.of} pixels.` : "") + _orShown(how);
+}
+// The other way, where the tool has one (`canShow`) and the tab only is not on show.
+const _orShown = ({ drawn, canShow }) => (canShow && /^(behind|unsure)$/.test(drawn) ? " exact: true shows the tab for a moment and captures it." : "");
+
+export async function screenshot({ fullPage = false, exact = false, how } = {}) {
+  const capture = (!fullPage || _capturesWindows()) && (() => _screenshotFronted({ fullPage }));
+  // A whole page is never on show, so there is nothing to select its tab for.
+  return _pictured(capture, { fullPage }, { exact: exact && !fullPage, how });
 }
 
 let _html2canvasSource = null;
@@ -4249,8 +4346,8 @@ let _html2canvasSource = null;
 // window.__safariMcpShot) that any page could define first or overwrite, and the agent
 // would have been shown the page's forged image as the screenshot. That stops a page that
 // merely uses those names. It cannot stop a page that targets safari-mcp: the drawing is made
-// from the page's own DOM, in a copy html2canvas puts in the page, so a screenshot drawn on a
-// locked screen is the page's own account of itself (SECURITY.md).
+// from the page's own DOM, in a copy html2canvas puts in the page, so a picture that a page draws is
+// the page's own account of itself (SECURITY.md).
 const _SHOT_KEY = `__mcpShot_${randomBytes(8).toString("hex")}`;
 const _SHOT_SECRET = randomBytes(16).toString("hex");
 
@@ -4415,14 +4512,21 @@ function _domShotOnclone(doc, ref, area) {
 }
 const _DOM_SHOT_ONCLONE = _domShotOnclone.toString();
 
+// Finds an element where the extension's own capture finds it too: in the page, in the shadow roots
+// (content.js hands out the closed ones) and in the frames of the same site.
+const _FIND_JS = "function(s){var todo=[document],at,el,all,i,inside=window.__mcpGetShadowRoot||function(e){return e.shadowRoot};" +
+  "while((at=todo.shift())){if((el=at.querySelector(s)))return el;all=at.querySelectorAll('*');for(i=0;i<all.length;i++){" +
+  "if(inside(all[i]))todo.push(inside(all[i]));try{if(all[i].contentDocument)todo.push(all[i].contentDocument)}catch(x){}}}return null}";
+
 /**
  * The page script domScreenshot runs. It starts the drawing and returns at once: 'started', or
  * 'missing' when the selector matches nothing. The image is handed back through window[_SHOT_KEY].take().
  * html2canvas takes only an HTML element as the root of a drawing ("Unable to find element in
  * cloned iframe" otherwise), so an SVG element, an icon say, is drawn as its nearest HTML
- * ancestor cropped to the icon's own box.
+ * ancestor cropped to the icon's own box. In a frame of the same site, an element is an HTMLElement
+ * of that frame's window, and html2canvas puts its copy beside the element, not in the page.
  */
-export function domShotScript({ fullPage = false, selector = null, key = _SHOT_KEY, secret = _SHOT_SECRET } = {}) {
+export function domShotScript({ fullPage = false, selector = null, most = 8000, key = _SHOT_KEY, secret = _SHOT_SECRET } = {}) {
   const k = JSON.stringify(key);
   const put = (state) => `api.put(${JSON.stringify(secret)},${state})`;
   // The onclone fix reads only the drawn part of the page: o's own area, or the element's box.
@@ -4436,12 +4540,13 @@ export function domShotScript({ fullPage = false, selector = null, key = _SHOT_K
   // One element (screenshot_element) is drawn on its own; otherwise the viewport or the page.
   const options = selector
     ? `{${base}}`
-    : `{x:full?0:scrollX,y:full?0:scrollY,width:w,height:Math.min(ht,8000),windowWidth:w,windowHeight:innerHeight,${base}}`;
+    : `{x:full?0:scrollX,y:full?0:scrollY,width:w,height:Math.min(ht,${Number(most)}),windowWidth:w,windowHeight:innerHeight,${base}}`;
   return `(function(){var api=window[${k}];if(!api)return 'missing-draw';var f=api.draw;` +
-    `var el=${selector ? `document.querySelector('${escJsSingleQuote(selector)}')` : "document.documentElement"};` +
-    `if(!el)return 'missing';var crop=null;` +
-    `if(!(el instanceof HTMLElement)){var r=el.getBoundingClientRect(),a=el.parentElement;` +
-    `while(a&&!(a instanceof HTMLElement))a=a.parentElement;if(!a)return 'missing';var ar=a.getBoundingClientRect();` +
+    `var el=${selector ? `(${_FIND_JS})('${escJsSingleQuote(selector)}')` : "document.documentElement"};` +
+    `if(!el)return 'missing';var crop=null,doc=el.ownerDocument||document,root=el.getRootNode?el.getRootNode():doc,` +
+    `Html=(doc.defaultView||window).HTMLElement||HTMLElement;` +
+    `if(!(el instanceof Html)){var r=el.getBoundingClientRect(),a=el.parentElement;` +
+    `while(a&&!(a instanceof Html))a=a.parentElement;if(!a)return 'missing';var ar=a.getBoundingClientRect();` +
     `crop={x:r.left-ar.left,y:r.top-ar.top,width:Math.max(1,Math.ceil(r.width)),height:Math.max(1,Math.ceil(r.height))};el=a;}` +
     `${put("{state:'running'}")};var full=${fullPage ? "true" : "false"};` +
     `var w=innerWidth,ht=full?document.documentElement.scrollHeight:innerHeight;var o=${options};` +
@@ -4450,21 +4555,29 @@ export function domShotScript({ fullPage = false, selector = null, key = _SHOT_K
     // turning lazy images eager: one image that never answered held the drawing until our own
     // deadline. An image still loading 3 s after the copy appeared is let go (its wait is a native
     // resolve function, never the page's own handler) and is drawn as not loaded.
-    `var t0=Date.now(),pre=[].slice.call(document.querySelectorAll('iframe.html2canvas-container')),seen=0,` +
-    `tick=setInterval(function(){var fs=document.querySelectorAll('iframe.html2canvas-container'),fr=null,d=null,j,im,h;` +
+    `var t0=Date.now(),pre=[].slice.call(root.querySelectorAll('iframe.html2canvas-container')),seen=0,` +
+    `tick=setInterval(function(){var fs=root.querySelectorAll('iframe.html2canvas-container'),fr=null,d=null,j,im,h;` +
     `if(Date.now()-t0>60000)return clearInterval(tick);for(j=0;j<fs.length;j++)if(pre.indexOf(fs[j])<0)fr=fs[j];` +
     `if(!fr)return;if(!seen)seen=Date.now();if(Date.now()-seen<3000)return;try{d=fr.contentDocument}catch(x){}if(!d)return;` +
     `for(j=0;j<d.images.length;j++){im=d.images[j];h=im.onerror;if(!im.complete&&typeof h==='function'&&` +
     `/\\[native code\\]/.test(Function.prototype.toString.call(h))){im.onload=im.onerror=null;h()}}},500);` +
     // Web fonts first: an icon font that has not loaded draws as boxes or as its ligature text.
-    `Promise.resolve(document.fonts&&document.fonts.ready).then(function(){return f(el,o)})` +
+    `Promise.resolve(doc.fonts&&doc.fonts.ready).then(function(){return f(el,o)})` +
     // Reading the canvas back throws when something drawn in it still is not the page's to read: the
     // drawing then ends as an error here, instead of the throw going nowhere and the state staying
-    // "running" until our own deadline.
-    `.then(function(c){clearInterval(tick);var data;try{data=c.toDataURL('image/jpeg',0.8).split(',')[1]}catch(x){` +
+    // "running" until our own deadline. A long page of photos is encoded again, more coarsely, until
+    // it fits through the bridge, which takes 10 MB. An element without a size gives no data at all.
+    `.then(function(c){clearInterval(tick);var data,q,s;try{for(q=0.8;q>0.3;q-=0.2){data=c.toDataURL('image/jpeg',q).split(',')[1];if(!data||data.length<8e6)break}}catch(x){` +
     `${put("{state:'error',error:'the browser will not let the page read back part of what it drew ('+String(x&&x.message||x)+')'}")};return}` +
-    `${put("{state:'done',data:data}")}},` +
+    `s=!data?{state:'empty'}:data.length>9e6?{state:'error',error:'the picture is too large to hand over'}:{state:'done',data:data};` +
+    `if(full&&ht>${Number(most)})s.of=ht;${put("s")}},` +
     `function(e){clearInterval(tick);${put("{state:'error',error:String(e&&e.message||e)}")}});return 'started'})()`;
+}
+
+// The page was asked and could not: asking it once more, another way, would only take as long again.
+function _notDrawn(message, how) {
+  const instead = _orShown(how);
+  return Object.assign(new Error(instead ? `${message}.${instead}` : message), { notDrawn: true });
 }
 
 // The tab draws its own DOM onto a canvas with html2canvas-pro (a re-implementation of
@@ -4472,9 +4585,11 @@ export function domShotScript({ fullPage = false, selector = null, key = _SHOT_K
 // no screen at all; fidelity is a little below a real capture (no video frames, plugins or
 // cross-origin images without CORS). Start-then-poll so it also works on the AppleScript
 // path, where `do JavaScript` cannot await a Promise.
-// `run`/`runLarge` take one script and return its value. They default to AppleScript; a
-// profile session passes the extension's evaluate instead, pinned to the receipt's tab.
-export async function domScreenshot({ fullPage = false, selector = null, timeoutMs = 45000, run = runJS, runLarge = runJSLarge } = {}) {
+// `run`/`runLarge` take one script and return its value. They default to the page route, or to
+// AppleScript; index.js passes the extension's evaluate instead, pinned to the receipt's tab.
+// `most` is how much of a long page is drawn. `how` says why the page is drawn (see _pictured), and
+// hears when that was not all of it.
+export async function domScreenshot({ fullPage = false, selector = null, most = 8000, how = {}, timeoutMs = 45000, run = runJS, runLarge = runJSLarge } = {}) {
   const ready = await run(`(function(){return !!window[${JSON.stringify(_SHOT_KEY)}]})()`);
   if (String(ready) !== "true") {
     if (!_html2canvasSource) {
@@ -4486,9 +4601,9 @@ export async function domScreenshot({ fullPage = false, selector = null, timeout
       _html2canvasSource = source;
     }
     const loaded = await runLarge(domShotLoaderScript(_html2canvasSource));
-    if (String(loaded) !== "loaded") throw new Error("screen is locked and the page could not load its drawing code");
+    if (String(loaded) !== "loaded") throw _notDrawn("the page could not load the code it draws itself with", how);
   }
-  const started = await run(domShotScript({ fullPage, selector }));
+  const started = await run(domShotScript({ fullPage, selector, most }));
   if (String(started) === "missing") return `Element not found: ${selector}`;
   const deadline = Date.now() + timeoutMs;
   // An element usually draws in under a second (0.16-0.7 s per icon in Safari 27.2): look again
@@ -4501,10 +4616,36 @@ export async function domScreenshot({ fullPage = false, selector = null, timeout
       { timeout: 30000 }
     );
     const shot = JSON.parse(String(raw || "{}"));
-    if (shot.state === "done" && shot.data) return shot.data;
-    if (shot.state === "error") throw new Error(`screen is locked and the page could not draw itself: ${shot.error}`);
+    if (shot.state === "done" && shot.data) {
+      if (shot.of) Object.assign(how, { most, of: shot.of });
+      return shot.data;
+    }
+    if (shot.state === "empty" && selector) return `Element has no visible area: ${selector}`;
+    if (shot.state === "empty") throw _notDrawn("the page could not draw itself: it has no size", how);
+    if (shot.state === "error") throw _notDrawn(`the page could not draw itself: ${shot.error}`, how);
   }
-  throw new Error("screen is locked and the page did not finish drawing itself in time");
+  throw _notDrawn("the page did not finish drawing itself in time", how);
+}
+
+// Darwin 25 is macOS 26. From there on no window of Safari is captured by its id, only the screen (see
+// _screenshotFronted), which shows no whole page: Safari is then not asked about its windows either.
+const _capturesWindows = () => Number(release().split(".")[0]) < 25;
+
+// The whole page as Safari shows it, into `file`: for a moment its window is as tall as the page, at
+// most `most`.
+async function _captureWholePage(file, most) {
+  const box = await _windowBox(_frontedWindowRef());
+  const id = box.pop();
+  const { h, w } = JSON.parse(await runJS("JSON.stringify({h:document.documentElement.scrollHeight,w:document.documentElement.scrollWidth})"));
+  try {
+    await _setBounds(id, `0,0,${Number(w)},${Math.min(Number(h) + 100, most)}`);
+    await new Promise((r) => setTimeout(r, 500)); // let the page reflow
+    // Through the TCC-granted helper (NSAppleScript → do shell script): under the launchd daemon, node
+    // has no Screen Recording grant — the helper does.
+    await osascriptFast(`do shell script "/usr/sbin/screencapture -l${id} -o -x '${file}'"`, { timeout: 15000 });
+  } finally {
+    await _setBounds(id, box.join(",")).catch(() => {}); // always, even if the capture failed
+  }
 }
 
 async function _screenshotFronted({ fullPage }) {
@@ -4529,28 +4670,7 @@ async function _screenshotFronted({ fullPage }) {
     if (windowId) {
       try {
         if (fullPage) {
-          const bounds = await osascript(
-            `tell application "Safari" to return bounds of ${_frontedWindowRef()}`
-          );
-          const dims = await runJS("JSON.stringify({h:document.documentElement.scrollHeight,w:document.documentElement.scrollWidth})");
-          const { h, w } = JSON.parse(dims);
-          await osascript(
-            `tell application "Safari" to set bounds of ${_frontedWindowRef()} to {0, 0, ${Number(w)}, ${Math.min(Number(h) + 100, 5000)}}`
-          );
-          try {
-            await new Promise((r) => setTimeout(r, 500));
-            // Route capture through the TCC-granted helper (NSAppleScript → do shell script):
-            // under the launchd daemon, node has no Screen Recording grant — the helper does.
-            await osascriptFast(
-              `do shell script "/usr/sbin/screencapture -l${windowId} -o -x '${tmpFile}'"`,
-              { timeout: 15000 }
-            );
-          } finally {
-            // Always restore bounds — even if screencapture fails
-            await osascript(
-              `tell application "Safari" to set bounds of ${_frontedWindowRef()} to {${bounds}}`
-            ).catch(() => {});
-          }
+          await _captureWholePage(tmpFile, 5000);
         } else {
           // Try direct execFile first (works if VS Code has Screen Recording permission)
           try {
@@ -4591,8 +4711,9 @@ async function _screenshotFronted({ fullPage }) {
         const data = await readFile(tmpFile);
         await unlink(tmpFile).catch(() => {});
         if (data.length > 100) return data.toString("base64");
-      } catch (_) {
-        // screencapture failed, fall through to JS method
+      } catch (err) {
+        if (fullPage) throw err; // the screen does not show a whole page either
+        // screencapture failed, fall through to the capture of the whole screen
       }
     }
 
@@ -4649,37 +4770,10 @@ async function _screenshotFronted({ fullPage }) {
           throw new Error("screenshot unavailable — the screen is locked, so the capture would be solid black. Unlock the Mac and retry. (Text-based tools — safari_snapshot / safari_read_page / safari_evaluate — work regardless.)");
         }
         if (/ — not sent\./.test(e?.message)) throw e; // another page is in front: say so
-        // crop path failed too — fall through to the JS canvas method
+        // crop path failed too
       }
     }
 
-    // Fallback: JS-based screenshot via canvas (no permissions needed)
-    const dataUrl = await runJS(
-      `(async function(){` +
-      `var c=document.createElement('canvas');var ctx=c.getContext('2d');` +
-      `c.width=window.innerWidth;c.height=${fullPage ? 'document.documentElement.scrollHeight' : 'window.innerHeight'};` +
-      `var svg='<svg xmlns="http://www.w3.org/2000/svg" width="'+c.width+'" height="'+c.height+'">' +` +
-      `'<foreignObject width="100%" height="100%">' +` +
-      `'<div xmlns="http://www.w3.org/1999/xhtml">' + document.documentElement.outerHTML + '</div>' +` +
-      `'</foreignObject></svg>';` +
-      `var blob=new Blob([svg],{type:'image/svg+xml'});` +
-      `var url=URL.createObjectURL(blob);` +
-      `var img=new Image();` +
-      `return new Promise(function(resolve){` +
-      `img.onload=function(){ctx.drawImage(img,0,0);resolve(c.toDataURL('image/png').split(',')[1]);};` +
-      `img.onerror=function(){resolve('FALLBACK_TEXT')};` +
-      `img.src=url;});})()`,
-      { timeout: 30000 }
-    );
-
-    // canvas/SVG returns a Promise `do JavaScript` can't await → guard against the
-    // unsettled "[object Promise]"/empty value and only return a real base64 PNG.
-    const looksBase64 = typeof dataUrl === 'string' && dataUrl.length > 100 && /^[A-Za-z0-9+/]+={0,2}$/.test(dataUrl.slice(0, 120));
-    if (looksBase64) {
-      return dataUrl;
-    }
-
-    // Final fallback: throw with clear message for the retry logic in index.js
     throw new Error("screencapture failed — Screen Recording permission may have been lost. Grant permission in System Settings → Privacy & Security → Screen & System Audio Recording, then restart Safari.");
   } finally {
     await unlink(tmpFile).catch(() => {});
@@ -4688,127 +4782,64 @@ async function _screenshotFronted({ fullPage }) {
 
 // ========== ELEMENT SCREENSHOT ==========
 
-export async function screenshotElement({ selector }) {
-  await refreshTargetWindow();
-  // Locked: no capture shows the page (and fronting the tab would be for nothing), but the
-  // element can still draw itself, as safari_screenshot's page does.
-  if (await isScreenLocked()) return domScreenshot({ selector });
-  return _withTargetTabFronted(() => _screenshotElementFronted({ selector }));
+export async function screenshotElement({ selector, exact = false, how }) {
+  return _pictured(() => _screenshotElementFronted({ selector }), { selector }, { exact, how });
 }
 
+// The element, cut out of a capture of its window.
 async function _screenshotElementFronted({ selector }) {
-  const sel = escJsSingleQuote(selector);
-  // Use html2canvas-like approach: capture element via SVG foreignObject
-  const result = await runJS(
-    `(async function(){
-      var el = document.querySelector('${sel}');
-      if (!el) return 'Element not found: ${sel}';
-      var rect = el.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) return 'Element has no dimensions';
+  const tmpFile = join(tmpdir(), `safari-el-${Date.now()}.png`);
+  const cropFile = tmpFile.replace(/\.png$/, "-crop.png");
+  try {
+    const windowIdRaw = await osascript(`tell application "Safari" to return id of ${_frontedWindowRef()}`).catch(() => null);
+    const windowId = windowIdRaw != null && /^\d+$/.test(String(windowIdRaw).trim()) ? String(windowIdRaw).trim() : null;
+    if (!windowId) throw new Error("Cannot get Safari window ID");
 
-      // Scroll element into view
-      el.scrollIntoView({block:'center'});
-      await new Promise(r => setTimeout(r, 100));
-      rect = el.getBoundingClientRect();
+    // Where the element is in the page's viewport, once it is in view: a window shows no more.
+    const bounds = await runJS(
+      `(function(){var el=document.querySelector('${escJsSingleQuote(selector)}');if(!el)return '';el.scrollIntoView({block:'center',inline:'center',behavior:'instant'});var r=el.getBoundingClientRect();return JSON.stringify({x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height),dpr:(window.devicePixelRatio||1)});})()`
+    );
+    if (!bounds) return `Element not found: ${selector}`;
+    await new Promise((r) => setTimeout(r, 100)); // let it paint there
 
-      // Use canvas + drawImage from window screenshot approach
-      var c = document.createElement('canvas');
-      c.width = Math.ceil(rect.width * window.devicePixelRatio);
-      c.height = Math.ceil(rect.height * window.devicePixelRatio);
-      var ctx = c.getContext('2d');
-      ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
-
-      // Clone element to avoid cross-origin issues
-      var clone = el.cloneNode(true);
-      var styles = window.getComputedStyle(el);
-      var wrapper = document.createElement('div');
-      wrapper.style.cssText = 'position:absolute;left:-99999px;top:0;width:'+rect.width+'px;height:'+rect.height+'px;overflow:hidden;background:'+styles.backgroundColor;
-      wrapper.appendChild(clone);
-      document.body.appendChild(wrapper);
-
-      // Serialize to SVG foreignObject
-      var html = new XMLSerializer().serializeToString(wrapper);
-      document.body.removeChild(wrapper);
-      var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="'+rect.width+'" height="'+rect.height+'">' +
-        '<foreignObject width="100%" height="100%">' + html + '</foreignObject></svg>';
-      var blob = new Blob([svg], {type:'image/svg+xml;charset=utf-8'});
-      var url = URL.createObjectURL(blob);
-      var img = new Image();
-      return new Promise(function(resolve){
-        img.onload = function(){
-          ctx.drawImage(img, 0, 0, rect.width, rect.height);
-          URL.revokeObjectURL(url);
-          resolve(c.toDataURL('image/png').split(',')[1]);
-        };
-        img.onerror = function(){ resolve('SVG_RENDER_FAILED'); };
-        img.src = url;
-      });
-    })()`,
-    { timeout: 15000 }
-  );
-
-  // The canvas/SVG path returns a Promise that `do JavaScript` can't await (so it yields
-  // "[object Promise]"/empty), and foreignObject can't render cross-origin images/fonts.
-  // Treat anything that isn't a valid base64 PNG as a render failure and fall through to
-  // the reliable screencapture+crop path.
-  const looksBase64 = typeof result === 'string' && result.length > 100 && /^[A-Za-z0-9+/]+={0,2}$/.test(result.slice(0, 120));
-  if (!looksBase64) {
-    // Fallback: use screencapture + crop
-    const tmpFile = join(tmpdir(), `safari-el-${Date.now()}.png`);
-    let cropFile = null;
+    // Full window screenshot then crop with sips. Direct execFile works when this process
+    // has Screen Recording (stdio mode); under the launchd daemon it doesn't — fall back
+    // to the TCC-granted helper.
     try {
-      const windowIdRaw = await osascript(`tell application "Safari" to return id of ${_frontedWindowRef()}`).catch(() => null);
-      const windowId = windowIdRaw != null && /^\d+$/.test(String(windowIdRaw).trim()) ? String(windowIdRaw).trim() : null;
-      if (!windowId) throw new Error("Cannot get Safari window ID");
-
-      // Get element bounds relative to screen
-      const bounds = await runJS(
-        `(function(){var el=document.querySelector('${sel}');if(!el)return '';var r=el.getBoundingClientRect();return JSON.stringify({x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height),dpr:(window.devicePixelRatio||1)});})()`
+      await execFileAsync("/usr/sbin/screencapture", ["-l" + windowId, "-o", "-x", tmpFile]);
+    } catch {
+      await osascriptFast(
+        `do shell script "/usr/sbin/screencapture -l${windowId} -o -x '${tmpFile}'"`,
+        { timeout: 15000 }
       );
-      if (!bounds) throw new Error(typeof result === 'string' && result.startsWith('Element') ? result : 'Element not found for screenshot');
-
-      // Full window screenshot then crop with sips. Direct execFile works when this process
-      // has Screen Recording (stdio mode); under the launchd daemon it doesn't — fall back
-      // to the TCC-granted helper.
-      try {
-        await execFileAsync("/usr/sbin/screencapture", ["-l" + windowId, "-o", "-x", tmpFile]);
-      } catch {
-        await osascriptFast(
-          `do shell script "/usr/sbin/screencapture -l${windowId} -o -x '${tmpFile}'"`,
-          { timeout: 15000 }
-        );
-      }
-      const { x, y, w, h, dpr = 1 } = JSON.parse(bounds);
-      // Use sips to crop (macOS built-in). Use the DYNAMIC toolbar height — Sequoia+ chrome is
-      // ~90px, not 74, so a hardcoded 74 left element screenshots vertically offset. Fall back
-      // to 74 only if geometry can't be read.
-      let toolbarHeight = 74;
-      try { const g = await _getSafariWindowGeometry(); if (g?.toolbarHeight) toolbarHeight = g.toolbarHeight; } catch {}
-      // screencapture writes the window PNG at PHYSICAL resolution (2× on Retina), but the
-      // bounds + toolbar height are CSS points. Scale every crop dimension by devicePixelRatio
-      // so the crop lands on the right physical pixels instead of a half-size top-left region.
-      const sw = Math.round(w * dpr);
-      const sh = Math.round(h * dpr);
-      const sx = Math.round(x * dpr);
-      const sy = Math.round((y + toolbarHeight) * dpr);
-      cropFile = join(tmpdir(), `safari-el-crop-${Date.now()}.png`);
-      await execFileAsync("sips", [
-        "-c", String(sh), String(sw),
-        "--cropOffset", String(sy), String(sx),
-        tmpFile, "--out", cropFile
-      ]);
-      const data = await readFile(cropFile);
-      await unlink(tmpFile).catch(() => {});
-      await unlink(cropFile).catch(() => {});
-      if (data.length > 100) return data.toString("base64");
-    } catch (e) {
-      await unlink(tmpFile).catch(() => {});
-      if (cropFile) await unlink(cropFile).catch(() => {});  // captured path — old code rebuilt it with the wrong timestamp and leaked it
-      throw new Error(`Element screenshot failed: ${e.message}`);
     }
+    const { x, y, w, h, dpr = 1 } = JSON.parse(bounds);
+    // Use sips to crop (macOS built-in). Use the DYNAMIC toolbar height — Sequoia+ chrome is
+    // ~90px, not 74, so a hardcoded 74 left element screenshots vertically offset. Fall back
+    // to 74 only if geometry can't be read.
+    let toolbarHeight = 74;
+    try { const g = await _getSafariWindowGeometry(); if (g?.toolbarHeight) toolbarHeight = g.toolbarHeight; } catch {}
+    // screencapture writes the window PNG at PHYSICAL resolution (2× on Retina), but the
+    // bounds + toolbar height are CSS points. Scale every crop dimension by devicePixelRatio
+    // so the crop lands on the right physical pixels instead of a half-size top-left region.
+    const sw = Math.round(w * dpr);
+    const sh = Math.round(h * dpr);
+    const sx = Math.round(x * dpr);
+    const sy = Math.round((y + toolbarHeight) * dpr);
+    await execFileAsync("sips", [
+      "-c", String(sh), String(sw),
+      "--cropOffset", String(sy), String(sx),
+      tmpFile, "--out", cropFile
+    ]);
+    const data = await readFile(cropFile);
+    if (data.length <= 100) throw new Error("the capture of its window came out empty");
+    return data.toString("base64");
+  } catch (e) {
+    throw new Error(`Element screenshot failed: ${e.message}`, { cause: e });
+  } finally {
+    await unlink(tmpFile).catch(() => {});
+    await unlink(cropFile).catch(() => {});
   }
-
-  return result;
 }
 
 // ========== SCROLL ==========
@@ -5556,11 +5587,12 @@ export async function handleDialog({ action = "accept", text }) {
 // ========== WINDOW ==========
 
 export async function resizeWindow({ width, height }) {
-  await refreshTargetWindow();
-  await osascript(
-    `tell application "Safari" to set bounds of ${getTargetWindowRef()} to {0, 0, ${Number(width)}, ${Number(height)}}`
-  );
-  return `Resized to ${width}x${height}`;
+  return _saying("The window was not resized", async () => {
+    const windowRef = await _sessionWindowRef();
+    await _mayAct();
+    await osascriptFast(`tell application "Safari" to set bounds of ${windowRef} to {0, 0, ${Number(width)}, ${Number(height)}}`);
+    return `Resized to ${width}x${height}`;
+  });
 }
 
 // ========== COOKIES & STORAGE ==========
@@ -6193,61 +6225,78 @@ export function buildNavigatorOverrideJS({ ua, platform, touchPoints } = {}) {
 export const RESET_NAVIGATOR_JS = "(function(){['userAgent','platform','maxTouchPoints'].forEach(function(k){var d=Object.getOwnPropertyDescriptor(navigator,k);if(d&&d.get&&d.get.__mcpEmulated)delete navigator[k]});return navigator.userAgent})()";
 
 export async function emulate(args) {
-  const target = resolveEmulation(args);
-  await refreshTargetWindow();
-  const winRef = getTargetWindowRef();
-  const st = _st();
-  // Remember the user's window once, so reset_emulation puts it back instead of forcing 1440×900.
-  // Comma-joined explicitly: the helper daemon returns "" for an AppleScript list.
-  if (!st.preEmulationBounds) {
-    const b = String(await osascriptFast(
-      `tell application "Safari"\n  set b to bounds of ${winRef}\n  return (item 1 of b as text) & "," & (item 2 of b as text) & "," & (item 3 of b as text) & "," & (item 4 of b as text)\nend tell`
-    ).catch(() => "")).trim();
-    if (/^-?\d+,-?\d+,-?\d+,-?\d+$/.test(b)) st.preEmulationBounds = b;
-  }
-  // Size from the measured browser chrome, so the page viewport — not the window — matches.
-  let chrome = 90;
-  try {
-    const c = Number(await runJS("(window.outerHeight - window.innerHeight) + ''"));
-    if (Number.isFinite(c) && c >= 50 && c <= 200) chrome = c;
-  } catch (_e) { /* keep the Safari 26/27 default */ }
-  await osascriptFast(`tell application "Safari" to set bounds of ${winRef} to {0, 0, ${target.width}, ${target.height + chrome}}`);
+  return _saying("The window was not resized", () => _emulate(resolveEmulation(args)));
+}
 
+async function _emulate(target) {
+  const box = await _windowBox(await _sessionWindowRef());
+  const [id, bounds] = [box.pop(), box.join(",")];
+  // Size from the measured browser chrome, so the page viewport — not the window — matches.
+  const { oh, ih } = await _pageFrame().catch(() => ({}));
+  const chrome = oh - ih >= 50 && oh - ih <= 200 ? oh - ih : 90; // the Safari 26/27 default
+
+  // The page before the window: one that refuses the script refuses the call while nothing has changed.
   // No reload after this: a reload gives the page a fresh navigator and silently drops the
   // override — which is what the old reload-to-apply step did to every emulation.
   const overrideJS = buildNavigatorOverrideJS(target);
   if (overrideJS) await runJS(overrideJS);
 
+  await _mayAct();
+  // Remember the user's window once, so reset_emulation puts it back instead of forcing 1440×900.
+  const st = _st();
+  st.emulatedWindows ??= new Map();
+  if (!st.emulatedWindows.has(id)) st.emulatedWindows.set(id, bounds);
+  await _setBounds(id, `0,0,${target.width},${target.height + chrome}`);
+
   const actual = await _relayoutAndMeasure();
   const notes = [];
   if (overrideJS) notes.push("navigator.userAgent/platform/maxTouchPoints are overridden for this page's JavaScript only: the HTTP User-Agent header is unchanged, and a reload or navigation clears the override — call safari_emulate again after navigating.");
+  if (!actual) notes.push("The page could not be shown and measured. A tab in the background takes the new size when it is on show again.");
   if (actual && actual[0] > target.width) notes.push(`Safari kept the window wider than ${target.width}px (page viewport ${actual[0]}px).`);
   if (actual && actual[1] < target.height) notes.push(`The screen is too short for a ${target.height}px viewport — the page gets ${actual[1]}px.`);
   return JSON.stringify({ device: target.name, viewport: { requested: [target.width, target.height], actual }, userAgent: target.ua || "(unchanged)", notes });
 }
 
+const _setBounds = (id, bounds) => osascriptFast(`tell application "Safari" to set bounds of ${_windows.ref(id)} to {${bounds}}`);
+
+// The page's viewport (iw, ih) and the height of its window (oh). The extension reads them with
+// the tab's place, also on a page that refuses scripts.
+async function _pageFrame() {
+  const { locate } = _pageRoute.getStore() || {};
+  const at = locate && await locate(5000).catch(() => null);
+  return at?.screenGeom || JSON.parse(await runJS("JSON.stringify({oh:window.outerHeight,iw:window.innerWidth,ih:window.innerHeight})"));
+}
+
 // A background tab keeps its old layout — innerWidth, media queries, even outerWidth — until
 // it is shown (seen on Safari 27: 1512px after a resize to 402 until the tab was fronted). Show
-// ours for a moment (selection restored, Safari never activated) so the new size sticks.
+// ours for a moment (selection restored, Safari never activated) so the new size sticks. The window
+// has its size by now, so a tab that cannot be shown or measured is no error: the answer is null.
 async function _relayoutAndMeasure() {
-  let size = null;
-  await _withTargetTabFronted(async () => {
+  return _withTargetTabFronted(async () => {
     await new Promise((r) => setTimeout(r, 250));
-    try { size = JSON.parse(await runJS("JSON.stringify([window.innerWidth, window.innerHeight])")); } catch (_e) { /* reported as null */ }
-  });
-  return size;
+    const { iw, ih } = await _pageFrame();
+    return [iw, ih];
+  }).catch(() => null);
 }
 
 export async function resetEmulation() {
-  await refreshTargetWindow();
-  const st = _st();
-  const bounds = st.preEmulationBounds || "0,0,1440,900";
-  st.preEmulationBounds = null;
-  await osascriptFast(`tell application "Safari" to set bounds of ${getTargetWindowRef()} to {${bounds}}`);
-  // Deleting the marked getters restores Navigator.prototype's — no reload, so page state survives.
-  await runJS(RESET_NAVIGATOR_JS);
-  const viewport = await _relayoutAndMeasure();
-  return `Emulation reset: window bounds {${bounds}}, viewport ${viewport ? viewport.join("×") : "unknown"}, navigator overrides removed`;
+  return _saying("The window did not get its size back", async () => {
+    // Each window that was resized gets its size back, also when the tab has moved to another one
+    // since. When nothing is remembered (this server started after the emulation), the session's
+    // window gets a common size.
+    const st = _st();
+    const sizes = st.emulatedWindows?.size ? st.emulatedWindows : new Map([[(await _windowBox(await _sessionWindowRef()))[4], "0,0,1440,900"]]);
+    await _mayAct();
+    for (const [id, bounds] of sizes) {
+      await _setBounds(id, bounds).catch((err) => { if (!/-17(19|28)\b/.test(err.message)) throw err; }); // it is closed
+    }
+    st.emulatedWindows = null;
+    // Deleting the marked getters restores Navigator.prototype's — no reload, so page state survives.
+    const overrides = await runJS(RESET_NAVIGATOR_JS).then(() => "navigator overrides removed",
+      (err) => `the navigator overrides are still there, a reload clears them (${err.message})`);
+    const viewport = await _relayoutAndMeasure();
+    return `Emulation reset: window bounds {${[...sizes.values()].join("} and {")}}, viewport ${viewport ? viewport.join("×") : "unknown"}, ${overrides}`;
+  });
 }
 
 // ========== CONSOLE CAPTURE ==========
@@ -6270,75 +6319,30 @@ export async function clearConsoleCapture() {
 // ========== PDF SAVE ==========
 
 export async function savePDF({ path: pdfPath }) {
-  await refreshTargetWindow();
   _validateFilePath(pdfPath);  // allowlist (/Users//tmp//var-folders) + block sensitive paths — prevents arbitrary overwrite
-  // NO app focus stealing — tab selection, window resize and screencapture all stay
-  // inside our window; the user's frontmost app is never activated.
-
-  // Locked: screencapture shows the lock screen, not the window, so the page draws itself
-  // (as safari_screenshot does) and that image becomes the PDF. No resize, no fronting.
-  const locked = await isScreenLocked();
-  const tmpPng = join(tmpdir(), `safari-mcp-pdf-${Date.now()}.${locked ? "jpg" : "png"}`);
-  if (locked) {
-    await writeFile(tmpPng, Buffer.from(await domScreenshot({ fullPage: true }), "base64"), { mode: 0o600 });
-  } else {
-    // screencapture -l grabs the window's SELECTED tab — front ours for the duration
-    // (selection restored by _withTargetTabFronted), otherwise the PDF shows whatever
-    // tab the user last left selected in that window.
-    await _withTargetTabFronted(async () => {
-      // Step 1: Get full page dimensions
-      const dims = await runJS("JSON.stringify({h:document.documentElement.scrollHeight,w:document.documentElement.scrollWidth})");
-      const { h, w } = JSON.parse(dims);
-
-      // Step 2: Save current bounds and resize to capture full page
-      const origBounds = await osascript(
-        `tell application "Safari" to return bounds of ${_frontedWindowRef()}`
-      );
-      const captureHeight = Math.min(Number(h) + 100, 16000);
-      await osascript(
-        `tell application "Safari" to set bounds of ${_frontedWindowRef()} to {0, 0, ${Number(w)}, ${captureHeight}}`
-      );
-      await new Promise(r => setTimeout(r, 500)); // Let page reflow
-
-      // Step 3: Take screenshot via screencapture -l (window-targeted, NO focus steal)
-      const windowIdRaw = await osascript(
-        `tell application "Safari" to return id of ${_frontedWindowRef()}`
-      );
-      const windowId = windowIdRaw != null && /^\d+$/.test(String(windowIdRaw).trim()) ? String(windowIdRaw).trim() : null;
-      if (!windowId) throw new Error("Cannot get Safari window ID for PDF capture");
-      try {
-        // Route capture through the TCC-granted helper (NSAppleScript → do shell script):
-        // under the launchd daemon, node has no Screen Recording grant — the helper does.
-        await osascriptFast(
-          `do shell script "/usr/sbin/screencapture -l${windowId} -o -x '${tmpPng}'"`,
-          { timeout: 15000 }
-        );
-      } catch (err) {
-        // Restore bounds on failure
-        await osascript(`tell application "Safari" to set bounds of ${_frontedWindowRef()} to {${origBounds}}`).catch(() => {});
-        throw new Error(`PDF screenshot capture failed: ${err.message}`);
-      }
-
-      // Step 4: Restore original bounds
-      await osascript(
-        `tell application "Safari" to set bounds of ${_frontedWindowRef()} to {${origBounds}}`
-      ).catch(() => {});
-    });
-  }
-
-  // Step 5: Convert screenshot to PDF with sips (macOS built-in). Replaces the previous
-  // python3+Quartz converter: current macOS ships pyobjc for neither the system nor the
-  // homebrew python3, so any bare `python3` died with ModuleNotFoundError: Quartz.
+  // NO app focus stealing — the user's frontmost app is never activated, and a tab behind another
+  // one stays there (_pictured).
+  const how = {};
+  const shot = join(tmpdir(), `safari-mcp-pdf-${Date.now()}.png`);
   try {
-    await execFileAsync("/usr/bin/sips", ["-s", "format", "pdf", tmpPng, "--out", pdfPath], { timeout: 15000 });
-  } catch (err) {
-    throw new Error(`PDF conversion failed: ${err.message}`);
+    const capture = _capturesWindows() && (() => _captureWholePage(shot, 16000));
+    const drawn = await _pictured(capture, { fullPage: true, most: 16000 }, { how });
+    if (drawn) await writeFile(shot, Buffer.from(drawn, "base64"), { mode: 0o600 });
+
+    // The picture becomes a PDF with sips (macOS built-in, and it reads a JPEG under any name).
+    // Replaces the previous python3+Quartz converter: current macOS ships pyobjc for neither the
+    // system nor the homebrew python3, so any bare `python3` died with ModuleNotFoundError: Quartz.
+    try {
+      await execFileAsync("/usr/bin/sips", ["-s", "format", "pdf", shot, "--out", pdfPath], { timeout: 15000 });
+    } catch (err) {
+      throw new Error(`PDF conversion failed: ${err.message}`, { cause: err });
+    }
   } finally {
-    unlink(tmpPng).catch(() => {});
+    unlink(shot).catch(() => {});
   }
 
-  return locked
-    ? `PDF saved to: ${pdfPath} (image-based, drawn by the page itself because the screen is locked)`
+  return how.drawn
+    ? `PDF saved to: ${pdfPath} (image-based). ${drawnNote(how)}`
     : `PDF saved to: ${pdfPath} (image-based, no focus stealing)`;
 }
 

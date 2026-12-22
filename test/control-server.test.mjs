@@ -361,7 +361,9 @@ test("without a profile there is another way into Safari, and a pause closes it 
     const fails = () => { throw new Error("The page did not answer"); };
     for (const [name, command, answer, args] of [
       ["safari_read_page", "read_page", fails, {}], ["safari_extract_meta", "evaluate", fails, {}],
-      ["safari_native_click", "get_tab_locus", () => ({ windowId: 1, index: 1 }), { x: 5, y: 5 }],
+      ["safari_native_click", "get_tab_locus", () => ({
+        tabId: 1, windowId: 1, index: 1, windowTabCount: 1, url: "https://example.com/", title: "", active: true, activeTabTitle: "",
+      }), { x: 5, y: 5 }],
     ]) {
       worker.answers[command] = pauseThen(answer);
       const before = other.called().filter(reachesSafari).length;

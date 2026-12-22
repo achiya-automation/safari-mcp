@@ -33,6 +33,7 @@ import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import vm from "node:vm";
+import { oneAtATime, safariWindows, unproven } from "../native-window.js";
 import {
   answerCloseByMarker, answerMarkerScan, answerTabScript, isCloseByMarker, isMarkerScan, isTabScript, scriptWindowRef,
 } from "./fake-safari-scripts.mjs";
@@ -258,12 +259,12 @@ function loadSafari(browser) {
     AsyncLocalStorage, currentSessionId, randomUUID: () => "sess0001-0000-4000-8000-000000000000",
     osascript: browser.run, osascriptFast: browser.run, getTargetWindowRef: () => "front window",
     refreshTargetWindow: async () => {}, SAFARI_PROFILE: null, console: { error() {} },
-    raiseWindowForShow: async () => {}, _injectHelpersfast: async () => {},
+    raiseWindowForShow: async () => {}, _injectHelpersfast: async () => {}, isSafariRunning: async () => true,
     writeFile: async (file, content) => void files.set(file, content), unlink: async () => {},
     execFileAsync: async (_cmd, [file]) => ({ stdout: String((await browser.run(files.get(file))) ?? "") }),
     tmpdir: () => "/tmp", join: (...parts) => parts.join("/"),
     _helperGetFrontApp: async () => null, restoreFocusIfStolen: async () => {}, _focusGuardActive: false,
-    _pinnedWindowOverride: null,
+    oneAtATime, safariWindows, unproven,
   };
   const safari = new Function(
     ...Object.keys(deps),

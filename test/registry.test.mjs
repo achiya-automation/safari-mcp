@@ -93,20 +93,35 @@ for (const [mode, options] of [["with a profile", { profile: "Automation" }], ["
       assert.equal(click.isError, true);
       assert.equal(click.text, `Tab safety: nothing ran. The tab moved from https://shop.test to ${LOGIN} since your last call ` +
         "(a redirect or a login page). Your receipt works again; repeat the call if that is the page you mean.");
-      assert.equal(s.safari.sent("mark_tab").length, 1, "the renewed receipt is for the next call, not for this one");
+      assert.equal(s.safari.sent("evaluate").length, 1, "the renewed receipt is for the next call, not for this one");
       assert.match((await s.call("safari_read_page", { receipt })).text, /Who are you/);
     });
 
-    test("a tool that may follow its tab gets it marked where it is", async () => {
+    test("real keys are not pressed in a tab that went to another site, and the next call finds its window", async () => {
+      const receipt = await open(SHOP);
+      await s.call("safari_read_page", { receipt });
+      s.safari.load(s.safari.opened.at(-1), LOGIN);
+      s.safari.commands.length = 0;
+      const keys = await s.call("safari_native_keyboard", { receipt, key: "a" });
+      assert.equal(keys.isError, true);
+      assert.equal(keys.text, `Tab safety: nothing ran. The tab moved from https://shop.test to ${LOGIN} since your last call ` +
+        "(a redirect or a login page). Your receipt works again; repeat the call if that is the page you mean.");
+      assert.equal(s.safari.sent("get_tab_locus").length, 1, "the renewed receipt is for the next call, not for this one");
+      const again = await s.call("safari_native_keyboard", { receipt, key: "a" });
+      assert.doesNotMatch(again.text, /Tab safety/);
+      assert.equal(s.safari.sent("get_tab_locus").length, 2);
+    });
+
+    test("a tool that may follow its tab goes on where it is", async () => {
       const receipt = await open(SHOP);
       await s.call("safari_read_page", { receipt });
       s.safari.load(s.safari.opened.at(-1), LOGIN);
       s.safari.commands.length = 0;
       await s.call("safari_save_pdf", { receipt, path: "/tmp/page.pdf" }); // there is no window here to draw it in
-      const marks = s.safari.sent("mark_tab");
-      assert.equal(marks.length, 2);
-      assert.equal(marks[0].payload.receipt, receipt);
-      assert.notEqual(marks[1].payload.receipt, receipt, "the second time with the renewed receipt");
+      const asked = s.safari.commands.filter(({ type }) => type !== "get_tab_receipt");
+      assert.ok(asked.length >= 2);
+      assert.equal(asked[0].payload.receipt, receipt);
+      assert.notEqual(asked[1].payload.receipt, receipt, "the second time with the renewed receipt");
     });
   });
 }

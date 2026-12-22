@@ -216,5 +216,6 @@ test("the tool labels image data by its own bytes and raises anything else as an
   // A miss sent as image bytes fails to decode on the client and its reason is lost.
   assert.throws(() => imageResult("Element not found: #missing"), { message: "Element not found: #missing" });
   const tool = sourceBetween(index, '"safari_screenshot_element"', "// ========== SCROLL ==========");
-  assert.match(tool, /return imageResult\(/, "the element tool must answer through the checked envelope");
+  assert.match(tool, /return _pictureResult\(/, "the element tool must answer through the checked envelope");
+  assert.match(sourceBetween(index, "function _pictureResult(", "\n}\n"), /imageResult\(base64\)/);
 });

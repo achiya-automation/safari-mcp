@@ -29,6 +29,7 @@ import vm from "node:vm";
 import * as validators from "../injected-validators.js";
 import * as escapes from "../injected-escape.js";
 import * as fields from "../sensitive-fields.js";
+import * as nativeWindow from "../native-window.js";
 
 const file = new URL("../safari.js", import.meta.url);
 const source = readFileSync(file, "utf8");
@@ -39,22 +40,23 @@ const MARKER = "MCP_sess0001_mine";
 
 // ---------- a Safari with two windows ----------
 
-// `front` is the front window's id and `current` the index of a window's selected tab.
+// `front` is the front window's id and `current` the index of a window's selected tab. The session's
+// tab is behind another one of its window, or `onShow` in it.
 // `after` is a [pattern, action]: the action runs once, right after the first script or command
 // that matches, so the user can move their windows between two of them. `deaf` matches the scripts
 // Safari never answers.
-function fakeSafari({ profile = null, front = MINE, windowCapture = true, sheet = true, deaf = null, after = null } = {}) {
+function fakeSafari({ profile = null, front = MINE, onShow = false, windowCapture = true, sheet = true, deaf = null, after = null } = {}) {
   const tab = (url, name = "") => ({ url, name });
   const app = {
     front, resized: [], captures: [], events: [], typed: [],
     windows: [
-      { id: MINE, bounds: "0,25,1200,825", current: 1, tabs: [tab("mail"), tab("ours", MARKER)] },
+      { id: MINE, bounds: "0,25,1200,825", current: onShow ? 2 : 1, tabs: [tab("mail"), tab("ours", MARKER)] },
       { id: THEIRS, bounds: "300,125,1500,925", current: 3, tabs: [tab("draft"), tab("bank"), tab("news")] },
     ],
   };
-  const windowOf = (ref) => app.windows.find((w) => (ref === "front window" ? w.id === app.front : ref === `window id ${w.id}`));
+  const windowOf = (ref) => app.windows.find((w) => (ref === "front window" ? w.id === app.front : ref === `window id ${w.id}` || ref === `(first window whose id is ${w.id})`));
   const selected = (w) => w.tabs[w.current - 1];
-  const element = { getAttribute: () => null, setAttribute() {}, style: {}, getBoundingClientRect: () => ({ left: 10, top: 20, x: 10, y: 20, width: 100, height: 50 }) };
+  const element = { getAttribute: () => null, setAttribute() {}, scrollIntoView() {}, style: {}, getBoundingClientRect: () => ({ left: 10, top: 20, x: 10, y: 20, width: 100, height: 50 }) };
   const inPage = (t, js) => {
     const out = vm.runInNewContext(js, {
       window: { name: t.name, outerHeight: 900, innerHeight: 810, devicePixelRatio: 2 },
@@ -142,12 +144,12 @@ const REPLACED = `
 function session(options = {}) {
   const app = fakeSafari(options);
   const world = {
-    app, ...validators, ...escapes, ...fields,
+    app, ...validators, ...escapes, ...fields, ...nativeWindow,
     execFile() {}, spawn() {}, spawnSync() {}, promisify: () => app.exec,
-    readFile: async () => Buffer.alloc(200, "x"), writeFile: async () => {}, unlink: async () => {}, appendFile: async () => {}, mkdir: async () => {},
+    readFile: async (path, as) => (as ? "no drawing code" : Buffer.alloc(200, "x")), writeFile: async () => {}, unlink: async () => {}, appendFile: async () => {}, mkdir: async () => {},
     existsSync: () => true, readFileSync, realpathSync: (p) => p, statSync: () => ({ size: 1, isFile: () => true, isDirectory: () => false }),
     openSync: () => 0, readSync: () => 0, closeSync() {},
-    tmpdir, homedir, join, dirname, basename, resolvePath: resolve, fileURLToPath, createRequire, randomBytes, randomUUID, AsyncLocalStorage,
+    tmpdir, homedir, release: () => "24.6.0", join, dirname, basename, resolvePath: resolve, fileURLToPath, createRequire, randomBytes, randomUUID, AsyncLocalStorage,
     currentSessionId: () => "test", allowUserTabs: () => false,
     process: { env: options.profile ? { SAFARI_PROFILE: options.profile } : {}, on() {}, pid: 1, ppid: 1, platform: "darwin", argv: [], versions: {} },
     console: { log() {}, warn() {}, error() {} },
@@ -179,13 +181,17 @@ const CAPTURES = {
   "an element screenshot": (s) => s.screenshotElement({ selector: "#hero" }),
   save_pdf: (s) => s.savePDF({ path: "/tmp/out.pdf" }),
 };
+const EXACT = {
+  "a screenshot with exact": (s) => s.screenshot({ exact: true }),
+  "an element screenshot with exact": (s) => s.screenshotElement({ selector: "#hero", exact: true }),
+};
 const outcome = async (call) => { try { return String(await call()); } catch (e) { return e.message; } };
 const bringTheirs = (app) => { app.front = THEIRS; };
 const FRONTED = /to set current tab to tab 2$/; // the session's tab was just selected
 const MEASURED = /window\.outerHeight/; // the last thing read from the page before an event
 
-function assertGivenBack(app, name) {
-  assert.deepEqual(app.windows.map((w) => [w.current, w.bounds]), [[1, "0,25,1200,825"], [3, "300,125,1500,925"]],
+function assertGivenBack(app, name, { onShow = false } = {}) {
+  assert.deepEqual(app.windows.map((w) => [w.current, w.bounds]), [[onShow ? 2 : 1, "0,25,1200,825"], [3, "300,125,1500,925"]],
     `${name}: a window kept another tab or another size`);
 }
 
@@ -204,11 +210,23 @@ for (const profile of [null, "Work"]) {
   });
 
   test(`${mode}, a capture shows the session's tab and resizes only its window`, async () => {
+    for (const [captures, onShow] of [[CAPTURES, true], [EXACT, false]]) {
+      for (const [name, call] of Object.entries(captures)) {
+        const { app, safari } = session({ profile, onShow, front: profile ? THEIRS : MINE });
+        const said = await outcome(() => call(safari));
+        assert.deepEqual(app.captures, ["ours"], `${name}: ${said}`);
+        assert.ok(app.resized.every((id) => id === MINE), `${name} resized a window that is not the session's`);
+        assertGivenBack(app, name, { onShow });
+      }
+    }
+  });
+
+  test(`${mode}, a tab behind another one is not captured, and no window changes`, async () => {
     for (const [name, call] of Object.entries(CAPTURES)) {
-      const { app, safari } = session({ profile, front: profile ? THEIRS : MINE });
-      const said = await outcome(() => call(safari));
-      assert.deepEqual(app.captures, ["ours"], `${name}: ${said}`);
-      assert.ok(app.resized.every((id) => id === MINE), `${name} resized a window that is not the session's`);
+      const { app, safari } = session({ profile, front: profile ? THEIRS : MINE, after: [FRONTED, () => assert.fail(`${name} took the user's tab away`)] });
+      // The page is asked to draw itself, which this one cannot (screenshot-tab-guard has one that can).
+      assert.match(await outcome(() => call(safari)), /^the page could not load the code it draws itself with$/, name);
+      assert.deepEqual([app.captures, app.resized], [[], []], name);
       assertGivenBack(app, name);
     }
   });
@@ -216,7 +234,7 @@ for (const profile of [null, "Work"]) {
 
 test("a screenshot shows the session's tab when the user brings another window forward meanwhile", async () => {
   const { app, safari } = session({ after: [FRONTED, bringTheirs] });
-  await safari.screenshot();
+  await safari.screenshot({ exact: true });
   assert.deepEqual(app.captures, ["ours"]);
   assertGivenBack(app, "screenshot");
 });
@@ -270,12 +288,14 @@ test("nothing runs in the selected tab when the selection cannot be read", async
 
 test("where a window cannot be captured, the full-screen capture is refused with the user's window in front", async () => {
   // Safari 26 and up: the screen is captured instead and cut to the window's rectangle.
-  const crop = session({ windowCapture: false });
-  await outcome(() => crop.safari.screenshot());
-  assert.deepEqual(crop.app.captures, ["screen: ours"]);
+  for (const [exact, onShow] of [[false, true], [true, false]]) {
+    const crop = session({ windowCapture: false, onShow });
+    await outcome(() => crop.safari.screenshot({ exact }));
+    assert.deepEqual(crop.app.captures, ["screen: ours"]);
 
-  const { app, safari } = session({ windowCapture: false, after: [/devicePixelRatio/, bringTheirs] });
-  assert.match(await outcome(() => safari.screenshot()), /another Safari window \(id 22\) is in front/);
-  assert.deepEqual(app.captures, [], "the user's window was captured");
-  assertGivenBack(app, "screenshot");
+    const { app, safari } = session({ windowCapture: false, onShow, after: [/devicePixelRatio/, bringTheirs] });
+    assert.match(await outcome(() => safari.screenshot({ exact })), /another Safari window \(id 22\) is in front/);
+    assert.deepEqual(app.captures, [], "the user's window was captured");
+    assertGivenBack(app, "screenshot", { onShow });
+  }
 });

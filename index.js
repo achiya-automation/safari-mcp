@@ -3588,8 +3588,9 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
   // painted since the lock does not settle, and while it hangs the extension answers no one,
   // on any tab: on 15.12.26 a background tab's capture timed out after 30 s, and every call
   // on that profile kept timing out for 3 more minutes, until the tab was closed. The page
-  // draws itself through the extension's evaluate instead, in the tab the capture was for.
-  const lockedDraw = Boolean(options.drawInPage) && await safari.isScreenLocked();
+  // draws itself through the extension's evaluate instead, in the tab the capture was for. So does a
+  // page that is not on show as the caller wants it (options.behind, asked right before the capture).
+  let lockedDraw = Boolean(options.drawInPage) && await safari.isScreenLocked();
   try {
     if (_extensionConnected && (!_preferAppleScript || _profileExtensionVerified)) {
       try {
@@ -3619,6 +3620,7 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
         sentPayload = payload;
         for (let moves = 1; ; moves++) {
           try {
+            lockedDraw ||= Boolean(await options.behind?.(payload.receipt));
             result = lockedDraw
               ? await options.drawInPage(payload, call)
               : await sendToExtension(extensionType, payload, timeout, call);
@@ -3676,7 +3678,7 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
             console.error(`[Safari MCP] ${extensionType} extension failed: ${result} (${Date.now() - t0}ms)${_preferAppleScript ? "" : " — falling back to AppleScript"}`);
           }
         } else {
-          const via = lockedDraw ? "drawn by the page through the extension, screen locked" : "via extension";
+          const via = lockedDraw ? "drawn by the page through the extension" : "via extension";
           console.error(`[Safari MCP] ${extensionType} ${via} (${Date.now() - t0}ms)`);
           usedExtension = true;
         }
@@ -3693,7 +3695,7 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
           throw err;
         }
         // The page could not draw itself. The extension did answer, so its reason is the one to
-        // give; without a profile, AppleScript below draws the locked page in its own way.
+        // give; without a profile, AppleScript below draws the page in its own way.
         if (lockedDraw && _preferAppleScript) throw err;
         // An answer says what happened, whether anything ran and what to do next: it goes on as it is.
         // Without a profile AppleScript does what surely did not run, and reads again what was only
@@ -3843,6 +3845,7 @@ function _evaluateReply({ value, note }) {
 // `Safari profile "X" window not found` while list_tabs, run_script and evaluate kept
 // working (geo-audit, 2026-09-20). The fallback safari.js hands us is its original runJS.
 safari.setPageJSRunner((script, fallback) => extensionOrFallback("evaluate", { script }, fallback));
+safari.setPauseCheck((how) => _control.beforeAppleScript(how));
 
 // safari.js lets AppleScript act only on a tab that carries this session's identity marker. A tab
 // the extension opened or picked has none, and its index or URL does not say which tab it is now
@@ -3913,11 +3916,22 @@ const _PAGE_TOOLS = new Map(Object.entries({
   set_local_storage: {}, delete_local_storage: {}, set_session_storage: {}, delete_session_storage: {},
 }));
 
+// The tools that also need the tab's window: real input goes to the tab on show in it, an emulated
+// device is a size of it, and a capture shows what it shows. They read and prepare the page the same
+// way, and the extension says where the tab stands (_locateTab), so that safari.js can find that
+// window, bring the tab on show, prove it, and give the user's tab back (native-window.js). What the
+// tool is for happens outside the page, so a page script of it that got no answer has changed nothing.
+const _WINDOW_TOOLS = new Map(Object.entries({
+  native_click: {}, native_hover: {}, native_keyboard: {}, native_type: {},
+  resize: {}, emulate: { main: true }, reset_emulation: { main: true },
+  screenshot: {}, screenshot_element: {}, save_pdf: {},
+}));
+
 // buildServer registers every tool through here: a page tool gets the receipt parameter, the
 // ownership guard and the route, and its handler only names the safari.js function.
 function _asPageTool(name, [description, schema, handler]) {
   const op = name.replace(/^safari_/, "");
-  const flags = _PAGE_TOOLS.get(op);
+  const flags = _PAGE_TOOLS.get(op) || _WINDOW_TOOLS.get(op);
   if (!flags) return [description, schema, handler];
   return [description, { ...schema, receipt: _RECEIPT_PARAM },
     (args = {}, extra) => _pageTool(op, args, () => handler(args, extra), flags)];
@@ -3931,8 +3945,12 @@ async function _pageTool(op, args, run, flags) {
   const receipt = named.receipt || _getActiveReceipt();
   if (!_preferAppleScript && !_extensionConnected) await _waitForExtensionToWake(op);
   if (!_extensionReaches(receipt)) return run();
-  const route = { op, receipt, ...flags, beside: false, ran: 0, moved: false, call: { as: op, reads: _onlyReads(op), waited: 0 } };
-  const reply = await safari.withPageRoute({ run: (script, viaAppleScript) => _runPageScript(script, viaAppleScript, route) }, run);
+  const call = { as: op, reads: _onlyReads(op) || _WINDOW_TOOLS.has(op), waited: 0 };
+  const route = { op, receipt, ...flags, beside: false, ran: 0, moved: false, call };
+  const reply = await safari.withPageRoute({
+    run: (script, viaAppleScript) => _runPageScript(script, viaAppleScript, route),
+    locate: (ms) => _locateTab(route, ms),
+  }, run);
   return route.moved ? _withReceipt(reply, route.receipt) : reply;
 }
 
@@ -3942,6 +3960,34 @@ async function _pageTool(op, args, run, flags) {
 function _extensionReaches(receipt) {
   if (!_preferAppleScript && !_extensionConnected) return false;
   return Boolean(receipt) || (safari.hasOwnedTab() && safari.isTabFromExtension());
+}
+
+// Where the tab of this call stands: its place in its window, and whether it is the one on show. Null
+// when there is no extension to ask. A page tool (`route.op`) goes on with a tab that went to another
+// site, or hears how to; for a picture extensionOrFallback does that.
+async function _locateTab(route, ms) {
+  const until = Date.now() + ms;
+  // The caller stops listening after `ms`. A little earlier it still hears why there is no answer.
+  const wait = Math.max(500, ms - 500);
+  if (_preferAppleScript && !await _waitForVerifiedProfileExtension(wait, route.op)) {
+    throw lineError(noAnswer({ type: "get_tab_locus", dispatched: false, waited: wait, pollAgo: _pollAgo() }));
+  }
+  if (!_extensionConnected && !_primaryHasExtension) return null;
+  const receipt = _receiptToken(route.receipt);
+  let at;
+  try {
+    at = await sendToExtension("get_tab_locus", {
+      ...(receipt ? { receipt } : {}),
+      sessionId: `${SESSION_ID}:${currentSessionId()}`,
+    }, Math.max(1000, until - Date.now()));
+  } catch (err) {
+    if (!route.op || !receipt || !String(err?.message || err).includes("Tab safety:")) throw err;
+    route.follows = (route.follows || 0) + 1;
+    route.receipt = await _followTab(route.op, receipt, err, { moves: route.follows, ran: route.ran > 0 });
+    return _locateTab(route, until - Date.now());
+  }
+  await _control.beforeAppleScript({ acts: false }); // it is AppleScript that looks for the window now
+  return at;
 }
 
 // One script of a page tool, in the tab of its call. A page that refuses `eval` refuses it to its own
@@ -4447,22 +4493,10 @@ server.tool(
     requireTrusted: z.boolean().optional().describe("On a locked screen, fail instead of falling back to page events"),
   },
   async (args) => {
-    // Native click always uses AppleScript path (no extension) — it needs OS-level access.
     // Bypasses extensionOrFallback, so assert tab-ownership explicitly — an OS-level click
     // on the user's front window would otherwise slip past the safety guard.
     _assertTabOwnership("native_click", _explicitReceipt(args));
-    // A profile can hold SEVERAL windows (measured: four "אוטומציות" at once), and the
-    // AppleScript side picks the first by name — so coordinates were computed against
-    // one window and the event delivered to another, a silent no-op. The extension is
-    // the only party that knows which window holds this session's tab; ask it, and pin
-    // both the geometry read and the click to that window. Falls back to the old
-    // behaviour when the extension is unavailable.
-    return _nativeOrPageEvents(args, async () => {
-      let locus = null;
-      try { locus = await _tabLocusFromExtension(); } catch (_e) { /* AppleScript-only mode */ }
-      await _control.beforeAppleScript();
-      return safari.nativeClick({ ...args, locus });
-    }, () => args.doubleClick
+    return _nativeOrPageEvents(args, () => safari.nativeClick(args), () => args.doubleClick
       ? extensionOrFallback("double_click", {
           selector: args.ref ? safari.refSelector(args.ref) : args.selector, x: args.x, y: args.y, ..._explicitReceipt(args),
         }, () => safari.doubleClick({ ...args, selector: args.ref ? safari.refSelector(args.ref) : args.selector }))
@@ -4472,12 +4506,12 @@ server.tool(
   }
 );
 
-// Resolve THIS session's tab window/index via the extension. Returns null when the
-// extension can't answer (disconnected, AppleScript-only session).
+// Resolve THIS session's tab window/index via the extension, for the two tools that put a file into
+// a page (`locate` in safari.js). Returns null when the extension can't answer (disconnected,
+// AppleScript-only session).
 async function _tabLocusFromExtension() {
-  // Wait out a brief extension reconnect rather than silently falling back to the
-  // broken postToPid path — that intermittency is exactly what made pinned clicks
-  // land only sometimes. Bounded, so a genuinely absent extension still returns fast.
+  // Wait out a brief extension reconnect rather than silently looking for the tab in the first
+  // window of the profile. Bounded, so a genuinely absent extension still returns fast.
   try { await _waitForVerifiedProfileExtension(4000); } catch (_e) {}
   if (!_extensionConnected && !_primaryHasExtension) return null;
   // Deliberately NO tabUrl: an SPA rewrites its URL as you move through it, so passing
@@ -4747,63 +4781,90 @@ server.tool(
 // ========== SCREENSHOT ==========
 
 // The page draws itself (html2canvas, loaded privately) through the extension's evaluate, in
-// the very tab the capture was sent to: same receipt, same session.
-function _drawInPageViaExtension({ fullPage = false, selector = null } = {}) {
-  return (sent, call) => {
+// the very tab the capture was sent to: same receipt, same session. `how` hears why (drawnNote in
+// safari.js says it in the reply), and that the page was asked and could not.
+function _drawInPageViaExtension({ fullPage = false, selector = null, how = {} } = {}) {
+  return async (sent, call) => {
     const pin = {
       ...(sent?.receipt ? { receipt: sent.receipt } : {}),
       ...(sent?.sessionId ? { sessionId: sent.sessionId } : {}),
     };
-    const run = (script) => sendToExtension("evaluate", { ...pin, script }, _commandTimeouts.evaluate || 30000, call);
-    return safari.domScreenshot({ fullPage, selector, run, runLarge: run });
+    const run = async (script) => {
+      const send = () => sendToExtension("evaluate", { ...pin, script }, _commandTimeouts.evaluate || 30000, call);
+      const reply = await send();
+      if (!_pageRefusedScripts(reply) || pin.frame === 0) return reply;
+      pin.frame = 0; // from the extension's own world beside the page, and it stays there
+      return send();
+    };
+    how.drawn ||= fullPage ? "whole" : await safari.isScreenLocked() ? "locked" : "refused";
+    try {
+      return await safari.domScreenshot({ fullPage, selector, how, run, runLarge: run });
+    } catch (err) {
+      if (err.notDrawn) how.failed = err;
+      throw err;
+    }
   };
 }
 
+// Whether the page draws itself although the screen is not locked. The extension captures what a
+// window shows: its selected tab, and the part of that page in view. It would first select a tab that
+// is behind another one, and so take away the tab the user looks at: that is for `exact` only. When
+// the answer does not come, the page draws itself as well. An extension too old to say where its tab
+// stands captures, as it always did. One that refuses the receipt refuses the picture too.
+async function _drawsItself({ fullPage, exact, receipt }, how) {
+  if (fullPage) how.drawn = "whole";
+  else if (!exact) {
+    const at = await _locateTab({ receipt }, 10000).catch((err) => {
+      if (err.message.includes("Tab safety:")) throw err;
+      return /Unknown command/.test(err.message) ? null : { active: null };
+    });
+    if (at?.active === false) how.drawn = "behind";
+    else if (at?.active === null) how.drawn = "unsure";
+  }
+  return Boolean(how.drawn);
+}
+
+function _pictureResult(base64, how) {
+  const reply = imageResult(base64);
+  const note = safari.drawnNote(how);
+  if (note) reply.content.push({ type: "text", text: note });
+  return reply;
+}
+
+const _EXACT_PARAM = z.boolean().optional().describe("For what a page cannot draw of itself (video, WebGL, frames): shows a tab that is behind another one for a moment, which the user sees, and captures it");
+
 server.tool(
   "safari_screenshot",
-  "Take a visual screenshot (base64 JPEG). EXPENSIVE — use safari_snapshot instead for most tasks. Only use screenshot when you need to verify visual layout, styling, images, or colors that snapshot can't show. Pass maxWidth (e.g. 1024) for layout checks — far fewer tokens. On a locked screen the page draws itself (html2canvas).",
+  "Take a visual screenshot (base64 JPEG). EXPENSIVE — use safari_snapshot instead for most tasks. Only use screenshot when you need to verify visual layout, styling, images, or colors that snapshot can't show. Pass maxWidth (e.g. 1024) for layout checks — far fewer tokens. A page that is not on show, or wanted whole, draws itself, and the reply says so.",
   {
     receipt: _RECEIPT_PARAM,
     fullPage: z.boolean().optional().describe("Capture full page (not just viewport)"),
+    exact: _EXACT_PARAM,
     maxWidth: z.coerce.number().optional().describe("Downscale to this pixel width before returning (default: env SAFARI_MCP_SCREENSHOT_MAX_WIDTH, else none). Retina captures are 2× the viewport; 1280 keeps text readable at a third fewer tokens, 800 is plenty for layout checks. 0 = never scale."),
   },
-  async ({ fullPage, receipt, maxWidth }) => {
-    let base64;
-    try {
-      base64 = await extensionOrFallback(
-        "screenshot", { fullPage, ..._explicitReceipt({ receipt }) },
-        () => safari.screenshot({ fullPage }),
-        { drawInPage: _drawInPageViaExtension({ fullPage }) }
-      );
-    } catch (err) {
-      // If AppleScript screenshot failed (permission lost), retry via extension only
-      // But only if we're not in profile mode (extension may be from wrong profile), and never
-      // on a locked screen, where the capture can stall the extension (extensionOrFallback).
-      if (_extensionConnected && !_preferAppleScript && err.message && (err.message.includes("permission") || err.message.includes("screencapture") || err.message.includes("empty")) && !(await safari.isScreenLocked())) {
-        console.error("[Safari MCP] Screenshot AppleScript failed, retrying via extension only");
-        base64 = await sendToExtension("screenshot", { fullPage }, 15000);
-      } else {
-        throw err;
-      }
-    }
-    base64 = await _downscaleJpeg(base64, maxWidth ?? _SCREENSHOT_MAX_WIDTH);
-    return {
-      content: [{ type: "image", data: base64, mimeType: "image/jpeg" }],
-    };
+  async ({ fullPage, exact, receipt, maxWidth }) => {
+    const how = { canShow: true };
+    const base64 = await extensionOrFallback(
+      "screenshot", { fullPage, ..._explicitReceipt({ receipt }) },
+      () => safari.screenshot({ fullPage, exact, how }),
+      { drawInPage: _drawInPageViaExtension({ fullPage, how }), behind: (receipt) => _drawsItself({ fullPage, exact, receipt }, how) }
+    );
+    return _pictureResult(await _downscaleJpeg(base64, maxWidth ?? _SCREENSHOT_MAX_WIDTH), how);
   }
 );
 
 server.tool(
   "safari_screenshot_element",
-  "Take a screenshot of a specific element (by CSS selector). Returns a base64 image. On a locked screen the element draws itself.",
-  { selector: z.string().describe("CSS selector of the element to capture"), receipt: _RECEIPT_PARAM, },
-  async ({ selector, receipt }) => {
+  "Take a screenshot of a specific element (by CSS selector). Returns a base64 image. An element of a tab that is not on show draws itself, and the reply says so.",
+  { selector: z.string().describe("CSS selector of the element to capture"), exact: _EXACT_PARAM, receipt: _RECEIPT_PARAM, },
+  async ({ selector, exact, receipt }) => {
+    const how = { canShow: true };
     // The extension crops to JPEG, the AppleScript path to PNG; a miss comes back as text.
-    return imageResult(await extensionOrFallback(
+    return _pictureResult(await extensionOrFallback(
       "screenshot_element", { selector, ..._explicitReceipt({ receipt }) },
-      () => safari.screenshotElement({ selector }),
-      { drawInPage: _drawInPageViaExtension({ selector }) }
-    ));
+      () => safari.screenshotElement({ selector, exact, how }),
+      { drawInPage: _drawInPageViaExtension({ selector, how }), behind: (receipt) => _drawsItself({ exact, receipt }, how) }
+    ), how);
   }
 );
 
@@ -5430,7 +5491,7 @@ server.tool(
     height: z.coerce.number().describe("Window height"),
   },
   async (args) => {
-    _assertTabOwnership("resize");
+    _assertTabOwnership("resize", _explicitReceipt(args));
     const result = await safari.resizeWindow(args);
     return textResult(result);
   }
@@ -5507,7 +5568,7 @@ server.tool(
     userAgent: z.string().optional().describe("Custom user agent string"),
   },
   async (args) => {
-    _assertTabOwnership("emulate");
+    _assertTabOwnership("emulate", _explicitReceipt(args));
     const result = await safari.emulate(args);
     return textResult(result);
   }
@@ -5517,8 +5578,8 @@ server.tool(
   "safari_reset_emulation",
   "Reset device emulation: restores the window size from before safari_emulate and removes its navigator overrides (no reload)",
   {},
-  async () => {
-    _assertTabOwnership("reset_emulation");
+  async (args) => {
+    _assertTabOwnership("reset_emulation", _explicitReceipt(args));
     const result = await safari.resetEmulation();
     return textResult(result);
   }
@@ -5764,8 +5825,8 @@ server.tool(
 
 server.tool(
   "safari_save_pdf",
-  "Save the current page as a PDF file (an image of the whole page). Uses screencapture, or on a locked screen the page draws itself; no Safari UI interaction needed.",
-  { path: z.string().describe("Absolute file path to save the PDF (e.g. /Users/am/Downloads/page.pdf)") },
+  "Save the current page as a PDF file (an image of the whole page). No Safari UI interaction needed, and no tab is switched: a page that is not on show draws itself, and the reply says so.",
+  { path: z.string().describe("Absolute file path to save the PDF (e.g. /Users/you/Downloads/page.pdf)") },
   async (args) => {
     const result = await safari.savePDF(args);
     return textResult(result);

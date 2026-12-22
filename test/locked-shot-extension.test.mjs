@@ -32,11 +32,5 @@ test("a profile session draws the page through the extension instead of refusing
   assert.match(body, /sentPayload = payload;/);
 });
 
-test("both screenshot tools pass the drawing, pinned to the capture's receipt and session", () => {
-  assert.match(INDEX, /\{ drawInPage: _drawInPageViaExtension\(\{ fullPage \}\) \}/);
-  assert.match(INDEX, /\{ drawInPage: _drawInPageViaExtension\(\{ selector \}\) \}/);
-  const helper = INDEX.slice(INDEX.indexOf("function _drawInPageViaExtension("), INDEX.indexOf('"safari_screenshot",'));
-  assert.match(helper, /sent\?\.receipt \? \{ receipt: sent\.receipt \}/);
-  assert.match(helper, /sendToExtension\("evaluate", \{ \.\.\.pin, script \}/);
-  assert.match(helper, /safari\.domScreenshot\(\{ fullPage, selector, run, runLarge: run \}\)/);
-});
+// That both screenshot tools pass the drawing, pinned to the receipt and the session of the capture,
+// is in screenshot-tab-guard.test.mjs, where the tools run whole.
