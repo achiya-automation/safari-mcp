@@ -2925,8 +2925,8 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
   // on any tab: on 15.12.26 a background tab's capture timed out after 30 s, and every call
   // on that profile kept timing out for 3 more minutes, until the tab was closed. The page
   // draws itself through the extension's evaluate instead, in the tab the capture was for. So does a
-  // page that is not on show as the caller wants it (options.behind, see _drawsItself).
-  const lockedDraw = Boolean(options.drawInPage) && (await safari.isScreenLocked() || Boolean(await options.behind?.()));
+  // page that is not on show as the caller wants it (options.behind, asked right before the capture).
+  let lockedDraw = Boolean(options.drawInPage) && await safari.isScreenLocked();
   try {
     if (_extensionConnected && (!_preferAppleScript || _profileExtensionVerified)) {
       try {
@@ -2955,6 +2955,7 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
         const timeout = _commandTimeouts[extensionType] || 30000;
         sentPayload = payload;
         try {
+          lockedDraw ||= Boolean(await options.behind?.(payload.receipt));
           result = lockedDraw
             ? await options.drawInPage(payload)
             : await sendToExtension(extensionType, payload, timeout);
@@ -4015,12 +4016,14 @@ function _drawInPageViaExtension({ fullPage = false, selector = null, how = {} }
 // window shows: its selected tab, and the part of that page in view. It would first select a tab that
 // is behind another one, and so take away the tab the user looks at: that is for `exact` only. When
 // the answer does not come, the page draws itself as well. An extension too old to say where its tab
-// stands captures, as it always did.
+// stands captures, as it always did. One that refuses the receipt refuses the picture too.
 async function _drawsItself({ fullPage, exact, receipt }, how) {
   if (fullPage) how.drawn = "whole";
   else if (!exact) {
-    const at = await _locateTab({ receipt: receipt || _getActiveReceipt() }, 10000)
-      .catch((err) => (/Unknown command/.test(err.message) ? null : { active: null }));
+    const at = await _locateTab({ receipt }, 10000).catch((err) => {
+      if (err.message.includes("Tab safety:")) throw err;
+      return /Unknown command/.test(err.message) ? null : { active: null };
+    });
     if (at?.active === false) how.drawn = "behind";
     else if (at?.active === null) how.drawn = "unsure";
   }
@@ -4050,7 +4053,7 @@ server.tool(
     const base64 = await extensionOrFallback(
       "screenshot", { fullPage, ..._explicitReceipt({ receipt }) },
       () => safari.screenshot({ fullPage, exact, how }),
-      { drawInPage: _drawInPageViaExtension({ fullPage, how }), behind: () => _drawsItself({ fullPage, exact, receipt }, how) }
+      { drawInPage: _drawInPageViaExtension({ fullPage, how }), behind: (receipt) => _drawsItself({ fullPage, exact, receipt }, how) }
     );
     return _pictureResult(await _downscaleJpeg(base64, maxWidth ?? _SCREENSHOT_MAX_WIDTH), how);
   }
@@ -4066,7 +4069,7 @@ server.tool(
     return _pictureResult(await extensionOrFallback(
       "screenshot_element", { selector, ..._explicitReceipt({ receipt }) },
       () => safari.screenshotElement({ selector, exact, how }),
-      { drawInPage: _drawInPageViaExtension({ selector, how }), behind: () => _drawsItself({ exact, receipt }, how) }
+      { drawInPage: _drawInPageViaExtension({ selector, how }), behind: (receipt) => _drawsItself({ exact, receipt }, how) }
     ), how);
   }
 );

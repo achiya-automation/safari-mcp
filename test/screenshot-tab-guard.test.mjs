@@ -56,7 +56,7 @@ function tools(app) {
     sendToExtension: (type, payload) => { sent.push({ type, ...payload }); return extension(type, payload); },
     safari: app.safari, imageResult, textResult, _downscaleJpeg: async (data) => data, _SCREENSHOT_MAX_WIDTH: 0,
   };
-  new Function(...Object.keys(env), `${cut("async function extensionOrFallback(", "\n// The cookie / localStorage / sessionStorage tools")}
+  new Function(...Object.keys(env), `${cut("function _withRotationAdvice(", "\n// The cookie / localStorage / sessionStorage tools")}
     ${cut("const _PAGE_TOOLS = new Map(", "\n// SAFARI_MCP_TOOLS (idea from PR #204")}
     const server = { tool: (name, ...rest) => { registered[name] = _asPageTool(name, rest)[2]; } };
     ${cut("// ========== SCREENSHOT ==========", "\n// ========== SCROLL ==========")}
@@ -257,12 +257,23 @@ test("from macOS 26 on a whole page is drawn at once, and Safari is not asked ab
 
 // The second one is a tab that its page took to another site: the call may go on there with a new receipt.
 test("when the extension does not say whether the tab is on show, no tab is switched", async () => {
-  for (const why of ["Extension timeout after 10000ms", "Tab safety: the receipt is not valid for this origin"]) {
-    const app = session({ extension: new Error(why) });
-    const picture = await take(app, "safari_screenshot");
-    assert.equal(picture.drawn, SHOP, why);
-    assert.match(picture.said, /because it is not certain that its tab is on show\..* exact: true shows the tab/);
-    assertUntouched(app, "safari_screenshot");
+  const app = session({ extension: new Error("Extension timeout after 10000ms") });
+  const picture = await take(app, "safari_screenshot");
+  assert.equal(picture.drawn, SHOP);
+  assert.match(picture.said, /because it is not certain that its tab is on show\..* exact: true shows the tab/);
+  assertUntouched(app, "safari_screenshot");
+});
+
+test("a refusal over the receipt is what the caller hears, and no picture is taken in another way", async () => {
+  const refusal = "Tab safety: the receipt is not valid for this origin";
+  for (const profile of ["", "Work"]) {
+    for (const name of ["safari_screenshot", "safari_screenshot_element"]) {
+      const app = session({ profile, extension: new Error(refusal) });
+      const server = tools(app);
+      await assert.rejects(take(app, name, { receipt: "R2" }, server), (err) => err.message.startsWith(refusal));
+      assert.deepEqual(server.sent.map(({ type, receipt }) => [type, receipt]), [["get_tab_locus", "R2"]], name);
+      assertUntouched(app, name);
+    }
   }
 });
 
