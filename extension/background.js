@@ -2342,47 +2342,12 @@ async function handleCommand(type, payload) {
         // Use shared deep query (defined by ensureHelpers / _deepQueryScript)
         const dq = window.__mcpDeepQuery || document.querySelector.bind(document);
 
-        // --- Ref lookup (uses data-mcp-ref attribute + stored ref data) ---
-        function findByRef(refId) {
-          // Try data-mcp-ref attribute first (set by snapshot)
-          let el = dq('[data-mcp-ref="' + refId + '"]');
-          if (el) return el;
-          // Fallback to stored ref metadata
-          const refs = window.__mcpRefs;
-          if (!refs || !refs[refId]) {
-            // Stale ref detection: check if refs exist but this ID is from a different generation
-            const age = window.__mcpRefsTime ? Math.round((Date.now() - window.__mcpRefsTime) / 1000) : -1;
-            if (refs && age > 30) {
-              return "__STALE_REF__:Ref '" + refId + "' not found. Snapshot is " + age + "s old \u2014 take a fresh snapshot.";
-            }
-            return null;
-          }
-          const m = refs[refId];
-          // Escape attribute values + guard the query — a page-controlled aria-label/name/
-          // placeholder containing a double-quote would otherwise build an invalid selector
-          // and throw a DOMException that surfaces as a misleading "element not found".
-          const dqAttr = (sel) => { try { return dq(sel); } catch (_e) { return null; } };
-          const aq = (v) => String(v).replace(/["\\]/g, "\\$&");
-          if (m.id) { el = document.getElementById(m.id); if (el) return el; }
-          if (m.nameAttr) { el = dqAttr('[name="' + aq(m.nameAttr) + '"]'); if (el) return el; }
-          if (m.al) { el = dqAttr('[aria-label="' + aq(m.al) + '"]'); if (el) return el; }
-          if (m.ph) { el = dqAttr('[placeholder="' + aq(m.ph) + '"]'); if (el) return el; }
-          // Type attribute fallback (input type="email", type="url", etc.)
-          if (m.inputType) { el = dqAttr(m.tag.toLowerCase() + '[type="' + aq(m.inputType) + '"]'); if (el) return el; }
-          // Coordinate fallback — scroll into view then hit-test
-          if (m.cx !== undefined && m.cy !== undefined) {
-            window.scrollTo(window.scrollX, Math.max(0, m.cy - window.innerHeight / 2));
-            el = document.elementFromPoint(m.cx - window.scrollX, m.cy - window.scrollY);
-            if (el) return el;
-          }
-          return null;
-        }
-
         let el = null;
         if (ref) {
-          el = findByRef(ref);
-          // Stale ref detection: findByRef returns a string starting with __STALE_REF__
-          if (typeof el === "string" && el.startsWith("__STALE_REF__")) return el.substring(14);
+          // The page may have copied or dropped the mark of this ref since the snapshot; its book of
+          // refs sets that right (snapshot-refs.js). No mark then means that the element is gone.
+          document.dispatchEvent(new InputEvent("__mcp_ref", { data: ref, cancelable: true }));
+          el = dq('[data-mcp-ref="' + String(ref).replace(/["\\]/g, "\\$&") + '"]');
         } else if (selector) {
           el = dq(selector);
         } else if (text) {
@@ -2709,6 +2674,7 @@ async function handleCommand(type, payload) {
           }
           return null;
         };
+        document.dispatchEvent(new InputEvent("__mcp_ref", { data: selector, cancelable: true }));
         const el = window.__mcpDeepQuery ? window.__mcpDeepQuery(selector) : localDeepQuery(selector);
         if (!el) return "Element not found: " + selector;
         if (el.tagName === "SELECT") return "__MCP_LIST__";
@@ -2883,6 +2849,7 @@ async function handleCommand(type, payload) {
               }
               return null;
             };
+            document.dispatchEvent(new InputEvent("__mcp_ref", { data: selector, cancelable: true }));
             return !!deepQuery(selector);
           },
           [payload.selector],
@@ -3024,6 +2991,7 @@ async function handleCommand(type, payload) {
               }
               return null;
             };
+            document.dispatchEvent(new InputEvent("__mcp_ref", { data: selector, cancelable: true }));
             return !!deepQuery(selector);
           }
           // The frame that holds the focused field, not a parent whose activeElement is the
@@ -3346,9 +3314,57 @@ async function handleCommand(type, payload) {
     // --- Snapshot (accessibility tree with ref IDs) ---
     case "snapshot": {
       const result = await execTextAcrossFrames((rootSelector, snapshotGen) => {
-        // Clean ALL stale data-mcp-ref attributes from previous snapshots.
-        // Without this, old refs remain on DOM and findByRef/CSS selector can target WRONG elements.
-        document.querySelectorAll("[data-mcp-ref]").forEach(function(el) { el.removeAttribute("data-mcp-ref"); });
+        // Which ref belongs to which element (snapshot-refs.js is the definition, and says why;
+        // Safari runs this function on its own).
+        function openRefBook(first, frame) {
+          const MARK = "data-mcp-ref";
+          let book = window.__mcpRefBook;
+          if (!book || book.page !== document) {
+            const refs = new WeakMap();
+            let start = first + "_" + frame;
+            let given = 0;
+            /* A snapshot that Safari ran in another world of this page may have opened a book there with the same number. */
+            if (!document.dispatchEvent(new InputEvent("__mcp_ref", { data: start + "1", cancelable: true }))) {
+              start += Math.random().toString(36).slice(2, 9) + "_";
+            }
+            const setMark = (el) => {
+              const ref = refs.get(el) || null;
+              if (el.getAttribute(MARK) === ref) return;
+              if (ref) el.setAttribute(MARK, ref);
+              else el.removeAttribute(MARK);
+            };
+            const answer = (event) => {
+              const ref = (/^(?:\[data-mcp-ref=")?(\d+_[\w-]+)(?:"\])?$/.exec(event.data) || [])[1];
+              if (!ref || event.defaultPrevented) return;
+              /* A ref that another document gave can only be here on a copy: the mark goes. */
+              if (ref.slice(0, ref.lastIndexOf("_") + 1) === start) event.preventDefault();
+              const shadowOf = window.__mcpGetShadowRoot || ((el) => el.shadowRoot);
+              const look = (root) => {
+                for (const el of root.querySelectorAll("*")) {
+                  if (refs.get(el) === ref || el.getAttribute(MARK) === ref) setMark(el);
+                  const shadow = shadowOf(el);
+                  if (shadow) look(shadow);
+                }
+              };
+              look(document);
+            };
+            book = window.__mcpRefBook = {
+              page: document,
+              open() {
+                /* Each time: document.open() takes the listeners of a page away, and the same one is not added twice. */
+                document.addEventListener("__mcp_ref", answer);
+                document.querySelectorAll("[" + MARK + "]").forEach(setMark);
+              },
+              refOf(el) {
+                if (!refs.has(el)) refs.set(el, start + ++given);
+                setMark(el);
+                return refs.get(el);
+              },
+            };
+          }
+          book.open();
+          return book.refOf;
+        }
 
         const getSR = window.__mcpGetShadowRoot || function(e) { return e.shadowRoot; };
         let id = 0;
@@ -3365,7 +3381,6 @@ async function handleCommand(type, payload) {
         let outputChars = 0;
         let depthCuts = 0;
         let outputCut = false;
-        const refs = {};
         // Shared by both walk() and the child-frame wrapper below. Keeping this in
         // walk() made every non-empty child frame throw when its URL was escaped.
         const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -3382,6 +3397,7 @@ async function handleCommand(type, payload) {
           }
           frameNamespace = window.__mcpFrameRefNamespace + "_";
         }
+        const refOf = openRefBook(snapshotGen, frameNamespace);
 
         // Is this tab on screen? Safari's own answer: the page of a tab the extension owns is told
         // that it always is (content.js).
@@ -3509,25 +3525,8 @@ async function handleCommand(type, payload) {
           const drawn = tag === "label" && el.control && /^(checkbox|radio)$/.test(el.control.type) && !isVisible(el.control) ? el.control : null;
           const interactive = isInteractive(el) || !!drawn;
           const field = ["input", "textarea", "select"].includes(tag);
-          const currentId = id++;
-          const refId = snapshotGen + "_" + frameNamespace + currentId;
-
-          let attrs = "";
-          if (interactive) {
-            el.setAttribute("data-mcp-ref", refId);
-            const r = el.getBoundingClientRect();
-            refs[refId] = { tag };
-            if (el.id) refs[refId].id = el.id;
-            if (el.name) refs[refId].nameAttr = el.name;
-            const al = el.getAttribute("aria-label");
-            if (al) refs[refId].al = al;
-            const ph = el.getAttribute("placeholder");
-            if (ph) refs[refId].ph = ph;
-            if (el.type && el.tagName === "INPUT") refs[refId].inputType = el.type;
-            refs[refId].cx = Math.round(r.left + r.width / 2 + window.scrollX);
-            refs[refId].cy = Math.round(r.top + r.height / 2 + window.scrollY);
-            attrs = ` ref="${refId}"`;
-          }
+          id++;
+          let attrs = interactive ? ` ref="${refOf(el)}"` : "";
 
           // Escape page-controlled attribute values: a crafted aria-label/title/value with
           // a double-quote could otherwise break the pseudo-XML snapshot and inject a fake
@@ -3695,9 +3694,6 @@ async function handleCommand(type, payload) {
         // Cross-origin and same-origin child documents are collected independently by
         // execTextAcrossFrames. Walking them again here would duplicate their content
         // and race with the child frame's own unique ref namespace.
-        // Store refs globally for ref-based click/fill, with generation timestamp
-        window.__mcpRefs = refs;
-        window.__mcpRefsTime = Date.now();
         // Say so when a budget cut the walk. The note goes first: the server keeps the start
         // of a long snapshot, so a note at the end would be cut away with the rest.
         const cuts = [];
@@ -5194,6 +5190,7 @@ async function sendContentCommand(tabId, type, payload, timeoutMs = 1500) {
       world: "ISOLATED",
       func: (commandType, commandPayload) => {
         const find = () => {
+          document.dispatchEvent(new InputEvent("__mcp_ref", { data: commandPayload.ref || commandPayload.selector, cancelable: true }));
           if (commandPayload.ref) {
             const safe = String(commandPayload.ref).replace(/["\\]/g, "\\$&");
             return document.querySelector('[data-mcp-ref="' + safe + '"]');
@@ -5355,9 +5352,10 @@ async function execInTab(func, args = [], tabId = null) {
     } catch (mainErr) {
       if (!/injection stalled/.test(mainErr?.message || "")) throw mainErr;
       // Blocked, or only busy? A busy page still has func in line and runs it when it frees up:
-      // with func sent to ISOLATED as well, one Enter submitted a form twice. An empty injection
-      // behind it in that line tells the two apart, since a busy page answers MAIN first.
-      const behind = browser.scripting.executeScript({ target: { tabId: id }, world: "ISOLATED", func: () => true })
+      // with func sent to ISOLATED as well, one Enter submitted a form twice. Another injection
+      // behind it in that line tells the two apart, since a busy page answers MAIN first. It brings
+      // the helpers, or func would look for a ref there without asking who has it.
+      const behind = browser.scripting.executeScript({ target: { tabId: id }, world: "ISOLATED", func: _deepQueryScript })
         .then(() => sleep(250)); // room for MAIN's own answer to come through
       results = await _withInjectionDeadline(
         Promise.race([main, behind]),
@@ -5501,6 +5499,7 @@ function _chooseInList(selector, wanted, probe) {
     }
     return null;
   };
+  document.dispatchEvent(new InputEvent("__mcp_ref", { data: selector, cancelable: true }));
   const list = inside(document);
   if (probe) {
     if (!list) return false;
@@ -5579,6 +5578,7 @@ function _clickFrameAction(selector, text, ref, mode) {
   let el = null;
   const query = ref ? '[data-mcp-ref="' + String(ref).replace(/["\\]/g, "\\$&") + '"]' : selector;
   if (query) {
+    document.dispatchEvent(new InputEvent("__mcp_ref", { data: query, cancelable: true }));
     for (const root of roots) {
       el = root.querySelector(query);
       if (el) break;
@@ -5617,6 +5617,7 @@ function _popupClickFrameAction(selector, ref, mode) {
     ? '[data-mcp-ref="' + String(ref).replace(/["\\]/g, "\\$&") + '"]'
     : String(selector || "");
   if (!query) return isProbe ? { count: 0 } : { ok: false, code: "missing_target" };
+  document.dispatchEvent(new InputEvent("__mcp_ref", { data: query, cancelable: true }));
 
   const found = [];
   const seen = new Set();
@@ -6401,6 +6402,9 @@ function _deepQueryScript() {
   // Only define once per page
   if (window.__mcpDeepQuery) return;
   window.__mcpDeepQuery = function(selector) {
+    // For a ref, the page's book first sets right which element carries it (snapshot-refs.js).
+    const ask = (page) => page.dispatchEvent(new InputEvent("__mcp_ref", { data: selector, cancelable: true }));
+    ask(document);
     let el = document.querySelector(selector);
     if (el) return el;
     // Recursive shadow DOM (supports closed roots via monkey-patched getter)
@@ -6425,7 +6429,7 @@ function _deepQueryScript() {
     for (let i = 0; i < iframes.length; i++) {
       try {
         const doc = iframes[i].contentDocument;
-        if (doc) { el = doc.querySelector(selector); if (el) return el; }
+        if (doc) { ask(doc); el = doc.querySelector(selector); if (el) return el; }
       } catch (_) {}
     }
     return null;

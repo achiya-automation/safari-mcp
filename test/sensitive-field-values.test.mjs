@@ -18,6 +18,7 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import { escJsSingleQuote } from "../injected-escape.js";
+import { openRefBook } from "../snapshot-refs.js";
 
 // Missing before the fix: every test below that needs it fails on its own.
 const fields = await import("../sensitive-fields.js").catch(() => ({}));
@@ -115,7 +116,7 @@ function safariFn(name, deps) {
   const at = SAFARI.search(new RegExp(`\\n(?:export )?(?:async )?function ${name}\\(`));
   assert.ok(at >= 0, `safari.js declares ${name}`);
   const src = SAFARI.slice(at + 1, SAFARI.indexOf("\n}\n", at) + 2).replace(/^export /, "");
-  const all = { escJsSingleQuote, refSelector: (ref) => `[data-mcp-ref="${ref}"]`, ...fields, ...deps };
+  const all = { escJsSingleQuote, openRefBook, refSelector: (ref) => `[data-mcp-ref="${ref}"]`, ...fields, ...deps };
   return new Function(...Object.keys(all), `${src}\nreturn ${name};`)(...Object.values(all));
 }
 

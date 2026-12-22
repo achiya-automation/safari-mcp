@@ -2,12 +2,17 @@
 // agent usually needs only what changed, and a full snapshot costs it the whole page again.
 //
 // A snapshot is cut into lines at line breaks and before block tags, and lines are compared as a
-// multiset with their refs removed: refs are numbered in page order, so one element inserted near
-// the top renumbers every ref after it. Added lines keep their fresh refs, which the agent can use.
-// Removed lines are shown without refs, which are dead.
+// multiset, first whole and then without their refs. An element keeps its ref while it is on the
+// page (snapshot-refs.js), so the same words with another ref (~) mean one of two things. The page
+// made that element anew, and its earlier ref leads nowhere. Or it filled its elements in another
+// order, as a list does that reuses its rows, and a ref the agent knows now has other words: such a
+// line is always shown. When not one earlier ref is left (another page, or an extension from before
+// refs were kept), the words alone are compared and the first line says so.
+// Added lines carry their refs, which the agent can use. Removed lines are shown without.
 
 const MAX_TABS_REMEMBERED = 50;
 const MAX_REMOVED_SHOWN = 50;
+const MAX_REMADE_SHOWN = 10;
 
 const _BLOCK_START = /\n|(?=<(?:li|p|h[1-6]|form|section|article|nav|header|footer|main|aside|dialog|ul|ol|button|label|tr)\b)/;
 // ref="3_12" from the extension, ref=3_12 from the AppleScript snapshot.
@@ -21,25 +26,56 @@ export function withoutRefs(line) {
   return line.replace(_REF, "").trim();
 }
 
+// The refs of a line in their order. A `ref=` inside an address of the page is none of them.
+function _refsOf(line) {
+  return Array.from(line.matchAll(/<[\w-]+ ref="([^"]+)"|^ref=(\S+)/g), (m) => m[1] || m[2]);
+}
+
+// The lines by what `keyOf` says of them, the first one first.
+function _byKey(lines, keyOf) {
+  const queues = new Map();
+  for (const line of lines) {
+    const key = keyOf(line);
+    if (queues.has(key)) queues.get(key).push(line);
+    else queues.set(key, [line]);
+  }
+  return queues;
+}
+
 export function diffSnapshots(previous, current) {
-  const left = new Map();
-  for (const line of snapshotLines(previous)) {
-    const key = withoutRefs(line);
-    left.set(key, (left.get(key) || 0) + 1);
+  const before = snapshotLines(previous);
+  const now = snapshotLines(current);
+  const known = new Set(before.flatMap(_refsOf));
+  const allNew = known.size > 0 && !now.flatMap(_refsOf).some((ref) => known.has(ref));
+  const note = allNew ? " Earlier refs are gone: find gives an element's new one." : "";
+
+  const whole = _byKey(before, (line) => line);
+  const changed = now.filter((line) => whole.get(line)?.shift() === undefined);
+  const words = _byKey([...whole.values()].flat(), withoutRefs);
+  const shown = [];
+  let added = 0;
+  let remade = 0;
+  let unshown = 0;
+  for (const line of changed) {
+    const earlier = words.get(withoutRefs(line))?.shift();
+    if (earlier === undefined) {
+      added++;
+      shown.push(`+ ${line}`);
+    } else if (!allNew) {
+      remade++;
+      const refs = _refsOf(earlier);
+      const reused = _refsOf(line).some((ref, i) => known.has(ref) && ref !== refs[i]);
+      if (reused || remade - unshown <= MAX_REMADE_SHOWN) shown.push(`~ ${line}`);
+      else unshown++;
+    }
   }
-  const added = [];
-  for (const line of snapshotLines(current)) {
-    const key = withoutRefs(line);
-    const count = left.get(key) || 0;
-    if (count) left.set(key, count - 1);
-    else added.push(`+ ${line}`);
-  }
-  const removed = [];
-  for (const [key, count] of left) for (let i = 0; i < count; i++) removed.push(`- ${key}`);
-  if (!added.length && !removed.length) return "No changes since the previous snapshot.";
-  const shown = removed.slice(0, MAX_REMOVED_SHOWN);
-  if (removed.length > shown.length) shown.push(`- … ${removed.length - shown.length} more removed lines`);
-  return `Changes since the previous snapshot (${added.length} added, ${removed.length} removed):\n${[...added, ...shown].join("\n")}`;
+  if (unshown) shown.push(`~ … ${unshown} more lines have the same words and a new ref: find shows it`);
+  const removed = [...words].flatMap(([key, lines]) => lines.map(() => `- ${key}`));
+  if (!added && !removed.length && !remade) return `No changes since the previous snapshot.${note}`;
+  shown.push(...removed.slice(0, MAX_REMOVED_SHOWN));
+  if (removed.length > MAX_REMOVED_SHOWN) shown.push(`- … ${removed.length - MAX_REMOVED_SHOWN} more removed lines`);
+  const counts = `(${added} added, ${removed.length} removed${remade ? `, ${remade} with a new ref` : ""})`;
+  return `Changes since the previous snapshot ${counts}${note ? `.${note}` : ":"}\n${shown.join("\n")}`;
 }
 
 // --- What a snapshot reply holds -------------------------------------------------------------

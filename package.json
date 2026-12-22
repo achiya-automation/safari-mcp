@@ -76,6 +76,7 @@
     "ownership-state.js",
     "image-size.js",
     "snapshot-diff.js",
+    "snapshot-refs.js",
     "worker-ledger.js",
     "wake.js",
     "wake-page.js",

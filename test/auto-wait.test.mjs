@@ -52,11 +52,11 @@ test("timeout:0 fails at once with the page's own message, and a long timeout is
   assert.equal(clock.now(), 30000);
 });
 
-test("a ref is not waited for: the reply says to take a fresh snapshot", async () => {
+test("a ref is not waited for: the reply says that its element is gone and how to look again", async () => {
   const page = pageThatDraws(Infinity);
   const clock = fakeClock();
   const result = await autoWait({ ref: "3_12" }, page.attempt, clock);
-  assert.match(result, /fresh safari_snapshot/);
+  assert.match(result, /no element on the page has this ref any more: safari_snapshot with find/);
   assert.equal(page.calls(), 1);
   assert.equal(clock.now(), 0);
 });

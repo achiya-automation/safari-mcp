@@ -607,9 +607,17 @@ function claimCommand(id) {
   return true;
 }
 
+// For a ref, the page's book first sets right which element carries it: the page may have copied the
+// mark to another element since the snapshot, or dropped it. The book is in the page's own world
+// (snapshot-refs.js) and hears this event.
+function askForRef(refOrSelector) {
+  document.dispatchEvent(new InputEvent("__mcp_ref", { data: refOrSelector, cancelable: true }));
+}
+
 function handleFill(payload) {
   try {
     let el = null;
+    askForRef(payload.ref || payload.selector);
     if (payload.ref) {
       el = document.querySelector('[data-mcp-ref="' + cssString(payload.ref) + '"]');
     } else if (payload.selector) {
@@ -656,6 +664,7 @@ function handleClick(payload) {
   try {
     const { selector, text, x, y, ref } = payload;
     let el = null;
+    askForRef(ref || selector);
 
     if (ref) {
       el = deepQuery('[data-mcp-ref="' + cssString(ref) + '"]');

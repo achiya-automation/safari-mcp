@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 /**
  * safari_snapshot diff:true returns only the lines that changed since that tab's previous
- * snapshot (idea from PR #201 by @fahadjibransheikh). Lines compare without refs, which every
- * snapshot renumbers in page order.
+ * snapshot (idea from PR #201 by @fahadjibransheikh). An element keeps its ref, so a line whose
+ * words are the same and whose ref is not is told too: a ref the agent knows may lead to other words
+ * now. An extension from before that renumbers all refs, as another page does: then the words alone
+ * are compared, and the first line says that the earlier refs are gone.
  *
  * Run:  node --test test/snapshot-diff.test.mjs
  */
@@ -18,6 +20,8 @@ test("renumbered refs are no change; an added line keeps its fresh ref", () => {
   assert.match(out, /\(1 added, 0 removed\)/);
   assert.match(out, /^\+ <li><a ref="5_3" href="\/m\/2">New mail<\/a><\/li>$/m);
   assert.doesNotMatch(out, /Compose|Hello/);
+  assert.equal(out.split("\n")[0], "Changes since the previous snapshot (1 added, 0 removed). Earlier refs are gone: find gives an element's new one.");
+  assert.equal(diffSnapshots('<a ref="4_1">x</a>', '<a ref="5_1">x</a>'), "No changes since the previous snapshot. Earlier refs are gone: find gives an element's new one.");
 });
 
 test("a removed line is shown without its dead ref, AppleScript refs included", () => {
@@ -28,9 +32,34 @@ test("a removed line is shown without its dead ref, AppleScript refs included", 
 });
 
 test("an element inserted at the top changes one line, not every line after it", () => {
-  const rows = (first) => Array.from({ length: 5 }, (_, i) => `<li><a ref="1_${first + i}" href="/r/${i}">Row ${i}</a></li>`).join("");
-  const out = diffSnapshots(`<ul>${rows(1)}</ul>`, `<div role="alert" ref="2_1">Saved</div>\n<ul>${rows(2)}</ul>`);
-  assert.match(out, /\(1 added, 0 removed\)/);
+  const rows = (look, first) => Array.from({ length: 5 }, (_, i) => `<li><a ref="${look}_${first + i}" href="/r/${i}">Row ${i}</a></li>`).join("");
+  const kept = diffSnapshots(`<ul>${rows(1, 1)}</ul>`, `<div role="alert" ref="1_6">Saved</div>\n<ul>${rows(1, 1)}</ul>`);
+  assert.equal(kept, 'Changes since the previous snapshot (1 added, 0 removed):\n+ <div role="alert" ref="1_6">Saved</div>');
+  const renumbered = diffSnapshots(`<ul>${rows(1, 1)}</ul>`, `<div role="alert" ref="2_1">Saved</div>\n<ul>${rows(2, 2)}</ul>`);
+  assert.match(renumbered, /\(1 added, 0 removed\)/);
+});
+
+test("rows that a list fills in another order are told with their refs, though the words are the same", () => {
+  const row = (ref, words) => `<li ref="${ref}" role="option">${words}</li>`;
+  const out = diffSnapshots([row("3_1", "Ada"), row("3_2", "Bob"), row("3_3", "Cy")].join("\n"), [row("3_2", "Ada"), row("3_1", "Bob"), row("3_3", "Cy")].join("\n"));
+  assert.equal(out, `Changes since the previous snapshot (0 added, 0 removed, 2 with a new ref):\n~ ${row("3_2", "Ada")}\n~ ${row("3_1", "Bob")}`);
+  // AppleScript's lines, and a row that got words nobody had: the ref it kept is told with them.
+  const lines = diffSnapshots('ref=3_1 option "Ada"\nref=3_2 option "Bob"', 'ref=3_1 option "Bob"\nref=3_2 option "Dee"');
+  assert.match(lines, /\(1 added, 1 removed, 1 with a new ref\):\n~ ref=3_1 option "Bob"\n\+ ref=3_2 option "Dee"\n- option "Ada"$/);
+  // Fifty rows in another order are fifty refs that lead to other words: not one is left out.
+  const many = (shift) => Array.from({ length: 50 }, (_, i) => row(`3_${(i + shift) % 50}`, `Row ${i}`)).join("\n");
+  assert.equal(diffSnapshots(many(0), many(1)).match(/^~ <li/gm).length, 50);
+});
+
+test("elements the page made anew are told with their new ref, the first ten of them", () => {
+  const list = (first, count) => `<button ref="3_1">Save</button>\n${Array.from({ length: count }, (_, i) => `<li><a ref="3_${first + i}">Row ${i}</a></li>`).join("\n")}`;
+  assert.equal(diffSnapshots(list(2, 1), list(9, 1)), 'Changes since the previous snapshot (0 added, 0 removed, 1 with a new ref):\n~ <li><a ref="3_9">Row 0</a></li>');
+  const out = diffSnapshots(list(2, 30), list(40, 30)).split("\n");
+  assert.equal(out.length, 12);
+  assert.equal(out[0], "Changes since the previous snapshot (0 added, 0 removed, 30 with a new ref):");
+  assert.equal(out[11], "~ … 20 more lines have the same words and a new ref: find shows it");
+  // `ref=` in an address of the page is no ref of the snapshot: here not one ref is left.
+  assert.match(diffSnapshots('<a ref="3_1" href="/?ref=home">x</a>', '<a ref="4_1" href="/?ref=home">x</a>'), /Earlier refs are gone/);
 });
 
 test("removed lines past 50 are counted, not listed", () => {

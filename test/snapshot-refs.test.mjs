@@ -1,0 +1,483 @@
+#!/usr/bin/env node
+/**
+ * An element keeps its ref for as long as it is on the page, and a ref never leads to another one.
+ *
+ * Each snapshot used to take all refs off the page and give new ones, so a ref from an earlier look
+ * was dead, also when the later look was at one dialog, and an open dialog's own refs were dead at
+ * once. A page can also carry the mark of a ref elsewhere: it clones a row to make a new one, or
+ * makes a list what the server sent and drops what it does not know. snapshot-refs.js keeps a book
+ * of what was given to which element, and every lookup asks it first.
+ *
+ * Runs the extension's page function, its commands in the whole background, and the tools of the
+ * whole safari.js, over jsdom pages, and the server over MCP with an extension that a test makes up. The extension has a world of its own in every page, as in
+ * Safari: the same document, and none of the page's variables.
+ *
+ * Run:  node --test --test-force-exit test/snapshot-refs.test.mjs
+ */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import { JSDOM } from "jsdom";
+import { diffSnapshots } from "../snapshot-diff.js";
+import { openRefBook } from "../snapshot-refs.js";
+import { fakeSafari, startBridge, startExtension } from "./extension-lab.mjs";
+import { startSafari } from "./fake-extension.mjs";
+import { mac } from "./fake-mac.mjs";
+import { wholeSafari } from "./whole-safari.mjs";
+
+const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+const BACKGROUND = read("../extension/background.js");
+const COMMAND_CONTENT = read("../extension/command-content.js");
+
+const LOOK = (() => {
+  const begin = BACKGROUND.indexOf("(rootSelector, snapshotGen) => {", BACKGROUND.indexOf('case "snapshot":'));
+  return BACKGROUND.slice(begin, BACKGROUND.indexOf("}, [payload.selector || null", begin) + 1);
+})();
+
+function layout(window) {
+  const { Element, document } = window;
+  Element.prototype.getBoundingClientRect = () => ({ left: 0, top: 0, right: 40, bottom: 20, x: 0, y: 0, width: 40, height: 20 });
+  Element.prototype.getClientRects = function () { return [this.getBoundingClientRect()]; };
+  Element.prototype.getAnimations = () => [];
+  Element.prototype.scrollIntoView = () => {};
+  document.elementFromPoint = () => null;
+  return window;
+}
+
+function open(body, url = "https://app.example/") {
+  const window = layout(new JSDOM(`<body>${body}</body>`, { url, runScripts: "outside-only", pretendToBeVisual: true }).window);
+  const { document } = window;
+  const look = (gen, selector = null) => String(window.eval(`(${LOOK})(${JSON.stringify(selector)}, ${gen})`));
+  /** The elements that carry the mark of a ref after the page was asked for it. */
+  const carries = (ref, page = document) => {
+    page.dispatchEvent(new page.defaultView.InputEvent("__mcp_ref", { data: ref, cancelable: true }));
+    return [...page.querySelectorAll(`[data-mcp-ref="${ref}"]`)];
+  };
+  return { window, document, look, carries };
+}
+
+/** The ref in front of these words. */
+const refOf = (snapshot, words) => new RegExp(`ref="?([\\w-]+)"?[^>\\n]*[>"]${words}`).exec(snapshot)?.[1];
+
+// ---------- the book ----------
+
+test("an element keeps its ref in every later snapshot, and a new one gets a number nobody had", () => {
+  const { document, look } = open('<h1>Inbox</h1><button id="a">Compose</button><a href="/1">One</a><a id="b" href="/2">Two</a>');
+  const first = look(3);
+  assert.deepEqual(first.match(/ ref="[^"]+"/g), [' ref="3_1"', ' ref="3_2"', ' ref="3_3"']);
+  assert.equal(look(4), first);
+
+  document.getElementById("a").insertAdjacentHTML("beforebegin", '<button>New</button>');
+  const third = look(5);
+  assert.equal(refOf(third, "New"), "3_4", "the first in the page is the last that was given");
+  assert.equal(diffSnapshots(first, third), 'Changes since the previous snapshot (1 added, 0 removed):\n+ <button ref="3_4">New</button>');
+
+  // The number of an element that is gone is not given again.
+  document.getElementById("b").remove();
+  document.body.insertAdjacentHTML("beforeend", '<a href="/3">Three</a>');
+  assert.equal(refOf(look(6), "Three"), "3_5");
+});
+
+test("a look at one part of the page takes nothing from the rest", () => {
+  const { document, look, carries } = open('<button id="a">Outside</button><div id="part"><button>Inside</button></div>');
+  const all = look(3);
+  const part = look(4, "#part");
+  assert.equal(refOf(part, "Inside"), refOf(all, "Inside"));
+  assert.deepEqual(carries(refOf(all, "Outside")), [document.getElementById("a")]);
+});
+
+test("an open dialog, which a snapshot shows first and again in its place, has one ref for both", () => {
+  const { document, look, carries } = open('<button>Behind</button><div role="dialog"><button id="yes">Yes, delete</button></div>');
+  document.querySelector("div").getBoundingClientRect = () => ({ left: 0, top: 0, right: 400, bottom: 200, x: 0, y: 0, width: 400, height: 200 });
+  const refs = look(3).match(/ref="[^"]+"(?=[^>]*>Yes, delete)/g);
+  assert.equal(refs.length, 2);
+  assert.equal(new Set(refs).size, 1);
+  assert.deepEqual(carries(refs[0].slice(5, -1)), [document.getElementById("yes")]);
+});
+
+test("a copy of an element gets a ref of its own, wherever it stands", () => {
+  const { document, look, carries } = open('<ul><li id="row"><button>Delete</button> Ada</li></ul>');
+  const ref = refOf(look(3), "Delete");
+  const row = document.getElementById("row");
+  const [before, after] = [row.cloneNode(true), row.cloneNode(true)];
+  row.before(before);
+  row.after(after);
+  assert.equal(document.querySelectorAll(`[data-mcp-ref="${ref}"]`).length, 3, "the page copied the mark");
+  assert.deepEqual(carries(ref), [row.firstChild]);
+  assert.deepEqual(look(4).match(/ref="[^"]+"(?=[^>]*>Delete)/g), ['ref="3_2"', 'ref="3_1"', 'ref="3_3"']);
+
+  // The one that had it is gone: a copy does not take its place.
+  row.remove();
+  assert.deepEqual(carries(ref), []);
+  document.querySelector("ul").innerHTML += "<li>Bob</li>"; // makes every row anew, marks and all
+  assert.deepEqual(carries("3_2"), []);
+  assert.deepEqual(look(5).match(/ref="[^"]+"(?=[^>]*>Delete)/g), ['ref="3_4"', 'ref="3_5"']);
+});
+
+test("an element whose mark the page took off, or that left the page and came back, is still found", () => {
+  const { document, look, carries } = open('<ul id="list"><li><button id="b">Delete</button></li></ul>');
+  const ref = refOf(look(3), "Delete");
+  const button = document.getElementById("b");
+  button.removeAttribute("data-mcp-ref"); // as a morph does that makes the row what the server sent
+  assert.deepEqual(carries(ref), [button]);
+  const row = button.parentNode;
+  row.remove();
+  assert.deepEqual(carries(ref), []);
+  assert.doesNotMatch(look(4), /Delete/);
+  document.getElementById("list").append(row);
+  assert.deepEqual(carries(ref), [button]);
+  assert.equal(refOf(look(5), "Delete"), ref);
+});
+
+test("a row that the page fills with something else keeps its ref, and the diff shows it", () => {
+  const { document, look } = open('<ul><li tabindex="0">Ada</li><li tabindex="0">Bob</li><li tabindex="0">Cy</li></ul>');
+  const before = look(3);
+  const rows = document.querySelectorAll("li");
+  [rows[0].textContent, rows[1].textContent] = ["Bob", "Dee"]; // scrolled by one
+  assert.equal(diffSnapshots(before, look(4)), [
+    "Changes since the previous snapshot (1 added, 1 removed, 1 with a new ref):",
+    '~ <li ref="3_1">Bob</li>', '+ <li ref="3_2">Dee</li>', "- <li>Ada</li>",
+  ].join("\n"));
+});
+
+test("a frame and a web component keep the refs of their elements too", () => {
+  const { window, document, look, carries } = open('<div id="open"></div><div id="closed"></div><iframe></iframe><button>Top</button>');
+  const roots = { open: document.getElementById("open").attachShadow({ mode: "open" }), closed: document.getElementById("closed").attachShadow({ mode: "closed" }) };
+  for (const [name, root] of Object.entries(roots)) root.innerHTML = `<button>In the ${name} one</button>`;
+  window.__mcpGetShadowRoot = (el) => (el.id === "closed" ? roots.closed : el.shadowRoot); // content.js
+  const first = look(3);
+  for (const [name, root] of Object.entries(roots)) {
+    const ref = refOf(first, `In the ${name} one`);
+    const button = root.querySelector("button");
+    root.prepend(button.cloneNode(true)); // the copy comes first
+    carries(ref);
+    assert.deepEqual([...root.querySelectorAll(`[data-mcp-ref="${ref}"]`)], [button], name);
+  }
+
+  const frame = layout(/** @type {any} */ (document.querySelector("iframe")).contentWindow);
+  frame.document.body.innerHTML = "<button>In the frame</button>";
+  const inFrame = (gen) => String(frame.eval(`(${LOOK})(null, ${gen})`));
+  const ref = refOf(inFrame(3), "In the frame");
+  assert.match(ref, /^3_\w{7}_1$/, "a frame's refs carry its own name");
+  assert.equal(refOf(inFrame(4), "In the frame"), ref);
+  assert.deepEqual(carries(ref, frame.document), [frame.document.querySelector("button")]);
+
+  // What the page shows of the frame's content is a copy: the frame's ref leads into the frame.
+  document.body.insertAdjacentHTML("afterbegin", frame.document.body.innerHTML);
+  assert.equal(document.querySelectorAll(`[data-mcp-ref="${ref}"]`).length, 1);
+  assert.deepEqual(carries(ref), []);
+});
+
+test("two worlds that both took the same snapshot give no ref twice, and each finds its own", () => {
+  const { window, document, carries } = open('<button id="a">Save</button>');
+  // Safari gives a script that hangs in the page's world a second chance in the extension's: both may end up running.
+  const other = new Function("window", "document", "InputEvent", `return ${openRefBook}`)({}, document, window.InputEvent);
+  const a = document.getElementById("a");
+  const mine = window.eval(`(${openRefBook})(3, "")`)(a);
+  const theirs = other(3, "")(a);
+  assert.equal(mine, "3_1");
+  assert.match(theirs, /^3_\w{7}_1$/);
+  for (const ref of [mine, theirs, mine]) assert.deepEqual(carries(ref), [a]);
+});
+
+test("a page that writes itself anew is still the page, and answers after the next look", () => {
+  const { window, document, look, carries } = open("<button>Old</button>");
+  look(3);
+  document.open();
+  document.write("<body><button>New</button></body>");
+  document.close();
+  layout(window);
+  const ref = refOf(look(4), "New");
+  assert.equal(ref, "3_2", "the number of the old button stays its own");
+  assert.equal(carries(ref).length, 1);
+});
+
+test("the extension runs the same book as the server", () => {
+  const begin = BACKGROUND.indexOf("        function openRefBook(first, frame) {");
+  const end = BACKGROUND.indexOf("\n        }\n", begin) + "\n        }".length;
+  assert.equal(BACKGROUND.slice(begin, end).replace(/^ {8}/gm, ""), String(openRefBook));
+});
+
+// ---------- the first number, which tells one page's refs from another's ----------
+
+test("a page that is opened later starts with a number that no page has shown", () => {
+  const numbers = (...snapshots) => {
+    const { getNextSnapshotGen, goOnAboveRefsOf } = wholeSafari({ replaced: "", give: "getNextSnapshotGen, goOnAboveRefsOf" });
+    return [getNextSnapshotGen(), ...snapshots.map((snapshot) => { goOnAboveRefsOf(snapshot); return getNextSnapshotGen(); })];
+  };
+  assert.deepEqual(numbers("", "Element not found", undefined), [0, 1, 2, 3], "one for each look, as before");
+  // This server was started again, and the page still has the refs of the one before it.
+  assert.deepEqual(numbers('<button ref="7_3">Save</button>\n  <a ref="7_x8Gz01q_1" href="/">Home</a>'), [0, 8]);
+  assert.deepEqual(numbers('ref=12_1 button "Save"\n  ref=9_4 link "Home"', 'ref=3_1 button "Old"'), [0, 13, 14]);
+  assert.deepEqual(numbers('<h1 ref="2_1">Refs</h1>\n<p ref="2_2">Write &lt;a ref="90_1"&gt; or ref=99_1 in a line</p>'), [0, 3], "words of the page are not refs");
+});
+
+test("both of the server's ways to a snapshot go on above the refs that the page shows", async (t) => {
+  const s = await startSafari({ sites: { "https://app.example/": { title: "App", text: "Hello" } } });
+  t.after(() => s.close());
+  const { receipt } = JSON.parse((await s.call("safari_new_tab", { url: "https://app.example/" })).text);
+  const asked = () => s.safari.sent("snapshot").at(-1).payload.gen;
+  let shows = "41_1";
+  s.safari._snapshot = () => `<button ref="${shows}">Save</button>`;
+  await s.call("safari_snapshot", { receipt });
+  assert.ok(asked() < 41);
+  await s.call("safari_snapshot", { receipt });
+  assert.equal(asked(), 42);
+  shows = "57_1";
+  await s.call("safari_run_script", { receipt, steps: [{ action: "snapshot" }] });
+  assert.equal(asked(), 43);
+  await s.call("safari_snapshot", { receipt });
+  assert.equal(asked(), 58);
+});
+
+test("a snapshot by AppleScript and one by the extension give an element the same ref", async () => {
+  const page = open('<button id="a">Save</button><a href="/1">One</a>');
+  const { takeSnapshot } = serverOver(page.window);
+  const refs = (snapshot) => [refOf(snapshot, "Save"), refOf(snapshot, "One")];
+  const first = await takeSnapshot({ _gen: 3 });
+  assert.deepEqual(refs(first), ["3_1", "3_2"]);
+  assert.deepEqual(refs(page.look(4)), ["3_1", "3_2"]);
+  page.document.getElementById("a").before(page.document.getElementById("a").cloneNode(true));
+  assert.deepEqual(refs(await takeSnapshot({ _gen: 5 })), ["3_3", "3_2"], "the copy stands first");
+  assert.deepEqual(page.carries("3_1"), [page.document.querySelectorAll("button")[1]]);
+});
+
+// ---------- every tool that is given a ref ----------
+
+/**
+ * A page that was looked at, with a copy of its controls in front of them. The copy carries the marks,
+ * and the originals have lost theirs, as when the page draws a list anew: by the mark alone every ref
+ * leads to the copy.
+ */
+const ROW = `<div class="row"><button id="b" type="button">Save</button><input id="i" value="a"><select id="s"><option>One</option><option>Two</option></select><input id="f" type="file"></div>`;
+function copied(body = ROW) {
+  const page = open(body);
+  const { window, document } = page;
+  const heard = [];
+  const spoil = (doc, snapshot) => {
+    const row = doc.querySelector(".row");
+    const copy = row.cloneNode(true);
+    row.before(copy);
+    const refs = {};
+    for (const el of row.children) {
+      refs[el.id] = el.getAttribute("data-mcp-ref");
+      assert.ok(snapshot.includes(refs[el.id]), `${el.id} has a ref`);
+      el.removeAttribute("data-mcp-ref");
+    }
+    for (const el of copy.children) el.id = `copy of ${el.id}`;
+    const { Element } = doc.defaultView;
+    Element.prototype.scrollIntoView = function () { heard.push(`scroll ${this.id}`); };
+    for (const type of ["click", "dblclick", "contextmenu", "mouseover", "focusin", "input", "change"]) {
+      doc.addEventListener(type, (event) => {
+        heard.push(`${type} ${event.target.id}`);
+        if (type === "click") doc.body.append("."); // the page changes, so the click has landed
+      }, true);
+    }
+    doc.execCommand = (_command, _ui, words) => { doc.activeElement.value += words; return true; };
+    return refs;
+  };
+  return { ...page, window, document, heard, spoil };
+}
+
+const byRef = (ref) => `[data-mcp-ref="${ref}"]`;
+const onlyThe = (heard, wanted, tool) => {
+  assert.ok(heard.includes(wanted), `${tool}: no "${wanted}" in ${JSON.stringify(heard)}`);
+  assert.deepEqual(heard.filter((line) => / copy of /.test(line)), [], tool);
+};
+
+/** What each tool is given, by the element it is to act on, and what the page hears then. */
+const SERVER_TOOLS = {
+  click: ["b", (ref) => ({ ref }), "click b"],
+  doubleClick: ["b", (ref) => ({ ref }), "dblclick b"],
+  rightClick: ["b", (ref) => ({ selector: byRef(ref) }), "contextmenu b"],
+  hover: ["b", (ref) => ({ ref }), "mouseover b"],
+  scrollToElement: ["b", (ref) => ({ selector: byRef(ref) }), "scroll b"],
+  fill: ["i", (ref) => ({ ref, value: "x" }), "input i"],
+  typeText: ["i", (ref) => ({ ref, text: "x" }), "focusin i"],
+  clearField: ["i", (ref) => ({ selector: byRef(ref) }), "input i"],
+  fillForm: ["i", (ref) => ({ fields: [{ selector: byRef(ref), value: "x" }] }), "input i"],
+  selectOption: ["s", (ref) => ({ ref, value: "Two" }), "change s"],
+  // These say what they found.
+  verifyState: ["i", (ref) => ({ ref, expected: "mine" }), /"match":true/],
+  getElementInfo: ["b", (ref) => ({ selector: byRef(ref) }), /"id":"b"/],
+  reactSelectSet: ["s", (ref) => ({ ref, value: "Two" }), null],
+  reactSelectListOptions: ["s", (ref) => ({ ref }), null],
+  uploadFile: ["f", (ref) => ({ selector: byRef(ref), filePath: "/tmp/a.webp" }), null],
+};
+
+/** The tools of safari.js over this page, and every script they sent to it: as one line, the way AppleScript sends it. */
+function serverOver(window) {
+  const names = ["takeSnapshot", ...Object.keys(SERVER_TOOLS)];
+  const sent = [];
+  const safari = wholeSafari({
+    replaced: "", give: `withPageRoute, ${names.join(", ")}`,
+    readFile: async () => Buffer.from("a picture"), promisify: () => async () => ({ stdout: "" }),
+  });
+  const run = async (script) => {
+    sent.push(script);
+    return window.eval(script.replace(/^\s*\/\/[^\n]*$/gm, "").replace(/[\n\t]/g, " "));
+  };
+  return { sent, ...Object.fromEntries(names.map((name) => [name, (args) => safari.withPageRoute({ run }, () => safari[name](args))])) };
+}
+
+for (const [tool, [id, args, wanted]] of Object.entries(SERVER_TOOLS)) {
+  test(`${tool} in safari.js acts on the element that has the ref, not on its copy`, async () => {
+    const page = copied();
+    const server = serverOver(page.window);
+    const refs = page.spoil(page.document, await server.takeSnapshot({ _gen: 3 }));
+    page.document.getElementById("i").value = "mine";
+    const reply = String(await server[tool](args(refs[id])).catch((error) => (wanted ? Promise.reject(error) : error)));
+    if (wanted instanceof RegExp) assert.match(reply, wanted);
+    else if (wanted) onlyThe(page.heard, wanted, tool);
+    const looks = server.sent.filter((script) => script.includes(refs[id]));
+    assert.ok(looks.length > 0, `${tool} looked for the ref`);
+    for (const script of looks) assert.match(script, /^\s*\(function\(\)\{\[document\][^\n]*'__mcp_ref'/, "each script asks before it looks");
+  });
+}
+
+test("the native tools act on the element that has the ref, not on its copy", async () => {
+  for (const [tool, id, more, wanted] of [
+    ["nativeClick", "go", {}, "click go"], ["nativeHover", "go", {}, "scroll go"], ["nativeType", "email", { value: "x" }, "input email"],
+  ]) {
+    const app = mac();
+    const page = app.windows[0].tabs[1].page; // the session's tab
+    const { document } = page;
+    const el = document.getElementById(id);
+    const ref = page.eval(`(${openRefBook})(3, "")`)(el);
+    const copy = el.cloneNode(true);
+    copy.id = `copy of ${id}`;
+    el.before(copy);
+    el.removeAttribute("data-mcp-ref");
+    const heard = [];
+    page.Element.prototype.scrollIntoView = function () { heard.push(`scroll ${this === el ? id : this.id}`); };
+    for (const type of ["click", "input"]) document.addEventListener(type, ({ target }) => heard.push(`${type} ${target === el ? id : target.id}`), true);
+    await app.call((safari) => safari[tool]({ ref, ...more }));
+    onlyThe(heard, wanted, tool);
+  }
+});
+
+/** The extension's own world beside a page: the same document, and none of the page's variables. */
+function besideOf(window) {
+  const world = vm.createContext({});
+  const own = new Set(vm.runInContext("Object.getOwnPropertyNames(globalThis)", world));
+  for (const name of Object.getOwnPropertyNames(window)) {
+    if (!own.has(name) && !/^(__mcp.*|\d+|window|self|top|parent|frames)$/.test(name)) world[name] = window[name];
+  }
+  // An event may only be of a window that jsdom knows, which this world is not.
+  for (const name of ["MouseEvent", "PointerEvent"]) {
+    const Kind = window[name] || window.MouseEvent;
+    window[name] = Kind;
+    world[name] = class extends Kind { constructor(type, init) { super(type, { ...init, view: window }); } };
+  }
+  for (const name of ["addEventListener", "removeEventListener", "dispatchEvent"]) world[name] = window[name].bind(window);
+  Object.assign(world, { window: world, self: world, top: window.top === window ? world : {}, browser: {
+    runtime: {
+      connect: () => ({ postMessage() {}, disconnect() {}, onDisconnect: { addListener() {} } }),
+      onMessage: { addListener() {}, removeListener() {} }, sendMessage: async () => {},
+    },
+    storage: { local: { get: async () => ({ mcpEnabled: false }), set: async () => {} }, onChanged: { addListener() {}, removeListener() {} } },
+  } });
+  return world;
+}
+
+/**
+ * `page` in a tab of the whole extension, with its iframes. `bridge: false`: no content script answers
+ * there. `blocksMain`: an injection into the page's own world never comes back, as on some big sites.
+ */
+async function inExtension(t, page, { bridge: hasBridge = true, blocksMain = false } = {}) {
+  const URL = "https://app.example/";
+  const windows = [page.window, ...[...page.document.querySelectorAll("iframe")].map((frame) => frame.contentWindow)];
+  const frames = windows.map((window, frameId) => ({ frameId, window, beside: besideOf(window) }));
+  vm.runInContext(COMMAND_CONTENT, frames[0].beside);
+
+  const safari = fakeSafari();
+  const { tabs, scripting } = safari.browser;
+  let id = null; // of the tab with the page
+  const theirs = { sendMessage: tabs.sendMessage, executeScript: scripting.executeScript };
+  tabs.sendMessage = async (tabId, message) => {
+    if (tabId !== id) return theirs.sendMessage(tabId, message);
+    if (!hasBridge) throw new Error("Could not establish connection. Receiving end does not exist.");
+    return new Promise((resolve) => {
+      if (!frames[0].beside.__mcpContentCommandState.listener(message, {}, resolve)) resolve(undefined);
+    });
+  };
+  scripting.executeScript = async (call) => {
+    if (call.target.tabId !== id) return theirs.executeScript(call);
+    const { allFrames, frameIds = [0] } = call.target;
+    return Promise.all(frames.filter((frame) => allFrames || frameIds.includes(frame.frameId)).map(async ({ frameId, window, beside }) => {
+      if (call.world === "MAIN" && blocksMain) return new Promise(() => {});
+      const run = call.world === "MAIN" ? window.eval(`(${call.func})`) : vm.runInContext(`(${call.func})`, beside);
+      return { frameId, result: await run(...(call.args || []).filter((value) => value !== undefined)) };
+    }));
+  };
+  safari.openTab({ url: "https://person.example/", active: true, windowId: safari.openWindow({ focused: true }) });
+  const bridge = await startBridge();
+  startExtension({ safari, bridges: [bridge], tune: blocksMain ? { MAIN_WORLD_INJECT_MS: 600 } : {} });
+  t.after(async () => {
+    safari.quit();
+    await bridge.stop();
+    for (const { beside } of frames) for (const state of ["__mcpContentCommandState", "__mcpKeepaliveState"]) beside[state]?.cleanup?.();
+    page.window.close();
+  });
+  const tab = await bridge.open("S", URL);
+  id = [...safari.pages].find(([, { url }]) => url === URL)[0];
+  return async (type, payload) => {
+    const { result, error } = await tab.send(type, payload);
+    return error || (typeof result === "string" ? result : JSON.stringify(result));
+  };
+}
+
+const COMMANDS = {
+  click: ["b", (ref) => ({ ref }), "click b"],
+  click_open_popup: ["b", (ref) => ({ ref }), "click b"],
+  double_click: ["b", (ref) => ({ selector: byRef(ref) }), "dblclick b"],
+  right_click: ["b", (ref) => ({ selector: byRef(ref) }), "contextmenu b"],
+  hover: ["b", (ref) => ({ selector: byRef(ref) }), "mouseover b"],
+  scroll_to_element: ["b", (ref) => ({ selector: byRef(ref) }), "scroll b"],
+  screenshot_element: ["b", (ref) => ({ selector: byRef(ref) }), "scroll b"],
+  fill: ["i", (ref) => ({ selector: byRef(ref), value: "x" }), "input i"],
+  type_text: ["i", (ref) => ({ selector: byRef(ref), text: "x" }), "focusin i"],
+  clear_field: ["i", (ref) => ({ selector: byRef(ref) }), "input i"],
+  select_option: ["s", (ref) => ({ selector: byRef(ref), value: "Two" }), "change s"],
+  get_element: ["b", (ref) => ({ selector: byRef(ref) }), /"id":"b"/],
+  read_page: ["i", (ref) => ({ selector: byRef(ref) }), /mine/],
+};
+
+for (const [how, only, options] of [
+  ["", COMMANDS, {}],
+  ["when no content script answers", COMMANDS, { bridge: false }],
+  ["when the page's own world runs nothing", { double_click: COMMANDS.double_click }, { blocksMain: true }],
+]) {
+  test(`the extension's commands act on the element that has the ref, not on its copy ${how}`.trim(), async (t) => {
+    const page = copied();
+    const send = await inExtension(t, page, options);
+    for (const [command, [id, args, wanted]] of Object.entries(only)) {
+      page.document.querySelectorAll(".row")[1]?.previousSibling.remove();
+      const refs = page.spoil(page.document, await send("snapshot", { gen: 3 }));
+      page.document.getElementById("i").value = "mine";
+      page.document.activeElement.blur();
+      page.heard.length = 0;
+      const reply = await send(command, args(refs[id]));
+      await new Promise((resolve) => setTimeout(resolve, 5)); // a scheduled click comes after the reply
+      if (wanted instanceof RegExp) assert.match(reply, wanted, command);
+      else onlyThe(page.heard, wanted, `${command} (${reply})`);
+    }
+  });
+}
+
+test("in a frame of the page too", async (t) => {
+  const page = copied("<p>Outside</p><iframe></iframe>");
+  const frame = layout(page.document.querySelector("iframe").contentWindow);
+  frame.document.body.innerHTML = ROW;
+  const send = await inExtension(t, page);
+  for (const command of ["click", "click_open_popup", "fill", "type_text", "select_option"]) {
+    const [id, args, wanted] = COMMANDS[command];
+    frame.document.querySelectorAll(".row")[1]?.previousSibling.remove();
+    const refs = page.spoil(frame.document, await send("snapshot", { gen: 3 }));
+    assert.match(refs[id], /^3_\w{7}_\d+$/);
+    frame.document.activeElement.blur();
+    page.heard.length = 0;
+    onlyThe(page.heard, wanted, `${command} (${await send(command, args(refs[id]))})`);
+  }
+});

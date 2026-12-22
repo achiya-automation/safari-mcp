@@ -3245,10 +3245,12 @@ async function _runExtensionBatchAction(action, args = {}) {
 
     case "snapshot": {
       const gen = safari.getNextSnapshotGen();
-      return redactLinks(await extensionOrFallback(
+      const result = redactLinks(await extensionOrFallback(
         "snapshot", { selector: args.selector, gen },
         () => safari.takeSnapshot({ selector: args.selector, _gen: gen })
       ));
+      safari.goOnAboveRefsOf(result);
+      return result;
     }
 
     case "getElementInfo":
@@ -4164,8 +4166,7 @@ const _pkgVersion = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.me
 // navigation often found nothing and cost the agent a turn on safari_wait_for. As Playwright
 // does, a selector or a text that is not on the page yet is looked for again until it appears
 // or the wait runs out. Trying again is safe: "not found" means nothing was clicked or typed.
-// A ref is not waited for: it names an element of one snapshot, and time does not bring a
-// stale one back.
+// A ref is not waited for: it names one element, and time does not bring back one that is gone.
 const AUTO_WAIT_DEFAULT_MS = 3000;
 const AUTO_WAIT_MAX_MS = 30000;
 const AUTO_WAIT_INTERVAL_MS = 250;
@@ -4176,7 +4177,7 @@ async function _autoWait(args, attempt, clock = { now: Date.now, sleep: _sleep }
   let result = await attempt();
   const missing = () => typeof result === "string" && _ELEMENT_MISSING.test(result);
   if (!missing()) return result;
-  if (args.ref) return `${result} (a ref expires with the next snapshot: take a fresh safari_snapshot)`;
+  if (args.ref) return `${result} (no element on the page has this ref any more: safari_snapshot with find shows what is there now)`;
   if (args.selector == null && args.text == null) return result;
   const waitMs = Math.max(0, Math.min(Number(args.timeout ?? AUTO_WAIT_DEFAULT_MS) || 0, AUTO_WAIT_MAX_MS));
   const deadline = clock.now() + waitMs;
@@ -4357,11 +4358,11 @@ server.tool(
 
 server.tool(
   "safari_snapshot",
-  "The page as compact text, with a ref for every element you can act on (click, fill and type take {ref:'0_5'}) and the state of every control: checked, expanded, selected, required, invalid, disabled. The way to see a page before acting in it; for its looks take safari_screenshot. Refs hold until the next snapshot. A secret in a link's address (a token, a signature) shows as [redacted]: click that link by its ref.",
+  "The page as compact text, with a ref for every element you can act on (click, fill and type take {ref:'0_5'}) and the state of every control: checked, expanded, selected, required, invalid, disabled. The way to see a page before acting in it; for its looks take safari_screenshot. An element keeps its ref while it is on the page. A secret in a link's address (a token, a signature) shows as [redacted]: click that link by its ref.",
   {
     selector: z.string().optional().describe("CSS selector for subtree (default: full page)"),
     receipt: _RECEIPT_PARAM,
-    diff: z.boolean().optional().describe("Only the lines that changed since this tab's last snapshot (+ added, with fresh refs; - removed): small after a click or a fill"),
+    diff: z.boolean().optional().describe("Only the lines that changed since this tab's last snapshot (+ added, - removed, ~ the same words with another ref): small after a click or a fill"),
     find: z.string().optional().describe("Only the lines with these words (case-insensitive; 'a|b' for either), with their refs: a few hundred characters. Ignores diff"),
     interactiveOnly: z.boolean().optional().describe("Only what can be clicked or typed into, with refs and names, and the headings: about a third of the page. Ignores diff"),
     maxChars: z.coerce.number().optional().describe(`Cut a longer reply at a line break and say so (default: ${SNAPSHOT_DEFAULT_MAX_CHARS}; 0 = no cut)`),
@@ -4377,6 +4378,7 @@ server.tool(
       () => safari.takeSnapshot({ ...args, _gen: gen })
     ));
     if (typeof result !== "string") return textResult(result);
+    safari.goOnAboveRefsOf(result);
     // Every snapshot is remembered, so the first diff:true after a plain snapshot has a base.
     const previous = _lastSnapshots.swap(`${_receiptSessionKey()}|${tab}|${args.selector || ""}`, result);
     const cap = (text) => textResult(args.toFile ? saveOutput(text, "snapshot") : capSnapshot(text, args.maxChars ?? SNAPSHOT_DEFAULT_MAX_CHARS));
@@ -4421,7 +4423,7 @@ server.tool(
   "Click an element by `ref`, `selector`, visible `text` or x/y. The page gets the whole sequence of pointer and mouse events, so React and virtual-DOM apps react. The person's mouse does not move.",
   {
     receipt: _RECEIPT_PARAM,
-    ref: z.string().optional().describe("Ref from the latest safari_snapshot, such as '0_5'"),
+    ref: z.string().optional().describe("Ref from safari_snapshot, such as '0_5'"),
     selector: z.string().optional().describe("CSS selector"),
     text: z.string().optional().describe("Visible text to find and click"),
     x: z.coerce.number().optional().describe("X coordinate"),
@@ -4650,7 +4652,7 @@ server.tool(
   "Set the value of an input, a textarea, a select or a rich-text editor (contenteditable), in place of what it holds. React inputs, ProseMirror, Draft.js and Google Closure editors take it in. Code editors need safari_replace_editor; a field that reacts to every key, such as a search box, safari_type_text.",
   {
     receipt: _RECEIPT_PARAM,
-    ref: z.string().optional().describe("Ref from the latest safari_snapshot"),
+    ref: z.string().optional().describe("Ref from safari_snapshot"),
     selector: z.string().optional().describe("CSS selector"),
     value: z.string().describe("Value to fill"),
     timeout: _AUTO_WAIT_PARAM,
@@ -4698,7 +4700,7 @@ server.tool(
   {
     receipt: _RECEIPT_PARAM,
     selector: z.string().optional().describe("CSS selector of the select"),
-    ref: z.string().optional().describe("Ref from the latest safari_snapshot"),
+    ref: z.string().optional().describe("Ref from safari_snapshot"),
     value: z.string().describe("Option value or visible label to select"),
   },
   async (args) => {
@@ -4715,7 +4717,7 @@ server.tool(
   "Choose an option of a react-select v5 dropdown through its component, without opening the menu: for a dropdown where clicking fails. Needs `ref` or `selector`. Returns {ok, selected}, or {ok:false, error, available} with up to 30 of the labels there are.",
   {
     selector: z.string().optional().describe("CSS selector, such as input[name=…] or the .react-select__control container"),
-    ref: z.string().optional().describe("Ref from the latest safari_snapshot"),
+    ref: z.string().optional().describe("Ref from safari_snapshot"),
     value: z.string().describe("Label or value of the option, in any case"),
   },
   async (args) => {
@@ -4729,7 +4731,7 @@ server.tool(
   "The options of a react-select v5 dropdown, without opening its menu: {ok, total, options:[{label, value}]}. Needs `ref` or `selector`.",
   {
     selector: z.string().optional().describe("CSS selector"),
-    ref: z.string().optional().describe("Ref from the latest safari_snapshot"),
+    ref: z.string().optional().describe("Ref from safari_snapshot"),
   },
   async (args) => {
     const result = await safari.reactSelectListOptions(args);
@@ -4781,7 +4783,7 @@ server.tool(
   {
     receipt: _RECEIPT_PARAM,
     text: z.string().describe("Text to type"),
-    ref: z.string().optional().describe("Ref from the latest safari_snapshot"),
+    ref: z.string().optional().describe("Ref from safari_snapshot"),
     selector: z.string().optional().describe("CSS selector to focus"),
     timeout: _AUTO_WAIT_PARAM,
   },
@@ -5485,7 +5487,7 @@ server.tool(
   "Hover over an element",
   {
     receipt: _RECEIPT_PARAM,
-    ref: z.string().optional().describe("Ref from the latest safari_snapshot"),
+    ref: z.string().optional().describe("Ref from safari_snapshot"),
     selector: z.string().optional().describe("CSS selector"),
     x: z.coerce.number().optional().describe("X coordinate"),
     y: z.coerce.number().optional().describe("Y coordinate"),
@@ -5558,7 +5560,7 @@ server.tool(
   "Give a file of this Mac to an <input type='file'>, without a file dialog. Do not click the input first; a dialog that is open already is closed. 'verified 0 files' can also mean that the site took the file with a handler of its own: look at the page. For an image in a composer pass verifyPreview:true, since some sites say 'attached' and publish without it.",
   {
     receipt: _RECEIPT_PARAM,
-    ref: z.string().optional().describe("Ref of the file input from the latest safari_snapshot, which lists a hidden one too"),
+    ref: z.string().optional().describe("Ref of the file input from safari_snapshot, which lists a hidden one too"),
     selector: z.string().optional().describe("CSS selector of the file input"),
     filePath: z.string().describe("Absolute path to the file to upload"),
     verifyPreview: z.boolean().optional().describe("Expect the page to show a preview of the image; without one, use the real file dialog. For images in a composer."),

@@ -19,6 +19,7 @@ import { safariSessionHint } from "./safari-session-hint.js";
 import { openWakePageScript, closeWakePageScript } from "./wake-page.js";
 import { PAGE_FIELD_JS, redactMarkupFieldValues } from "./sensitive-fields.js";
 import { PAGE_CHOOSE_JS } from "./choose-option.js";
+import { openRefBook } from "./snapshot-refs.js";
 import { currentSessionId } from "./session-context.js";
 import { parses } from "./script-repair.js";
 import { allowUserTabs } from "./ownership-state.js";
@@ -2186,12 +2187,24 @@ export async function appleScriptJSAllowed({ fresh = false } = {}) {
   return allowed;
 }
 
+// `js`, a function that calls itself, made to ask the page's book of refs, and those of its frames,
+// about every ref it looks for (snapshot-refs.js says why). A script without a ref, or one that comes
+// here a second time on its way (the route below), stays as it is.
+function _askingForRefs(js) {
+  const refs = new Set(Array.from(js.matchAll(/(?:data-mcp-ref=\\?"|mcpFindRef\(')([\w-]{1,64})/g), (found) => found[1]));
+  if (!refs.size || js.includes("'__mcp_ref'")) return js;
+  const ask = `[document].concat(Array.from(document.querySelectorAll('iframe'),function(f){try{return f.contentDocument}catch(e){}})).forEach(function(d){` +
+    `${JSON.stringify([...refs])}.forEach(function(r){d&&d.dispatchEvent(new InputEvent('__mcp_ref',{data:r,cancelable:true}))})});`;
+  return js.replace(/^\s*\(function\s*\(\)\s*\{/, (start) => start + ask);
+}
+
 // Run JavaScript in Safari — fastest path, no focus stealing
 // Uses osascriptFast (persistent process, ~5ms) for short scripts,
 // falls back to osascript (~80ms) for long scripts that exceed stdin limits
 // An explicit `tabIndex` names a tab of `win` (`window id N`) when the caller proved it there,
 // else of the target window. `elsewhere`: see _resolveSessionTab.
 async function runJS(js, { tabIndex, win, timeout = 15000, elsewhere = null } = {}) {
+  js = _askingForRefs(js);
   const route = tabIndex ? null : _pageRoute.getStore();
   if (route) return route.run(js, () => _offRoute(() => runJS(js, { timeout, elsewhere })));
   await refreshTargetWindow();
@@ -2307,6 +2320,7 @@ async function runJS(js, { tabIndex, win, timeout = 15000, elsewhere = null } = 
 // Run large JavaScript via temp file — bypasses osascript arg length limit (~260KB)
 // Used for operations that embed file data (upload, paste image)
 async function runJSLarge(js, { tabIndex, timeout = 30000, elsewhere = null } = {}) {
+  js = _askingForRefs(js);
   const route = tabIndex ? null : _pageRoute.getStore();
   if (route) return route.run(js, () => _offRoute(() => runJSLarge(js, { timeout, elsewhere })));
   needsMacPermission("Controlling Safari with AppleScript");
@@ -6367,14 +6381,24 @@ export async function savePDF({ path: pdfPath }) {
 }
 
 // ========== SNAPSHOT — ref-based interaction (like Chrome DevTools MCP) ==========
-// Assigns numeric refs to interactive/visible elements so Claude can say "click ref 5"
-// instead of guessing CSS selectors. Much faster, no hallucination risk.
+// Gives interactive/visible elements a ref, so Claude can say "click ref 5" instead of guessing CSS
+// selectors. Much faster, no hallucination risk. An element keeps its ref while it is on the page,
+// here and through the extension alike (snapshot-refs.js).
 
 let _snapshotGen = 0;
 // getNextSnapshotGen is used by the MCP tool path (index.js) to reserve a gen for the extension.
 // If the extension fails and falls back to takeSnapshot(), takeSnapshot uses _snapshotGen directly
 // (which was already incremented by getNextSnapshotGen) — so no double-increment occurs.
 export function getNextSnapshotGen() { return _snapshotGen++; }
+
+// A page keeps the number of the snapshot that first saw it. A page that another server process saw
+// first (this one was restarted since) can show a number this process has yet to give. The numbers
+// go on above it, or a later page would get the same refs.
+export function goOnAboveRefsOf(snapshot) {
+  for (const [, seen] of String(snapshot).matchAll(/(?:<[\w-]+ ref="|^\s*ref=)(\d{1,9})_/gm)) {
+    _snapshotGen = Math.max(_snapshotGen, Number(seen) + 1);
+  }
+}
 
 export async function takeSnapshot({ selector, _gen } = {}) {
   // Use provided gen (from tool path) or allocate a new one (direct call)
@@ -6387,8 +6411,7 @@ export async function takeSnapshot({ selector, _gen } = {}) {
       var gen = ${gen};
       var id = 0;
       var lines = [];
-      // Clear old refs
-      document.querySelectorAll('[data-mcp-ref]').forEach(function(el){ el.removeAttribute('data-mcp-ref'); });
+      var refOf = (${openRefBook})(gen, '');
 
       function getRole(el) {
         var role = el.getAttribute('role');
@@ -6474,19 +6497,8 @@ export async function takeSnapshot({ selector, _gen } = {}) {
 
         // Include: interactive elements, headings, images, text nodes with content
         if (visible && (role || interactive || isHeading || isText)) {
-          var ref = gen + '_' + (id++);
-          el.setAttribute('data-mcp-ref', ref);
-          var rect=el.getBoundingClientRect();
-          var meta={tag:el.tagName};var nm=getName(el);if(nm)meta.text=nm.substring(0,80);
-          if(el.id)meta.id=el.id;
-          if(el.getAttribute('name'))meta.nameAttr=el.getAttribute('name');
-          var _ti=el.getAttribute('data-testid');if(_ti)meta.testid=_ti;
-          if(el.href)meta.href=el.href;
-          var _al=el.getAttribute('aria-label');if(_al)meta.al=_al;
-          if(el.placeholder)meta.ph=el.placeholder;
-          meta.cx=Math.round(window.scrollX+rect.left+rect.width/2);
-          meta.cy=Math.round(window.scrollY+rect.top+rect.height/2);
-          window.__mcpRefs[ref]=meta;
+          id++;
+          var ref = refOf(el);
           var indent = '  '.repeat(depth);
           var line = indent + 'ref=' + ref + ' ';
 
@@ -6537,8 +6549,6 @@ export async function takeSnapshot({ selector, _gen } = {}) {
         }
       }
 
-      window.__mcpRefs = {};
-      window.__mcpRefsTime = Date.now();
       var root = ${root};
       if (!root) return 'Element not found';
       walk(root, 0);
@@ -6555,7 +6565,7 @@ export async function takeSnapshot({ selector, _gen } = {}) {
 export function refSelector(ref) {
   const id = String(ref ?? "").trim();
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
-    throw new Error(`Not a snapshot ref: "${id.slice(0, 40)}". Refs look like 164_21: take a fresh safari_snapshot and use one of its refs.`);
+    throw new Error(`Not a snapshot ref: "${id.slice(0, 40)}". Refs look like 164_21: use one that safari_snapshot shows.`);
   }
   return `[data-mcp-ref="${id}"]`;
 }
