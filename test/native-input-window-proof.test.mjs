@@ -28,6 +28,7 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import * as validators from "../injected-validators.js";
 import * as escapes from "../injected-escape.js";
+import * as extensionOnly from "../extension-only.js";
 import * as fields from "../sensitive-fields.js";
 
 const file = new URL("../safari.js", import.meta.url);
@@ -142,7 +143,7 @@ const REPLACED = `
 function session(options = {}) {
   const app = fakeSafari(options);
   const world = {
-    app, ...validators, ...escapes, ...fields,
+    app, ...validators, ...escapes, ...fields, ...extensionOnly,
     execFile() {}, spawn() {}, spawnSync() {}, promisify: () => app.exec,
     readFile: async () => Buffer.alloc(200, "x"), writeFile: async () => {}, unlink: async () => {}, appendFile: async () => {}, mkdir: async () => {},
     existsSync: () => true, readFileSync, realpathSync: (p) => p, statSync: () => ({ size: 1, isFile: () => true, isDirectory: () => false }),

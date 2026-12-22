@@ -30,7 +30,7 @@ test("screenshotElement draws the element itself on a locked screen, before fron
 
 test("savePDF renders through the page on a locked screen and fronts/resizes only when unlocked", () => {
   const body = fnBody("savePDF");
-  const lock = body.indexOf("const locked = await isScreenLocked();");
+  const lock = body.indexOf("const locked = EXTENSION_ONLY || await isScreenLocked();");
   const dom = body.indexOf("domScreenshot({ fullPage: true })");
   const elseAt = body.indexOf("} else {");
   const fronted = body.indexOf("_withTargetTabFronted(");

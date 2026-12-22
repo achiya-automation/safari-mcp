@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -82,6 +82,26 @@ export function fakeMac(t) {
   };
   mac.safari(true);
   return mac;
+}
+
+/**
+ * A copy of the server in which every way to Safari is a stand-in: the native helper beside it, and
+ * the programs it starts by their full path. Only such a copy can show what a server starts, and
+ * only in such a copy can a test call a tool that goes past the extension.
+ */
+export function serverCopy(t, mac) {
+  const folder = join(mac.home, "..", "server");
+  mkdirSync(folder);
+  const here = new URL("../", import.meta.url);
+  const { files } = JSON.parse(readFileSync(new URL("package.json", here), "utf8"));
+  for (const name of ["package.json", ...files.filter((file) => file.endsWith(".js"))]) {
+    writeFileSync(join(folder, name), readFileSync(new URL(name, here), "utf8")
+      .replaceAll('"/usr/bin/osascript"', '"osascript"').replaceAll('"/usr/sbin/screencapture"', '"screencapture"'));
+  }
+  symlinkSync(realpathSync(new URL("node_modules", here)), join(folder, "node_modules"));
+  writeFileSync(join(folder, "safari-helper"), STAND_IN);
+  chmodSync(join(folder, "safari-helper"), 0o755);
+  return folder;
 }
 
 /** Starts the server the way an agent does. SAFARI_MCP_BRIDGE_PORT and SAFARI_MCP_BRIDGE_WS_PORT are free ones. */

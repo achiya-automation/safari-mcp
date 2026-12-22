@@ -53,9 +53,9 @@ function makeCleanup({ opened, tabs, env = {} }) {
     },
   };
   const fn = new Function(
-    "safari", "_openedTabs", "console", "process",
+    "safari", "_openedTabs", "console", "process", "_preferAppleScript",
     `${cleanupSource}; return { _cleanupTabs };`
-  )(safari, _openedTabs, { error() {} }, { env });
+  )(safari, _openedTabs, { error() {} }, { env }, !!env.SAFARI_PROFILE);
   return { ...fn, closed, tabs, _openedTabs };
 }
 

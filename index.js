@@ -270,7 +270,7 @@ async function _closeTrackedTab(info) {
   // to a closed user tab. A named profile never closes a tab through AppleScript.
   // A tab blanked instead of closed (its window's last) is open still, but no marker names it any
   // more: it counts as lost, not as closed.
-  if (process.env.SAFARI_PROFILE) return "lost";
+  if (_preferAppleScript) return "lost";
   try {
     return (await safari.closeTabByMarker(info?.marker)) === "closed" ? "closed" : "lost";
   } catch {
@@ -309,7 +309,7 @@ async function _evictOldestTab(sessionId) {
   // session still at the cap because they failed (the profile's worker was away, a close timed out)
   // gets no new tab: the open went ahead, extensionOrFallback waited the worker back, and the tab
   // opened over the cap, with no evictedTab to say so.
-  if (process.env.SAFARI_PROFILE && failed && open >= MAX_TABS) {
+  if (_preferAppleScript && failed && open >= MAX_TABS) {
     throw new Error(
       `Tab cap ${MAX_TABS}/session reached, and this session's oldest tab could not be closed through the ` +
       "Safari profile extension, so no tab was opened. Retry once safari_setup answers \"ready\"."
@@ -427,7 +427,7 @@ async function _cleanupTabs() {
   // A named Safari profile is extension-only: never mutate it through the
   // AppleScript compatibility backend during process shutdown. Explicit tab
   // closes are ownership-checked by the extension while the session is alive.
-  if (process.env.SAFARI_PROFILE) {
+  if (_preferAppleScript) {
     console.error(`[Safari MCP] Cleanup: leaving ${_openedTabs.size} profile tabs for extension-safe cleanup`);
     _openedTabs.clear();
     return;
@@ -591,7 +591,8 @@ process.on("exit", () => {
 // accepting whichever extension polls first can cross from Automation into Personal.
 // Once profile verification succeeds, the extension is both profile-pinned and the only
 // backend that still works when macOS temporarily denies Apple Events (-1743).
-const _preferAppleScript = !!process.env.SAFARI_PROFILE;
+// The extension-only mode (extension-only.js) keeps to the extension in the same way.
+const _preferAppleScript = !!process.env.SAFARI_PROFILE || safari.EXTENSION_ONLY;
 let _profileExtensionVerified = !process.env.SAFARI_PROFILE;
 // A same-version .appex replacement leaves Safari running the OLD service worker,
 // which this server refuses by design (see EXTENSION_BRIDGE_PROTOCOL). The refusal is
@@ -720,6 +721,9 @@ async function _extensionBridgeReport() {
   }
   const seen = summarizeWorkerLedger(_workerLedger, { activeWorkerId: _activeHttpWorkerId });
   lines.push(...(seen.length ? seen : ["no worker has reached /connect since this host started"]).map((l) => `   • ${l}`));
+  // What each profile's extension stored says something only to a host with a profile, and macOS
+  // may ask the person before a program reads another program's data.
+  if (!profile) return lines;
   const { promisify: pfy } = await import("node:util");
   const { readdir } = await import("node:fs/promises");
   const execFileAsync = pfy(execFile);
@@ -742,6 +746,8 @@ async function _extensionBridgeReport() {
 // can create a background window through browser.windows.create() when the last
 // profile window was closed, so no AppleScript/UI-scripting recovery is needed.
 async function _waitForVerifiedProfileExtension(timeoutMs) {
+  // Someone who never connected the extension should hear the next step now, not in half a minute.
+  if (safari.EXTENSION_ONLY && !_setup.known()) return false;
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (_extensionConnected && _profileExtensionVerified) return true;
@@ -1692,6 +1698,7 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow")}
           // first it never caches the verdict, so it re-probes every few seconds — and each probe
           // opens a *new window* in any profile that has none (the personal profile popping up).
           // 1s pgrep + 2.5s osascript = 3.5s worst case, and the catch below still answers 200.
+          safari.needsMacPermission("Asking Safari for a window's profile");
           const { stdout } = await execFileAsync("osascript", ["-e", script], { timeout: 2500 });
           let out = stdout.trim();
           // A window whose name reads back as the bare app name (or nothing) did not tell us
@@ -1972,8 +1979,8 @@ function _dropWedgedHttpWorker(reason) {
 
 // Drain pending requests and command queue on disconnect — allows fast fallback to AppleScript
 function _drainOnDisconnect(reason) {
-  if (process.env.SAFARI_PROFILE) {
-    _profileExtensionVerified = false;
+  if (_preferAppleScript) {
+    _profileExtensionVerified = !process.env.SAFARI_PROFILE; // without a profile there is nothing to prove
     // ponytail: in a named profile nothing can run a drained command instead, so rejecting
     // queued work only turns "worker parked for a few seconds" into a hard error (seen live
     // 4.9.26: the first new_tab after idle died with "Extension disconnected: HTTP poll
@@ -2154,7 +2161,7 @@ const _commandTimeouts = {
 // A parked profile worker wakes on Safari's 1-minute alarm at the latest (sooner when an
 // http(s) tab of the profile is open — its content script relays the wake). The two commands
 // that typically arrive first after idle must outlive that cycle instead of failing at 30s.
-if (process.env.SAFARI_PROFILE) { _commandTimeouts.new_tab = 75000; _commandTimeouts.list_tabs = 75000; }
+if (_preferAppleScript) { _commandTimeouts.new_tab = 75000; _commandTimeouts.list_tabs = 75000; }
 
 // ========== KEEPALIVE TAB (opt-in) ==========
 // Safari parks an idle extension worker; the first command afterwards then waits for the
@@ -2530,7 +2537,7 @@ async function _runExtensionBatchAction(action, args = {}) {
       // newTab steps left seven tabs where seven safari_new_tab calls leave six, and the session stayed
       // over the cap (safari_new_tab closes at most one per call). The close goes through the extension,
       // so the profile's worker gets its wake cycle first, as in safari_new_tab.
-      if (process.env.SAFARI_PROFILE) await _waitForVerifiedProfileExtension(30000);
+      if (_preferAppleScript) await _waitForVerifiedProfileExtension(30000);
       const evicted = await _evictOldestTab(mySession);
       const requestedUrl = String(args.url || "");
       let viaAppleScript = false;
@@ -3213,6 +3220,7 @@ async function _pageTool(op, args, run, flags) {
 // session's current tab is one the extension opened or picked. A tab only AppleScript knows (opened
 // without the extension, or adopted from the user) stays with AppleScript.
 function _extensionReaches(receipt) {
+  if (safari.EXTENSION_ONLY) return true; // the extension's refusal of a tab that is not the session's says what to do
   if (!_preferAppleScript && !_extensionConnected) return false;
   return Boolean(receipt) || (safari.hasOwnedTab() && safari.isTabFromExtension());
 }
@@ -3312,6 +3320,9 @@ function _noWayIn(op, reason) {
 // AppleScript's own words for a page it may not run scripts in are a hidden Safari setting, or a "lost
 // tab". Neither says what helps: the extension, which needs no setting.
 async function _explainScriptError(err) {
+  // The extension-only mode shares its refusals with a named profile, and here there is no profile.
+  const [, op, why] = (safari.EXTENSION_ONLY && /^Safari profile extension unavailable for "(\w+)"(?:: (.*))?/s.exec(String(err?.message || err))) || [];
+  if (op) return why ? new Error(`safari_${op}: ${why}`, { cause: err }) : _noWayIn(op, _extensionConnected ? "it gave no result" : "the Safari extension is not connected");
   if (!/Allow JavaScript from Apple Events|Tab tracking lost/.test(String(err?.message || err))) return err;
   if (await safari.appleScriptJSAllowed() !== false) return err;
   return new Error(_extensionConnected
@@ -3420,8 +3431,8 @@ server.tool(
   async ({ url, receipt }) => {
     // The profile extension can only issue receipts for http(s) pages: after a trip to
     // about:blank or file:// no tool could reach the tab again, not even to close it.
-    if (process.env.SAFARI_PROFILE && !/^https?:\/\//i.test(url.trim())) {
-      throw new Error(`safari_navigate only opens http(s) URLs in a Safari profile ("${url.slice(0, 40)}" would leave the tab unreachable). To free the tab, use safari_close_tab.`);
+    if (_preferAppleScript && !/^https?:\/\//i.test(url.trim())) {
+      throw new Error(`safari_navigate only opens http(s) URLs ${safari.EXTENSION_ONLY ? "through the Safari extension" : "in a Safari profile"} ("${url.slice(0, 40)}" would leave the tab unreachable). To free the tab, use safari_close_tab.`);
     }
     const oldUrl = safari.getActiveTabURL();
     // extensionOrFallback claims the destination for this session once its guard passes.
@@ -3680,10 +3691,11 @@ async function _nativeOrPageEvents(args, native, pageEvents) {
   try {
     return textResult(await native());
   } catch (err) {
-    if (args.requireTrusted || !String(err?.message || "").startsWith("SCREEN_LOCKED")) throw err;
+    const [why] = /^(SCREEN_LOCKED|EXTENSION_ONLY)/.exec(String(err?.message || "")) || [];
+    if (args.requireTrusted || !why) throw err;
     const result = await pageEvents(err);
     const text = typeof result === "string" ? result : JSON.stringify(result);
-    return textResult(`${text}\n[Screen locked: done with page events (isTrusted=false), not native input. requireTrusted:true fails instead.]`);
+    return textResult(`${text}\n[${why === "SCREEN_LOCKED" ? "Screen locked" : "Extension-only mode"}: done with page events (isTrusted=false), not native input. requireTrusted:true fails instead.]`);
   }
 }
 
@@ -4143,7 +4155,7 @@ server.tool(
     // Safari may suspend the profile worker between calls. Give it one full wake
     // cycle; once connected, the extension creates a background profile window
     // itself when the previous last window was closed.
-    if (process.env.SAFARI_PROFILE) await _waitForVerifiedProfileExtension(30000);
+    if (_preferAppleScript) await _waitForVerifiedProfileExtension(30000);
 
     // Enforce the tab cap: close this session's oldest tab, by its identity, if at max.
     const mySession = `${SESSION_ID}:${currentSessionId()}`;
@@ -4731,6 +4743,7 @@ server.tool(
     // The receipt first: for a caller with no state of its own it is what names the tab, and the
     // guard has to see it. The upload bypasses extensionOrFallback, so assert ownership here.
     _assertTabOwnership("upload_file", _explicitReceipt(args));
+    if (args.forceNative) safari.needsMacPermission("Choosing the file in the Mac's own window (forceNative)");
     // AppleScript carries the file; it finds the tab by its marker in the profile's first window,
     // and the extension can say which of the profile's windows holds it (see _locusWindows).
     const result = await safari.uploadFile({ ...args, locate: _tabLocusFromExtension });
@@ -4834,7 +4847,7 @@ server.tool(
     // Named-profile sessions cannot use it because safari.runScript drives Safari via
     // AppleScript and loses the verified profile/tab-id boundary; they use the
     // extension-only dispatcher below.
-    if (!process.env.SAFARI_PROFILE) {
+    if (!_preferAppleScript) {
       const mySession = `${SESSION_ID}:${currentSessionId()}`;
       const onStep = (action, stepArgs) => {
         // getReceipt is guarded in extensionOrFallback, which sees the receipt the step names and leaves
@@ -4985,7 +4998,9 @@ server.tool(
   "Save the current page as a PDF file (an image of the whole page). Uses screencapture, or on a locked screen the page draws itself; no Safari UI interaction needed.",
   { path: z.string().describe("Absolute file path to save the PDF (e.g. /Users/am/Downloads/page.pdf)") },
   async (args) => {
-    const result = await safari.savePDF(args);
+    // Drawn by the page in the extension-only mode, so its scripts take the extension's way.
+    const save = () => safari.savePDF(args);
+    const result = await (safari.EXTENSION_ONLY ? _pageTool("save_pdf", args, save, {}) : save());
     return textResult(result);
   }
 );
@@ -5579,7 +5594,7 @@ if (!process.env.SAFARI_PROFILE) _startMemoryMonitor();
 // a grant that breaks invisibly. Warn once on stderr (non-blocking) so it's diagnosable.
 (function warnIfHelperIdentityDrifted() {
   try {
-    if (process.platform !== "darwin") return;
+    if (process.platform !== "darwin" || safari.EXTENSION_ONLY) return; // the helper never starts in this mode
     const helper = join(dirname(fileURLToPath(import.meta.url)), "safari-helper");
     if (!existsSync(helper)) return;
     execFile("codesign", ["-d", "--verbose=2", helper], { timeout: 4000 }, (_err, stdout, stderr) => {

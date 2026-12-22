@@ -406,6 +406,9 @@ export function createSetup({
     } catch { /* Without the record a person is asked once more than needed, no worse. */ }
   }
 
+  /** Whether the extension ever connected here, as far as this Mac's record goes back. */
+  const known = () => Boolean(noted || readRecord()[profile]);
+
   /** A worker asked for a challenge, or was refused for its key. connectionSigns reads what came of it. */
   function noteKeyless(workerId) {
     if (!workerId) return;
@@ -518,7 +521,7 @@ export function createSetup({
     return answer(next.say, TELL_THEN_WAIT, next.open && `Called with open: true, it also opens ${next.open.what} for them.`, next.detail);
   }
 
-  return { step, look, noteConnected, noteKeyless, keyless };
+  return { step, look, known, noteConnected, noteKeyless, keyless };
 }
 
 // ── npx safari-mcp setup ────────────────────────────────────────────────────

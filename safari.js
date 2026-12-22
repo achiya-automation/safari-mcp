@@ -18,6 +18,8 @@ import { escJsSingleQuote, escAppleScriptString, profileWindowTest } from "./inj
 import { PAGE_FIELD_JS, redactMarkupFieldValues } from "./sensitive-fields.js";
 import { currentSessionId } from "./session-context.js";
 import { allowUserTabs } from "./ownership-state.js";
+import { EXTENSION_ONLY, needsMacPermission } from "./extension-only.js";
+export { EXTENSION_ONLY, needsMacPermission };
 // Extension bridge is handled by index.js (WebSocket server on port 9223)
 
 const execFileAsync = promisify(execFile);
@@ -113,6 +115,7 @@ function _drainHelperQueue(reason) {
 }
 
 function startHelper() {
+  if (EXTENSION_ONLY) return; // it runs AppleScript and real input, and nothing else
   if (_helperProc) return; // idempotent — a respawn already won the race; don't orphan a daemon
   const helperPath = join(__dirname, "safari-helper");
   try {
@@ -1301,6 +1304,7 @@ async function _resolveTrackedTab(s) {
 
 // Run AppleScript — uses execFile (safe, isolated, for complex scripts)
 async function osascript(script, { timeout = 10000 } = {}) {
+  needsMacPermission("Controlling Safari with AppleScript");
   if (!(await isSafariRunning())) throw safariNotRunningError();
   // Save frontmost app via daemon BEFORE subprocess (~0.1ms)
   // Skip if an outer caller (extensionOrFallback) already handles focus
@@ -1335,6 +1339,7 @@ async function osascript(script, { timeout = 10000 } = {}) {
 
 // osascriptFast: uses persistent Swift daemon (~5ms) — 18x faster than subprocess (~90ms)
 async function osascriptFast(script, { timeout = 10000, noFocusGuard = false } = {}) {
+  needsMacPermission("Controlling Safari with AppleScript");
   if (!(await isSafariRunning())) throw safariNotRunningError();
   if (!_helperProc) startHelper();
 
@@ -1491,6 +1496,7 @@ export async function isScreenLocked() {
 }
 
 export async function assertScreenUnlocked(probe = isScreenLocked) {
+  needsMacPermission("A real mouse click or key press");
   if (await probe()) throw new Error(SCREEN_LOCKED_MSG);
 }
 
@@ -1985,6 +1991,7 @@ function _offRoute(fn) { return _pageRoute.run(null, fn); }
 // who turns the setting on is believed on the next try. With no window open there is no answer.
 let _appleScriptJS = { allowed: null, at: 0 };
 export async function appleScriptJSAllowed({ fresh = false } = {}) {
+  if (EXTENSION_ONLY) return false; // asking Safari is what makes macOS ask the person
   if (!fresh && _appleScriptJS.allowed !== null && Date.now() - _appleScriptJS.at < 60000) return _appleScriptJS.allowed;
   let allowed = null;
   try {
@@ -2120,6 +2127,7 @@ async function runJS(js, { tabIndex, win, timeout = 15000, elsewhere = null } = 
 async function runJSLarge(js, { tabIndex, timeout = 30000, elsewhere = null } = {}) {
   const route = tabIndex ? null : _pageRoute.getStore();
   if (route) return route.run(js, () => _offRoute(() => runJSLarge(js, { timeout, elsewhere })));
+  needsMacPermission("Controlling Safari with AppleScript");
   await refreshTargetWindow();
   // Resolve tab the same way runJS does — verify cached index via URL
   let idx = tabIndex;
@@ -4409,7 +4417,7 @@ export async function domScreenshot({ fullPage = false, selector = null, timeout
       _html2canvasSource = source;
     }
     const loaded = await runLarge(domShotLoaderScript(_html2canvasSource));
-    if (String(loaded) !== "loaded") throw new Error("screen is locked and the page could not load its drawing code");
+    if (String(loaded) !== "loaded") throw new Error("the page could not load the code it draws itself with");
   }
   const started = await run(domShotScript({ fullPage, selector }));
   if (String(started) === "missing") return `Element not found: ${selector}`;
@@ -4425,9 +4433,9 @@ export async function domScreenshot({ fullPage = false, selector = null, timeout
     );
     const shot = JSON.parse(String(raw || "{}"));
     if (shot.state === "done" && shot.data) return shot.data;
-    if (shot.state === "error") throw new Error(`screen is locked and the page could not draw itself: ${shot.error}`);
+    if (shot.state === "error") throw new Error(`the page could not draw itself: ${shot.error}`);
   }
-  throw new Error("screen is locked and the page did not finish drawing itself in time");
+  throw new Error("the page did not finish drawing itself in time");
 }
 
 async function _screenshotFronted({ fullPage }) {
@@ -5456,6 +5464,7 @@ export async function handleDialog({ action = "accept", text }) {
 // ========== WINDOW ==========
 
 export async function resizeWindow({ width, height }) {
+  needsMacPermission("Resizing Safari's window");
   await refreshTargetWindow();
   await osascript(
     `tell application "Safari" to set bounds of ${getTargetWindowRef()} to {0, 0, ${Number(width)}, ${Number(height)}}`
@@ -5893,6 +5902,7 @@ export async function uploadFile({ selector, filePath, forceNative = false, veri
 // drives the dialog via System Events (Cmd+Shift+G → path → Return → Return). `sel` is
 // already escJsSingleQuote-escaped by the caller.
 async function _nativeFileUpload(sel, absPath, safeName) {
+  needsMacPermission("Choosing the file in the Mac's own window");
   // Gate first: step 1 restyles the input into an invisible full-size overlay.
   await assertScreenUnlocked();
   // The OS file dialog only opens for a frontmost Safari and is driven with real
@@ -6093,6 +6103,7 @@ export function buildNavigatorOverrideJS({ ua, platform, touchPoints } = {}) {
 export const RESET_NAVIGATOR_JS = "(function(){['userAgent','platform','maxTouchPoints'].forEach(function(k){var d=Object.getOwnPropertyDescriptor(navigator,k);if(d&&d.get&&d.get.__mcpEmulated)delete navigator[k]});return navigator.userAgent})()";
 
 export async function emulate(args) {
+  needsMacPermission("Resizing Safari's window to a device's size");
   const target = resolveEmulation(args);
   await refreshTargetWindow();
   const winRef = getTargetWindowRef();
@@ -6139,6 +6150,7 @@ async function _relayoutAndMeasure() {
 }
 
 export async function resetEmulation() {
+  needsMacPermission("Resizing Safari's window");
   await refreshTargetWindow();
   const st = _st();
   const bounds = st.preEmulationBounds || "0,0,1440,900";
@@ -6176,8 +6188,9 @@ export async function savePDF({ path: pdfPath }) {
   // inside our window; the user's frontmost app is never activated.
 
   // Locked: screencapture shows the lock screen, not the window, so the page draws itself
-  // (as safari_screenshot does) and that image becomes the PDF. No resize, no fronting.
-  const locked = await isScreenLocked();
+  // (as safari_screenshot does) and that image becomes the PDF. No resize, no fronting. The
+  // extension-only mode does the same, because a capture needs a permission from macOS.
+  const locked = EXTENSION_ONLY || await isScreenLocked();
   const tmpPng = join(tmpdir(), `safari-mcp-pdf-${Date.now()}.${locked ? "jpg" : "png"}`);
   if (locked) {
     await writeFile(tmpPng, Buffer.from(await domScreenshot({ fullPage: true }), "base64"), { mode: 0o600 });
@@ -6238,7 +6251,7 @@ export async function savePDF({ path: pdfPath }) {
   }
 
   return locked
-    ? `PDF saved to: ${pdfPath} (image-based, drawn by the page itself because the screen is locked)`
+    ? `PDF saved to: ${pdfPath} (image-based, drawn by the page itself${EXTENSION_ONLY ? "" : " because the screen is locked"})`
     : `PDF saved to: ${pdfPath} (image-based, no focus stealing)`;
 }
 

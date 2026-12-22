@@ -257,6 +257,7 @@ function loadSafari(app, { fast = app.run } = {}) {
     execFileAsync: async (_cmd, [path]) => ({ stdout: await app.run(files.get(path)) }),
     tmpdir: () => "/tmp", join: (...parts) => parts.join("/"),
     _focusGuardActive: true, _helperGetFrontApp: async () => null, restoreFocusIfStolen: async () => {},
+    needsMacPermission() {},
   };
   return new Function(
     "AsyncLocalStorage", "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
