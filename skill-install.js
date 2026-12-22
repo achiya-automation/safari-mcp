@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 /** What is installed, and nothing else: references/this-mac.md, for one, is the person's own. */
 export const SKILL_FILES = ["SKILL.md", "references/cli.md", "references/editors.md"];
 
-const PACKAGE = fileURLToPath(new URL(".", import.meta.url));
+const PACKAGE = dirname(fileURLToPath(new URL("./package.json", import.meta.url)));
 const SOURCE = "https://github.com/achiya-automation/safari-mcp"; // by this line of its own a skill is known
 const WORDS = "~/.safari-mcp/skill-triggers.txt";
 const MOST_READ = 1536; // so many characters of a skill's description and when_to_use does Claude Code show Claude
