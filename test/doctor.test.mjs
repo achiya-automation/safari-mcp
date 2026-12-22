@@ -155,3 +155,15 @@ test("the server's own report: a profile needs Automation, and an extension that
   mac.allows({ automation: -1743 });
   assert.match(await doctor(server), /^❌ Automation: macOS does not let Safari MCP ask Safari which window belongs to the profile "Work"\.\n {3}→ System Settings/m);
 });
+
+test("the server's own report: a Safari that is closed stays closed", { timeout: 60_000 }, async (t) => {
+  const mac = fakeMac(t);
+  mac.installApp();
+  mac.safari(false);
+  // This profile cannot do without Automation, and macOS does not say whether it is allowed. Asking Safari
+  // would tell, and would open it.
+  const server = await startServer(t, mac, { port: await freePort(), cwd: serverCopy(t, mac), env: { SAFARI_PROFILE: "Work" } });
+
+  assert.match(await doctor(server), /^❌ Safari: closed\.\n {3}→ Open Safari\./m);
+  assert.deepEqual(mac.started().filter((line) => line.startsWith("osascript")), []);
+});

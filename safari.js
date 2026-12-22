@@ -7248,7 +7248,8 @@ ObjC.bindFunction("AEDeterminePermissionToAutomateTarget", ["int", ["void *", "u
 const safari = $.NSAppleEventDescriptor.descriptorWithBundleIdentifier("com.apple.Safari");
 $.AEDeterminePermissionToAutomateTarget(safari.aeDesc, 0x2a2a2a2a, 0x2a2a2a2a, false);`;
 
-async function _automation({ needed }) {
+async function _automation({ needed, running }) {
+  if (!(await running)) return { state: "closed", why: "" }; // the question below would open Safari
   const ask = async (seconds, ...args) => {
     try {
       return { said: (await execFileAsync("osascript", args, { timeout: seconds * 1000 })).stdout.trim() };
@@ -7299,9 +7300,10 @@ export async function doctor({ extension = null, provesProfile = false, pause = 
   const quiet = (value) => value.catch(() => null);
   const staleNode = staleNodeNote();
   const connected = extension?.connected === true;
+  const running = quiet(execFileAsync("pgrep", ["-x", "Safari"], { timeout: 2000 })).then((found) => Boolean(found?.stdout.trim()));
   const [safariOpen, automation, helper, macos, locked] = await Promise.all([
-    quiet(execFileAsync("pgrep", ["-x", "Safari"], { timeout: 2000 })).then((found) => connected || Boolean(found?.stdout.trim())),
-    EXTENSION_ONLY ? null : _automation({ needed: provesProfile }),
+    running.then((found) => connected || found),
+    EXTENSION_ONLY ? null : _automation({ needed: provesProfile, running }),
     EXTENSION_ONLY ? null : _helperState(),
     // The single most relevant fact for "native clicks silently fail" reports (#29). Best-effort:
     // sw_vers is absent in sandboxes and CI.
