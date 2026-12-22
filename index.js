@@ -3159,11 +3159,18 @@ const _PAGE_TOOLS = new Map(Object.entries({
   set_local_storage: {}, delete_local_storage: {}, set_session_storage: {}, delete_session_storage: {},
 }));
 
+// The tools that also need the tab on show in its window: real input. They read and prepare the page
+// the same way, and the extension says where the tab stands (_locateTab), so that safari.js can bring
+// it on show, prove it, and give the user's tab back (native-window.js).
+const _WINDOW_TOOLS = new Map(Object.entries({
+  native_click: {}, native_hover: {}, native_keyboard: {}, native_type: {},
+}));
+
 // buildServer registers every tool through here: a page tool gets the receipt parameter, the
 // ownership guard and the route, and its handler only names the safari.js function.
 function _asPageTool(name, [description, schema, handler]) {
   const op = name.replace(/^safari_/, "");
-  const flags = _PAGE_TOOLS.get(op);
+  const flags = _PAGE_TOOLS.get(op) || _WINDOW_TOOLS.get(op);
   if (!flags) return [description, schema, handler];
   return [description, { ...schema, receipt: _RECEIPT_PARAM },
     (args = {}, extra) => _pageTool(op, args, () => handler(args, extra), flags)];
@@ -3177,7 +3184,10 @@ async function _pageTool(op, args, run, flags) {
   const receipt = named.receipt || _getActiveReceipt();
   if (!_extensionReaches(receipt)) return run();
   const route = { op, receipt, ...flags, beside: false, ran: 0, moved: false };
-  const reply = await safari.withPageRoute({ run: (script, viaAppleScript) => _runPageScript(script, viaAppleScript, route) }, run);
+  const reply = await safari.withPageRoute({
+    run: (script, viaAppleScript) => _runPageScript(script, viaAppleScript, route),
+    locate: (ms) => _locateTab(route, ms),
+  }, run);
   return route.moved ? _withReceipt(reply, route.receipt) : reply;
 }
 
@@ -3187,6 +3197,18 @@ async function _pageTool(op, args, run, flags) {
 function _extensionReaches(receipt) {
   if (!_preferAppleScript && !_extensionConnected) return false;
   return Boolean(receipt) || (safari.hasOwnedTab() && safari.isTabFromExtension());
+}
+
+// Where the tab of this call stands: its place in its window, and whether it is the one on show. Null
+// when there is no extension to ask.
+async function _locateTab(route, ms) {
+  const until = Date.now() + ms;
+  if (_preferAppleScript && !await _waitForVerifiedProfileExtension(ms)) return null;
+  if (!_extensionConnected && !_primaryHasExtension) return null;
+  return sendToExtension("get_tab_locus", {
+    ...(route.receipt ? { receipt: _receiptToken(route.receipt) } : {}),
+    sessionId: `${SESSION_ID}:${currentSessionId()}`,
+  }, Math.max(1000, until - Date.now()));
 }
 
 // One script of a page tool, in the tab of its call. A page that refuses `eval` refuses it to its own
@@ -3672,21 +3694,10 @@ server.tool(
     requireTrusted: z.boolean().optional().describe("On a locked screen, fail instead of falling back to page events"),
   },
   async (args) => {
-    // Native click always uses AppleScript path (no extension) — it needs OS-level access.
     // Bypasses extensionOrFallback, so assert tab-ownership explicitly — an OS-level click
     // on the user's front window would otherwise slip past the safety guard.
     _assertTabOwnership("native_click", _explicitReceipt(args));
-    // A profile can hold SEVERAL windows (measured: four "אוטומציות" at once), and the
-    // AppleScript side picks the first by name — so coordinates were computed against
-    // one window and the event delivered to another, a silent no-op. The extension is
-    // the only party that knows which window holds this session's tab; ask it, and pin
-    // both the geometry read and the click to that window. Falls back to the old
-    // behaviour when the extension is unavailable.
-    return _nativeOrPageEvents(args, async () => {
-      let locus = null;
-      try { locus = await _tabLocusFromExtension(); } catch (_e) { /* AppleScript-only mode */ }
-      return safari.nativeClick({ ...args, locus });
-    }, () => args.doubleClick
+    return _nativeOrPageEvents(args, () => safari.nativeClick(args), () => args.doubleClick
       ? extensionOrFallback("double_click", {
           selector: args.ref ? safari.refSelector(args.ref) : args.selector, x: args.x, y: args.y, ..._explicitReceipt(args),
         }, () => safari.doubleClick({ ...args, selector: args.ref ? safari.refSelector(args.ref) : args.selector }))

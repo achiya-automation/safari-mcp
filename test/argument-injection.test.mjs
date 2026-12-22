@@ -25,6 +25,7 @@ import { fileURLToPath } from "node:url";
 import * as validators from "../injected-validators.js";
 import * as escapes from "../injected-escape.js";
 import * as fields from "../sensitive-fields.js";
+import * as nativeWindow from "../native-window.js";
 
 const file = new URL("../safari.js", import.meta.url);
 const source = readFileSync(file, "utf8");
@@ -99,7 +100,7 @@ const child = () => {
   return { on: (event, done) => { if (event !== "error") setImmediate(done, 0); }, unref() {}, kill() {}, stdin: stream, stdout: stream, stderr: stream };
 };
 const world = {
-  ...validators, ...escapes, ...fields,
+  ...validators, ...escapes, ...fields, ...nativeWindow,
   take: (kind, script) => { taken.push([kind, String(script)]); return answer; },
   // Nothing here starts a process or writes a file.
   execFile: child, spawn: child, spawnSync: () => ({ stdout: "", status: 0 }), promisify: () => async () => ({ stdout: "", stderr: "" }),

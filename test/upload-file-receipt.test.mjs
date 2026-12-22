@@ -51,7 +51,7 @@ for (const [tool, op] of [["safari_upload_file", "upload_file"], ["safari_paste_
 // ---------- _locusWindows ----------
 
 function locusWindows(pin) {
-  return new Function("_pinWindowFromLocus", `${between(safariSource, "function _locusWindows(", "\n// Like _withTargetTabFronted")}\nreturn _locusWindows;`)(pin);
+  return new Function("_pinWindowFromLocus", `${between(safariSource, "function _locusWindows(", "\nasync function _nativeClickImpl(")}\nreturn _locusWindows;`)(pin);
 }
 
 test("the extension is asked once, and its locus becomes the window to scan", async () => {

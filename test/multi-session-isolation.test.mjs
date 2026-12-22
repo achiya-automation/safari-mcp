@@ -431,8 +431,11 @@ test("native input never takes the user's focus", () => {
   // which reaches a background window: none of that may come back.
   const safari = readFileSync(new URL("../safari.js", import.meta.url), "utf8");
   const between = (a, b) => safari.slice(safari.indexOf(a), safari.indexOf(b, safari.indexOf(a)));
-  const pinned = between("async function _withPinnedTabFronted", "let _pinnedWindowOverride");
-  assert.ok(!/_helperActivateApp|set index to 1|restoreFocusIfStolen/.test(pinned), "a pinned click must not raise or activate Safari");
+  const fronted = between("async function _withTargetTabFronted(", "// Atomic tab-identity guard");
+  const shown = readFileSync(new URL("../native-window.js", import.meta.url), "utf8").replace(/^\s*\/\/.*$/gm, "");
+  for (const showing of [fronted, shown]) {
+    assert.ok(showing.length > 1000 && !/_helperActivateApp|to activate|set index|restoreFocusIfStolen/.test(showing), "showing the tab must not raise or activate Safari");
+  }
   const click = between("async function _nativeClickImpl(", "// ========== NATIVE HOVER");
   assert.ok(/_helperAxDom\(target\.id, "press"\)/.test(click), "the click is an accessibility press");
   assert.ok(!/_helperNativeClick\(/.test(click), "and never a CGEvent click");
@@ -457,7 +460,7 @@ test("native input finds the session's tab in any window of the profile", () => 
   assert.ok(/\(elsewhere \|\| _otherProfileWindows\)\(\)/.test(resolve), "a missed scan falls back to the profile's other windows");
   const fronted = between("async function _withTargetTabFronted(", "// Atomic tab-identity guard");
   assert.ok(/const winRef = win \|\| getTargetWindowRef\(\)/.test(fronted), "the tab is selected in the window it was found in");
-  assert.ok(/_pinnedWindowOverride = \{ winRef/.test(fronted), "and geometry/keyboard measure that window");
+  assert.ok(/win \? \{ winRef, winId/.test(fronted), "and geometry/keyboard measure that window");
   const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
   for (const op of ["native_click", "native_hover", "native_keyboard", "native_type"]) {
     assert.ok(index.includes(`_assertTabOwnership("${op}", _explicitReceipt(args));`), `${op} takes a receipt`);

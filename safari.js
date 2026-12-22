@@ -18,6 +18,7 @@ import { escJsSingleQuote, escAppleScriptString, profileWindowTest } from "./inj
 import { PAGE_FIELD_JS, redactMarkupFieldValues } from "./sensitive-fields.js";
 import { currentSessionId } from "./session-context.js";
 import { allowUserTabs } from "./ownership-state.js";
+import { safariWindows, oneAtATime, sayWhatHappened, unproven } from "./native-window.js";
 // Extension bridge is handled by index.js (WebSocket server on port 9223)
 
 const execFileAsync = promisify(execFile);
@@ -1660,13 +1661,17 @@ async function _helperNativeKeyboardRaw(keyCode, flags = [], windowId = 0, timeo
 // beforeinput/input. Never activates Safari, raises a window or moves the cursor.
 // The element must carry DOM id `domId` and sit in its window's selected tab.
 // A tab just selected in a background window reaches the accessibility tree a beat later
-// (measured: not there after the 120ms tab settle, there after ~1s), so a miss is retried.
+// (measured: not there after the 120ms tab settle, there after ~1s), so a miss is retried. The
+// helper may look for 8 s on a page with a very large tree, so not every miss is.
+const AX_RETRY_MS = 8000;
 async function _helperAxDom(domId, action, value, timeout = 12000) {
+  const started = Date.now();
   for (const wait of [250, 500, 1000, 0]) {
+    await _assertSessionTabSelected();
     try {
       return await _helperAxDomOnce(domId, action, value, timeout);
     } catch (e) {
-      if (!wait || !/^ax-dom-not-found/.test(e.message)) throw e;
+      if (!wait || !/^ax-dom-not-found/.test(e.message) || Date.now() - started > AX_RETRY_MS) throw e;
       await new Promise((r) => setTimeout(r, wait));
     }
   }
@@ -1713,30 +1718,47 @@ async function _helperAxDomOnce(domId, action, value, timeout) {
   }));
 }
 
-// JS that finds an element, and stamps it with a DOM id the helper can find in the AX
-// tree (WebKit exposes ids as AXDOMIdentifier). A unique existing id is reused; otherwise
-// a temporary one goes on, and _axUnstampJs puts the original back.
-function _axStampJs(findExpr, scroll = true) {
+// JS that finds an element and gives it a DOM id the helper can find in the accessibility tree
+// (WebKit exposes ids as AXDOMIdentifier). The helper looks through every Safari window and takes
+// the first element with that id, and pages share ids: "submit" or "search" may stand in the page
+// the user looks at as well. So the element carries an id nobody else has, until the first event
+// that reaches it: a listener on the window, which hears it before any handler on an element does,
+// puts its id back, and those see the id they know. window.__mcpAx keeps the element for what
+// follows the press.
+function _axStampJs(findExpr, scroll = true, id = "mcpax-0") {
   return `(function(){
     ${PAGE_FIELD_JS}
     var el = ${findExpr};
     if (!el || el.nodeType !== 1) return JSON.stringify({error: 'not found'});
     ${scroll ? "el.scrollIntoView({block:'center', behavior:'instant'});" : ""}
-    var id = el.id, tmp = false;
-    if (!id || document.querySelectorAll('#' + CSS.escape(id)).length !== 1) {
-      el.setAttribute('data-mcpax-prev-id', el.id || '');
-      id = 'mcpax-' + Math.random().toString(36).slice(2, 10);
-      el.id = id; tmp = true;
-    }
-    return JSON.stringify({id: id, tmp: tmp, tag: el.tagName,
+    if (window.__mcpAx) window.__mcpAx.back();
+    var own = el.getAttribute('id'), view = el.ownerDocument.defaultView || window;
+    var first = ['pointerdown', 'mousedown', 'focus', 'focusin', 'beforeinput', 'input', 'click'];
+    var heard = function(e) {
+      var t = e.target, path = e.composedPath ? e.composedPath() : [t];
+      if (path.indexOf(el) >= 0 || (t && t.nodeType === 1 && t.contains(el))) ax.back();
+    };
+    var ax = window.__mcpAx = {
+      el: el,
+      on: function() { el.setAttribute('id', '${id}'); first.forEach(function(t) { view.addEventListener(t, heard, true); }); },
+      back: function() {
+        first.forEach(function(t) { view.removeEventListener(t, heard, true); });
+        if (el.getAttribute('id') !== '${id}') return;
+        if (own === null) el.removeAttribute('id'); else el.setAttribute('id', own);
+      }
+    };
+    ax.on();
+    return JSON.stringify({tag: el.tagName,
       text: (el.innerText || el.textContent || __mcpValue(el, el.value) || '').trim().substring(0, 50)});
   })()`;
 }
+const _AX_UNSTAMP_JS = "(function(){var a=window.__mcpAx;if(a){a.back();delete window.__mcpAx;}})()";
 
-function _axUnstampJs(id) {
-  return `(function(){var el=document.getElementById('${id}');if(!el)return;` +
-    `var p=el.getAttribute('data-mcpax-prev-id');el.removeAttribute('data-mcpax-prev-id');` +
-    `if(p)el.id=p;else el.removeAttribute('id');})()`;
+// The id comes from here and not from the page's reply: a page could name one of another window.
+async function _axStamp(findExpr, scroll = true) {
+  const id = `mcpax-${randomUUID().slice(0, 8)}`;
+  const raw = await runJS(_axStampJs(findExpr, scroll, id));
+  try { return { ...JSON.parse(raw), id }; } catch { throw new Error("Failed to locate element: " + raw); }
 }
 
 // ========== NATIVE FOCUS OPERATIONS VIA DAEMON ==========
@@ -1771,31 +1793,14 @@ function _helperGetFrontApp(timeout = 2000) {
 
 // Get Safari window bounds, toolbar height, and window ID for coordinate calculation
 async function _getSafariWindowGeometry() {
-  // A locus-pinned native click measures the window the session's tab actually lives
-  // in — not the first window matching the profile name, which with several profile
-  // windows open produced coordinates for one window and a click in another.
-  if (_pinnedWindowOverride) {
-    const windowRef = _pinnedWindowOverride.winRef;
-    const boundsResult = await osascriptFast(
-      `tell application "Safari"\n  set b to bounds of ${windowRef}\n  set wid to id of ${windowRef}\n  return (item 1 of b as text) & "," & (item 2 of b as text) & "," & (item 3 of b as text) & "," & (item 4 of b as text) & "," & (wid as text)\nend tell`
-    );
-    const parts = boundsResult.split(",").map(s => Number(s.trim()));
-    if (parts.length === 5 && !parts.some(isNaN)) {
-      let toolbarHeight = 74;
-      try {
-        const chromeStr = await runJS(`(window.outerHeight - window.innerHeight) + ''`);
-        const chrome = Number(chromeStr);
-        if (Number.isFinite(chrome) && chrome >= 50 && chrome <= 200) toolbarHeight = chrome;
-      } catch (_e) { /* keep fallback */ }
-      return {
-        windowX: parts[0], windowY: parts[1], windowRight: parts[2], windowBottom: parts[3],
-        toolbarHeight, windowId: parts[4],
-      };
-    }
-    // fall through to the name-based path if the pinned window vanished mid-call
+  // A fronted section measures the window the session's tab is on show in — not the first window
+  // matching the profile name, which with several profile windows open produced coordinates for
+  // one window and a click in another.
+  let windowRef = _fronted.getStore()?.winRef;
+  if (!windowRef) {
+    await refreshTargetWindow();
+    windowRef = getTargetWindowRef();
   }
-  await refreshTargetWindow();
-  const windowRef = getTargetWindowRef();
   // Get window bounds + window ID via the helper daemon. The daemon is TCC-granted
   // under safari-helper's STABLE path, so this never falls back to osascript-under-claude
   // — which re-prompts for Apple Events on every claude version bump (the binary lives in
@@ -1847,19 +1852,63 @@ const NATIVE_TAB_SETTLE_MS = 120; // let the selected tab paint before the event
 // Re-entrancy: the guard sits on both the public native* fns (so coordinates are measured
 // against a fronted tab) and the low-level _helperNative* calls (so no caller can slip past
 // it). A multi-event op like replaceEditorContent — Cmd+A then Cmd+V — must not flip tabs
-// between keystrokes, so nested calls run inside the selection the outermost one took.
-let _tabFrontedDepth = 0;
+// between keystrokes, so nested calls run inside the section the outermost one opened.
+//
+// The section belongs to the one call that opened it, and holds what is known about its window:
+//   winRef, winId  the window the tab is on show in: geometry, captures and the checks use it
+//   marker         the marker that proved the tab there (the AppleScript way)
+//   notOnShow      asks whether the tab is still on show there (the extension's way)
+// It was a global once: a call of another session that ran at that moment counted as nested, and
+// its key went into a tab it did not own. Now such a call waits for its turn.
+const _fronted = new AsyncLocalStorage();
+const _tabTurn = oneAtATime();
+const TAB_TURN_MS = 15000;
 
-async function _withTargetTabFronted(fn) {
-  if (_tabFrontedDepth > 0) return await fn(); // already inside a fronted section
+// Runs `fn` with this session's tab on show, and gives the user's tab back. `prepare` runs once,
+// before anything changes on the screen, for what can be done to a page in the background.
+async function _withTargetTabFronted(fn, { prepare = async () => {} } = {}) {
+  if (_fronted.getStore()) return await fn(); // already inside a fronted section
+  const done = await _tabTurn(TAB_TURN_MS);
+  try {
+    const { giveBack, ...section } = await _showSessionTab(prepare);
+    try {
+      return await _fronted.run(section, fn);
+    } finally {
+      await giveBack(); // always, even if the event threw, and never masking the real result
+    }
+  } finally {
+    done();
+  }
+}
 
+// Two ways prove which window and tab are this session's. On a page route the extension names them
+// (native-window.js), which needs no Safari setting. The marker is the other one: it works where
+// Safari lets AppleScript read it, without the extension too.
+async function _showSessionTab(prepare) {
+  const { locate } = _pageRoute.getStore() || {};
+  if (!locate) return _showMarkedTab(prepare);
+  const windows = safariWindows({ apple: osascriptFast, profile: SAFARI_PROFILE || "", settleMs: NATIVE_TAB_SETTLE_MS });
+  try {
+    const shown = await windows.show(locate, { prepare });
+    return {
+      winRef: windows.ref(shown.id), winId: shown.id,
+      notOnShow: (how) => windows.notOnShow(shown, locate, how), giveBack: shown.giveBack,
+    };
+  } catch (err) {
+    if (!err.unproven || await appleScriptJSAllowed() === false) throw err;
+    return _showMarkedTab(prepare).catch((other) => { throw other.unproven ? err : other; });
+  }
+}
+
+async function _showMarkedTab(prepare) {
   // Only a tab this session can prove is its own gets the event. Without that proof the event
   // would land in whatever tab is selected — the user's.
   const { idx, win, marker } = _st().hasOwnedTab ? await _resolveSessionTab() : { idx: _st().activeTabIndex, win: null };
   if (!idx && _st().hasOwnedTab) {
-    throw new Error("Tab tracking lost — refusing to act in the selected tab (native input, screenshot): it is the user's. Call safari_new_tab to reopen.");
+    throw unproven("Tab tracking lost — refusing to act in the selected tab (native input, screenshot): it is the user's. Call safari_new_tab to reopen.");
   }
-  if (!idx) return await fn(); // no owned tab — nothing to front
+  const asItIs = async () => { await prepare(); return { giveBack: async () => {} }; };
+  if (!idx) return asItIs(); // no owned tab — nothing to front
 
   // The window the marker was found in: one of the profile's windows, not always the first.
   const winRef = win || getTargetWindowRef();
@@ -1869,41 +1918,33 @@ async function _withTargetTabFronted(fn) {
   if (!Number.isFinite(prev)) {
     // Can't read the selection: switching blind risks stranding the user on our tab, and as things
     // are the event would reach the tab selected now. That is the user's, for a session with a tab.
-    if (win) throw new Error("Tab tracking lost — could not read which tab is selected in this session's window, so native input or a capture would reach the user's tab. Retry, or call safari_new_tab to reopen.");
-    return await fn();
+    if (win) throw unproven("Tab tracking lost — could not read which tab is selected in this session's window, so native input or a capture would reach the user's tab. Retry, or call safari_new_tab to reopen.");
+    return asItIs();
   }
 
-  // Already selected? Then no switch and no restore — but still mark the section, so nested
-  // _helperNative* calls skip re-checking the selection on every keystroke.
-  const mustSwitch = prev !== idx;
+  await prepare();
+  const mustSwitch = prev !== idx; // already selected: no switch and no restore
   if (mustSwitch) {
     await osascriptFast(`tell application "Safari" to tell ${winRef} to set current tab to tab ${idx}`);
     await new Promise((r) => setTimeout(r, NATIVE_TAB_SETTLE_MS));
   }
-
-  _tabFrontedDepth++;
-  // Geometry, captures and the front-window check use that same window.
-  const prevOverride = _pinnedWindowOverride;
-  if (win) _pinnedWindowOverride = { winRef, winId: Number(/\d+/.exec(winRef)[0]), tabIndex: idx, marker };
-  try {
-    return await fn();
-  } finally {
-    _pinnedWindowOverride = prevOverride;
-    _tabFrontedDepth--;
-    // Always hand the user's tab back — even if the event threw.
-    if (mustSwitch) {
-      try {
-        await osascriptFast(`tell application "Safari" to tell ${winRef} to set current tab to tab ${prev}`);
-      } catch (_e) { /* restore is best-effort; never mask the real result */ }
-    }
-  }
+  return {
+    ...(win ? { winRef, winId: Number(/\d+/.exec(winRef)[0]), marker } : {}),
+    giveBack: async () => {
+      if (mustSwitch) await osascriptFast(`tell application "Safari" to tell ${winRef} to set current tab to tab ${prev}`).catch(() => {});
+    },
+  };
 }
 
 // The window a fronted section proved the session's tab in, else the target window. Screenshots and
 // the PDF measure, resize and capture this one: every script resolves 'front window' again, and a
 // profile's target window is only the first of its windows.
 function _frontedWindowRef() {
-  return _pinnedWindowOverride?.winRef || getTargetWindowRef();
+  return _fronted.getStore()?.winRef || getTargetWindowRef();
+}
+
+function _notSent(why) {
+  return new Error(`${why}, so native input or a screen capture could reach the user's page — not sent. Use safari_click / safari_type_text / safari_press_key, which need no window in front, or call again later.`);
 }
 
 // A key event goes to Safari's FRONT window, whatever window id it names, and so does a click at a
@@ -1912,7 +1953,12 @@ function _frontedWindowRef() {
 // runs. So one script right before asks Safari for both, and refuses what would reach the user's
 // page. Nothing is raised or activated to make it ours.
 async function _assertSessionTabInFront(windowId) {
-  const { winId = Number(windowId), marker } = _pinnedWindowOverride || {};
+  const { winId = Number(windowId), marker, notOnShow } = _fronted.getStore() || {};
+  if (notOnShow) {
+    const why = await notOnShow({ front: true });
+    if (why) throw _notSent(why);
+    return;
+  }
   if (!winId) return;
   const front = await osascriptFast(`tell application "Safari"
   set w to front window
@@ -1923,7 +1969,14 @@ end tell`, { noFocusGuard: true }).catch(() => "");
   if (front === "tab") why = "another tab is selected in this session's window";
   else if (!Number(front)) why = marker && "could not check which Safari window is in front";
   else if (Number(front) !== winId) why = `another Safari window (id ${front}) is in front of this session's (id ${winId})`;
-  if (why) throw new Error(`${why}, so native input or a screen capture could reach the user's page — not sent. Use safari_press_key / safari_type_text, or retry later.`);
+  if (why) throw _notSent(why);
+}
+
+// Input that names its window or its element needs the tab only to be selected in that window. The
+// marker way has no such check: the element's id is one no other page has (_axStamp).
+async function _assertSessionTabSelected() {
+  const why = await _fronted.getStore()?.notOnShow?.({ front: false });
+  if (why) throw _notSent(why);
 }
 
 // Atomic tab-identity guard, as a JS prefix. Belongs here and not at a call site: it is the
@@ -2743,29 +2796,48 @@ export async function rightClick({ selector, x, y }) {
 // Safari and moved the cursor — stealing the user's focus on every call.)
 
 export async function nativeClick(args) {
-  // Locked: refuse before anything else runs. Fronting the tab and finding the element are
-  // changes the user would see, made for an input that cannot arrive (see SCREEN LOCK GATE).
-  await assertScreenUnlocked();
-  // Helpers are only needed to LOCATE an element (ref/selector/text). With explicit
-  // x/y there is nothing to look up, and demanding injection anyway made native_click
-  // unusable on exactly the pages that need it: business.facebook.com stalls injection,
-  // so ensureHelpers threw INJECT_ERR and the OS-level click — the one thing React's
-  // isTrusted-gated handlers do accept — never got to fire.
-  const needsLookup = !!(args?.ref || args?.selector || args?.text);
-  if (needsLookup) await ensureHelpers();
-  // When the extension told us exactly which window+tab holds this session's page,
-  // pin everything to it. Otherwise fall back to the profile-name lookup — which
-  // picks the FIRST matching window and silently misses when the profile has several.
-  if (args?.locus) {
-    const pinned = await _pinWindowFromLocus(args.locus);
-    if (pinned) {
-      const out = await _withPinnedTabFronted(pinned, () => _nativeClickImpl(args));
-      return `${out} [pinned win ${pinned.winId} tab ${pinned.tabIndex}]`;
-    }
-    return `${await _withTargetTabFronted(() => _nativeClickImpl(args))} [locus unmatched: win ${args.locus.windowId} tab ${args.locus.index}]`;
+  return _saying("Nothing was clicked", async () => {
+    // Locked: refuse before anything else runs. Fronting the tab and finding the element are
+    // changes the user would see, made for an input that cannot arrive (see SCREEN LOCK GATE).
+    await assertScreenUnlocked();
+    // Helpers are only needed to LOCATE an element (ref/selector/text). With explicit
+    // x/y there is nothing to look up, and demanding injection anyway made native_click
+    // unusable on exactly the pages that need it: business.facebook.com stalls injection,
+    // so ensureHelpers threw INJECT_ERR and the OS-level click — the one thing React's
+    // isTrusted-gated handlers do accept — never got to fire.
+    const needsLookup = !!(args?.ref || args?.selector || args?.text);
+    if (needsLookup) await ensureHelpers();
+    // The event is routed to the window's SELECTED tab, so ours has to be it. See _withTargetTabFronted.
+    return await _withTargetTabFronted(() => _nativeClickImpl(args), { prepare: () => _assertOnPage(args) });
+  });
+}
+
+// Runs a native tool so that its error says whether anything happened (native-window.js).
+async function _saying(nothing, run) {
+  try { return await run(); } catch (err) { throw sayWhatHappened(nothing, err); }
+}
+
+// How the page finds what a native tool was asked to act on, and its name in a message.
+function _nativeTarget({ ref, selector, text, x, y } = {}) {
+  if (ref) return { find: `mcpFindRef('${escJsSingleQuote(ref)}')`, what: `ref=${ref}` };
+  if (selector) return { find: `document.querySelector('${escJsSingleQuote(selector)}')`, what: selector };
+  if (text) {
+    const t = escJsSingleQuote(text);
+    return { find: `(mcpFindText('${t}', true) || mcpFindText('${t}', false))`, what: `text "${text}"` };
   }
-  // The event is routed to the window's SELECTED tab, so ours has to be it. See _withTargetTabFronted.
-  return await _withTargetTabFronted(() => _nativeClickImpl(args));
+  if (x !== undefined && y !== undefined) {
+    return { find: `document.elementFromPoint(${Number(x)}, ${Number(y)})`, what: `point (${x},${y})`, point: true };
+  }
+  throw new Error("it needs a selector, text, ref, or x/y coordinates");
+}
+
+// An element that is not there is said while the user's tab is still in place. A point is looked up
+// once the tab is on show: only then does it have the layout the caller means.
+async function _assertOnPage(args) {
+  const { find, what, point } = _nativeTarget(args);
+  if (!point && await runJS(`(function(){return ${find}?'there':'missing'})()`) === "missing") {
+    throw new Error(`Element not found: ${what}`);
+  }
 }
 
 // Translate an extension locus ({windowId (extension-side), index, url, title}) into an
@@ -2846,70 +2918,29 @@ function _locusWindows(locate) {
     .then((pinned) => (pinned ? [pinned.winRef] : []), () => []));
 }
 
-// Like _withTargetTabFronted, but for an explicit window+tab. Selects the session's tab
-// in ITS OWN window (not whichever window matched the profile name first), runs fn, and
-// restores the previous selection.
-async function _withPinnedTabFronted(pinned, fn) {
-  const { winRef, tabIndex } = pinned;
-  let prev = null;
-  try {
-    prev = Number(await osascriptFast(`tell application "Safari" to tell ${winRef} to return (index of current tab) as text`));
-  } catch (_e) { /* window may refuse — run anyway; the click itself will fail loudly */ }
-  const mustSwitch = Number.isFinite(prev) && prev !== tabIndex;
-  if (mustSwitch) {
-    await osascriptFast(`tell application "Safari" to tell ${winRef} to set current tab to tab ${tabIndex}`);
-    await new Promise((r) => setTimeout(r, NATIVE_TAB_SETTLE_MS));
-  }
-  // No window raise and no Safari activation: the accessibility press reaches the selected
-  // tab of a background window. (The CGEvent click needed both, which stole the user's
-  // focus on every pinned click.) _getSafariWindowGeometry still resolves the pinned
-  // window for the callers that measure geometry (hover, keyboard).
-  const prevOverride = _pinnedWindowOverride;
-  _pinnedWindowOverride = pinned;
-  try {
-    return await fn();
-  } finally {
-    _pinnedWindowOverride = prevOverride;
-    if (mustSwitch) {
-      try { await osascriptFast(`tell application "Safari" to tell ${winRef} to set current tab to tab ${prev}`); }
-      catch (_e) { /* restore is best-effort */ }
-    }
-  }
-}
-let _pinnedWindowOverride = null;
-
 async function _nativeClickImpl({ selector, text, x, y, ref, doubleClick = false }) {
-  let findExpr, what;
-  if (ref) {
-    findExpr = `mcpFindRef('${escJsSingleQuote(ref)}')`; what = `ref=${ref}`;
-  } else if (selector) {
-    findExpr = `document.querySelector('${escJsSingleQuote(selector)}')`; what = selector;
-  } else if (text) {
-    const t = escJsSingleQuote(text);
-    findExpr = `(mcpFindText('${t}', true) || mcpFindText('${t}', false))`; what = `text "${text}"`;
-  } else if (x !== undefined && y !== undefined) {
-    findExpr = `document.elementFromPoint(${Number(x)}, ${Number(y)})`; what = `point (${x},${y})`;
-  } else {
-    throw new Error("nativeClick requires selector, text, ref, or x/y coordinates");
-  }
+  const { find, what, point } = _nativeTarget({ selector, text, x, y, ref });
   // A point is already in view — scrolling would move the element out from under it.
-  const raw = await runJS(_axStampJs(findExpr, x === undefined || !!(ref || selector || text)));
-  let target;
-  try { target = JSON.parse(raw); } catch { throw new Error("Failed to locate element: " + raw); }
+  const target = await _axStamp(find, !point);
   if (target.error) throw new Error(`Element not found: ${what}`);
 
-  let how;
+  let how, clicked = false;
   try {
     how = await _helperAxDom(target.id, "press");
+    clicked = true;
     if (doubleClick) {
       // AX has no double press: two trusted clicks, then the dblclick event itself
       // (synthetic — WebKit offers no trusted way to produce one without the mouse).
+      const again = await runJS("(function(){var a=window.__mcpAx;if(!a||!a.el.isConnected)return 'gone';a.on();return 'here';})()");
+      if (again !== "here") throw new Error("the first click took the element off the page");
       await _helperAxDom(target.id, "press");
-      await runJS(`(function(){var el=document.getElementById('${target.id}');` +
-        `if(el)el.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,detail:2}));})()`);
+      await runJS("(function(){var a=window.__mcpAx;if(a)a.el.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,detail:2}));})()");
     }
+  } catch (err) {
+    if (!clicked) throw err;
+    throw Object.assign(new Error(`One click reached ${target.tag}, and the double click was not completed: ${err.message}. Look at the page before you repeat it.`, { cause: err }), { told: true });
   } finally {
-    if (target.tmp) await runJS(_axUnstampJs(target.id)).catch(() => {});
+    await runJS(_AX_UNSTAMP_JS).catch(() => {});
   }
   const clickType = doubleClick ? 'Native double-clicked' : 'Native clicked';
   const label = target.tag + (target.text ? ` "${target.text}"` : '');
@@ -2923,74 +2954,36 @@ async function _nativeClickImpl({ selector, text, x, y, ref, doubleClick = false
 // moves the physical cursor to the target, dwells for tooltips to render,
 // then optionally restores the cursor to its original position.
 export async function nativeHover(args) {
-  await assertScreenUnlocked();
-  await ensureHelpers();
-  return await _withTargetTabFronted(() => _nativeHoverImpl(args));
+  return _saying("Nothing was hovered", async () => {
+    await assertScreenUnlocked();
+    if (args?.ref || args?.selector || args?.text) await ensureHelpers();
+    return await _withTargetTabFronted(() => _nativeHoverImpl(args), { prepare: () => _assertOnPage(args) });
+  });
 }
 
 async function _nativeHoverImpl({ selector, text, x, y, ref, dwellMs = 500, restoreMouse = true }) {
-
   // Step 1: Get element's viewport coordinates via JavaScript
-  let viewportCoords;
-  if (ref || selector || text) {
-    let jsExpr;
-    if (ref) {
-      const safeRef = escJsSingleQuote(ref);
-      jsExpr = `(function(){
-        var el = mcpFindRef('${safeRef}');
-        if (!el) return JSON.stringify({error: 'Element not found: ref=${safeRef}'});
-        el.scrollIntoView({block:'center', behavior:'instant'});
-        var rect = el.getBoundingClientRect();
-        return JSON.stringify({
-          x: Math.round(rect.left + rect.width / 2),
-          y: Math.round(rect.top + rect.height / 2),
-          tag: el.tagName,
-          text: (el.innerText || el.textContent || '').trim().substring(0, 50)
-        });
-      })()`;
-    } else if (selector) {
-      const sel = escJsSingleQuote(selector);
-      jsExpr = `(function(){
-        var el = document.querySelector('${sel}');
-        if (!el) return JSON.stringify({error: 'Element not found: ${sel}'});
-        el.scrollIntoView({block:'center', behavior:'instant'});
-        var rect = el.getBoundingClientRect();
-        return JSON.stringify({
-          x: Math.round(rect.left + rect.width / 2),
-          y: Math.round(rect.top + rect.height / 2),
-          tag: el.tagName,
-          text: (el.innerText || el.textContent || '').trim().substring(0, 50)
-        });
-      })()`;
-    } else {
-      const safeText = escJsSingleQuote(text);
-      jsExpr = `(function(){
-        var el = mcpFindText('${safeText}', true) || mcpFindText('${safeText}', false);
-        if (!el) return JSON.stringify({error: 'Element not found with text: ${safeText}'});
-        el.scrollIntoView({block:'center', behavior:'instant'});
-        var rect = el.getBoundingClientRect();
-        return JSON.stringify({
-          x: Math.round(rect.left + rect.width / 2),
-          y: Math.round(rect.top + rect.height / 2),
-          tag: el.tagName,
-          text: (el.innerText || el.textContent || '').trim().substring(0, 50)
-        });
-      })()`;
-    }
-
-    const result = await runJS(jsExpr);
+  const { find, what, point } = _nativeTarget({ selector, text, x, y, ref });
+  let viewportCoords = { x: Number(x), y: Number(y), tag: 'point', text: '' };
+  if (!point) {
+    const result = await runJS(`(function(){
+      var el = ${find};
+      if (!el) return JSON.stringify({error: 'not found'});
+      el.scrollIntoView({block:'center', behavior:'instant'});
+      var rect = el.getBoundingClientRect();
+      return JSON.stringify({
+        x: Math.round(rect.left + rect.width / 2),
+        y: Math.round(rect.top + rect.height / 2),
+        tag: el.tagName,
+        text: (el.innerText || el.textContent || '').trim().substring(0, 50)
+      });
+    })()`);
     try {
       viewportCoords = JSON.parse(result);
     } catch {
       throw new Error("Failed to get element coordinates: " + result);
     }
-    if (viewportCoords.error) {
-      throw new Error(viewportCoords.error);
-    }
-  } else if (x !== undefined && y !== undefined) {
-    viewportCoords = { x: Number(x), y: Number(y), tag: 'point', text: '' };
-  } else {
-    throw new Error("nativeHover requires selector, text, ref, or x/y coordinates");
+    if (viewportCoords.error) throw new Error(`Element not found: ${what}`);
   }
 
   const geo = await _getSafariWindowGeometry();
@@ -2998,6 +2991,7 @@ async function _nativeHoverImpl({ selector, text, x, y, ref, dwellMs = 500, rest
   const screenY = geo.windowY + geo.toolbarHeight + viewportCoords.y;
 
   if (!geo.windowId) throw new Error("Cannot native-hover without Safari window ID — would move mouse and steal focus");
+  await _assertSessionTabSelected();
   await _helperNativeHover(screenX, screenY, geo.windowId, dwellMs, restoreMouse);
 
   const label = viewportCoords.tag + (viewportCoords.text ? ` "${viewportCoords.text}"` : '');
@@ -3554,11 +3548,15 @@ const macKeyCodeMap = {
 // model state, so subsequent operations (like pressing Enter to submit in Discord)
 // see the text as "really there".
 export async function nativeType(args) {
-  // Before the probe focuses the field, and before any text reaches the clipboard.
-  await assertScreenUnlocked();
-  await ensureHelpers();
-  if (!args || !args.value) throw new Error("nativeType requires 'value'");
-  return await _withTargetTabFronted(() => _nativeTypeImpl(args));
+  return _saying("Nothing was typed", async () => {
+    // Before the probe focuses the field, and before any text reaches the clipboard.
+    await assertScreenUnlocked();
+    if (!args || !args.value) throw new Error("nativeType requires 'value'");
+    await ensureHelpers();
+    const { ref, selector } = args;
+    const prepare = ref || selector ? () => _assertOnPage({ selector: ref ? refSelector(ref) : selector }) : undefined;
+    return await _withTargetTabFronted(() => _nativeTypeImpl(args), { prepare });
+  });
 }
 
 async function _nativeTypeImpl({ value, selector, ref }) {
@@ -3585,31 +3583,36 @@ async function _nativeTypeImpl({ value, selector, ref }) {
   if (p.kind === "missing") throw new Error(`Element not found: ${sel}`);
   if (p.kind !== "value") return await _nativeTypeViaClipboard(value);
 
-  const target = JSON.parse(await runJS(_axStampJs(findExpr, false)));
+  const target = await _axStamp(findExpr, false);
   if (target.error) throw new Error(`Element not found: ${sel || "focused element"}`);
   try {
     await _helperAxDom(target.id, "value", p.next);
-    await runJS(`(function(){var el=document.getElementById('${target.id}');` +
-      `try{el.setSelectionRange(${p.caret},${p.caret})}catch(_){}})()`).catch(() => {});
+    await runJS(`(function(){try{window.__mcpAx.el.setSelectionRange(${p.caret},${p.caret})}catch(_){}})()`).catch(() => {});
   } finally {
-    if (target.tmp) await runJS(_axUnstampJs(target.id)).catch(() => {});
+    await runJS(_AX_UNSTAMP_JS).catch(() => {});
   }
   return `Typed ${value.length} chars into ${target.tag} (accessibility input, isTrusted; Safari stayed in the background)`;
 }
 
 export async function nativeKeyboard(args) {
-  await assertScreenUnlocked();
-  await ensureHelpers();
-  if (!args || !args.key) throw new Error("nativeKeyboard requires 'key'");
-  return await _withTargetTabFronted(() => _nativeKeyboardImpl(args));
+  return _saying("No key was sent", async () => {
+    await assertScreenUnlocked();
+    if (!args || !args.key) throw new Error("nativeKeyboard requires 'key'");
+    return await _withTargetTabFronted(() => _nativeKeyboardImpl(args), { prepare: async () => { _macKeyCode(args.key); } });
+  });
+}
+
+function _macKeyCode(key) {
+  const keyCode = macKeyCodeMap[String(key).toLowerCase()];
+  if (keyCode === undefined) {
+    throw new Error(`nativeKeyboard: unsupported key "${key}". Supported: ${Object.keys(macKeyCodeMap).join(", ")}`);
+  }
+  return keyCode;
 }
 
 async function _nativeKeyboardImpl({ key, modifiers = [] }) {
   const k = String(key).toLowerCase();
-  const keyCode = macKeyCodeMap[k];
-  if (keyCode === undefined) {
-    throw new Error(`nativeKeyboard: unsupported key "${key}". Supported: ${Object.keys(macKeyCodeMap).join(", ")}`);
-  }
+  const keyCode = _macKeyCode(key);
   const geo = await _getSafariWindowGeometry();
   if (!geo.windowId) throw new Error("Cannot native-key without Safari window ID — would steal focus");
   const normalized = (modifiers || []).map(m => String(m).toLowerCase());
@@ -3794,6 +3797,7 @@ export async function pressKey({ key, modifiers = [] }) {
 async function _nativeTypeViaClipboard(text) {
   // The text would sit on the clipboard (and Universal Clipboard) for an input that cannot land.
   await assertScreenUnlocked();
+  await _assertSessionTabInFront();
   await _acquireClipboardLock();
   let savedClipboard;
   try {

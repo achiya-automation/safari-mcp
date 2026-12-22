@@ -39,9 +39,9 @@ const changes = (app) => app.log.filter((line) => /^(select|give back)/.test(lin
 
 test("the window is found, and nothing on the screen changes for it", async () => {
   const { app, win } = open({ windows: [{ id: 11, current: 1, tabs: [mail(), ours()] }, { id: 22, current: 1, tabs: [news()] }] });
-  const { window, at, alone } = await win.find(app.ask);
+  const { window, at } = await win.find(app.ask);
   assert.equal(window.id, 11);
-  assert.deepEqual([at.index, at.active, alone], [2, false, false]);
+  assert.deepEqual([at.index, at.active], [2, false]);
   assert.deepEqual(app.log, ["ask", "list 2"]);
   assert.deepEqual(app.shows(), { 11: 1, 22: 1 });
 });
@@ -49,8 +49,8 @@ test("the window is found, and nothing on the screen changes for it", async () =
 test("the only window is the one, also when its address is written differently or changes", async () => {
   const { app, win } = open({ windows: [{ id: 11, current: 1, tabs: [mail(), ours()] }] });
   app.after(/^ask$/, () => { app.window(11).tabs[1] = TAB(OURS, `${PAGE}#pay`, "Pay"); });
-  const { window, by, alone } = await win.find(app.ask);
-  assert.deepEqual([window.id, by, alone], [11, "place", true]);
+  const { window, by } = await win.find(app.ask);
+  assert.deepEqual([window.id, by], [11, "place"]);
 });
 
 test("two windows with the same page at the same place are told apart by what is in front of it", async () => {
@@ -100,7 +100,7 @@ test("a window that cannot be read is not passed over as if it were not there", 
   // one on show there is no such check, so the frame has to agree.
   const { win, app } = open({ windows: [{ id: 5, unread: true }, { id: 22, current: 1, tabs: [ours()] }] });
   const found = await win.find(app.ask);
-  assert.deepEqual([found.window.id, found.by, found.alone], [22, "box", false]);
+  assert.deepEqual([found.window.id, found.by], [22, "box"]);
   const at = { index: 1, active: true, url: PAGE, title: "Cart", activeTabTitle: "Cart", windowTabCount: 1, screenGeom: null };
   const rows = [{ id: 5, unread: true }, { id: 22, mine: true, count: 1, current: 1, bounds: [0, 0, 9, 9], url: PAGE, title: "Cart", currentUrl: PAGE, currentTitle: "Cart" }];
   assert.deepEqual(matchWindow(at, rows), { why: "unread" });
@@ -139,7 +139,7 @@ test("a profile's name with a quote and an address with anything in it stay insi
 test("a tab in the background is shown, confirmed by the extension, and the user's is given back", async () => {
   const { app, show } = open({ windows: [{ id: 11, current: 1, tabs: [mail(), news(), ours()] }] });
   const shown = await show();
-  assert.deepEqual([shown.id, shown.place, shown.count, shown.switched, shown.alone], [11, 3, 3, true, true]);
+  assert.deepEqual([shown.id, shown.place, shown.count, shown.switched], [11, 3, 3, true]);
   assert.equal(app.selected(11).id, OURS);
   assert.deepEqual(app.log, ["ask", "list 3", "select 3 in 11", "ask"]);
   await shown.giveBack();
@@ -317,7 +317,7 @@ test("a refusal says that nothing happened, and an answer that got lost says it 
     assert.match(say(lost).message, /^It is not certain whether this reached the page/);
     assert.doesNotMatch(say(lost).message, /Nothing was/);
   }
-  for (const own of ["SCREEN_LOCKED: the Mac's screen is locked", "Tab safety: this receipt's tab is closed."]) assert.equal(say(own).message, own);
+  for (const own of ["SCREEN_LOCKED: the Mac's screen is locked", "EXTENSION_ONLY: a real click needs a permission from macOS", "Tab safety: this receipt's tab is closed."]) assert.equal(say(own).message, own);
   const once = say("Element not found: #go");
   assert.equal(sayWhatHappened("Nothing was typed", once), once, "said once");
 });

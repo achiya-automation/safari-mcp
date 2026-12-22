@@ -33,6 +33,7 @@ import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import vm from "node:vm";
+import { oneAtATime, safariWindows, unproven } from "../native-window.js";
 import {
   answerCloseByMarker, answerMarkerScan, answerTabScript, isCloseByMarker, isMarkerScan, isTabScript, scriptWindowRef,
 } from "./fake-safari-scripts.mjs";
@@ -261,7 +262,7 @@ function loadSafari(browser) {
     execFileAsync: async (_cmd, [file]) => ({ stdout: String((await browser.run(files.get(file))) ?? "") }),
     tmpdir: () => "/tmp", join: (...parts) => parts.join("/"),
     _helperGetFrontApp: async () => null, restoreFocusIfStolen: async () => {}, _focusGuardActive: false,
-    _pinnedWindowOverride: null,
+    oneAtATime, safariWindows, unproven,
   };
   const safari = new Function(
     ...Object.keys(deps),

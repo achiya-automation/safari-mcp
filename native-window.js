@@ -215,7 +215,7 @@ export function safariWindows({ apple, profile = "", settleMs = 120, sleep = pau
     return at;
   }
 
-  // The window that holds the session's tab: { at, window, by, alone }. Changes nothing.
+  // The window that holds the session's tab: { at, window, by }. Changes nothing.
   async function find(ask, ms = FIND_MS) {
     const until = now() + ms;
     let why = "moved";
@@ -226,7 +226,7 @@ export function safariWindows({ apple, profile = "", settleMs = 120, sleep = pau
       if (windows.some((w) => w.unread)) windows = await list(at.index);
       let match = matchWindow(at, windows);
       if (match.why === "moved" && round === ROUNDS - 1) match = matchWindow(at, windows, { anyCount: true });
-      if (match.window) return { at, alone: windows.length === 1, ...match };
+      if (match.window) return { at, ...match };
       why = match.why;
     }
     throw unproven(WHY[why]);
@@ -280,9 +280,8 @@ end tell`);
 
   /**
    * Shows the session's tab in its window and proves it. Gives the window's `id`, the tab's `place`
-   * in it, the `count` of its tabs, `at` (the extension's last answer), whether Safari has no other
-   * window (`alone`), whether the tab was brought on show just now (`switched`), and `giveBack()`,
-   * which selects the user's tab again.
+   * in it, the `count` of its tabs, `at` (the extension's last answer), whether the tab was brought
+   * on show just now (`switched`), and `giveBack()`, which selects the user's tab again.
    *
    * `prepare` runs once, after the window was found and before anything changes on the screen, for
    * what a tool can do to a page in the background. What it throws is thrown, with the user's tab
@@ -292,9 +291,9 @@ end tell`);
     const until = now() + FIND_MS;
     let prepared = false;
     for (let round = 1; ; round++) {
-      const { at, window, by, alone } = await find(ask, until - now());
+      const { at, window, by } = await find(ask, until - now());
       if (!prepared) { await prepare(); prepared = true; }
-      const shown = { id: window.id, count: window.count, alone };
+      const shown = { id: window.id, count: window.count };
       if (at.active) {
         const after = await where(ask, CONFIRM_MS);
         if (stoodStill(at, after, by)) return { ...shown, at: after, place: after.index, switched: false, giveBack: async () => {} };
@@ -374,19 +373,19 @@ const MAY_HAVE_RUN = /^(ax-(press|value)-failed|accessibility input timeout|nati
 /**
  * The error of a native tool, saying whether anything happened. `nothing` is the tool's own words
  * for "it did not happen", such as "Nothing was clicked". The text of a refusal that speaks for
- * itself stays: SCREEN_LOCKED sends the call to page events (index.js), and "Tab safety:" says whose
- * tab it is.
+ * itself stays: SCREEN_LOCKED and EXTENSION_ONLY send the call to page events (index.js), and "Tab
+ * safety:" says whose tab it is.
  */
 export function sayWhatHappened(nothing, err) {
   const message = String(err?.message || err);
-  if (/^SCREEN_LOCKED|Tab safety:/.test(message) || err?.told) return err;
+  if (/^(SCREEN_LOCKED|EXTENSION_ONLY)|Tab safety:/.test(message) || err?.told) return err;
   const tell = (text) => Object.assign(new Error(text, { cause: err }), { told: true });
   if (MAY_HAVE_RUN.test(message)) {
     return tell(`It is not certain whether this reached the page (${message}). Look at the page first, with safari_snapshot, and repeat only if nothing changed there.`);
   }
   let why = message;
   if (/^accessibility-not-granted/.test(message)) {
-    why = "macOS does not let safari-helper act in Safari yet. The person at the Mac can allow it in System Settings > Privacy & Security > Accessibility > safari-helper. Until then safari_click, safari_fill and safari_press_key work through page events.";
+    why = "macOS does not let safari-helper act in Safari yet. The person at the Mac can allow it in System Settings > Privacy & Security > Accessibility > safari-helper (macOS 27 calls that list Device Control and Data Access). Until then safari_click, safari_fill and safari_press_key work through page events.";
   } else if (/^ax-dom-not-found/.test(message)) {
     why = `Safari's accessibility tree does not hold this element (${message}). It may be covered, hidden from assistive technology, or inside another site's frame. Try safari_click, or take a fresh safari_snapshot and name another element.`;
   } else if (/^ax-no-windows/.test(message)) {
