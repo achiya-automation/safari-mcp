@@ -835,6 +835,22 @@ test("a job also ends with its session, unless its page had been left behind", a
   assert.deepEqual(await endsAfter(MIN), ["done"]);
 });
 
+test("whoever watches sees at once that the pages an agent had left behind are gone with it", async () => {
+  let t = 1_766_400_000_000;
+  const w = world({ now: () => t });
+  await w.newTab({ url: "https://shop.example" }, {});
+  t += 11 * MIN;
+  const { body: before } = await press(w, "GET /control/v1/status");
+  assert.deepEqual([before.state, before.left.tabs], ["left", 1]);
+  const watching = press(w, `GET /control/v1/watch/${before.rev}`);
+  await sleep(100);
+  w.control.sessionEnded("s1");
+  w.opened.clear();
+  w.control.sessionEnded("s1");
+  const after = await Promise.race([watching, sleep(5000)]);
+  assert.deepEqual([after?.body.state, after?.body.left.tabs], ["resting", 0], "and not when the watch is over");
+});
+
 test("trouble is told when a call waited twenty seconds for an extension that did not come, and taken back when it does", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_766_400_000_000 });
   const w = world({ profile: "Work", now: () => Date.now(), bridge: { host: true, ready: false, present: false, generation: 0, refused: false } });
