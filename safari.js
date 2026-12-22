@@ -6992,16 +6992,21 @@ export async function getPerformanceMetrics() {
       var nav = performance.getEntriesByType('navigation')[0] || {};
       var paint = performance.getEntriesByType('paint');
       var fcp = paint.find(function(p){return p.name==='first-contentful-paint'});
-      var lcp = null;
-      try {
-        var entries = performance.getEntriesByType('largest-contentful-paint');
-        if (entries.length) lcp = entries[entries.length - 1];
-      } catch(e) {}
-      var cls = 0;
-      try {
-        var entries = performance.getEntriesByType('layout-shift');
-        entries.forEach(function(e){ if (!e.hadRecentInput) cls += e.value; });
-      } catch(e) {}
+      // These two are not on the page's timeline: only an observer is given them. A value that the
+      // browser does not measure is null. A 0 would say that nothing on the page ever moved.
+      var measured = function(type) {
+        try {
+          if (PerformanceObserver.supportedEntryTypes.indexOf(type) < 0) return null;
+          var observer = new PerformanceObserver(function(){});
+          observer.observe({ type: type, buffered: true });
+          var entries = observer.takeRecords();
+          observer.disconnect();
+          return entries;
+        } catch(e) { return null; }
+      };
+      var lcp = (measured('largest-contentful-paint') || []).pop();
+      var shifts = measured('layout-shift');
+      var cls = shifts && shifts.reduce(function(sum, e){ return e.hadRecentInput ? sum : sum + e.value; }, 0);
       var resources = performance.getEntriesByType('resource');
       var totalTransfer = resources.reduce(function(sum, r){ return sum + (r.transferSize || 0); }, 0);
       return JSON.stringify({
@@ -7017,7 +7022,7 @@ export async function getPerformanceMetrics() {
         webVitals: {
           fcp: fcp ? Math.round(fcp.startTime) : null,
           lcp: lcp ? Math.round(lcp.startTime) : null,
-          cls: Math.round(cls * 1000) / 1000,
+          cls: shifts && Math.round(cls * 1000) / 1000,
         },
         resources: {
           total: resources.length,
@@ -7030,11 +7035,6 @@ export async function getPerformanceMetrics() {
             return acc;
           }, {}),
         },
-        memory: window.performance.memory ? {
-          usedMB: Math.round(performance.memory.usedJSHeapSize / 1048576),
-          totalMB: Math.round(performance.memory.totalJSHeapSize / 1048576),
-          limitMB: Math.round(performance.memory.jsHeapSizeLimit / 1048576),
-        } : null,
       });
     })()`
   );

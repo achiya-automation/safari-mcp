@@ -6164,7 +6164,7 @@ server.tool(
 
 server.tool(
   "safari_performance_metrics",
-  "Get detailed performance metrics: navigation timing, Web Vitals (FCP, LCP, CLS), resource breakdown, memory usage",
+  "How fast the page came: its navigation times, its first and its largest paint (FCP, LCP), and what its resources weighed, by type. Safari measures neither layout shifts (CLS) nor memory.",
   {},
   async () => {
     const result = await safari.getPerformanceMetrics();
