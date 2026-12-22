@@ -3,26 +3,33 @@
 //
 // Instructions are shown to the model once per session (Claude Code puts them in the system
 // prompt even while the tools themselves are deferred), so they carry the few habits that save
-// the most: which tools to load, how a ref flow goes, and how to keep replies small. Every
-// sentence costs tokens in every session, so the text stays short; the tool descriptions hold
-// the details.
+// the most: which tools to load, how to look at a page in one call, how a ref flow goes, and when
+// to turn to the person. Every sentence costs tokens in every session, so the text stays short;
+// the tool descriptions hold the details.
 //
 // Annotations are hints a client may use: Claude Code runs read-only tools side by side and
 // lists them as read-only. A tool that reads session secrets (cookies, storage, clipboard,
 // captured headers) is deliberately left unannotated, so a client that eases approval for
 // read-only tools does not ease it for those.
 
+// The tools a session uses most, in one list, so that one search loads them all.
+const USUAL_TOOLS = [
+  "safari_run_script", "safari_new_tab", "safari_evaluate", "safari_screenshot", "safari_snapshot",
+  "safari_read_page", "safari_navigate", "safari_click", "safari_fill", "safari_wait_for",
+  "safari_eval_file", "safari_close_tab",
+];
+
 export const SERVER_INSTRUCTIONS = [
-  "Safari MCP drives the user's own Safari, signed in as them. Habits that keep it fast and cheap:",
-  "- Where tools load on demand (Claude Code), load the usual set in one ToolSearch \"select:\" call: safari_new_tab, safari_snapshot, safari_click, safari_fill, safari_read_page and safari_close_tab, spelled as your tool list spells them.",
-  "- Open a tab with safari_new_tab and pass its receipt on every later call, so you never act on another tab. Close it with safari_close_tab when done.",
-  "- See a page with safari_snapshot (text with refs), not a screenshot. Act by ref: safari_click {ref}, safari_fill {ref, value}. Refs expire with the next snapshot. A selector or text not on the page yet is waited for up to 3 seconds.",
-  "- After an action, safari_snapshot {diff:true} returns only what changed. {find:\"Sign in\"} returns just the matching lines, and {interactiveOnly:true} only what can be clicked or typed into. A long page is cut short; narrow it with selector or find.",
-  "- For article text use safari_read_page or safari_navigate_and_read. Long text arrives in parts: the reply says where it stopped; call again with offset.",
-  "- Take safari_screenshot only for visual checks, with maxWidth 800 when layout is enough.",
-  "- safari_evaluate runs JavaScript in the page for anything the tools miss.",
-  "- Screen locked: page tools keep working, and screenshots and PDFs are drawn by the page itself. safari_native_* fall back to page events (isTrusted=false; requireTrusted:true fails instead). Only real OS input, such as typing into a cross-origin iframe, stops with SCREEN_LOCKED.",
-  "- When a call fails for no clear reason, safari_doctor says what is wrong.",
+  "Safari MCP drives the user's own Safari, signed in as them. Every session on this Mac shares it, so: few calls, short calls.",
+  `- Where tools load on demand (Claude Code), load the usual set in one ToolSearch "select:" call, and again after the conversation was compacted: ${USUAL_TOOLS.join(", ")}, spelled as your tool list spells them.`,
+  "- One look at a page is one call: safari_run_script {url, steps:[{do:\"read\"}]} opens a tab, waits, reads, takes the picture or runs the script, and closes the tab. Its steps reach every other tool too.",
+  "- To work in a page: safari_new_tab, then pass its receipt on every call, so you never act on another tab. safari_close_tab when done.",
+  "- See a page with safari_snapshot: {find:\"Sign in\"} returns the matching lines, {interactiveOnly:true} what can be clicked or typed into, {diff:true} what changed since the last one. Act by ref: safari_click {ref}, safari_fill {ref, value}. Refs expire with the next snapshot. A selector or text not on the page yet is waited for up to 3 seconds.",
+  "- Text: safari_read_page; long text arrives in parts, call again with offset. Pixels: safari_screenshot with maxWidth 800.",
+  "- To wait, use a wait step or safari_wait_for, never sleep and evaluate in turns.",
+  "- Screen locked: page tools and screenshots keep working. safari_native_* fall back to page events; only real OS input, such as typing into a cross-origin iframe, stops with SCREEN_LOCKED.",
+  "- When only the person can do the next step, such as signing in, ask with safari_ask_person. PAUSED_BY_USER means they paused browser agents: do not retry or work around it.",
+  "- An error says what happened, and most say whether anything ran. After the second one in a row, call safari_doctor: it says what is wrong.",
 ].join("\n");
 
 const READ_ONLY = [

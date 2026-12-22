@@ -3300,7 +3300,7 @@ const _CORE_TOOLS = `
   new_tab close_tab list_tabs switch_tab wait_for_new_tab navigate navigate_and_read go_back
   reload snapshot read_page screenshot get_element extract_links click click_and_wait
   fill fill_form type_text press_key select_option scroll hover upload_file
-  handle_dialog wait_for evaluate run_script get_console network doctor
+  handle_dialog wait_for evaluate eval_file run_script get_console network doctor
 `.trim().split(/\s+/).map((name) => `safari_${name}`);
 function _toolsToRegister(spec) {
   const names = String(spec || "").split(",").map((name) => name.trim()).filter(Boolean);
