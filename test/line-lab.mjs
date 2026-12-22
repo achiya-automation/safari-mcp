@@ -65,7 +65,7 @@ export async function freePort() {
   return port;
 }
 
-/** A copy of the server with stand-ins that only fail, made once for all the tests of a file. */
+/** A copy of the server and its stand-ins, made once for all the tests of a file. */
 let copied = null;
 function copyOfTheServer() {
   if (copied) return copied;
@@ -73,11 +73,13 @@ function copyOfTheServer() {
   process.once("exit", () => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
   const [bin, app] = ["bin", "app"].map((name) => join(root, name));
   for (const folder of [bin, app]) mkdirSync(folder);
-  for (const name of STAND_INS) writeFileSync(join(bin, name), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  // Safari runs, as far as the server can tell, and nothing that would reach it works.
+  const says = { pgrep: "echo 4242; exit 0", ps: 'echo "Tue Dec 22 12:00:00 2026"; exit 0' };
+  for (const name of STAND_INS) writeFileSync(join(bin, name), `#!/bin/sh\n${says[name] || "exit 1"}\n`, { mode: 0o755 });
   for (const file of readdirSync(CHECKOUT)) {
     if (!/\.js$/.test(file) || file === "eslint.config.js") continue;
     let source = readFileSync(join(CHECKOUT, file), "utf8")
-      .replace(/"\/usr\/s?bin\/(\w+)"/g, (path, name) => (STAND_INS.includes(name) ? JSON.stringify(join(bin, name)) : path));
+      .replace(/"\/(?:usr\/s?bin|bin)\/(\w+)"/g, (path, name) => (STAND_INS.includes(name) ? JSON.stringify(join(bin, name)) : path));
     if (file === "index.js") {
       // The pause is the record that pause() below writes, and every wake-up of the extension is a line in the log.
       source = around(source, "_pauseHold", "", 'try { return JSON.parse(readFileSync(join(homedir(), ".safari-mcp", "control.json"), "utf8")).holds.user; } catch { return _pauseHoldItself(); }');
@@ -294,13 +296,22 @@ export async function startServer(t, { step = 100, mac = makeMac(t, step), port 
         poll: () => ask("GET", "/poll"),
         answer: (command, result = "done") => ask("POST", "/result", { type: "response", id: command.id, ...(result instanceof Error ? { error: result.message } : { result }) }),
         beat: (running) => ask("POST", "/heartbeat", running === undefined ? undefined : { running }),
-        /** Takes the next command. As the real worker does, it asks again after an empty poll, and connects again when it lost its place. */
+        /** Asks for work once: the command, or null. As the real worker does, it connects again when it lost its place. */
+        async next() {
+          let reply = await it.poll();
+          if (reply.code === 409) {
+            await it.connect();
+            reply = await it.poll();
+          }
+          if (reply.code === 200) return reply.body;
+          if (reply.code !== 204) throw new Error(`/poll answered ${reply.code}`);
+          return null;
+        },
+        /** Takes the next command, however long that takes. */
         async take() {
           for (const deadline = clock.now() + 60; clock.now() < deadline;) {
-            const reply = await it.poll();
-            if (reply.code === 200) return reply.body;
-            if (reply.code === 409) await it.connect();
-            else if (reply.code !== 204) throw new Error(`/poll answered ${reply.code}`);
+            const command = await it.next();
+            if (command) return command;
           }
           throw new Error("no command came for a minute");
         },

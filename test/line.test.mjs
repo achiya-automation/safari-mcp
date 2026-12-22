@@ -157,7 +157,7 @@ describe("the line to Safari", TOGETHER, () => {
       assert.deepEqual([code, ran, dispatched], ["ASLEEP", "no", false]);
       assert.match(error, /^Nothing ran\. The Safari extension has not asked for work for \d+ s.* Repeat this call once; if it fails again, run safari_doctor\.$/);
       // A worker that comes back later does not get a click whose caller was told that nothing ran.
-      assert.equal((await worker.poll()).code, 204);
+      assert.equal(await worker.next(), null);
     });
 
     test("a pause ends the wait at once, and lets a session close its own tab", async (t) => {
@@ -398,9 +398,11 @@ describe("the line to Safari", TOGETHER, () => {
       const { server, worker } = await ready(t);
       const poll = worker.poll();
       poll.catch(() => {});
-      await server.secs(23);
       const other = server.worker();
-      assert.equal((await other.connect()).code, 423);
+      for (const wait of [3, 20]) {
+        await server.secs(wait);
+        assert.equal((await other.connect()).code, 423);
+      }
       poll.gone(); // Safari stopped it, and with it the open request
       await server.secs(9);
       assert.equal((await other.connect()).code, 423);
