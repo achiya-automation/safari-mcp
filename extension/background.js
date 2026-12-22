@@ -2260,7 +2260,8 @@ async function handleCommand(type, payload) {
           PageUp: "PageUp", PageDown: "PageDown", " ": "Space", space: "Space",
           Space: "Space"
         };
-        const code = codeMap[key] || (key.length === 1 ? "Key" + key.toUpperCase() : key);
+        const code = codeMap[key]
+          || (/^[0-9]$/.test(key) ? "Digit" + key : key.length === 1 ? "Key" + key.toUpperCase() : key);
         const opts = { key: key === "space" || key === "Space" ? " " : key, code, bubbles: true, cancelable: true };
         if (modifiers) {
           if (modifiers.includes("cmd") || modifiers.includes("meta")) opts.metaKey = true;
@@ -2268,12 +2269,22 @@ async function handleCommand(type, payload) {
           if (modifiers.includes("shift")) opts.shiftKey = true;
           if (modifiers.includes("alt")) opts.altKey = true;
         }
+        // Deprecated, but many widgets compare nothing else: Angular Material's chip input
+        // takes an address only on keyCode 13. A synthetic event reads 0 unless given one.
+        const keyCodes = {
+          Backspace: 8, Tab: 9, Enter: 13, Escape: 27, " ": 32, PageUp: 33, PageDown: 34,
+          End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
+          Delete: 46, F1: 112, F2: 113, F3: 114, F4: 115, F5: 116, F6: 117, ",": 188
+        };
+        const keyCode = keyCodes[opts.key] || (/^[a-z0-9]$/i.test(key) ? key.toUpperCase().charCodeAt(0) : 0);
+        const keyEvent = (type, legacy) =>
+          new KeyboardEvent(type, Object.assign({}, opts, { keyCode: legacy, which: legacy }));
         const printable = opts.key.length === 1;
         // As in a browser, a cancelled keydown sends no keypress, and a cancelled keypress
         // keeps the key from typing or submitting.
-        const notPrevented = el.dispatchEvent(new KeyboardEvent("keydown", opts));
+        const notPrevented = el.dispatchEvent(keyEvent("keydown", keyCode));
         const pressed = notPrevented && (printable || opts.key === "Enter")
-          ? el.dispatchEvent(new KeyboardEvent("keypress", opts))
+          ? el.dispatchEvent(keyEvent("keypress", printable ? opts.key.charCodeAt(0) : keyCode))
           : notPrevented;
         // A synthetic key event does nothing by itself: the browser runs a key's default
         // action only for real input. Without one, Enter submitted no form, Tab moved no focus
@@ -2374,7 +2385,7 @@ async function handleCommand(type, payload) {
             else if (opts.key === "End") { window.scrollTo(0, document.documentElement.scrollHeight); effect = "scrolled to the end"; }
           }
         }
-        const released = el.dispatchEvent(new KeyboardEvent("keyup", opts));
+        const released = el.dispatchEvent(keyEvent("keyup", keyCode));
         if (onRelease && released) onRelease();
         if (!pressed) return "Pressed: " + key + " (the page handled it)";
         return "Pressed: " + key + (effect ? " (" + effect + ")" : "");
@@ -4215,10 +4226,17 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
 });
 
 async function sendContentCommand(tabId, type, payload, timeoutMs = 1500) {
+  // A busy page takes the message after the wait below has ended, when the fallback is
+  // already in line to do the same click or fill (#270). Whichever gets there first claims
+  // this id in the page, the way evaluate's paths claim a runId (see _evalRunner), and the
+  // other leaves it alone.
+  payload = { ...payload, commandId: crypto.randomUUID() };
+  let reply = null; // stays readable after the wait: a late bridge still answers
   const send = async () => {
     let timer;
+    reply = browser.tabs.sendMessage(tabId, { type, payload });
     return Promise.race([
-      browser.tabs.sendMessage(tabId, { type, payload }),
+      reply,
       new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Error(type + " bridge timed out")), timeoutMs);
       }),
@@ -4261,6 +4279,11 @@ async function sendContentCommand(tabId, type, payload, timeoutMs = 1500) {
           }
           return null;
         };
+        // Claimed even when the lookup misses: the caller then looks in the frames, and a
+        // bridge that takes the message only now must not act on what it finds.
+        const claim = "__mcp_claim_" + commandPayload.commandId;
+        if (!document.dispatchEvent(new Event(claim, { cancelable: true }))) return { taken: true };
+        document.addEventListener(claim, (e) => e.preventDefault());
         const el = find();
         if (!el) return { ok: false, result: "Element not found" };
         setTimeout(() => {
@@ -4311,18 +4334,30 @@ async function sendContentCommand(tabId, type, payload, timeoutMs = 1500) {
             fire("click", 0);
           } catch (_) {}
         }, 0);
-        return { ok: true, result: "Scheduled " + commandType };
+        return { scheduled: true };
       },
       args: [type, payload],
     });
-    return scheduled[0]?.result;
+    const outcome = scheduled[0]?.result;
+    if (outcome?.taken) {
+      // The bridge has dealt with it, so its own answer is the true one and right behind.
+      const late = await Promise.race([Promise.resolve(reply).catch(() => null), sleep(timeoutMs)]);
+      if (late) return late;
+    } else if (!outcome?.scheduled) {
+      return outcome;
+    }
+    return {
+      ok: true,
+      result: "Scheduled " + type + " (unconfirmed): it runs at most once, and the page did not " +
+        "report the outcome. Check the page before repeating it.",
+    };
   }
 }
 
 // Every probe must fit inside the server's 30s command timeout with room to spare:
-// helpers 3 + MAIN 3 + ISOLATED 3 ≈ 9s. Earlier values (8s each) added up to ~29s and
-// the caller gave up first. evaluate waits this long for its injection to answer before
-// bringing in the content bridge, within its own EVAL_BUDGET_MS.
+// helpers 3 + MAIN 3 + busy check 3 + ISOLATED 3 ≈ 12s. Earlier values (8s each) added
+// up to ~29s and the caller gave up first. evaluate waits this long for its injection to
+// answer before bringing in the content bridge, within its own EVAL_BUDGET_MS.
 const MAIN_WORLD_INJECT_MS = 3000;
 // Tabs where the injected evaluate never answered and the content bridge did. Only the
 // first evaluate on such a page pays that wait; afterwards we go straight to the bridge,
@@ -4380,16 +4415,32 @@ async function execInTab(func, args = [], tabId = null) {
     // ponytail: page globals are not visible from ISOLATED; DOM reads (the vast
     // majority of evaluate calls) behave identically. A wrong-world answer beats none.
     let results;
+    const main = browser.scripting.executeScript({ target: { tabId: id }, world: "MAIN", func, args: _scriptArgs(args) });
     try {
-      results = await _withInjectionDeadline(
-        browser.scripting.executeScript({ target: { tabId: id }, world: "MAIN", func, args: _scriptArgs(args) })
-      );
+      results = await _withInjectionDeadline(main);
     } catch (mainErr) {
       if (!/injection stalled/.test(mainErr?.message || "")) throw mainErr;
-      console.warn("Safari MCP: MAIN world stalled, retrying ISOLATED on tabId=" + id);
+      // Blocked, or only busy? A busy page still has func in line and runs it when it frees up:
+      // with func sent to ISOLATED as well, one Enter submitted a form twice. An empty injection
+      // behind it in that line tells the two apart, since a busy page answers MAIN first.
+      const behind = browser.scripting.executeScript({ target: { tabId: id }, world: "ISOLATED", func: () => true })
+        .then(() => sleep(250)); // room for MAIN's own answer to come through
       results = await _withInjectionDeadline(
-        browser.scripting.executeScript({ target: { tabId: id }, world: "ISOLATED", func, args: _scriptArgs(args) })
+        Promise.race([main, behind]),
+        MAIN_WORLD_INJECT_MS,
+        // Both worlds wait on the page's main thread, so this names a page that answers no
+        // injection at all (a saturated web process), not just a MAIN-world problem.
+        "injection stalled in both MAIN and ISOLATED worlds (the page is not answering). What was sent " +
+          "waits in the page and may still run, so check the page before repeating it"
       );
+      if (!results) {
+        console.warn("Safari MCP: MAIN world stalled, retrying ISOLATED on tabId=" + id);
+        results = await _withInjectionDeadline(
+          browser.scripting.executeScript({ target: { tabId: id }, world: "ISOLATED", func, args: _scriptArgs(args) }),
+          MAIN_WORLD_INJECT_MS,
+          "injection stalled in both MAIN and ISOLATED worlds"
+        );
+      }
       // If ISOLATED stalls too the page blocks injection outright, and there is nothing
       // generic left to try — execInTab relays a FUNCTION, which the content bridge
       // cannot accept. evaluate handles that case itself (Strategy 0) with raw source.

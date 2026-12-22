@@ -285,6 +285,7 @@ async function _closeTrackedTab(info) {
 async function _evictOldestTab(sessionId) {
   const mine = _sessionTabs(sessionId);
   let open = mine.length;
+  let failed = false;
   for (const [key, info] of mine) {
     if (open < MAX_TABS) break;
     const outcome = await _oneCloseAtATime(() => _closeTrackedTab(info));
@@ -292,6 +293,7 @@ async function _evictOldestTab(sessionId) {
     // only through the extension, which fails fast: an AppleScript close that failed, a page that
     // never answers the marker check, would cost every tracked tab its own timeout.
     if (outcome === "failed") {
+      failed = true;
       if (!_receiptToken(info.receipt)) break;
       continue;
     }
@@ -301,6 +303,16 @@ async function _evictOldestTab(sessionId) {
       console.error(`[Safari MCP] Tab limit (${MAX_TABS}) reached for this session — closed its oldest tab (${_safeUrlForOutput(info.url)})`);
       return info;
     }
+  }
+  // In a named profile the closes go through the extension, and so does the open that follows. A
+  // session still at the cap because they failed (the profile's worker was away, a close timed out)
+  // gets no new tab: the open went ahead, extensionOrFallback waited the worker back, and the tab
+  // opened over the cap, with no evictedTab to say so.
+  if (process.env.SAFARI_PROFILE && failed && open >= MAX_TABS) {
+    throw new Error(
+      `Tab cap ${MAX_TABS}/session reached, and this session's oldest tab could not be closed through the ` +
+      "Safari profile extension, so no tab was opened. Retry once safari_doctor shows the extension connected."
+    );
   }
   return null;
 }
@@ -2414,10 +2426,11 @@ function _pinNavigatedUrl(url, usedReceipt) {
 // caller itself asked for used to strand every following call ("not valid for this
 // origin", ~80×/week). The caller chose the destination, so rotating here is safe —
 // hand back the new receipt instead of letting the caller discover the trap. Every
-// navigation a caller asks for goes through here: safari_navigate, safari_navigate_and_read
-// and run_script's navigate and navigateAndRead steps. `usedReceipt` is the receipt the
-// navigation carried, read before it waited: a call alongside that names another tab makes
-// that tab the session's current one, and the rotation has to name the tab that navigated.
+// navigation a caller asks for goes through here: safari_navigate, safari_navigate_and_read,
+// run_script's navigate and navigateAndRead steps, and _historyNavigation below. `usedReceipt`
+// is the receipt the navigation carried, read before it waited: a call alongside that names
+// another tab makes that tab the session's current one, and the rotation has to name the tab
+// that navigated.
 // navigate_and_read answers with its page as a JSON string; a rotated result is an object.
 async function _rotateReceiptAfterNavigate(result, usedReceipt, oldUrl) {
   let page = result;
@@ -2441,6 +2454,17 @@ async function _rotateReceiptAfterNavigate(result, usedReceipt, oldUrl) {
     }
   } catch { /* the navigation itself succeeded — a failed rotation must not fail the tool */ }
   return result;
+}
+
+// Back, forward and reload, for their tools and for run_script's steps. They land on another origin
+// too: the site before an outbound link, the login a reload is sent to.
+async function _historyNavigation(extensionType, payload, receipt, fallbackFn) {
+  const oldUrl = safari.getActiveTabURL();
+  const usedReceipt = _receiptToken(receipt || _getActiveReceipt());
+  const result = await extensionOrFallback(
+    extensionType, { ...payload, ..._explicitReceipt({ receipt: usedReceipt }) }, fallbackFn
+  );
+  return _rotateReceiptAfterNavigate(result, usedReceipt, oldUrl);
 }
 
 function _isBatchSemanticFailure(result) {
@@ -2471,6 +2495,13 @@ async function _runExtensionBatchAction(action, args = {}) {
 
   switch (action) {
     case "newTab": {
+      // Under the session's tab cap, as safari_new_tab opens: close the session's oldest tab when it
+      // already has MAX_TABS, then open. The step recorded its tab but closed none, so a batch of seven
+      // newTab steps left seven tabs where seven safari_new_tab calls leave six, and the session stayed
+      // over the cap (safari_new_tab closes at most one per call). The close goes through the extension,
+      // so the profile's worker gets its wake cycle first, as in safari_new_tab.
+      if (process.env.SAFARI_PROFILE) await _waitForVerifiedProfileExtension(30000);
+      const evicted = await _evictOldestTab(mySession);
       const requestedUrl = String(args.url || "");
       let viaAppleScript = false;
       const raw = await extensionOrFallback(
@@ -2493,7 +2524,8 @@ async function _runExtensionBatchAction(action, args = {}) {
       // safari.js still holds the marker of the last tab AppleScript opened; its fallback
       // would go back there.
       if (!viaAppleScript) safari.setActiveTabFromExtension(value?.tabIndex, trackUrl);
-      return value;
+      // Name the tab the cap closed, as safari_new_tab does.
+      return evicted && value && typeof value === "object" ? { ...value, ..._evictionReport(evicted) } : value;
     }
 
     case "switchTab": {
@@ -2743,16 +2775,13 @@ async function _runExtensionBatchAction(action, args = {}) {
       ));
 
     case "reload":
-      return syncResultUrl(await extensionOrFallback(
-        "reload", { hard: args.hard },
-        () => safari.reload(args.hard)
-      ));
+      return syncResultUrl(await _historyNavigation("reload", { hard: args.hard }, "", () => safari.reload(args.hard)));
 
     case "goBack":
-      return syncResultUrl(await extensionOrFallback("go_back", {}, () => safari.goBack()));
+      return syncResultUrl(await _historyNavigation("go_back", {}, "", () => safari.goBack()));
 
     case "goForward":
-      return syncResultUrl(await extensionOrFallback("go_forward", {}, () => safari.goForward()));
+      return syncResultUrl(await _historyNavigation("go_forward", {}, "", () => safari.goForward()));
 
     default:
       throw new Error(`Unsupported extension batch action: ${action}`);
@@ -2969,6 +2998,13 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
           }
           throw err;
         }
+        // The extension sent the action and could not learn its outcome: a busy page still has it
+        // in line and runs it when it frees up. AppleScript waits in that same line, so it would
+        // act a second time.
+        if (/\(the page is not answering\)|refusing automatic retry/.test(err.message) &&
+            /^(?:(?:double_|right_)?click|fill|fill_form|press_key|type_text|clear_field|select_option|replace_editor)$/.test(extensionType)) {
+          throw err;
+        }
         // The page could not draw itself. The extension did answer, so its reason is the one to
         // give; without a profile, AppleScript below draws the locked page in its own way.
         if (lockedDraw && _preferAppleScript) throw err;
@@ -3179,30 +3215,30 @@ server.tool(
 
 server.tool(
   "safari_go_back",
-  "Go back in browser history",
+  "Go back in browser history. Like safari_navigate, returns a fresh `receipt` when the origin changed.",
   { receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"), },
   async ({ receipt }) => {
-    const result = await extensionOrFallback("go_back", { ..._explicitReceipt({ receipt }) }, () => safari.goBack());
+    const result = await _historyNavigation("go_back", {}, receipt, () => safari.goBack());
     return textResult(redactUrlFields(result));
   }
 );
 
 server.tool(
   "safari_go_forward",
-  "Go forward in browser history",
+  "Go forward in browser history. Like safari_navigate, returns a fresh `receipt` when the origin changed.",
   { receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"), },
   async ({ receipt }) => {
-    const result = await extensionOrFallback("go_forward", { ..._explicitReceipt({ receipt }) }, () => safari.goForward());
+    const result = await _historyNavigation("go_forward", {}, receipt, () => safari.goForward());
     return textResult(redactUrlFields(result));
   }
 );
 
 server.tool(
   "safari_reload",
-  "Reload the current page",
+  "Reload the current page. Like safari_navigate, returns a fresh `receipt` when the origin changed.",
   { hard: z.boolean().optional().describe("Hard reload (bypass cache)"), receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"), },
   async ({ hard, receipt }) => {
-    const result = await extensionOrFallback("reload", { hard, ..._explicitReceipt({ receipt }) }, () => safari.reload(hard));
+    const result = await _historyNavigation("reload", { hard }, receipt, () => safari.reload(hard));
     return textResult(redactUrlFields(result));
   }
 );

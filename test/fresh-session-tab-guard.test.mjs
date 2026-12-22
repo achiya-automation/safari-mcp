@@ -27,6 +27,9 @@
  * one page script each, run through the real runJS(): which tab they run in is the point here,
  * not what they do in it.
  *
+ * Section 4 also runs run_script's newTab steps and safari_new_tab in a named profile (SAFARI_PROFILE),
+ * over a fake profile extension, for the per-session tab cap.
+ *
  * Run:  node --test test/fresh-session-tab-guard.test.mjs
  */
 import assert from "node:assert/strict";
@@ -245,6 +248,7 @@ function loadSafari(window) {
 // cleanup), the tab-ownership sets, run_script's batch actions, and extensionOrFallback with its guard.
 const indexParts = [
   between(index, "function _originOf(", "\nfunction _isBatchSemanticFailure"),
+  between(index, "function _isBatchSemanticFailure(", "\nasync function _runExtensionBatchAction("),
   between(index, "async function _closeTrackedTab(info) {", "\n// Periodic memory check"),
   between(index, "async function _closeOldestMCPTab(", "\nfunction _startMemoryMonitor("),
   between(index, "const _noOwnershipCheck = new Set([", "\n// Origin of a URL"),
@@ -277,12 +281,13 @@ const FAILING_EXTENSION = {
   },
 };
 
-// `commands` keeps what the extension was asked.
-function loadServer(safari, extension = NO_EXTENSION) {
+// `commands` keeps what the extension was asked, and when a call waited for a profile's worker. With
+// `profile`, the server runs in that named Safari profile (SAFARI_PROFILE): extension only.
+function loadServer(safari, extension = NO_EXTENSION, profile = "") {
   const commands = [];
   const deps = {
     safari, SESSION_ID: "daemon", currentSessionId: () => sid,
-    process: { env: {} }, console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS, evalResult,
+    process: { env: profile ? { SAFARI_PROFILE: profile } : {} }, console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS, evalResult,
     sendToExtension: async (type, payload) => {
       commands.push({ type, payload });
       return extension.send(type, payload);
@@ -292,17 +297,29 @@ function loadServer(safari, extension = NO_EXTENSION) {
     _removeOwnedURL: own._removeOwnedURL, _markBlankTabOpened: own._markBlankTabOpened,
     _isURLOwned: own._isURLOwned, _trackedAtIndex: own._trackedAtIndex,
     allowUserTabs: own.allowUserTabs, BLANK_TAB_SENTINEL: own.BLANK_TAB_SENTINEL,
-    // The default mode.
-    _preferAppleScript: false, _extensionConnected: extension.connected, _profileExtensionVerified: false,
-    _commandTimeouts: {}, _nullMeansFailure: new Set(), _autoWait,
+    // The default mode, or a named profile whose extension worker is connected and verified.
+    _preferAppleScript: !!profile, _extensionConnected: extension.connected, _profileExtensionVerified: !!profile,
+    _commandTimeouts: {}, _nullMeansFailure: new Set(), _autoWait, commands,
   };
   const server = new Function(
     ...Object.keys(deps),
     `${indexParts}
+    // Safari suspends a profile's extension worker between calls (suspendWorker below), and the bridge
+    // marks it connected and verified again on a later turn. A wait made while the worker is away takes
+    // the next of \`backBy\`: whether the worker is back when that wait ends (by default, yes).
+    let backBy = [];
+    async function _waitForVerifiedProfileExtension() {
+      if (_extensionConnected && _profileExtensionVerified) return true;
+      commands.push({ type: "(waited for the profile's worker)" });
+      await new Promise((resolve) => setImmediate(resolve));
+      if (backBy.length ? backBy.shift() : true) _extensionConnected = _profileExtensionVerified = true;
+      return _extensionConnected && _profileExtensionVerified;
+    }
     return {
       assertTabOwnership: _assertTabOwnership,
       cleanupTabs: _cleanupTabs,
       closeOldestMCPTab: _closeOldestMCPTab,
+      suspendWorker: (...waits) => { _extensionConnected = _profileExtensionVerified = false; backBy = waits; },
       ${TOOLS.map((name) => `${name}: ${toolHandler(name)}`).join(",\n")}
     };`
   )(...Object.values(deps));
@@ -829,6 +846,155 @@ test("a tab the extension opens is not recorded under the marker of the session'
   assert.match(first.marker, /^MCP_/);
   assert.deepEqual([key, second.marker], [RECEIPT, ""]);
 });
+
+// In a named profile (SAFARI_PROFILE), run_script runs each step through the extension
+// (_runExtensionBatchAction). Its newTab step recorded the tab it opened, so the tab counted toward the
+// per-session cap, but it never closed the session's oldest tab first, as safari_new_tab does before an
+// open that would take the session over the cap (30.9.26). A batch of seven newTab steps left seven tabs
+// where seven safari_new_tab calls leave six, and since safari_new_tab closes at most one tab per call,
+// the session stayed over the cap. Callers open tabs this way a batch at a time (newTab > waitForTime >
+// evaluate), often closing none.
+
+// The profile's window as its extension sees it: the user's own tab, which no receipt names, and the
+// tabs new_tab opens, each with the receipt minted for it. close_tab closes the tab its receipt names,
+// and refuses a receipt that names no open tab, as the extension does once that tab has closed.
+function profileExtension() {
+  const tabs = [{ url: USER_URL, receipt: "" }];
+  let minted = 0;
+  const extension = {
+    name: "a named profile's extension",
+    connected: true,
+    urls: () => tabs.map((t) => t.url),
+    receiptOf: (url) => tabs.find((t) => t.url === url)?.receipt,
+    send: async (type, payload) => {
+      if (type === "new_tab") {
+        const receipt = `ReceiptP${++minted}_` + "p".repeat(24);
+        tabs.push({ url: payload.url, receipt });
+        return { title: "", safeUrl: payload.url, receipt, tabIndex: tabs.length };
+      }
+      if (type === "close_tab") {
+        const at = tabs.findIndex((t) => t.receipt && t.receipt === payload.receipt);
+        if (at < 0) throw new Error("Tab safety: this extension has no record of that receipt.");
+        tabs.splice(at, 1);
+        return "Closed the tab";
+      }
+      return `${type} done`;
+    },
+  };
+  return extension;
+}
+
+// Another client of the daemon opened its tab first, so the oldest tab in the profile is not this
+// session's.
+async function profileMachine() {
+  const window = safariWindow([{ url: USER_URL, marker: null }]);
+  const extension = profileExtension();
+  const server = loadServer(loadSafari(window), extension, "Research");
+  sid = "other";
+  await server.safari_new_tab({ url: OTHER_URL });
+  sid = "fresh";
+  return { window, extension, server };
+}
+
+for (const opener of OPENERS) {
+  test(`in a named profile, ${opener.name}, then safari_new_tab, leave the session six tabs, closing the oldest first`, async () => {
+    const { window, extension, server } = await profileMachine();
+    await opener.open(server);
+    assert.deepEqual(extension.urls(), [USER_URL, OTHER_URL, ...PAGES.slice(1)]);
+    const opened = JSON.parse((await server.safari_new_tab({ url: DEST })).content[0].text);
+    assert.equal(opened.evictedTab.safeUrl, pageUrl(2));
+    assert.deepEqual(extension.urls(), [USER_URL, OTHER_URL, ...PAGES.slice(2), DEST]);
+    assert.deepEqual(sessionTabUrls(), [...PAGES.slice(2), DEST]);
+    assert.deepEqual(window.tabs.map((t) => t.url), [USER_URL], "a named profile opened or closed a tab through AppleScript");
+  });
+}
+
+test("in a named profile, a newTab step that closed the session's oldest tab names it by its receipt, as safari_new_tab does", async () => {
+  const { extension, server } = await profileMachine();
+  const results = await batch(server, PAGES.map((url) => ({ action: "newTab", args: { url } })));
+  assert.ok(results.every((r) => !r.error), JSON.stringify(results));
+  assert.ok(results.slice(0, 6).every((r) => !r.result.evictedTab), "a step below the cap reported a closed tab");
+  const oldest = results[0].result.receipt;
+  assert.deepEqual(results[6].result.evictedTab, { receipt: oldest, safeUrl: pageUrl(1) });
+  assert.match(results[6].result.note, /Tab cap 6\/session reached — your oldest tab \(opened on https:\/\/dest\.example\.net\/page1\) was closed/);
+  // The step's own result is still there: the tab it opened, and that tab's receipt.
+  assert.equal(results[6].result.receipt, extension.receiptOf(pageUrl(7)));
+  assert.equal(results[6].result.tabIndex, 8);
+  const closes = server.commands.filter((c) => c.type === "close_tab");
+  assert.deepEqual(closes.map((c) => [c.payload.receipt, c.payload.sessionId]), [[oldest, SESSION]], "one close, by the oldest tab's own receipt");
+});
+
+// A new tab in a named profile, opened either way.
+const PROFILE_OPENS = [
+  { name: "a run_script newTab step", open: (server, url) => batch(server, [{ action: "newTab", args: { url } }]) },
+  { name: "safari_new_tab", open: (server, url) => server.safari_new_tab({ url }) },
+];
+const WORKER_WAIT = "(waited for the profile's worker)";
+const CAP_REFUSED = /Tab cap 6\/session reached, and this session's oldest tab could not be closed through the Safari profile extension, so no tab was opened/;
+
+for (const opener of PROFILE_OPENS) {
+  // The session's six tabs, opened the same way.
+  const atTheCap = async () => {
+    const machineState = await profileMachine();
+    for (const url of PAGES.slice(0, 6)) await opener.open(machineState.server, url);
+    return machineState;
+  };
+
+  test(`in a named profile, ${opener.name} waits for a suspended extension worker, then closes the session's oldest tab before it opens`, async () => {
+    // Safari suspends the profile's worker between calls. A close tried meanwhile is not sent at all
+    // ("failed", which keeps the tab counted).
+    const { extension, server } = await atTheCap();
+    server.suspendWorker();
+    const sent = server.commands.length;
+    const out = await outcome(() => opener.open(server, pageUrl(7)));
+    assert.ok(out.includes(extension.receiptOf(pageUrl(7))) && out.includes("evictedTab"), out);
+    assert.deepEqual(server.commands.slice(sent).map((c) => c.type), [WORKER_WAIT, "close_tab", "new_tab"]);
+    assert.deepEqual(extension.urls(), [USER_URL, OTHER_URL, ...PAGES.slice(1)]);
+  });
+
+  test(`in a named profile at the cap, ${opener.name} opens no tab while the extension worker stays away`, async () => {
+    // With the worker still away when its wait ended, every close failed unsent, and the open went
+    // ahead: extensionOrFallback waited again, and a worker back by then got the tab opened over the
+    // cap, with no evictedTab. Here the worker is back by that second wait.
+    const { extension, server } = await atTheCap();
+    server.suspendWorker(false, true);
+    const sent = server.commands.length;
+    assert.match(await outcome(() => opener.open(server, pageUrl(7))), CAP_REFUSED);
+    assert.deepEqual(server.commands.slice(sent).map((c) => c.type), [WORKER_WAIT]);
+    assert.deepEqual(extension.urls(), [USER_URL, OTHER_URL, ...PAGES.slice(0, 6)]);
+    assert.deepEqual(sessionTabUrls(), PAGES.slice(0, 6));
+  });
+
+  test(`in a named profile at the cap, ${opener.name} opens no tab when the close of the oldest times out as the worker drops`, async () => {
+    // The worker was verified when the call began, so its wait returned at once. The close then timed
+    // out as Safari suspended the worker, the other closes failed unsent, and the open waited the
+    // worker back and went ahead, over the cap.
+    const { extension, server } = await atTheCap();
+    const send = extension.send;
+    extension.send = async (type, payload) => {
+      if (type !== "close_tab") return send(type, payload);
+      server.suspendWorker(true);
+      throw new Error("Extension timeout after 30000ms");
+    };
+    const sent = server.commands.length;
+    assert.match(await outcome(() => opener.open(server, pageUrl(7))), CAP_REFUSED);
+    assert.deepEqual(server.commands.slice(sent).map((c) => c.type), ["close_tab"]);
+    assert.deepEqual(extension.urls(), [USER_URL, OTHER_URL, ...PAGES.slice(0, 6)]);
+  });
+
+  test(`in a named profile below the cap, ${opener.name} still waits a late extension worker back and opens`, async () => {
+    // With nothing to close, a worker that is back only by extensionOrFallback's own wait still gets
+    // the tab: only an open that would take the session over the cap is refused.
+    const { extension, server } = await profileMachine();
+    await opener.open(server, pageUrl(1));
+    server.suspendWorker(false, true);
+    const sent = server.commands.length;
+    const out = await outcome(() => opener.open(server, pageUrl(2)));
+    assert.ok(out.includes(extension.receiptOf(pageUrl(2))), out);
+    assert.deepEqual(server.commands.slice(sent).map((c) => c.type), [WORKER_WAIT, WORKER_WAIT, "new_tab"]);
+    assert.deepEqual(sessionTabUrls(), [pageUrl(1), pageUrl(2)]);
+  });
+}
 
 // ---------- 5. parallel calls of one session ----------
 

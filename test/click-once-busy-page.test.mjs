@@ -1,0 +1,173 @@
+#!/usr/bin/env node
+/**
+ * One safari_click or safari_fill acts once on a busy page too (issue #270).
+ *
+ * sendContentCommand waits 1.5 s for the content bridge and then has the page do the same
+ * action through an injected fallback. A page whose main thread is busy has the message
+ * waiting in line all along: when it frees up, the bridge's handler and the fallback both
+ * run. The report measured it in Safari 27: one safari_click took a counter from 0 to 2.
+ *
+ * These tests run the real sendContentCommand and the real bridge against one page. While
+ * the page is busy, whatever the extension sends it waits in line and runs in order later.
+ */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import { JSDOM } from "jsdom";
+
+const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+const BACKGROUND = read("../extension/background.js");
+const COMMAND_CONTENT = read("../extension/command-content.js");
+const WAIT_MS = 20; // stands in for the 1.5 s
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const sent = (value) => JSON.parse(JSON.stringify(value)); // Safari copies what crosses over
+
+/**
+ * first: who reaches the page first once it frees up, the bridge's "message" or the "fallback".
+ * reply: "arrives", or how Safari loses it: "empty" (it resolves with nothing) or "never".
+ */
+function busyPage({ first = "message", reply = "arrives", busy = true } = {}) {
+  const { window } = new JSDOM(
+    `<button id="buy">Buy</button><button id="off" aria-disabled="true">Off</button><a id="link" href="/next">Next</a><input id="name">`,
+    { url: "http://localhost/start", runScripts: "outside-only", pretendToBeVisual: true }
+  );
+  window.PointerEvent ||= window.MouseEvent;
+  window.document.elementFromPoint = () => null;
+  window.Element.prototype.scrollIntoView = () => {};
+  window.Element.prototype.getBoundingClientRect = () => ({ left: 0, top: 0, right: 90, bottom: 30, width: 90, height: 30 });
+  const seen = [];
+  for (const [id, type] of [["buy", "click"], ["off", "click"], ["link", "click"], ["name", "input"], ["name", "change"]]) {
+    window.document.getElementById(id).addEventListener(type, () => seen.push(`${id} ${type}`));
+  }
+  const events = { addListener() {}, removeListener() {} };
+  window.browser = {
+    runtime: { connect: () => ({ postMessage() {}, disconnect() {}, onDisconnect: events }), onMessage: events, sendMessage: async () => ({ owned: false }) },
+    storage: { local: { get: async () => ({ mcpEnabled: false }), set: async () => {} }, onChanged: events },
+  };
+  window.eval(COMMAND_CONTENT);
+
+  const line = []; // what waits for the page's main thread
+  const enter = (from, task) => new Promise((resolve) => {
+    const run = () => resolve(task());
+    if (busy) line.push({ from, run }); else run();
+  });
+  let injections = 0;
+  const browser = {
+    tabs: {
+      sendMessage: (_tab, message) => enter("message", () => new Promise((resolve) => {
+        window.__mcpContentCommandState.listener(sent(message), {}, (answer) => {
+          if (reply === "arrives") resolve(sent(answer));
+          if (reply === "empty") resolve(undefined);
+        });
+      })),
+    },
+    scripting: {
+      executeScript: ({ func, args }) => {
+        injections++;
+        return enter("fallback", () => [{ result: sent(window.eval(`(${func})`)(...args)) }]);
+      },
+    },
+  };
+  const start = BACKGROUND.indexOf("async function sendContentCommand(");
+  const send = new Function("browser", "sleep", "crypto",
+    `return ${BACKGROUND.slice(start, BACKGROUND.indexOf("\n}\n", start) + 2)};`)(browser, sleep, globalThis.crypto);
+
+  return {
+    window, seen,
+    injections: () => injections,
+    async run(type, payload) {
+      const result = send(1, type, payload, WAIT_MS);
+      if (busy) {
+        await sleep(WAIT_MS * 3); // the wait ends and the fallback joins the line
+        assert.equal(line.length, 2, "both the message and the fallback wait for the page");
+        busy = false;
+        line.sort((a, b) => (a.from === first ? -1 : 0) - (b.from === first ? -1 : 0));
+        for (const { run } of line.splice(0)) run();
+      }
+      const answer = await result;
+      await sleep(10); // the fallback acts on a timer
+      return answer;
+    },
+    close() {
+      window.__mcpContentCommandState.cleanup();
+      window.__mcpKeepaliveState.cleanup();
+      window.close();
+    },
+  };
+}
+
+async function withPage(options, fn) {
+  const page = busyPage(options);
+  try { await fn(page); } finally { page.close(); }
+}
+
+const click = (selector) => ["mcp-content-click", { selector }];
+const fill = ["mcp-content-fill", { selector: "#name", value: "Dana" }];
+
+test("a page that answers in time is not sent a fallback, and two clicks are two", () => withPage({ busy: false }, async (page) => {
+  assert.deepEqual(await page.run(...click("#buy")), { ok: true, result: 'Clicked: BUTTON "Buy"' });
+  await page.run(...click("#buy"));
+  assert.deepEqual(page.seen, ["buy click", "buy click"]);
+  assert.equal(page.injections(), 0);
+}));
+
+test("busy page: one click, and the reply is the bridge's own", () => withPage({}, async (page) => {
+  const reply = await page.run(...click("#buy"));
+  assert.deepEqual(page.seen, ["buy click"]);
+  assert.deepEqual(reply, { ok: true, result: 'Clicked: BUTTON "Buy"' });
+}));
+
+test("busy page: one fill, and the reply is the bridge's own", () => withPage({}, async (page) => {
+  const reply = await page.run(...fill);
+  assert.deepEqual(page.seen, ["name input", "name change"]);
+  assert.equal(page.window.document.getElementById("name").value, "Dana");
+  assert.deepEqual(reply, { ok: true, result: "Filled INPUT: 4 chars" });
+}));
+
+test("busy page: a link clicked late still tells the background where to go", () => withPage({}, async (page) => {
+  const reply = await page.run(...click("#link"));
+  assert.deepEqual(page.seen, ["link click"]);
+  assert.equal(reply.result, "__MCP_NAVIGATE__:http://localhost/next");
+}));
+
+test("busy page: a disabled button is refused, not clicked by the fallback", () => withPage({}, async (page) => {
+  const reply = await page.run(...click("#off"));
+  assert.deepEqual(page.seen, []);
+  assert.match(reply.result, /DISABLED/);
+}));
+
+for (const [type, payload, events] of [[...click("#buy"), ["buy click"]], [...fill, ["name input", "name change"]]]) {
+  test(`${type}: the bridge leaves alone what the fallback already did`, () => withPage({ first: "fallback" }, async (page) => {
+    const reply = await page.run(type, payload);
+    assert.deepEqual(page.seen, events);
+    assert.equal(reply.ok, true);
+    assert.match(reply.result, new RegExp(`^Scheduled ${type} \\(unconfirmed\\)`));
+  }));
+
+  for (const lost of ["empty", "never"]) {
+    test(`${type}: the bridge acted and its reply is lost (${lost}): not done again, and reported as unconfirmed`, () => withPage({ reply: lost }, async (page) => {
+      const reply = await page.run(type, payload);
+      assert.deepEqual(page.seen, events);
+      assert.equal(reply.ok, true);
+      assert.match(reply.result, new RegExp(`^Scheduled ${type} \\(unconfirmed\\)`));
+    }));
+  }
+}
+
+// The caller looks in frames and closed shadow roots only when it hears "Element not found".
+for (const first of ["message", "fallback"]) {
+  test(`busy page: a target neither finds is a miss, not a click (${first} first)`, () => withPage({ first, reply: "empty" }, async (page) => {
+    assert.deepEqual(await page.run(...click("#elsewhere")), { ok: false, result: "Element not found" });
+    assert.deepEqual(page.seen, []);
+  }));
+}
+
+test("the fallback's miss sends the caller to the frames, so a late bridge must not act on its own find", () => withPage({ first: "fallback" }, async (page) => {
+  const { document } = page.window;
+  document.body.append(document.createElement("div"));
+  document.querySelector("div").attachShadow({ mode: "open" }).innerHTML = '<button id="deep">Deep</button>';
+  document.querySelector("div").shadowRoot.getElementById("deep").addEventListener("click", () => page.seen.push("deep click"));
+  assert.deepEqual(await page.run(...click("#deep")), { ok: false, result: "Element not found" });
+  assert.deepEqual(page.seen, []);
+}));
