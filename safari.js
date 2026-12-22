@@ -1495,7 +1495,10 @@ export async function assertScreenUnlocked(probe = isScreenLocked) {
 // nativeClick — must have our tab selected first. _withTargetTabFronted is re-entrant, so the
 // public native* wrappers (which front the tab before measuring coordinates) cost nothing extra.
 function _helperNativeClick(x, y, doubleClick = false, windowId = 0, timeout = 5000) {
-  return _withTargetTabFronted(() => _helperNativeClickRaw(x, y, doubleClick, windowId, timeout));
+  return _withTargetTabFronted(async () => {
+    await _assertSessionTabInFront(windowId);
+    return _helperNativeClickRaw(x, y, doubleClick, windowId, timeout);
+  });
 }
 
 async function _helperNativeClickRaw(x, y, doubleClick = false, windowId = 0, timeout = 5000) {
@@ -1595,15 +1598,7 @@ async function _helperNativeHover(x, y, windowId = 0, dwellMs = 500, restoreMous
 // No focus stealing — sends key events directly to the target window via PID.
 function _helperNativeKeyboard(keyCode, flags = [], windowId = 0, timeout = 5000) {
   return _withTargetTabFronted(async () => {
-    // A key event posted to Safari's process goes to Safari's FRONT window, whatever
-    // window id it names. When that is someone else's window (the user browsing in
-    // another Safari window), the keystroke would type into their page — refuse.
-    if (windowId) {
-      const front = Number(await osascriptFast(`tell application "Safari" to return (id of front window) as text`, { noFocusGuard: true }).catch(() => NaN));
-      if (Number.isFinite(front) && front !== Number(windowId)) {
-        throw new Error(`another Safari window (id ${front}) is in front, so the keystroke would land there instead of this session's window (id ${windowId}) — not sent. Use safari_press_key / safari_type_text, or retry later.`);
-      }
-    }
+    await _assertSessionTabInFront(windowId);
     return _helperNativeKeyboardRaw(keyCode, flags, windowId, timeout);
   });
 }
@@ -1853,7 +1848,7 @@ async function _withTargetTabFronted(fn) {
 
   // Only a tab this session can prove is its own gets the event. Without that proof the event
   // would land in whatever tab is selected — the user's.
-  const { idx, win } = _st().hasOwnedTab ? await _resolveSessionTab() : { idx: _st().activeTabIndex, win: null };
+  const { idx, win, marker } = _st().hasOwnedTab ? await _resolveSessionTab() : { idx: _st().activeTabIndex, win: null };
   if (!idx && _st().hasOwnedTab) {
     throw new Error("Tab tracking lost — refusing to act in the selected tab (native input, screenshot): it is the user's. Call safari_new_tab to reopen.");
   }
@@ -1861,18 +1856,15 @@ async function _withTargetTabFronted(fn) {
 
   // The window the marker was found in: one of the profile's windows, not always the first.
   const winRef = win || getTargetWindowRef();
-  let prev;
-  try {
-    prev = Number(
-      await osascriptFast(`tell application "Safari" to tell ${winRef} to return (index of current tab) as text`)
-    );
-  } catch (_e) {
-    // Can't read the selection — switching blind risks stranding the user on our tab.
-    // Deliver the event as-is rather than leave the selection somewhere they didn't put it.
+  const prev = Number(
+    await osascriptFast(`tell application "Safari" to tell ${winRef} to return (index of current tab) as text`).catch(() => NaN)
+  );
+  if (!Number.isFinite(prev)) {
+    // Can't read the selection: switching blind risks stranding the user on our tab, and as things
+    // are the event would reach the tab selected now. That is the user's, for a session with a tab.
+    if (win) throw new Error("Tab tracking lost — could not read which tab is selected in this session's window, so native input or a capture would reach the user's tab. Retry, or call safari_new_tab to reopen.");
     return await fn();
   }
-
-  if (!Number.isFinite(prev)) return await fn();
 
   // Already selected? Then no switch and no restore — but still mark the section, so nested
   // _helperNative* calls skip re-checking the selection on every keystroke.
@@ -1883,9 +1875,9 @@ async function _withTargetTabFronted(fn) {
   }
 
   _tabFrontedDepth++;
-  // Geometry and the keyboard's front-window check measure that same window.
+  // Geometry, captures and the front-window check use that same window.
   const prevOverride = _pinnedWindowOverride;
-  if (win) _pinnedWindowOverride = { winRef, winId: Number(/\d+/.exec(winRef)[0]), tabIndex: idx };
+  if (win) _pinnedWindowOverride = { winRef, winId: Number(/\d+/.exec(winRef)[0]), tabIndex: idx, marker };
   try {
     return await fn();
   } finally {
@@ -1898,6 +1890,33 @@ async function _withTargetTabFronted(fn) {
       } catch (_e) { /* restore is best-effort; never mask the real result */ }
     }
   }
+}
+
+// The window a fronted section proved the session's tab in, else the target window. Screenshots and
+// the PDF measure, resize and capture this one: every script resolves 'front window' again, and a
+// profile's target window is only the first of its windows.
+function _frontedWindowRef() {
+  return _pinnedWindowOverride?.winRef || getTargetWindowRef();
+}
+
+// A key event goes to Safari's FRONT window, whatever window id it names, and so does a click at a
+// screen point; a full-screen capture shows that window. Fronting our tab in its own window changes
+// none of that, and the user can bring another window forward, or pick another tab, while a step
+// runs. So one script right before asks Safari for both, and refuses what would reach the user's
+// page. Nothing is raised or activated to make it ours.
+async function _assertSessionTabInFront(windowId) {
+  const { winId = Number(windowId), marker } = _pinnedWindowOverride || {};
+  if (!winId) return;
+  const front = await osascriptFast(`tell application "Safari"
+  set w to front window
+  ${marker ? `if (id of w) is ${winId} and (do JavaScript "${_markerCheckJS(marker)}" in current tab of w) is not "1" then return "tab"` : ""}
+  return (id of w) as text
+end tell`, { noFocusGuard: true }).catch(() => "");
+  let why;
+  if (front === "tab") why = "another tab is selected in this session's window";
+  else if (!Number(front)) why = marker && "could not check which Safari window is in front";
+  else if (Number(front) !== winId) why = `another Safari window (id ${front}) is in front of this session's (id ${winId})`;
+  if (why) throw new Error(`${why}, so native input or a screen capture could reach the user's page — not sent. Use safari_press_key / safari_type_text, or retry later.`);
 }
 
 // Atomic tab-identity guard, as a JS prefix. Belongs here and not at a call site: it is the
@@ -4369,7 +4388,7 @@ async function _screenshotFronted({ fullPage }) {
   const tmpFile = join(tmpdir(), `safari-screenshot-${Date.now()}.png`);
   try {
     const windowIdRaw = await osascript(
-      `tell application "Safari" to return id of ${getTargetWindowRef()}`
+      `tell application "Safari" to return id of ${_frontedWindowRef()}`
     ).catch(() => null);
     // Window IDs are OS-assigned integers — reject anything non-numeric before it reaches
     // `do shell script "/usr/sbin/screencapture -l<id>"` (defense-in-depth against odd AppleScript stdout).
@@ -4388,12 +4407,12 @@ async function _screenshotFronted({ fullPage }) {
       try {
         if (fullPage) {
           const bounds = await osascript(
-            `tell application "Safari" to return bounds of ${getTargetWindowRef()}`
+            `tell application "Safari" to return bounds of ${_frontedWindowRef()}`
           );
           const dims = await runJS("JSON.stringify({h:document.documentElement.scrollHeight,w:document.documentElement.scrollWidth})");
           const { h, w } = JSON.parse(dims);
           await osascript(
-            `tell application "Safari" to set bounds of ${getTargetWindowRef()} to {0, 0, ${Number(w)}, ${Math.min(Number(h) + 100, 5000)}}`
+            `tell application "Safari" to set bounds of ${_frontedWindowRef()} to {0, 0, ${Number(w)}, ${Math.min(Number(h) + 100, 5000)}}`
           );
           try {
             await new Promise((r) => setTimeout(r, 500));
@@ -4406,7 +4425,7 @@ async function _screenshotFronted({ fullPage }) {
           } finally {
             // Always restore bounds — even if screencapture fails
             await osascript(
-              `tell application "Safari" to set bounds of ${getTargetWindowRef()} to {${bounds}}`
+              `tell application "Safari" to set bounds of ${_frontedWindowRef()} to {${bounds}}`
             ).catch(() => {});
           }
         } else {
@@ -4474,7 +4493,7 @@ async function _screenshotFronted({ fullPage }) {
           throw new Error("SCREEN_LOCKED");
         }
         const boundsRaw = await osascript(
-          `tell application "Safari" to return bounds of ${getTargetWindowRef()}`
+          `tell application "Safari" to return bounds of ${_frontedWindowRef()}`
         );
         const [x1, y1, x2, y2] = String(boundsRaw).split(",").map((v) => parseInt(v.trim(), 10));
         const dpr = Math.max(1, Math.round(Number(await runJS("window.devicePixelRatio")) || 1));
@@ -4483,6 +4502,7 @@ async function _screenshotFronted({ fullPage }) {
           const fullFile = tmpFile.replace(/\.png$/, "-full.png");
           const cropFile = tmpFile.replace(/\.png$/, "-crop.jpg");
           try {
+            await _assertSessionTabInFront(windowId);
             // Direct first (VS Code / terminal grant), helper second (launchd daemon has no grant of its own)
             await execFileAsync("/usr/sbin/screencapture", ["-x", fullFile], { timeout: 15000 })
               .catch(() => osascriptFast(`do shell script "/usr/sbin/screencapture -x '${fullFile}'"`, { timeout: 15000 }));
@@ -4505,6 +4525,7 @@ async function _screenshotFronted({ fullPage }) {
         if (e && e.message === "SCREEN_LOCKED") {
           throw new Error("screenshot unavailable — the screen is locked, so the capture would be solid black. Unlock the Mac and retry. (Text-based tools — safari_snapshot / safari_read_page / safari_evaluate — work regardless.)");
         }
+        if (/ — not sent\./.test(e?.message)) throw e; // another page is in front: say so
         // crop path failed too — fall through to the JS canvas method
       }
     }
@@ -4613,7 +4634,7 @@ async function _screenshotElementFronted({ selector }) {
     const tmpFile = join(tmpdir(), `safari-el-${Date.now()}.png`);
     let cropFile = null;
     try {
-      const windowIdRaw = await osascript(`tell application "Safari" to return id of ${getTargetWindowRef()}`).catch(() => null);
+      const windowIdRaw = await osascript(`tell application "Safari" to return id of ${_frontedWindowRef()}`).catch(() => null);
       const windowId = windowIdRaw != null && /^\d+$/.test(String(windowIdRaw).trim()) ? String(windowIdRaw).trim() : null;
       if (!windowId) throw new Error("Cannot get Safari window ID");
 
@@ -5822,7 +5843,7 @@ async function _nativeFileUpload(sel, absPath, safeName) {
   let dlgStatus;
   let filesLen;
   try {
-    dlgStatus = await _clickInputAndDriveDialog(c, absPath);
+    dlgStatus = await _withTargetTabFronted(() => _clickInputAndDriveDialog(c, absPath));
   } finally {
     // 4. Restore the input's original style — also when the click or the dialog threw, or the
     //    page keeps an invisible full-size overlay that swallows clicks.
@@ -5871,6 +5892,7 @@ async function _clickInputAndDriveDialog(c, absPath) {
           set _t to _t + 1
         end repeat
         set _hadSheet to (exists sheet 1 of window 1)
+        if not _hadSheet then return "sheet=false" -- or the path and two Returns go into the page
         delay 0.25
         keystroke "g" using {command down, shift down}
         delay 0.45
@@ -6100,17 +6122,17 @@ export async function savePDF({ path: pdfPath }) {
 
       // Step 2: Save current bounds and resize to capture full page
       const origBounds = await osascript(
-        `tell application "Safari" to return bounds of ${getTargetWindowRef()}`
+        `tell application "Safari" to return bounds of ${_frontedWindowRef()}`
       );
       const captureHeight = Math.min(Number(h) + 100, 16000);
       await osascript(
-        `tell application "Safari" to set bounds of ${getTargetWindowRef()} to {0, 0, ${Number(w)}, ${captureHeight}}`
+        `tell application "Safari" to set bounds of ${_frontedWindowRef()} to {0, 0, ${Number(w)}, ${captureHeight}}`
       );
       await new Promise(r => setTimeout(r, 500)); // Let page reflow
 
       // Step 3: Take screenshot via screencapture -l (window-targeted, NO focus steal)
       const windowIdRaw = await osascript(
-        `tell application "Safari" to return id of ${getTargetWindowRef()}`
+        `tell application "Safari" to return id of ${_frontedWindowRef()}`
       );
       const windowId = windowIdRaw != null && /^\d+$/.test(String(windowIdRaw).trim()) ? String(windowIdRaw).trim() : null;
       if (!windowId) throw new Error("Cannot get Safari window ID for PDF capture");
@@ -6123,13 +6145,13 @@ export async function savePDF({ path: pdfPath }) {
         );
       } catch (err) {
         // Restore bounds on failure
-        await osascript(`tell application "Safari" to set bounds of ${getTargetWindowRef()} to {${origBounds}}`).catch(() => {});
+        await osascript(`tell application "Safari" to set bounds of ${_frontedWindowRef()} to {${origBounds}}`).catch(() => {});
         throw new Error(`PDF screenshot capture failed: ${err.message}`);
       }
 
       // Step 4: Restore original bounds
       await osascript(
-        `tell application "Safari" to set bounds of ${getTargetWindowRef()} to {${origBounds}}`
+        `tell application "Safari" to set bounds of ${_frontedWindowRef()} to {${origBounds}}`
       ).catch(() => {});
     });
   }
