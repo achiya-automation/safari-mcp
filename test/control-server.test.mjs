@@ -101,7 +101,7 @@ test("during a pause a call is answered in under 100 ms and nothing reaches the 
   assert.equal((await server.status()).held, 1, "one agent was refused, however often it asked");
 
   // How things stand, and closing one's own page, work all the same.
-  assert.match((await agent("safari_doctor")).text, /Pause: ON, until \d\d:\d\d\. Only the user ends it/);
+  assert.match((await agent("safari_doctor")).text, /Pause: ON, until \d\d:\d\d\. Only the user ends it, in Safari's toolbar or in a terminal with: npx safari-mcp resume\./);
   assert.equal((await agent("safari_close_tab", { receipt })).isError, false);
   assert.equal(extension.sent("close_tab").at(-1).payload.receipt, receipt);
 

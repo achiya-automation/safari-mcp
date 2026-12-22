@@ -1007,7 +1007,7 @@ export function createControl(deps) {
       if (!hold) return ["", "⏸  Pause: off, browser agents may work"];
       const how = switchHold && hold.until === null
         ? "with the switch in Safari's toolbar. Only the user turns it on again, there"
-        : `${hold.by === "focus" ? "by a Focus of this Mac, " : ""}${untilWords(hold)}. Only the user ends it, in Safari's toolbar or with: npx safari-mcp resume`;
+        : `${hold.by === "focus" ? "by a Focus of this Mac, " : ""}${untilWords(hold)}. Only the user ends it, in Safari's toolbar or in a terminal with: npx safari-mcp resume`;
       return ["", `⏸  Pause: ON, ${how}. Every Safari tool answers PAUSED_BY_USER until then`];
     },
     // Calls back with (state, previous) when the status moves from one state to another.
