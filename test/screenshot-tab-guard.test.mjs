@@ -108,7 +108,7 @@ for (const [way, options] of Object.entries(WAYS)) {
       const picture = await take(app, name);
       assert.equal(picture.drawn, SHOP, name);
       assert.equal(picture.what, name === "safari_screenshot_element" ? "go" : "HTML");
-      assert.match(picture.said, /Drawn by the page itself, because another tab is on show in its window, and stays there\. Videos, frames of other sites and images that other sites do not share can be missing\./);
+      assert.match(picture.said, /Drawn by the page itself, because another tab is on show in its window, and stays there\. Videos, frames of other sites, closed web components and images that other sites do not share can be missing\./);
       assert.equal(/exact: true shows the tab for a moment and captures it\.$/.test(picture.said), name !== "safari_save_pdf", "the way out is named where there is one");
       if (options.extension !== "off") assert.deepEqual(app.log.filter((line) => /^list/.test(line)), [], "the extension alone knows it");
       assertUntouched(app, name);

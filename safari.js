@@ -4233,7 +4233,7 @@ const _DRAWN_BECAUSE = {
 };
 export function drawnNote(how) {
   if (!how.drawn) return "";
-  return `Drawn by the page itself, because ${_DRAWN_BECAUSE[how.drawn]}. Videos, frames of other sites and images that other sites do not share can be missing.` +
+  return `Drawn by the page itself, because ${_DRAWN_BECAUSE[how.drawn]}. Videos, frames of other sites, closed web components and images that other sites do not share can be missing.` +
     (how.of ? ` It ends after ${how.most} of the page's ${how.of} pixels.` : "") + _orShown(how);
 }
 // The other way, where the tool has one (`canShow`) and the tab only is not on show.
