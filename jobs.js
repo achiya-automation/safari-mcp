@@ -272,7 +272,10 @@ export function createJobs({
       page.running++;
       page.at = t;
       if (!AROUND.has(op)) page.doing = doingOf(op);
-      if (url && doingOf(op) === "opening") page.host = hostOf(url) || page.host;
+      if (url && doingOf(op) === "opening") {
+        call.from = page.host;
+        page.host = hostOf(url) || page.host;
+      }
       // The agent acts in the page again, so it no longer waits for the person there. It may have seen for itself
       // that the thing is done, and nobody pressed the button.
       if (ACTS.has(page.doing)) for (const ask of [...asks.values()]) if (!ask.waiting && sameTarget(ask, page)) dropAsk(ask, false);
@@ -307,6 +310,8 @@ export function createJobs({
     const target = call.page && pages.get(call.page.id);
     if (target) { target.running = Math.max(0, target.running - 1); target.at = t; }
     if (error) {
+      // It did not arrive, or was not let in: the page is where its receipt says, else where it was.
+      if (target && call.from !== undefined) target.host = hostOf(addressOf(target.receipt)) || call.from;
       // The extension forgets a receipt when its tab closes, whoever closed it.
       const closed = TAB_IS_GONE.test(error) && pageByReceipt(call.receipt);
       if (closed) finish(closed);

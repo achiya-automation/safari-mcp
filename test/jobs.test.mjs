@@ -341,6 +341,23 @@ test("a refused call shows that its session is alive and nothing else", () => {
   assert.equal(status.left.tabs, 0, "and the page is not left behind while its agent still asks for it");
 });
 
+test("a page is on its way to an address for as long as the call runs; when the call failed it is where it was", () => {
+  const w = world();
+  w.newTab(RECEIPT_A, "https://shop.example/");
+  const host = () => w.jobs.status().jobs[0].host;
+  let onTheWay;
+  const go = (url, error, during = () => {}) => {
+    w.call("safari_navigate", { receipt: RECEIPT_A, url, error, during() { onTheWay = host(); during(); } });
+    return [onTheWay, host()];
+  };
+  // The site may be one that the person keeps agents out of. The list must not say that an agent is there.
+  assert.deepEqual(go("https://www.bank.example/login", "BLOCKED: nothing ran."), ["bank.example", "shop.example"]);
+  w.origins.delete(RECEIPT_A);
+  assert.deepEqual(go("https://www.bank.example/login", "BLOCKED: nothing ran."), ["bank.example", "shop.example"], "also when no receipt says where it is");
+  // It arrived, and only the answer was lost.
+  assert.deepEqual(go("https://docs.example/", "Extension timeout", () => w.origins.set(RECEIPT_A, "https://docs.example")), ["docs.example", "docs.example"]);
+});
+
 test("a session silent for a day is forgotten, with its pages, and they do not come back", () => {
   const other = world();
   other.call("safari_read_page", { receipt: RECEIPT_B });
