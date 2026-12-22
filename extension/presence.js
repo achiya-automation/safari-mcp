@@ -18,7 +18,7 @@
   const LEAVE_MS = 75000; // and then it goes
   const STOPPED_MS = 6000; // the person took over, so it does not stay in the way
   const ARROW = "M0 0v16.4l3.8-3.6 2.6 6.1 3-1.3-2.6-5.9h5.6z";
-  // The agent's name in a sentence comes between these two (private use, so no text contains them).
+  // The agent's name in a sentence comes between these two, and is drawn as its tag: the same one as in the popover.
   const NAME = /\uE000([^\uE001]*)\uE001/;
 
   // The page's own rules reach an element of the page, and `!important` inside the shadow tree is what outranks them.
@@ -40,19 +40,21 @@
 .hollow .tag{background:#fff;color:var(--c);box-shadow:0 0 0 2px var(--c)}
 .wave{position:absolute;left:-24px;top:-24px;width:48px;height:48px;border-radius:50%;opacity:0;border:3px solid var(--c);box-shadow:0 0 0 1px rgba(255,255,255,.75),inset 0 0 0 1px rgba(255,255,255,.75)}
 .ring{position:fixed;opacity:0;box-shadow:0 0 0 2.5px #D04500,0 0 0 4px rgba(255,255,255,.85)}
-.line{--ground:#fff;--ink:#1D1D1F;--c:#D04500;--on:#fff;position:fixed;top:14px;left:50%;translate:-50% 0;width:max-content;max-width:min(600px,calc(100vw - 28px));padding:13px 20px 15px;border-radius:18px;background:var(--ground);color:var(--ink);font:400 19px/1.55 -apple-system,system-ui,sans-serif;letter-spacing:-.01em;text-wrap:pretty;box-shadow:0 0 0 1px rgba(0,0,0,.08),0 10px 34px rgba(0,0,0,.22);transition:opacity .2s}
+.line{--ground:#fff;--ink:#1D1D1F;--c:#D04500;--on:#fff;position:fixed;top:14px;left:50%;translate:-50% 0;width:max-content;max-width:min(600px,calc(100vw - 28px));padding:13px 20px 15px;border-radius:18px;background:var(--ground);color:var(--ink);font:400 19px/1.6 -apple-system,system-ui,sans-serif;letter-spacing:-.01em;text-wrap:balance;box-shadow:0 0 0 1px rgba(0,0,0,.08),0 10px 34px rgba(0,0,0,.22);transition:opacity .2s}
 .line.faint{opacity:.16}
 .line strong{font-weight:650}
-.then{white-space:nowrap}
-.name{position:relative;padding:.02em .45em .1em;margin:0 .08em 0 .5em;border-radius:4px .5em .5em .5em;background:var(--c);color:var(--on);font-weight:650;white-space:nowrap}
-.name svg{position:absolute;left:-.46em;top:-.34em;width:.66em;height:.89em;overflow:visible;fill:var(--c);stroke:var(--ground);stroke-width:3.4;stroke-linejoin:round;paint-order:stroke}
-button{all:unset;pointer-events:auto;cursor:pointer;padding:.05em .5em .12em;border-radius:.42em;background:var(--ink);color:var(--ground);font-weight:650;white-space:nowrap;transition:scale .1s,opacity .15s}
+.then{display:inline-block;max-width:100%}
+.name{position:relative;display:inline-block;margin-left:.68em;padding:0 .4em .08em;border-radius:4px .5em .5em .5em;background:var(--c);color:var(--on);font-weight:650;line-height:1.2;white-space:nowrap}
+[dir="rtl"] .name{margin-left:.8em}
+.name svg{position:absolute;left:-.72em;top:-.16em;width:.75em;height:1.01em;overflow:visible;fill:var(--c);stroke:var(--c);stroke-width:1.6;stroke-linejoin:round}
+button{all:unset;box-sizing:border-box;display:inline-block;max-width:100%;pointer-events:auto;cursor:pointer;padding:.04em .48em .12em;border-radius:.42em;background:var(--ink);color:var(--ground);font-weight:650;line-height:1.25;transition:scale .1s,opacity .15s}
 button:hover{opacity:.86}
-button:active{scale:.96}
+button:active{scale:.97}
 button:disabled{opacity:.45;cursor:default}
-button:focus-visible{outline:3px solid var(--c);outline-offset:2px}
+button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
 @media (prefers-color-scheme:dark){.line{--ground:#2C2C2E;--ink:#F5F5F7;--c:#FF8A50;--on:#1D1D1F;box-shadow:0 0 0 1px rgba(255,255,255,.14),0 10px 34px rgba(0,0,0,.5)}}
 @media (prefers-contrast:more){.me,.ring{--c:#A83800}.line{box-shadow:0 0 0 2px var(--ink)}}
+@media (prefers-contrast:more) and (prefers-color-scheme:light){.line{--c:#A83800}}
 `;
 
   let ui = null; // the drawn elements
@@ -290,7 +292,17 @@ button:focus-visible{outline:3px solid var(--c);outline-offset:2px}
     const { left, right, top, bottom } = element.getBoundingClientRect();
     return { left: left - gap, right: right + gap, top: top - gap, bottom: bottom + gap };
   };
+  // As wide as its longest line, so a sentence of two short lines does not leave half of the box empty.
+  function hug() {
+    const { line } = ui;
+    line.style.width = "";
+    const words = document.createRange();
+    words.selectNodeContents(line);
+    const spare = line.getBoundingClientRect().width - 40 - (words.getBoundingClientRect?.().width || Infinity);
+    if (spare > 1) line.style.width = `${Math.ceil(line.getBoundingClientRect().width - spare) + 1}px`;
+  }
   function measure() {
+    if (!ui.line.hidden) hug();
     const word = ui.line.querySelector("button");
     ui.boxes.line = ui.line.hidden ? null : around(ui.line, 0);
     ui.boxes.word = word && !ui.line.hidden ? around(word, 14) : null;

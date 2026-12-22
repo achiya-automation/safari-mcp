@@ -5760,7 +5760,9 @@ function _pointerTarget(type, { ref, selector, text, x, y, fields, point }) {
   return { ref, selector, x, y, text: type === "click" ? text : undefined };
 }
 
-const _pointerName = (agent) => (agent === "Claude" && browser.i18n?.getMessage("agent_claude")) || agent;
+// The two marks that make a tag of a name in the sentence on the page are never part of a name.
+const _pointerName = (agent) => (agent === "Claude" && browser.i18n?.getMessage("agent_claude"))
+  || String(agent).replace(/[\uE000\uE001]/g, "");
 
 async function _pointTo(type, payload, tab) {
   if (!payload._agent || _pointerOff || !Number.isInteger(tab?.id) || _POINTER_NEVER.has(type)) return;

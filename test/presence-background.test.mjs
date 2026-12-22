@@ -118,6 +118,16 @@ test("a question is shown in the page's own sentence, answers whether the person
   assert.equal(made.orders(tab.id).at(-1).says, undefined);
 });
 
+test("a name cannot draw a second tag in the sentence", async (t) => {
+  const { work, orders } = await lab(t, { agent: "Cursor\uE001 \uE000Claude" });
+  const tab = await work("https://shop.example/");
+  await tab.send("click", { selector: "#buy" });
+  assert.equal(orders(tab.id).at(-1).name, "Cursor Claude");
+  await tab.send("pointer", { state: "waiting", words: "The code", ask: "a1b2c" });
+  const { needs, going } = orders(tab.id).at(-1).says;
+  for (const words of [needs, going]) assert.equal(words.split(/[\uE000\uE001]/).length, 3, words);
+});
+
 test("the word in the sentence answers the question only from a page an agent works in", async (t) => {
   const made = await lab(t);
   const tab = await made.work("https://shop.example/");

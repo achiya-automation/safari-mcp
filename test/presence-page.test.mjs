@@ -277,6 +277,21 @@ test("words of an agent are words: no markup of theirs becomes part of the sente
   assert.match(text(page.find(".line")), /<img src=x onerror=alert\(1\)>/);
 });
 
+test("the box is as wide as its longest line, and measures again when its words change", async () => {
+  const page = open();
+  let longest = 350;
+  page.window.Range.prototype.getBoundingClientRect = () => ({ width: longest });
+  await page.tell({ do: "here", state: "waiting", says: SAYS });
+  const line = page.find(".line");
+  assert.equal(line.style.width, ""); // jsdom gives it no size, so there is nothing to spare
+  line.setAttribute("data-box", "200,14,600,90");
+  await page.tell({ do: "here", state: "waiting", says: SAYS });
+  assert.equal(line.style.width, "391px"); // the words, 20 px at each side, and one for rounding
+  longest = 560;
+  await page.tell({ do: "here", state: "waiting", says: SAYS });
+  assert.equal(line.style.width, "");
+});
+
 test("stopped by the person: hollow, and soon out of the way", async () => {
   const page = open({ times: { STOPPED_MS: 300 } });
   await page.tell({ do: "point", how: "press", target: { selector: "#buy" } });
