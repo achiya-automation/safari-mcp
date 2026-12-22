@@ -7,6 +7,7 @@ import Foundation
 /// notifications. It prints one line of JSON for everything that happens, and ends when the app would.
 /// Lines it understands:
 ///   press <id> <kind> [done]   the person pressed a notification, or the button below it
+///   front <yes | no>           whether macOS has put the app in front, as it does after a press
 ///   window <open | closed>     the app's own window
 ///   allow | refuse             the answer to macOS, after "slow"
 @main struct Tool {
@@ -20,7 +21,8 @@ import Foundation
             read: { (try? JSONDecoder().decode([String].self, from: Data(contentsOf: memory))) ?? [] },
             write: { try! JSONEncoder().encode($0).write(to: memory) }))
 
-        var hasWindow = false
+        var hasWindow = false, isInFront = true
+        notices.isInFront = { isInFront }
         let departure = Departure(after: .milliseconds(500), unless: { hasWindow || notices.isNeeded }) { say(["left": true]); exit(0) }
         notices.onChange = departure.consider
         let following = Task { await feed.follow() }
@@ -32,6 +34,7 @@ import Foundation
                 case "press":
                     let press = Notices.Press(id: words[1], kind: .init(rawValue: words[2])!, isDone: words.last == "done" && words.count > 3)
                     Task { say(["next": String(describing: await notices.carryOut(press))]) }
+                case "front": isInFront = words[1] == "yes"
                 case "window":
                     hasWindow = words[1] == "open"
                     departure.consider()

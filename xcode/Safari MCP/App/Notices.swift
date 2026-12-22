@@ -54,6 +54,9 @@ final class Notices {
 
     /// Told after every change, because it may be time to leave.
     var onChange: () -> Void = {}
+    /// Whether macOS has put this app in front. It does so when a notification is pressed, a moment before or
+    /// after it tells the app about the press.
+    var isInFront: () -> Bool = { true }
 
     private let feed: ControlFeed
     private let board: any NoticeBoard
@@ -149,10 +152,22 @@ final class Notices {
             // A refusal means that the question is not open any more, and then nothing is left to do.
             _ = await send(.answered(id: press.id))
             return .nothing
-        case .ask: return await send(.show(id: press.id)) ? .safari : .window(fixing: false)
+        case .ask:
+            guard await send(.show(id: press.id)) else { return .window(fixing: false) }
+            await comeInFront()
+            return .safari
         case .trouble: return .window(fixing: true)
-        case .done: return .agent
+        case .done:
+            await comeInFront()
+            return .agent
         }
+    }
+
+    /// Only the app in front can give its place to another one, and one that came forward earlier would be
+    /// behind this app a moment later. Should macOS leave this app where it is, a second is enough to wait.
+    private func comeInFront() async {
+        let deadline = Date() + 1
+        while !isInFront(), Date() < deadline { try? await Task.sleep(for: .milliseconds(20)) }
     }
 
     private func send(_ call: ControlClient.Call) async -> Bool {

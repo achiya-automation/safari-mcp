@@ -41,7 +41,15 @@ enum SafariApp {
 
     /// Its windows stay in their order, so the page that was just brought forward is the one in front.
     static func comeForward() {
-        guard let safari = NSRunningApplication.runningApplications(withBundleIdentifier: id).first else { return }
-        if #available(macOS 14.0, *) { safari.activate(from: .current) } else { safari.activate() }
+        _ = NSRunningApplication.runningApplications(withBundleIdentifier: id).first?.comeForward()
+    }
+}
+
+extension NSRunningApplication {
+    /// Gives this other app the place in front. macOS asks the one that is there to step back for it first.
+    @MainActor func comeForward() -> Bool {
+        guard #available(macOS 14.0, *) else { return activate() }
+        NSApp.yieldActivation(to: self)
+        return activate(from: .current)
     }
 }

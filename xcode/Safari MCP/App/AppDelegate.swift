@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Safari MCP or a notification started the app. Neither asks for the window.
     private var wasCalled = false
     private var pressedAt = Date.distantPast
+    private var activeAt = Date.distantPast
 
     private static let posted = Notices.Memory(
         read: { UserDefaults.standard.stringArray(forKey: "postedNotices") ?? [] },
@@ -37,6 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         board.isInFrontOfThem = { [weak self] in NSApp.isActive && self?.feed.isWatched == true }
         board.start()
         notices.onChange = { [weak self] in self?.departure.consider() }
+        notices.isInFront = { [unowned self] in NSApp.isActive || activeAt > pressedAt }
         feed.keepInStep(AgentsSwitch.redraw)
     }
 
@@ -58,7 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if isOpen { show() } else { showUnlessPressed() }
+        if !isOpen { showUnlessPressed() } else if !wasPressed { show() }
         return false
     }
 
@@ -67,9 +69,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func showUnlessPressed() {
         Task {
             try? await Task.sleep(for: .milliseconds(300))
-            if Date().timeIntervalSince(pressedAt) > 1.5 { show() }
+            if !wasPressed { show() }
         }
     }
+
+    private var wasPressed: Bool { Date().timeIntervalSince(pressedAt) < 1.5 }
+
+    func applicationDidBecomeActive(_ notification: Notification) { activeAt = Date() }
 
     // MARK: The window
 

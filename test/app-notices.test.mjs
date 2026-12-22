@@ -262,6 +262,32 @@ describe("the person presses a notification", { skip: noSwift, concurrency: true
     assert.equal(await app.see("next", { from }), "agent", "the answer is where the person asked");
     assert.deepEqual(mcp.calls, [], "there is no page to show");
   });
+
+  test("and another app comes forward only when this one is in front and can make room for it", async () => {
+    const mcp = await server([CODE]);
+    const app = start(mcp.port);
+    await app.see("posted");
+    app.say("front no");
+    app.say("press a1 ask");
+    app.say("press d1 done");
+    await moment(300);
+    assert.deepEqual(app.all("next"), []);
+    app.say("front yes");
+    await app.see("next");
+    await app.see("next", { from: app.events.findIndex((event) => "next" in event) + 1 });
+    assert.deepEqual(app.all("next").sort(), ["agent", "safari"]);
+  });
+
+  test("or after a second, should macOS leave this app where it is", async () => {
+    const mcp = await server([CODE]);
+    const app = start(mcp.port);
+    await app.see("posted");
+    app.say("front no");
+    const pressed = Date.now();
+    app.say("press d1 done");
+    assert.equal(await app.see("next"), "agent");
+    assert.ok(Date.now() - pressed >= 1000);
+  });
 });
 
 describe("the words of a notification", { skip: noWords }, () => {
