@@ -1895,15 +1895,16 @@ async function handleCommand(type, payload) {
         world: "MAIN",
         func: () => { window.onbeforeunload = null; },
       })).catch(() => {});
+      const since = Date.now();
       await browser.tabs.update(tabId, { url: payload.url });
-      await waitForTabLoad(tabId, payload.timeout || 30000);
+      const still = await waitForTabLoad(tabId, payload.timeout || 30000, since);
 
-      await _untilPageShows(tabId, payload.url);
+      if (!still) await _untilPageShows(tabId, payload.url);
 
       const updated = await browser.tabs.get(tabId);
       // Update this session's cache with new URL so subsequent commands target this tab
       _setSessionTab(sessionId, updated.id, updated.url, payload._turn);
-      return { title: updated.title, url: updated.url };
+      return { title: updated.title, url: updated.url, ...still };
     }
 
     case "go_back": {
@@ -1923,10 +1924,11 @@ async function handleCommand(type, payload) {
     }
 
     case "reload": {
+      const since = Date.now();
       await browser.tabs.reload(tabId, { bypassCache: payload.hard || false });
-      await waitForTabLoad(tabId);
+      const still = await waitForTabLoad(tabId, 30000, since);
       const updated = await browser.tabs.get(tabId);
-      return { title: updated.title, url: updated.url };
+      return { title: updated.title, url: updated.url, ...still };
     }
 
     // --- Page Info ---
@@ -3121,8 +3123,9 @@ async function handleCommand(type, payload) {
         world: "MAIN",
         func: () => { window.onbeforeunload = null; },
       })).catch(() => {});
+      const since = Date.now();
       await browser.tabs.update(tabId, { url: payload.url });
-      await waitForTabLoad(tabId, payload.timeout || 30000);
+      const still = await waitForTabLoad(tabId, payload.timeout || 30000, since);
       // Update the session cache like every other navigation command — without this,
       // the next command within TAB_CACHE_MS resolved against the PRE-navigation URL
       // and could fall through to the user's active tab.
@@ -3134,8 +3137,8 @@ async function handleCommand(type, payload) {
       const results = await _withInjectionDeadline(browser.scripting.executeScript({
         target: { tabId },
         world: "MAIN",
-        func: (ml) => JSON.stringify({ title: document.title, url: location.href, text: document.body.innerText.substring(0, ml) }),
-        args: [maxLen],
+        func: (ml, more) => JSON.stringify({ title: document.title, url: location.href, text: document.body.innerText.substring(0, ml), ...more }),
+        args: [maxLen, still || {}],
       }), 10000, "the page did not hand over its text within 10s; read it with safari_read_page");
       return results[0]?.result;
     }
@@ -5904,7 +5907,16 @@ async function execTextAcrossFrames(func, args = [], tabId = null) {
   }
 }
 
-async function waitForTabLoad(tabId, timeout = 30000) {
+// A picture, an advert or a chat window that never comes keeps a page "loading" for as long as anyone waits
+// for it, though the page can long be read and used. So for a caller that gives `since`, the moment before
+// it sent the tab to the page, the wait is over as well when the page's own document has been complete for
+// _USABLE_AFTER_MS and shows something. The answer is then a note for the agent.
+const _USABLE_AFTER_MS = 5000;
+const _STILL_LOADING = {
+  note: "The page can be read and used, but part of it, such as a picture or an advert, has not finished loading.",
+};
+
+async function waitForTabLoad(tabId, timeout = 30000, since = 0) {
   // Check if already complete BEFORE registering listeners (prevents missing instant-complete events)
   try {
     const tab = await browser.tabs.get(tabId);
@@ -5912,34 +5924,56 @@ async function waitForTabLoad(tabId, timeout = 30000) {
   } catch { return; } // Tab already gone
 
   return new Promise((resolve) => {
-    function cleanup() {
+    let nextLook = since ? setTimeout(look, _USABLE_AFTER_MS) : null;
+    const timer = setTimeout(finish, timeout);
+
+    function finish(how) {
       clearTimeout(timer);
+      clearTimeout(nextLook);
+      nextLook = null;
       browser.tabs.onUpdated.removeListener(updateListener);
       browser.tabs.onRemoved.removeListener(removeListener);
+      resolve(how);
     }
 
-    const timer = setTimeout(() => {
-      cleanup();
-      resolve();
-    }, timeout);
-
     function updateListener(id, changeInfo) {
-      if (id === tabId && changeInfo.status === "complete") {
-        cleanup();
-        resolve();
-      }
+      if (id === tabId && changeInfo.status === "complete") finish();
     }
 
     function removeListener(id) {
-      if (id === tabId) {
-        cleanup();
-        resolve(); // Tab was closed — no point waiting
-      }
+      if (id === tabId) finish(); // Tab was closed — no point waiting
+    }
+
+    async function look() {
+      const page = await _withInjectionDeadline(browser.scripting.executeScript({ target: { tabId }, func: _lookAtPage }))
+        .then((results) => results[0]?.result, () => null);
+      if (!nextLook) return; // it has loaded meanwhile
+      // Until the new site answers, the tab still shows the page that was there before.
+      const usableMs = page?.born >= since ? page.readyMs : 0;
+      if (usableMs >= _USABLE_AFTER_MS && page.shows === "content") return finish(_STILL_LOADING);
+      nextLook = setTimeout(look, Math.max(_USABLE_AFTER_MS - usableMs, 1000));
     }
 
     browser.tabs.onUpdated.addListener(updateListener);
     browser.tabs.onRemoved.addListener(removeListener);
   });
+}
+
+/** Runs in the page: when it was born, for how long its own document has been complete, and what there is to see. */
+function _lookAtPage() {
+  const root = document.body || document.documentElement;
+  const visible = (selector) => [...document.querySelectorAll(selector)].some((el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  });
+  const text = String((root && (root.innerText === undefined ? root.textContent : root.innerText)) || "").trim();
+  const spins = text.length < 50 && visible('[class*="loading"],[class*="spinner"],[class*="skeleton"],[aria-busy="true"]');
+  const readyAt = performance.getEntriesByType("navigation")[0]?.domContentLoadedEventEnd;
+  return {
+    born: performance.timeOrigin,
+    readyMs: readyAt ? performance.now() - readyAt : 0,
+    shows: spins ? "loading" : text || visible("img,svg,canvas,video,iframe,frame,object,embed,input,button,select,textarea") ? "content" : "nothing",
+  };
 }
 
 // A page can say that it has loaded before it has drawn anything, so it gets a moment for that. One
@@ -5951,16 +5985,7 @@ async function _untilPageShows(tabId, url) {
   const end = Date.now() + _DRAWS_ITSELF_MS;
   let shows;
   for (;;) {
-    shows = await execInTab(() => {
-      const root = document.body || document.documentElement;
-      const visible = (selector) => [...document.querySelectorAll(selector)].some((el) => {
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
-      });
-      const text = String((root && (root.innerText === undefined ? root.textContent : root.innerText)) || "").trim();
-      if (text.length < 50 && visible('[class*="loading"],[class*="spinner"],[class*="skeleton"],[aria-busy="true"]')) return "loading";
-      return text || visible("img,svg,canvas,video,iframe,frame,object,embed,input,button,select,textarea") ? "content" : "nothing";
-    }, [], tabId).catch(() => "content");
+    shows = await execInTab(_lookAtPage, [], tabId).then((page) => page.shows, () => "content");
     const left = end - Date.now();
     if (shows === "content" || left <= 0) break;
     await sleep(Math.min(250, left));

@@ -44,6 +44,7 @@ function event() {
 
 // A page with just enough of a document for the functions the background injects. What kind of page
 // it is stands in its address: "?says=Hi" its whole text, "?draws=300" the ms until it shows any,
+// "?ready=300" the ms until its own document is complete (its pictures come after that, see "?load="),
 // "?spins" a loading sign, "?picture" one picture, "?refuses=page" (or "all") a policy that lets no
 // script string into the page's own world (or into the extension's beside it either).
 function makePage(url) {
@@ -66,8 +67,15 @@ function makePage(url) {
     },
   };
   if (kind.has("draws")) setTimeout(() => { document.body.innerText = text; }, Number(kind.get("draws")));
+  const born = Date.now();
+  const readyAfter = Number(kind.get("ready") || 1);
+  const clock = {
+    timeOrigin: born,
+    now: () => Date.now() - born,
+    getEntriesByType: () => [{ domContentLoadedEventEnd: clock.now() < readyAfter ? 0 : readyAfter }],
+  };
   const made = (own, strings) => {
-    const world = { document, location: { href: url }, Event, URL, setTimeout, clearTimeout, console, ...own };
+    const world = { document, location: { href: url }, performance: clock, Event, URL, setTimeout, clearTimeout, console, ...own };
     world.window = world.top = world.self = world;
     return vm.createContext(world, { codeGeneration: { strings, wasm: false } });
   };
@@ -155,11 +163,12 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
     if (active || inWindow(windowId).length === 1) select(tab.id);
     return tab;
   };
-  // "?answers=900" in an address: the site takes 900 ms to answer, and the tab shows until then what it
-  // showed before. "?load=300": from then on the page loads for 300 ms.
+  // "?answers=900" in an address: the site takes 900 ms to answer, and the tab, which is loading, shows
+  // until then what it showed before. "?load=300": from then on the page loads for 300 ms.
   const load = (tab, url) => {
     const late = Number(/[?&]answers=(\d+)/.exec(url)?.[1] || 0);
     if (!late) return arrive(tab, url);
+    tab.status = "loading";
     setTimeout(() => { if (tabs.has(tab.id)) arrive(tab, url); }, late);
   };
   const arrive = (tab, url) => {

@@ -91,8 +91,8 @@ test("the heartbeat names the commands that still run", async (t) => {
   const { bridge } = await lab(t);
   const a = await bridge.open("A", "https://a.example/");
   const b = await bridge.open("B", "https://b.example/");
-  const one = a.send("navigate", { url: "https://a.example/n?load=5600" });
-  const two = b.send("navigate", { url: "https://b.example/n?load=5600" });
+  const one = a.send("navigate", { url: "https://a.example/n?ready=5600&load=5600" });
+  const two = b.send("navigate", { url: "https://b.example/n?ready=5600&load=5600" });
   const beat = await until(() => bridge.state.beats.find((each) => each.running?.length === 2), "a heartbeat");
   assert.deepEqual([...beat.running].sort(), [one.id, two.id].sort());
   await Promise.all([one, two]);
@@ -200,7 +200,7 @@ test("a server from before lanes gets one command after the other, and plain hea
   const b = await bridge.open("B", "https://b.example/", undefined);
   safari.seen.maxLoads = 0;
   await Promise.all([
-    a.send("navigate", { url: "https://a.example/n?load=5300" }, undefined),
+    a.send("navigate", { url: "https://a.example/n?ready=5300&load=5300" }, undefined),
     b.send("navigate", { url: "https://b.example/n?load=100" }, undefined),
   ]);
   assert.equal(safari.seen.maxLoads, 1);

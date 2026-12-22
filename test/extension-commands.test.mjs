@@ -175,6 +175,52 @@ test("a page that draws itself after loading is waited for, not loaded again", a
   assert.deepEqual(safari.seen.reloads, []);
 });
 
+// The last picture of these pages comes after a minute.
+const soon = { tune: { _USABLE_AFTER_MS: 300 } };
+
+test("a page whose last picture never comes holds nobody up once it can be used, and the answer says so", async (t) => {
+  const { bridge, safari } = await lab(t, soon);
+  const tab = await bridge.open("A", "https://a.example/");
+  const url = "https://a.example/?ready=400&load=60000";
+  const { result, ms } = await tab.send("navigate", { url, timeout: 20000 });
+  assert.equal(result.url, url);
+  assert.match(result.note, /can be read and used, but part of it, such as a picture or an advert, has not finished loading/);
+  assert.ok(ms >= 700 && ms < 10000, `it took ${ms}ms`);
+
+  const read = JSON.parse((await tab.send("navigate_and_read", { url: url + "&again", timeout: 20000 })).result);
+  assert.match(read.text, /text of/);
+  assert.match(read.note, /has not finished loading/);
+
+  const again = await tab.send("reload", {});
+  assert.match(again.result.note, /has not finished loading/);
+  assert.ok(again.ms < 10000, `it took ${again.ms}ms`);
+  assert.equal(safari.seen.reloads.length, 1, "it was loaded again only when that was asked for");
+});
+
+test("what the tab showed before the new site answers does not count as the page", async (t) => {
+  const { bridge } = await lab(t, soon);
+  const tab = await bridge.open("A", "https://a.example/");
+  await sleep(400); // the page it leaves has been complete for long enough
+  const url = "https://a.example/?answers=1500&load=60000";
+  const { result, ms } = await tab.send("navigate", { url, timeout: 20000 });
+  assert.equal(result.url, url);
+  assert.ok(ms >= 1800, `it took ${ms}ms`);
+});
+
+test("a page that shows nothing yet is waited for, and one that has loaded in time says nothing about it", async (t) => {
+  const { bridge, safari } = await lab(t, soon);
+  const tab = await bridge.open("A", "https://a.example/");
+  for (const kind of ["draws=1500&load=1500", "spins=1&says=Loading&load=1500"]) {
+    const { result, ms } = await tab.send("navigate", { url: "https://a.example/?" + kind, timeout: 20000 });
+    assert.ok(ms >= 1500, `${kind} took ${ms}ms`);
+    assert.equal(result.note, undefined, kind);
+  }
+  const before = safari.seen.injected.length;
+  const { result } = await tab.send("navigate", { url: "https://a.example/?load=60" });
+  assert.deepEqual(Object.keys(result), ["title", "url"]);
+  assert.ok(safari.seen.injected.length - before <= 3, "a page that loads in time is looked at no more often than before");
+});
+
 test("a page that stays empty is loaded once more, unless its address carries a sign-in's answer", async (t) => {
   const { bridge, safari } = await lab(t, quick);
   const tab = await bridge.open("A", "https://a.example/");
