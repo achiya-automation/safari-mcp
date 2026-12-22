@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { promisify } from "node:util";
 import { DOWNLOAD_URL, SAFARI_NEEDED, SETUP_GUIDE } from "../setup.js";
 import { FILE_NAME } from "../scripts/build-mcpb.mjs";
@@ -39,6 +39,17 @@ test("the commands in the setup guide are the ones that work", () => {
 test("up to the terminal part, the setup guide uses no word that only a developer knows", () => {
   const words = forPeople.replace(/\]\([^)]*\)/g, "]").replaceAll("Safari MCP", "");
   assert.deepEqual(words.match(/\b(MCP|servers?|bridge|daemon|ports?|tokens?|sessions?|workers?|pair\w*|terminal|command|JSON|config\w*|npx|npm|node|safari_\w+)\b/gi), null);
+});
+
+// The setting lets every program that may control Safari into every page, and with the extension
+// nearly nothing needs it. Yet it stood first in every list of steps, and could come back into one.
+test("a document that names the hidden Safari setting says in the same line what the extension makes of it", () => {
+  const docs = readdirSync(new URL("../docs/", import.meta.url)).filter((name) => name.endsWith(".md")).map((name) => `docs/${name}`);
+  for (const file of ["SECURITY.md", "CONTRIBUTING.md", "scripts/postinstall.cjs", ...docs]) {
+    const alone = read(file).split("\n").filter((line) => line.includes("Allow JavaScript from Apple Events") && !/extension/i.test(line));
+    assert.deepEqual(alone, [], file);
+  }
+  assert.doesNotMatch(guide, /Apple Events/, "the guide for people has no need of it");
 });
 
 // The guide and the message after an install send people to this command. A cli.js that does not
