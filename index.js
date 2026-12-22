@@ -8,14 +8,14 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { startTransport } from "./transport.js";
-import { currentSessionId } from "./session-context.js";
+import { currentSessionId, sessionCtx } from "./session-context.js";
 import { z } from "zod";
 import * as safari from "./safari.js";
 import { textResult, jsonResult, imageResult, errorResult, evalResult } from "./response.js";
 import {
   OWNERSHIP_DIR, BLANK_TAB_SENTINEL,
   _openedTabs, _ownedTabURLs,
-  _isURLOwned, _markBlankTabOpened, _addOwnedURL, _removeOwnedURL, _trackTab, _untrackTab,
+  _isURLOwned, _markBlankTabOpened, _addOwnedURL, _removeOwnedURL, _trackTab, _untrackTab, _closedTabs,
   _sessionTabs, _trackedAtIndex,
   allowUserTabs,
 } from "./ownership-state.js";
@@ -298,7 +298,7 @@ async function _evictOldestTab(sessionId) {
       if (!_receiptToken(info.receipt)) break;
       continue;
     }
-    _untrackTab(key);
+    _untrackTab(key, outcome === "closed" ? `a session keeps ${MAX_TABS} tabs, and it was your oldest` : "");
     open--;
     if (outcome === "closed") {
       console.error(`[Safari MCP] Tab limit (${MAX_TABS}) reached for this session — closed its oldest tab (${_safeUrlForOutput(info.url)})`);
@@ -322,14 +322,14 @@ async function _evictOldestTab(sessionId) {
 // tabs it opened. They used to stay open until the daemon restarted, up to MAX_TABS for every
 // finished session. A tab whose close failed stays tracked, so shutdown and the memory sweep
 // still see it. Idea from PR #202 by @fahadjibransheikh.
-async function _closeSessionTabs(sessionId) {
+async function _closeSessionTabs(sessionId, why = "the session that opened it ended") {
   const key = `${SESSION_ID}:${sessionId}`;
   _activeReceipts.delete(key);
   let closed = 0;
   for (const [tabKey, info] of _sessionTabs(key)) {
     const outcome = await _oneCloseAtATime(() => _closeTrackedTab(info));
     if (outcome === "failed") continue;
-    _untrackTab(tabKey);
+    _untrackTab(tabKey, outcome === "closed" ? why : "");
     if (outcome === "closed") closed++;
   }
   if (closed) console.error(`[Safari MCP] Session ${sessionId.slice(0, 8)} ended — closed its ${closed} tab(s)`);
@@ -352,7 +352,7 @@ function _evictionReport(info) {
 function _untrackClosedTab({ receipt = "", marker = "" }) {
   const token = _receiptToken(receipt);
   for (const [key, info] of _openedTabs) {
-    if ((token && _receiptToken(info.receipt) === token) || (marker && info.marker === marker)) _untrackTab(key);
+    if ((token && _receiptToken(info.receipt) === token) || (marker && info.marker === marker)) _untrackTab(key, "with safari_close_tab");
   }
 }
 
@@ -504,8 +504,8 @@ async function _closeOldestMCPTab() {
   if (oldestIdx !== null) {
     // By its identity, like the tab cap: an extension-opened tab carries a receipt, not a
     // marker, and a marker-only close forgot it here without freeing anything.
-    await _oneCloseAtATime(() => _closeTrackedTab(_openedTabs.get(oldestIdx)));
-    _untrackTab(oldestIdx);
+    const outcome = await _oneCloseAtATime(() => _closeTrackedTab(_openedTabs.get(oldestIdx)));
+    _untrackTab(oldestIdx, outcome === "closed" ? "Safari was short of memory, and it was the oldest" : "");
   }
 }
 
@@ -2421,7 +2421,7 @@ function _sanitizeTabResult(value) {
 // site's choice (see run_script's newTab). Skipped when a call alongside has made another tab the
 // session's current one: the navigated page is not that tab's.
 function _pinNavigatedUrl(url, usedReceipt) {
-  if ((usedReceipt || "") !== (_getActiveReceipt() || "")) return;
+  if (_receiptToken(usedReceipt) !== _getActiveReceipt()) return;
   safari.setActiveTabURL(url);
 }
 
@@ -2861,12 +2861,128 @@ function _assertTabOwnership(opType, extensionPayload = {}) {
   }
 }
 
-function _withRotationAdvice(err) {
-  // The receipt goes in "args": the tool's schema drops a key beside "action", and getReceipt then
-  // rotated the session's current tab, or was refused after a reconnect.
-  err.message += " Likely cause: the tab moved to another origin after the receipt was minted (redirect/login). " +
-    "Rotate it with safari_run_script [{\"action\":\"getReceipt\",\"args\":{\"receipt\":\"<old receipt>\"}}], or reopen with safari_new_tab.";
-  return err;
+// ========== A TAB THAT MOVED ON ==========
+// A receipt is for the site its tab showed when it was issued, so a redirect, a login page or a followed link ends it.
+// The caller did nothing wrong and holds the only name of its tab: the server renews the receipt by itself, and the old
+// name keeps working (_receiptAliases). A read, a wait, a close and a navigation then go on at the new address without
+// asking, and so does the first command after the tab was sent somewhere, which was meant for wherever that address
+// leads. Any other command was meant for the page the caller last saw, and is not repeated on another site.
+const _FOLLOWS_ITS_TAB = new Set([..._noOwnershipCheck, "wait_for", "close_tab", "navigate", "navigate_and_read"]);
+// Their replies name the page, or there is none left to name.
+const _SAYS_WHERE_THE_TAB_IS = new Set(["close_tab", "navigate", "navigate_and_read", "switch_tab"]);
+
+// The receipts of the tabs that were sent somewhere and have not told a caller since what they show (_noteWhatWasSeen).
+const _unseenTabs = new Set();
+const _namesOf = (names, receipt) => [...names].filter((name) => _receiptToken(name) === receipt);
+
+const _tabError = (text, ran = "no") => Object.assign(new Error(`Tab safety: ${text}`), { code: "TAB", ran });
+
+// `op` was sent to the tab of `receipt` and refused with `refusal`. Returns the receipt to send it with again, or throws
+// what the caller should hear. `moves`: how often the tab moved during this call. `ran`: a page tool had already worked in
+// the tab. `sentIt`: and sent it there itself, by the click or the form the caller asked for.
+async function _followTab(op, receipt, refusal, { moves = 1, ran = false, sentIt = false } = {}) {
+  const reason = String(refusal?.message || refusal);
+  // A call alongside may have renewed the receipt while this command was on its way.
+  const renewed = _receiptToken(receipt) !== receipt;
+  if (!/not valid for this origin/.test(reason) && !(renewed && /no record of that receipt/.test(reason))) {
+    const closed = /no record of that receipt|the receipt's tab is closed/.test(reason) && _howItClosed(receipt);
+    if (!closed) throw refusal;
+    throw Object.assign(_tabError(`nothing ran. That tab was closed ${closed}. Open the address again with safari_new_tab.`), { closed });
+  }
+  const goesOn = sentIt || (!ran && (_FOLLOWS_ITS_TAB.has(op) || _namesOf(_unseenTabs, _receiptToken(receipt)).length > 0));
+  const from = _receiptOrigins.get(receipt);
+  const { fresh, now } = await _renewReceipt(receipt, from);
+  const to = now || _receiptOrigins.get(fresh) || "another site";
+  const moved = `moved ${from ? `from ${from} ` : ""}to ${to}`;
+  if (moves > 3) {
+    throw _tabError(`nothing ran. The tab keeps moving from one site to the next (now ${to}). Wait for the page with safari_wait_for, then repeat the call.`);
+  }
+  if (ran && !goesOn) {
+    throw _tabError(`safari_${op} ran only in part. The tab ${moved} while it was at work. Your receipt works again; look at the page before you repeat the call.`, "maybe");
+  }
+  if (!goesOn) {
+    throw _tabError(`nothing ran. The tab ${moved} since your last call (a redirect or a login page). Your receipt works again; repeat the call if that is the page you mean.`);
+  }
+  const call = sessionCtx.getStore()?.call;
+  if (call && !sentIt && !_SAYS_WHERE_THE_TAB_IS.has(op)) call.moved = { from: call.moved ? call.moved.from : from, to };
+  return fresh;
+}
+
+// One renewal of a receipt at a time. The extension retires the old one with it, so a second renewal asked for alongside
+// would be refused, as would be one that comes after safari_navigate has renewed the receipt.
+const _renewals = new Map();
+function _renewReceipt(receipt, from) {
+  const known = () => (_receiptToken(receipt) !== receipt ? { fresh: _receiptToken(receipt) } : null);
+  if (known()) return known();
+  if (_renewals.has(receipt)) return _renewals.get(receipt);
+  const renewal = (async () => {
+    let reason = "the extension gave no new one";
+    try {
+      const target = { receipt, sessionId: `${SESSION_ID}:${currentSessionId()}` };
+      const issued = _sanitizeTabResult(await sendToExtension("get_tab_receipt", target, 30000));
+      if (issued?.receipt) {
+        _aliasReceipt(receipt, issued.receipt);
+        // safari.js may hold an address of this tab that the session never registered, where a redirect took an
+        // AppleScript load, and would refuse the next action for it.
+        if (_getActiveReceipt() === issued.receipt) safari.setActiveTabFromExtension(issued.index, null);
+        return { fresh: issued.receipt, now: issued.safeUrl };
+      }
+    } catch (error) {
+      if (known()) return known();
+      reason = String(error?.message || error);
+      if (reason.includes("Tab safety:")) throw error;
+    }
+    throw _tabError(/Cannot issue a receipt for this tab URL/.test(reason)
+      ? "nothing ran. The tab is on a page without a web address now, where no tool can reach it. Open the address again with safari_new_tab."
+      : `nothing ran. The tab moved ${from ? `from ${from} ` : ""}to another site since your last call, and its receipt could not be renewed just now (${reason}). Repeat the call.`);
+  })().finally(() => _renewals.delete(receipt));
+  _renewals.set(receipt, renewal);
+  return renewal;
+}
+
+// How a tab this server closed came to be closed: "4 min ago (a session keeps 6 tabs, and it was your oldest)". Empty for
+// a tab it did not close: the person did, or the receipt was never issued.
+function _howItClosed(receipt) {
+  const { at, why } = _closedTabs.get(_namesOf(_closedTabs.keys(), receipt)[0]) || {};
+  if (!at) return "";
+  const minutes = Math.floor((Date.now() - at) / 60000);
+  return `${minutes < 1 ? "less than a minute" : minutes < 120 ? `${minutes} min` : `${Math.floor(minutes / 60)} h`} ago (${why})`;
+}
+
+// Whether the caller has heard what a tab shows, asked by _followTab. A tool that opens a page tells an address and a
+// title at most; every other reply is about the page itself. An error tells nothing.
+const _SENDS_ITS_TAB_ON = new Set(["new_tab", "wait_for_new_tab", "navigate", "go_back", "go_forward", "reload"]);
+const _NOT_ABOUT_A_TAB = new Set(["list_tabs", "reload_extension", "run_script", "doctor", "wait", "clipboard_read", "clipboard_write"]);
+function _noteWhatWasSeen(name, args, reply) {
+  const op = name.replace(/^safari_/, "");
+  if (_NOT_ABOUT_A_TAB.has(op)) return;
+  const text = String(reply?.content?.[0]?.text ?? "");
+  let named = args?.receipt;
+  if (op === "new_tab" || op === "wait_for_new_tab") {
+    try { named = JSON.parse(text).receipt; } catch { return; }
+  }
+  const receipt = _receiptToken(named) || _getActiveReceipt();
+  if (!receipt) return;
+  for (const one of _namesOf(_unseenTabs, receipt)) _unseenTabs.delete(one);
+  // A click that followed a link answers "Navigated to: <address>".
+  if (_SENDS_ITS_TAB_ON.has(op) || text.startsWith("Navigated to: ")) _unseenTabs.add(receipt);
+  if (_unseenTabs.size > 500) _unseenTabs.delete(_unseenTabs.values().next().value);
+}
+
+// One call of a tool: what the wrapper in buildServer runs around every handler.
+async function _runTool(name, handler, args, extra) {
+  const call = { moved: null }; // set by _followTab when the call went on at another site
+  const note = () => `The tab had moved ${call.moved.from ? `from ${call.moved.from} ` : ""}to ${call.moved.to}, so this call ran there; its receipt still works.`;
+  try {
+    const reply = await sessionCtx.run({ ...sessionCtx.getStore(), call }, () => handler(args, extra));
+    _noteWhatWasSeen(name, args, reply);
+    if (!call.moved || !Array.isArray(reply?.content)) return reply;
+    return { ...reply, content: [...reply.content, { type: "text", text: note() }] };
+  } catch (err) {
+    const error = await _explainScriptError(err);
+    if (call.moved && error?.message && error.code !== "TAB") error.message += ` ${note()}`;
+    throw error;
+  }
 }
 
 // Try the profile-verified extension first. Named profiles are extension-only:
@@ -2951,13 +3067,17 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
         };
         const timeout = _commandTimeouts[extensionType] || 30000;
         sentPayload = payload;
-        try {
-          result = lockedDraw
-            ? await options.drawInPage(payload)
-            : await sendToExtension(extensionType, payload, timeout);
-        } catch (error) {
-          if (reloadHandoff) _cancelReloadHttpWorkerHandoff(reloadHandoff);
-          throw error;
+        for (let moves = 1; ; moves++) {
+          try {
+            result = lockedDraw
+              ? await options.drawInPage(payload)
+              : await sendToExtension(extensionType, payload, timeout);
+            break;
+          } catch (error) {
+            if (reloadHandoff) _cancelReloadHttpWorkerHandoff(reloadHandoff);
+            if (!payload.receipt || !/Tab safety:/.test(error?.message)) throw error;
+            payload.receipt = await _followTab(extensionType, payload.receipt, error, { moves });
+          }
         }
         // The ladder's own terminal marker. It was not in this list, so the fallback the
         // marker's text promises never actually ran and its text reached the caller as
@@ -3011,9 +3131,7 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
         // A profile extension ownership refusal is a security boundary, not a
         // transient backend failure. Falling back to AppleScript here would bypass
         // the extension's tab-id proof and could switch to or mutate a user's tab.
-        if (String(err?.message || err).includes("Tab safety:")) {
-          throw /not valid for this origin/.test(err.message) ? _withRotationAdvice(err) : err;
-        }
+        if (String(err?.message || err).includes("Tab safety:")) throw err;
         // The extension sent the action and could not learn its outcome: a busy page still has it
         // in line and runs it when it frees up. AppleScript waits in that same line, so it would
         // act a second time.
@@ -3200,8 +3318,8 @@ safari.setExtensionTabMarker(async (marker) => {
 //          store. A script beside the page does not see those, so where the page refuses scripts the
 //          tool fails instead of reporting something it did not do.
 //   raw:   the reply is the page's own data, which may begin with "Error: " as a failed script does.
-//   moves: the tool itself sends the tab to another page, so a receipt that no longer fits the
-//          tab's site is rotated, as safari_navigate does.
+//   moves: the tool itself sends the tab to another page: it goes on there, and its reply carries the
+//          tab's new receipt, as safari_navigate's does (_followTab).
 const _PAGE_TOOLS = new Map(Object.entries({
   handle_dialog: { main: true },
   start_console: { main: true }, get_console: { main: true }, clear_console: { main: true }, console_filter: { main: true },
@@ -3261,10 +3379,11 @@ async function _runPageScript(script, viaAppleScript, route) {
   }
   let reason;
   if (_extensionConnected && (!_preferAppleScript || _profileExtensionVerified)) {
+    const receipt = _receiptToken(route.receipt);
     // The comment names `window`, so that a refused script is never tried in a Worker, which has no page.
     const send = () => sendToExtension("evaluate", {
       script: `/*window*/${script}`,
-      ...(route.receipt ? { receipt: _receiptToken(route.receipt) } : {}),
+      ...(receipt ? { receipt } : {}),
       ...(route.beside ? { frame: 0 } : {}),
       sessionId: `${SESSION_ID}:${currentSessionId()}`,
     }, _commandTimeouts.evaluate);
@@ -3285,11 +3404,14 @@ async function _runPageScript(script, viaAppleScript, route) {
     } catch (err) {
       const message = String(err?.message || err);
       if (message.startsWith(`safari_${op}: `)) throw err;
-      if (message.includes("Tab safety:")) {
-        if (!/not valid for this origin/.test(message)) throw err;
-        if (route.moves && route.ran && await _followMovedTab(route)) return _runPageScript(script, viaAppleScript, route);
-        throw _withRotationAdvice(err);
+      if (receipt && message.includes("Tab safety:")) {
+        const sentIt = Boolean(route.moves && route.ran);
+        route.follows = (route.follows || 0) + 1;
+        route.receipt = await _followTab(op, receipt, err, { moves: route.follows, ran: route.ran > 0, sentIt });
+        if (sentIt) route.moved = true;
+        return _runPageScript(script, viaAppleScript, route);
       }
+      if (message.includes("Tab safety:")) throw err;
       // Run again only what surely did not run, or only reads. A page that does not answer keeps the
       // script in line and runs it when it frees up; AppleScript would wait in that same line.
       const repeatable = err?.dispatched === false || /evaluate did not start/.test(message) || _noOwnershipCheck.has(op);
@@ -3302,19 +3424,6 @@ async function _runPageScript(script, viaAppleScript, route) {
   if (await safari.appleScriptJSAllowed() === false) throw _noWayIn(op, reason);
   console.error(`[Safari MCP] ${op}: ${reason === "csp" ? "the page refuses scripts" : reason} — falling back to AppleScript`);
   return viaAppleScript();
-}
-
-// After a page tool sent its tab to another site: the receipt it was called with is not valid there,
-// and the caller chose the click or the form, so it is rotated as after a navigation.
-async function _followMovedTab(route) {
-  if (route.moved === 3) return false;
-  const fresh = _sanitizeTabResult(await extensionOrFallback("get_tab_receipt", { receipt: route.receipt }, () => null));
-  if (!fresh?.receipt) return false;
-  _aliasReceipt(_receiptToken(route.receipt), fresh.receipt);
-  _setActiveReceipt(fresh.receipt);
-  route.receipt = fresh.receipt;
-  route.moved = (route.moved || 0) + 1;
-  return true;
 }
 
 // The tool's JSON reply with the tab's new receipt in it.
@@ -3427,13 +3536,7 @@ const server = new McpServer(
   server.tool = (name, ...rest) => {
     if (_registeredTools && !_registeredTools.has(name)) return undefined;
     const [description, schema, handler] = _asPageTool(name, rest);
-    const tool = register(name, description, schema, async (...call) => {
-      try {
-        return await handler(...call);
-      } catch (err) {
-        throw await _explainScriptError(err);
-      }
-    });
+    const tool = register(name, description, schema, (args, extra) => _runTool(name, handler, args, extra));
     const annotations = annotationsFor(name);
     if (annotations) tool.update({ annotations });
     return tool;
@@ -4261,6 +4364,9 @@ server.tool(
           return safari.closeTab();
         }
       );
+    }).catch((err) => {
+      if (!err?.closed) throw err;
+      return `That tab was closed already, ${err.closed}.`;
     });
     // The extension closed the receipt's tab; AppleScript, the tab carrying the session's marker.
     _untrackClosedTab(viaAppleScript ? { marker } : { receipt: token });

@@ -231,9 +231,16 @@ function _claimedForms(url) {
   return /^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? [url] : [url, "https://" + url];
 }
 
-export function _untrackTab(tabIndex) {
+// Tabs this process closed, by the receipt they were opened with: when, and why. A caller that comes back for one of them
+// hears that, and not that its receipt is unknown.
+export const _closedTabs = new Map();
+
+// `why`: this process closed the tab. Without it the tab is only forgotten.
+export function _untrackTab(tabIndex, why = "") {
   const info = _openedTabs.get(tabIndex);
   _openedTabs.delete(tabIndex);
+  if (why && info?.receipt) _closedTabs.set(info.receipt, { at: Date.now(), why });
+  if (_closedTabs.size > 500) _closedTabs.delete(_closedTabs.keys().next().value);
   // Release the tab's claim, except what another tracked tab still claims: a close released the URL
   // two tabs shared, and the next write in the other one, this session's or another's, was refused.
   const kept = new Set([..._openedTabs.values()].flatMap((other) => _claimedForms(other.url)));

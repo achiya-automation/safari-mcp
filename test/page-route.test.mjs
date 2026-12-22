@@ -180,26 +180,28 @@ test("whether Safari lets AppleScript run page scripts is read from the error's 
 
 // ---------- 2. what index.js does with them ----------
 
-const ROUTING = `${cut("function _pageRefusedScripts(", "\n// The cookie / localStorage / sessionStorage tools")}
+const ROUTING = `${cut("// ========== A TAB THAT MOVED ON", "\n// Try the profile-verified extension first.")}
+${cut("function _pageRefusedScripts(", "\n// The cookie / localStorage / sessionStorage tools")}
 ${cut("const _PAGE_TOOLS = new Map(", "\n// SAFARI_MCP_TOOLS (idea from PR #204")}
 return { _asPageTool, _pageTool, _PAGE_TOOLS };`;
 const CSP = "Error: CSP blocked all strategies - the script did not run. Falling back to AppleScript.";
 
-function routing({ replies, allowed = false, connected = true, profile = true, owned = true, receipt = "active", rotated = null } = {}) {
+function routing({ replies, allowed = false, connected = true, profile = true, owned = true, receipt = "active" } = {}) {
   const sent = [];
-  const state = { active: receipt, aliases: [] };
+  const aliases = new Map(); // a renewed receipt keeps its old name
   const answers = [...(replies || [])];
   const env = {
     _RECEIPT_PARAM: "receipt schema",
     _explicitReceipt: (args) => (args?.receipt ? { receipt: args.receipt } : {}),
     _refuseUnnamedTab() {},
     _assertTabOwnership() {},
-    _getActiveReceipt: () => state.active,
-    _setActiveReceipt: (value) => { state.active = value; },
-    _aliasReceipt: (from, to) => { state.aliases.push([from, to]); },
-    _receiptToken: (value) => value,
+    _getActiveReceipt: () => receipt,
+    _aliasReceipt: (from, to) => { aliases.set(from, to); },
+    _receiptToken: (value) => aliases.get(value) || value || "",
+    _receiptOrigins: new Map([["old", "https://a.test"], ["active", "https://a.test"]]),
     _sanitizeTabResult: (value) => value,
-    _withRotationAdvice: (err) => Object.assign(err, { advised: true }),
+    _closedTabs: new Map(),
+    sessionCtx: { getStore: () => undefined },
     _waitForVerifiedProfileExtension: async () => {},
     _preferAppleScript: profile,
     _extensionConnected: connected,
@@ -212,6 +214,7 @@ function routing({ replies, allowed = false, connected = true, profile = true, o
       withPageRoute: (route, tool) => tool(route.run),
       hasOwnedTab: () => owned,
       isTabFromExtension: () => true,
+      setActiveTabFromExtension() {},
       appleScriptJSAllowed: async () => allowed,
     },
     sendToExtension: async (type, payload) => {
@@ -220,7 +223,7 @@ function routing({ replies, allowed = false, connected = true, profile = true, o
       if (answer instanceof Error) throw answer;
       return answer;
     },
-    extensionOrFallback: async () => rotated,
+    extensionOrFallback: {},
     console: { error() {} },
   };
   const { _pageTool, _PAGE_TOOLS, _asPageTool } = new Function(...Object.keys(env), ROUTING)(...Object.values(env));
@@ -230,7 +233,7 @@ function routing({ replies, allowed = false, connected = true, profile = true, o
     for (const script of scripts) last = await run(script, async () => `AppleScript ran ${script}`);
     return { content: [{ type: "text", text: last }] };
   }, _PAGE_TOOLS.get(op));
-  return { call, sent, state, _asPageTool };
+  return { call, sent, aliases, _asPageTool };
 }
 
 test("a page script goes to the extension, in the tab the call names", async () => {
@@ -270,19 +273,35 @@ test("a script that may have run is never run again; one that only reads may be"
   assert.equal((await routing({ replies: [lost()], allowed: true }).call("extract_meta")).content[0].text, "AppleScript ran document.title");
 });
 
+const MOVED = () => new Error("Tab safety: receipt is not valid for this origin.");
+const RENEWED = { receipt: "fresh", safeUrl: "https://b.test/" };
+
 test("a tool that sends the tab to another site returns the tab's new receipt", async () => {
-  const moved = new Error("Tab safety: receipt is not valid for this origin.");
-  const h = routing({ replies: ["clicked", moved, "{\"title\":\"B\"}"], rotated: { receipt: "fresh" } });
+  const h = routing({ replies: ["clicked", MOVED(), RENEWED, "{\"title\":\"B\"}"] });
   const reply = await h.call("click_and_wait", ["click", "read"], { receipt: "old" });
   assert.deepEqual(JSON.parse(reply.content[0].text), { title: "B", receipt: "fresh" });
-  assert.deepEqual(h.sent.map((c) => c.receipt), ["old", "old", "fresh"]);
-  assert.deepEqual(h.state.aliases, [["old", "fresh"]]);
+  assert.deepEqual(h.sent.map((c) => [c.type, c.receipt]), [["evaluate", "old"], ["evaluate", "old"], ["get_tab_receipt", "old"], ["evaluate", "fresh"]]);
+  assert.deepEqual([...h.aliases], [["old", "fresh"]]);
 });
 
-test("a tool that does not move the tab does not follow it: the caller hears that it moved", async () => {
-  const h = routing({ replies: [new Error("Tab safety: receipt is not valid for this origin.")], rotated: { receipt: "fresh" } });
-  await assert.rejects(h.call("set_cookie"), (err) => err.advised === true);
-  assert.equal(h.sent.length, 1);
+test("a tool that only reads goes on where the tab is now", async () => {
+  const h = routing({ replies: [MOVED(), RENEWED, "{\"title\":\"B\"}"] });
+  assert.equal((await h.call("extract_meta", undefined, { receipt: "old" })).content[0].text, "{\"title\":\"B\"}");
+  assert.deepEqual(h.sent.map((c) => c.receipt), ["old", "old", "fresh"]);
+});
+
+test("a tool that changes something does not do it on another site: the caller hears that nothing ran", async () => {
+  const h = routing({ replies: [MOVED(), RENEWED] });
+  await assert.rejects(h.call("set_cookie"), (err) => err.code === "TAB" && err.ran === "no" &&
+    /^Tab safety: nothing ran\. The tab moved from https:\/\/a\.test to https:\/\/b\.test\/ since your last call .* Your receipt works again/.test(err.message));
+  assert.deepEqual(h.sent.map((c) => c.type), ["evaluate", "get_tab_receipt"]);
+});
+
+test("a tool that was already at work when the tab moved says that it ran in part, and does not go on", async () => {
+  const h = routing({ replies: ["half", MOVED(), RENEWED] });
+  await assert.rejects(h.call("import_storage", ["first", "second"]), (err) => err.ran === "maybe" &&
+    /^Tab safety: safari_import_storage ran only in part\. The tab moved from https:\/\/a\.test to https:\/\/b\.test\/ while it was at work\./.test(err.message));
+  assert.deepEqual(h.sent.map((c) => c.type), ["evaluate", "evaluate", "get_tab_receipt"]);
 });
 
 test("a tab only AppleScript knows stays with AppleScript", async () => {

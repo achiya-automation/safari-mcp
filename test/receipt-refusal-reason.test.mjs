@@ -6,8 +6,9 @@
  * the token, the record is from an earlier browser session, its tab is closed, the tab
  * shows a different page that nobody owns, or the tab has left the receipt's origin. All
  * five came back as one sentence — "receipt is forged, stale, ambiguous, or not valid for
- * this origin". The server matches "not valid for this origin" and appends "Likely cause:
- * the tab moved to another origin … Rotate it with getReceipt" to every one of them.
+ * this origin". The server matched "not valid for this origin" and answered every one of them as
+ * a tab that had moved. It renews the receipt on that refusal now (_followTab), so the four others
+ * must still reach the caller as they are.
  *
  * Observed 15.9.26: a receipt minted at 09:34:38 was refused after a daemon restart at
  * 09:35:27. The tab was still open on the same page, so the advice pointed the wrong way,
@@ -77,6 +78,23 @@ function resolver({ records = [record()], tabs = [], owned = [] } = {}) {
   );
 }
 
+/** What the server does with a refusal: the real code, over a bridge that renews every receipt it is asked to. */
+function follower() {
+  const asked = [];
+  const aliases = new Map();
+  const followTab = Function(
+    "sessionCtx", "sendToExtension", "_receiptToken", "_aliasReceipt", "_receiptOrigins", "_sanitizeTabResult",
+    "_getActiveReceipt", "_noOwnershipCheck", "_closedTabs", "SESSION_ID", "currentSessionId",
+    `${between(index, "// ========== A TAB THAT MOVED ON", "\n// Try the profile-verified extension first.")}\nreturn _followTab;`
+  )(
+    { getStore: () => undefined },
+    async (type) => { asked.push(type); return { receipt: OTHER_TOKEN, safeUrl: "https://other.example/" }; },
+    (receipt) => aliases.get(receipt) || receipt, (from, to) => { aliases.set(from, to); }, new Map(), (value) => value,
+    () => "", new Set(["read_page"]), new Map(), "S", () => "c"
+  );
+  return { followTab, asked };
+}
+
 async function refusal(promise) {
   try {
     await promise;
@@ -104,22 +122,20 @@ test("each refusal names the check that failed", async () => {
   assert.match(await refusal(cases.otherOrigin()), /not valid for this origin/);
 });
 
-test("the server's getReceipt advice lands only on the origin refusal", async () => {
-  assert.match(index, /Likely cause: the tab moved to another origin/, "the origin advice should still exist in index.js");
-  const guard = index.match(/throw \/(.+?)\/\.test\(err\.message\) \? _withRotationAdvice\(err\) : err;/);
-  assert.ok(guard, "the advice should be guarded by a message test");
-  const decorates = new RegExp(guard[1]);
-
+test("the server renews a receipt only when its tab left the receipt's site, and passes every other refusal on", async () => {
   for (const [name, run] of Object.entries(cases)) {
     const message = await refusal(run());
     assert.match(message, /^Tab safety: /, `${name}: the server must keep treating it as a safety refusal`);
-    assert.equal(
-      decorates.test(message),
-      name === "otherOrigin",
-      `${name}: "${message}" ${name === "otherOrigin" ? "should" : "must not"} get the origin-change advice`
-    );
     assert.doesNotMatch(message, /ambiguous/, `${name}: no refusal path compares URLs, so none is ambiguous`);
     assert.ok(!message.includes(TOKEN), `${name}: a refusal must not echo the bearer receipt`);
+
+    const { followTab, asked } = follower();
+    const said = await followTab("read_page", TOKEN, new Error(message)).catch((error) => error.message);
+    if (name === "otherOrigin") {
+      assert.deepEqual([said, asked], [OTHER_TOKEN, ["get_tab_receipt"]], "a read goes on with the renewed receipt");
+    } else {
+      assert.deepEqual([said, asked], [message, []], `${name}: refused as it is, and nothing is renewed`);
+    }
   }
 });
 

@@ -74,7 +74,7 @@ function extensionEvaluate(browser, budgetMs) {
 /**
  * What an address shows. Every part is optional:
  *   title, text       what the page says (text may be a function of the tab)
- *   elements          { "#selector": { tag, text, value, click(tab, safari) } }
+ *   elements          { "#selector": { tag, text, value, href, click(tab, safari) } }: a click on one with `href` opens it
  *   redirect          the page sends the tab on to this address
  *   loadMs            the page takes this long to arrive
  *   refuses           "scripts": a policy with no eval and no inline script (github.com); "eval": inline scripts still run
@@ -91,6 +91,7 @@ export class FakeSafari {
     this.effects = []; // what page scripts recorded with __post()
     this.receipts = new Map(); // token → { tab, origin }
     this.current = new Map(); // session → tab
+    this.storage = new Map(); // origin → what its pages keep in localStorage
     this.nextId = 1;
     this.before = null; // a test's hook: runs before each command, and may throw
     this.open("https://user.test/reading"); // the user's own tab, in front
@@ -156,7 +157,10 @@ export class FakeSafari {
     const url = tab.url;
     const element = (selector) => {
       const found = safari.element(tab, selector);
-      return found ? { tagName: found.tag || "DIV", innerText: found.text || "", textContent: found.text || "", value: found.value } : null;
+      return found ? {
+        tagName: found.tag || "DIV", innerText: found.text || "", textContent: found.text || "", value: found.value,
+        scrollIntoView() {}, click: () => { found.click?.(tab, safari); },
+      } : null;
     };
     const document = Object.assign(new EventTarget(), {
       cookie: "seen=1",
@@ -175,10 +179,12 @@ export class FakeSafari {
       readyState: { get: () => (tab.loading ? "loading" : "complete") },
       body: { value: { get innerText() { return safari.text(tab); } } },
     });
+    const kept = this.storage.get(originOf(url)) || this.storage.set(originOf(url), new Map()).get(originOf(url));
+    const localStorage = { getItem: (key) => kept.get(key) ?? null, setItem: (key, value) => { kept.set(key, String(value)); } };
     const world = (name, globals, strings) => {
       const context = vm.createContext({
         Event, console, crypto, clearTimeout, setTimeout: (run, ms, ...rest) => { const t = setTimeout(run, ms, ...rest); t.unref(); return t; },
-        document, location: { href: url, origin: originOf(url) }, __post: (what) => { safari.effects.push(`${name}:${what}`); }, ...globals,
+        document, localStorage, location: { href: url, origin: originOf(url) }, __post: (what) => { safari.effects.push(`${name}:${what}`); }, ...globals,
       }, { codeGeneration: { strings } });
       context.window = context;
       return context;
@@ -299,11 +305,14 @@ export class FakeSafari {
     }
     return `TIMEOUT after ${timeout}ms waiting for ${selector ? `selector: ${selector}` : `text: ${text}`}`;
   }
-  _click(tab, { selector, text }) {
+  async _click(tab, { selector, text }) {
     const element = this.element(tab, selector) || Object.values(this.site(tab.url).elements || {}).find((el) => text && el.text === text);
     if (!element) return `Element not found: ${selector || text}`;
     element.click?.(tab, this);
-    return `Clicked: ${element.tag || "DIV"}`;
+    if (!element.href) return `Clicked: ${element.tag || "DIV"}`;
+    this.load(tab, element.href);
+    await tab.loading;
+    return `Navigated to: ${element.href}`;
   }
   _fill(tab, { selector, value }) {
     const element = this.element(tab, selector);
@@ -381,10 +390,13 @@ function installServer(root) {
   mkdirSync(app);
   mkdirSync(join(root, "home"));
   for (const name of STAND_INS) {
-    // To the server, Safari is not running (pgrep finds nothing) and the screen is unlocked unless `locked` exists.
-    const says = name === "ioreg"
-      ? `[ -e "${root}/locked" ] && echo "<key>CGSSessionScreenIsLocked</key><true/>"; exit 0`
-      : `echo "${name}" >> "${root}/called"; exit 1`;
+    // To the server, Safari is not running (pgrep finds nothing), the screen is unlocked unless `locked` exists, and
+    // AppleScript may run no script in a page, as on every new Mac.
+    const says = {
+      ioreg: `[ -e "${root}/locked" ] && echo "<key>CGSSessionScreenIsLocked</key><true/>"; exit 0`,
+      osascript: `case "$*" in *'do JavaScript "1" in document 1'*) ;; *) echo osascript >> "${root}/called" ;; esac
+echo "execution error: Safari got an error: You must enable 'Allow JavaScript from Apple Events'. (8)" >&2; exit 1`,
+    }[name] || `echo "${name}" >> "${root}/called"; exit 1`;
     writeFileSync(join(bin, name), `#!/bin/sh\n${says}\n`);
     chmodSync(join(bin, name), 0o755);
   }
@@ -483,7 +495,8 @@ export async function startSafari({ profile = "", http = false, extension = true
       call: async (name, args = {}, by = first) => outcome(await by.callTool({ name, arguments: args })),
       tools: async (by = first) => (await by.listTools()).tools,
       lock: (locked) => (locked ? writeFileSync(join(root, "locked"), "") : rmSync(join(root, "locked"), { force: true })),
-      /** The stand-ins that were called: the ways to the real Mac the server tried. */
+      /** The stand-ins that were called, the ways to the real Mac the server tried; its question whether AppleScript may
+       *  run page scripts is left out. */
       called: () => (existsSync(join(root, "called")) ? readFileSync(join(root, "called"), "utf8").trim().split("\n") : []),
       log: () => log,
     };
