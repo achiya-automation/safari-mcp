@@ -6371,11 +6371,12 @@ export async function takeSnapshot({ selector, _gen } = {}) {
           else line += el.tagName.toLowerCase();
 
           var name = getName(el);
-          if (name) line += ' "' + name.replace(/"/g, "'") + '"';
+          // On one line: a line break in it could begin a line that passes for an element.
+          if (name) line += ' "' + name.replace(/\\s+/g, ' ').trim().replace(/"/g, "'") + '"';
 
           // Value for inputs
           if (el.value !== undefined && el.value !== '' && el.tagName !== 'BUTTON') {
-            line += ' value="' + String(__mcpValue(el, el.value)).substring(0,50).replace(/"/g, "'") + '"';
+            line += ' value="' + String(__mcpValue(el, el.value)).substring(0,50).replace(/\\s+/g, ' ').replace(/"/g, "'") + '"';
           }
           // Checked state
           if (el.checked) line += ' checked';
