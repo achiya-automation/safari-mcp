@@ -37,7 +37,7 @@ import { createSafariSessionHintReader } from "./safari-session-hint.js";
 import { createStaleWorkerPolicy, leaseBuildVerdict, LEASE_BUILD_PREFERENCE_MS, HOME_CONTEXT_ALIVE_MS } from "./worker-upgrade.js";
 import {
   LINE_TICK_MS, MAX_LANES, MAX_WAIT_MS, POLL_HOLD_MS, WAKE_WAIT_MS,
-  createLine, emptyAnswer, failureLine, lineError, noAnswer, patience, pausedAnswer, withAnswer,
+  createLine, emptyAnswer, failureLine, lineError, lineReport, noAnswer, patience, pausedAnswer, withAnswer,
 } from "./lane.js";
 import {
   createLedger as createWorkerLedger,
@@ -1260,6 +1260,16 @@ function _lookAtTheLine() {
   // Time alone lets some commands start: a stuck tab may be closed, a session is alone again.
   _wakeHttpPolls();
   if (_commandQueue.length) _lineTimer = setTimeout(_lookAtTheLine, next);
+}
+
+/** Lines for safari_doctor: how many calls wait, what holds Safari, and for how long. */
+function _lineReport() {
+  if (!_isExtensionHost) return [];
+  const now = Date.now();
+  return lineReport({
+    waiting: _commandQueue.length + _extensionWaiters.size, runs: _line.runsOf(_activeHttpWorkerId, now),
+    lanes: _line.lanesOf(_activeHttpWorkerId), pollAgo: _pollAgo(now), now,
+  });
 }
 
 // ========== WEBSOCKET SERVER (for Chrome extensions / direct WebSocket) ==========
@@ -5685,7 +5695,7 @@ server.tool(
     const result = await safari.doctor();
     // Best-effort: the permission checklist above must never be lost to a bridge error.
     const bridge = await _extensionBridgeReport().catch((e) => ["", `🔌 Extension bridge: report failed (${String(e.message || e).slice(0, 80)})`]);
-    return textResult([result, ...bridge].join("\n"));
+    return textResult([result, ...bridge, ..._lineReport().map((line) => `   ${line}`)].join("\n"));
   }
 );
 

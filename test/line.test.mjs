@@ -523,4 +523,45 @@ describe("the line to Safari", TOGETHER, () => {
       });
     }
   });
+
+  describe("what safari_doctor says about the line", TOGETHER, () => {
+    /** The last line of its report. */
+    const line = async (doctor) => (await doctor("safari_doctor")).text.split("\n").at(-1);
+
+    test("who waits, what holds Safari and for how long", async (t) => {
+      const { server, worker } = await ready(t);
+      const doctor = await server.agent();
+      assert.equal(await line(doctor), "   line: free");
+      const calls = [server.send("A", "evaluate", { script: "secret()" })];
+      const running = await worker.take();
+      assert.match(await line(doctor), /^ {3}line: nobody waiting, running evaluate for \d+ s$/);
+      calls.push(server.send("B", "click"), server.send("C", "click"));
+      await sleep(50);
+      assert.match(await line(doctor), /^ {3}line: 2 waiting, held by evaluate for \d+ s$/);
+      await worker.answer(running);
+      for (let i = 0; i < 2; i++) await worker.answer(await worker.take());
+      await Promise.all(calls);
+      assert.equal(await line(doctor), "   line: free");
+    });
+
+    test("how many run side by side", async (t) => {
+      const { server, worker } = await ready(t, { can: "lanes" });
+      const doctor = await server.agent();
+      const calls = ["r1", "r2"].map((receipt) => server.send(receipt, "click", { receipt }));
+      const running = [await worker.take(), await worker.take()];
+      assert.match(await line(doctor), /^ {3}line: 2 of 3 at once running, the longest is click for \d+ s$/);
+      for (const command of running) await worker.answer(command);
+      await Promise.all(calls);
+    });
+
+    test("a call that waits for an extension which was never there counts as well", async (t) => {
+      const server = await startServer(t);
+      const [doctor, agent] = [await server.agent(), await server.agent()];
+      const waiting = agent("safari_new_tab", { url: "https://example.com/" });
+      await server.until("the wait", () => server.log().includes("[lab] woken: a call waits"));
+      assert.equal(await line(doctor), "   line: 1 waiting, no extension has asked for work yet");
+      server.mac.pause();
+      await waiting;
+    });
+  });
 });
