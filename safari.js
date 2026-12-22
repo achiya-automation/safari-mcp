@@ -5,7 +5,7 @@
 
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
-import { tmpdir, homedir } from "node:os";
+import { tmpdir, homedir, release } from "node:os";
 import { join, dirname, basename, resolve as resolvePath } from "node:path";
 import { readFile, writeFile, unlink, appendFile, mkdir } from "node:fs/promises";
 import { existsSync, readFileSync, realpathSync, statSync, openSync, readSync, closeSync } from "node:fs";
@@ -18,7 +18,7 @@ import { escJsSingleQuote, escAppleScriptString, profileWindowTest } from "./inj
 import { PAGE_FIELD_JS, redactMarkupFieldValues } from "./sensitive-fields.js";
 import { currentSessionId } from "./session-context.js";
 import { allowUserTabs } from "./ownership-state.js";
-import { safariWindows, oneAtATime, sayWhatHappened, unproven } from "./native-window.js";
+import { safariWindows, oneAtATime, sayWhatHappened, unproven, behind } from "./native-window.js";
 // Extension bridge is handled by index.js (WebSocket server on port 9223)
 
 const execFileAsync = promisify(execFile);
@@ -1876,12 +1876,13 @@ const _tabTurn = oneAtATime();
 const TAB_TURN_MS = 15000;
 
 // Runs `fn` with this session's tab on show, and gives the user's tab back. `prepare` runs once,
-// before anything changes on the screen, for what can be done to a page in the background.
-async function _withTargetTabFronted(fn, { prepare = async () => {} } = {}) {
+// before anything changes on the screen, for what can be done to a page in the background. With
+// `switches: false` a tab behind another one stays there, and the error says so (`behind`).
+async function _withTargetTabFronted(fn, { prepare = async () => {}, switches = true } = {}) {
   if (_fronted.getStore()) return await fn(); // already inside a fronted section
   const done = await _tabTurn(TAB_TURN_MS);
   try {
-    const { giveBack, ...section } = await _showSessionTab(prepare);
+    const { giveBack, ...section } = await _showSessionTab({ prepare, switches });
     try {
       return await _fronted.run(section, fn);
     } finally {
@@ -1896,22 +1897,22 @@ async function _withTargetTabFronted(fn, { prepare = async () => {} } = {}) {
 // (native-window.js), which needs no Safari setting. The marker is the other one: it works where
 // Safari lets AppleScript read it, without the extension too.
 const _windows = safariWindows({ apple: osascriptFast, profile: SAFARI_PROFILE || "", settleMs: NATIVE_TAB_SETTLE_MS });
-async function _showSessionTab(prepare) {
+async function _showSessionTab(how) {
   const { locate } = _pageRoute.getStore() || {};
-  if (!locate) return _showMarkedTab(prepare);
+  if (!locate) return _showMarkedTab(how);
   try {
-    const shown = await _windows.show(locate, { prepare });
+    const shown = await _windows.show(locate, how);
     return {
       winRef: _windows.ref(shown.id), winId: shown.id,
       notOnShow: (how) => _windows.notOnShow(shown, locate, how), giveBack: shown.giveBack,
     };
   } catch (err) {
     if (!err.unproven || await appleScriptJSAllowed() === false) throw err;
-    return _showMarkedTab(prepare).catch((other) => { throw other.unproven ? err : other; });
+    return _showMarkedTab(how).catch((other) => { throw other.unproven ? err : other; });
   }
 }
 
-async function _showMarkedTab(prepare) {
+async function _showMarkedTab({ prepare, switches }) {
   // Only a tab this session can prove is its own gets the event. Without that proof the event
   // would land in whatever tab is selected — the user's.
   const { idx, win, marker } = _st().hasOwnedTab ? await _resolveSessionTab() : { idx: _st().activeTabIndex, win: null };
@@ -1933,8 +1934,9 @@ async function _showMarkedTab(prepare) {
     return asItIs();
   }
 
-  await prepare();
   const mustSwitch = prev !== idx; // already selected: no switch and no restore
+  if (mustSwitch && !switches) throw behind();
+  await prepare();
   if (mustSwitch) {
     await osascriptFast(`tell application "Safari" to tell ${winRef} to set current tab to tab ${idx}`);
     await new Promise((r) => setTimeout(r, NATIVE_TAB_SETTLE_MS));
@@ -4191,12 +4193,56 @@ export async function replaceEditorContent({ text }) {
 
 // ========== SCREENSHOT ==========
 
-export async function screenshot({ fullPage = false } = {}) {
-  await refreshTargetWindow();
-  // A locked Mac hides every window behind the lock screen: screencapture returns the
-  // lock screen and ScreenCaptureKit refuses to start. The page can still paint itself.
-  if (await isScreenLocked()) return domScreenshot({ fullPage });
-  return _withTargetTabFronted(() => _screenshotFronted({ fullPage }));
+// A picture of the session's tab. `capture` takes what the screen shows of it, and where that is not
+// possible the page draws itself (domScreenshot). A window shows only its selected tab, so a capture
+// of a tab behind another one selects it first, which takes away the tab the user looks at. Only a
+// call that asks for exactly what the screen shows (`exact`) does that: any other tab stays behind
+// and draws itself. So does every tab of a locked Mac, where a capture gives the lock screen, one
+// whose window macOS does not let be captured, and a whole page where there is no `capture` of it.
+// `how.drawn` says which of these it was.
+async function _pictured(capture, what, { exact = false, how = {} } = {}) {
+  delete how.drawn;
+  let failed = null;
+  const locked = await isScreenLocked();
+  if (capture && !locked) {
+    if (!_pageRoute.getStore()) await refreshTargetWindow();
+    try {
+      return await _withTargetTabFronted(capture, { switches: exact });
+    } catch (err) {
+      failed = err;
+    }
+  }
+  how.drawn = locked ? "locked" : !capture ? "whole" : failed.behind ? "behind" : "refused";
+  try {
+    if (how.failed) throw how.failed; // index.js asked the page already (_drawInPageViaExtension)
+    return await domScreenshot({ ...what, how });
+  } catch (err) {
+    if (!failed || failed.behind) throw err;
+    if (/^Tab tracking lost/.test(err.message)) throw failed; // the drawing did not even reach the page
+    throw new Error(`${err.message}. Its window was not captured either: ${failed.message}`, { cause: err });
+  }
+}
+
+// What a reply says of a picture the page drew itself: why it did, and what such a picture can lack.
+const _DRAWN_BECAUSE = {
+  behind: "another tab is on show in its window, and stays there",
+  unsure: "the extension did not say in time whether its tab is on show",
+  whole: "a window shows only a part of a page",
+  locked: "the screen is locked",
+  refused: "Safari's window could not be captured",
+};
+export function drawnNote(how) {
+  if (!how.drawn) return "";
+  return `Drawn by the page itself, because ${_DRAWN_BECAUSE[how.drawn]}. Videos, frames of other sites and images that other sites do not share can be missing.` +
+    (how.of ? ` It ends after ${how.most} of the page's ${how.of} pixels.` : "") + _orShown(how);
+}
+// The other way, where the tool has one (`canShow`) and the tab only is not on show.
+const _orShown = ({ drawn, canShow }) => (canShow && /^(behind|unsure)$/.test(drawn) ? " exact: true shows the tab for a moment and captures it." : "");
+
+export async function screenshot({ fullPage = false, exact = false, how } = {}) {
+  const capture = (!fullPage || _capturesWindows()) && (() => _screenshotFronted({ fullPage }));
+  // A whole page is never on show, so there is nothing to select its tab for.
+  return _pictured(capture, { fullPage }, { exact: exact && !fullPage, how });
 }
 
 let _html2canvasSource = null;
@@ -4206,8 +4252,8 @@ let _html2canvasSource = null;
 // window.__safariMcpShot) that any page could define first or overwrite, and the agent
 // would have been shown the page's forged image as the screenshot. That stops a page that
 // merely uses those names. It cannot stop a page that targets safari-mcp: the drawing is made
-// from the page's own DOM, in a copy html2canvas puts in the page, so a screenshot drawn on a
-// locked screen is the page's own account of itself (SECURITY.md).
+// from the page's own DOM, in a copy html2canvas puts in the page, so a picture that a page draws is
+// the page's own account of itself (SECURITY.md).
 const _SHOT_KEY = `__mcpShot_${randomBytes(8).toString("hex")}`;
 const _SHOT_SECRET = randomBytes(16).toString("hex");
 
@@ -4372,14 +4418,21 @@ function _domShotOnclone(doc, ref, area) {
 }
 const _DOM_SHOT_ONCLONE = _domShotOnclone.toString();
 
+// Finds an element where the extension's own capture finds it too: in the page, in the shadow roots
+// (content.js hands out the closed ones) and in the frames of the same site.
+const _FIND_JS = "function(s){var todo=[document],at,el,all,i,inside=window.__mcpGetShadowRoot||function(e){return e.shadowRoot};" +
+  "while((at=todo.shift())){if((el=at.querySelector(s)))return el;all=at.querySelectorAll('*');for(i=0;i<all.length;i++){" +
+  "if(inside(all[i]))todo.push(inside(all[i]));try{if(all[i].contentDocument)todo.push(all[i].contentDocument)}catch(x){}}}return null}";
+
 /**
  * The page script domScreenshot runs. It starts the drawing and returns at once: 'started', or
  * 'missing' when the selector matches nothing. The image is handed back through window[_SHOT_KEY].take().
  * html2canvas takes only an HTML element as the root of a drawing ("Unable to find element in
  * cloned iframe" otherwise), so an SVG element, an icon say, is drawn as its nearest HTML
- * ancestor cropped to the icon's own box.
+ * ancestor cropped to the icon's own box. In a frame of the same site, an element is an HTMLElement
+ * of that frame's window, and html2canvas puts its copy beside the element, not in the page.
  */
-export function domShotScript({ fullPage = false, selector = null, key = _SHOT_KEY, secret = _SHOT_SECRET } = {}) {
+export function domShotScript({ fullPage = false, selector = null, most = 8000, key = _SHOT_KEY, secret = _SHOT_SECRET } = {}) {
   const k = JSON.stringify(key);
   const put = (state) => `api.put(${JSON.stringify(secret)},${state})`;
   // The onclone fix reads only the drawn part of the page: o's own area, or the element's box.
@@ -4393,12 +4446,13 @@ export function domShotScript({ fullPage = false, selector = null, key = _SHOT_K
   // One element (screenshot_element) is drawn on its own; otherwise the viewport or the page.
   const options = selector
     ? `{${base}}`
-    : `{x:full?0:scrollX,y:full?0:scrollY,width:w,height:Math.min(ht,8000),windowWidth:w,windowHeight:innerHeight,${base}}`;
+    : `{x:full?0:scrollX,y:full?0:scrollY,width:w,height:Math.min(ht,${Number(most)}),windowWidth:w,windowHeight:innerHeight,${base}}`;
   return `(function(){var api=window[${k}];if(!api)return 'missing-draw';var f=api.draw;` +
-    `var el=${selector ? `document.querySelector('${escJsSingleQuote(selector)}')` : "document.documentElement"};` +
-    `if(!el)return 'missing';var crop=null;` +
-    `if(!(el instanceof HTMLElement)){var r=el.getBoundingClientRect(),a=el.parentElement;` +
-    `while(a&&!(a instanceof HTMLElement))a=a.parentElement;if(!a)return 'missing';var ar=a.getBoundingClientRect();` +
+    `var el=${selector ? `(${_FIND_JS})('${escJsSingleQuote(selector)}')` : "document.documentElement"};` +
+    `if(!el)return 'missing';var crop=null,doc=el.ownerDocument||document,root=el.getRootNode?el.getRootNode():doc,` +
+    `Html=(doc.defaultView||window).HTMLElement||HTMLElement;` +
+    `if(!(el instanceof Html)){var r=el.getBoundingClientRect(),a=el.parentElement;` +
+    `while(a&&!(a instanceof Html))a=a.parentElement;if(!a)return 'missing';var ar=a.getBoundingClientRect();` +
     `crop={x:r.left-ar.left,y:r.top-ar.top,width:Math.max(1,Math.ceil(r.width)),height:Math.max(1,Math.ceil(r.height))};el=a;}` +
     `${put("{state:'running'}")};var full=${fullPage ? "true" : "false"};` +
     `var w=innerWidth,ht=full?document.documentElement.scrollHeight:innerHeight;var o=${options};` +
@@ -4407,21 +4461,29 @@ export function domShotScript({ fullPage = false, selector = null, key = _SHOT_K
     // turning lazy images eager: one image that never answered held the drawing until our own
     // deadline. An image still loading 3 s after the copy appeared is let go (its wait is a native
     // resolve function, never the page's own handler) and is drawn as not loaded.
-    `var t0=Date.now(),pre=[].slice.call(document.querySelectorAll('iframe.html2canvas-container')),seen=0,` +
-    `tick=setInterval(function(){var fs=document.querySelectorAll('iframe.html2canvas-container'),fr=null,d=null,j,im,h;` +
+    `var t0=Date.now(),pre=[].slice.call(root.querySelectorAll('iframe.html2canvas-container')),seen=0,` +
+    `tick=setInterval(function(){var fs=root.querySelectorAll('iframe.html2canvas-container'),fr=null,d=null,j,im,h;` +
     `if(Date.now()-t0>60000)return clearInterval(tick);for(j=0;j<fs.length;j++)if(pre.indexOf(fs[j])<0)fr=fs[j];` +
     `if(!fr)return;if(!seen)seen=Date.now();if(Date.now()-seen<3000)return;try{d=fr.contentDocument}catch(x){}if(!d)return;` +
     `for(j=0;j<d.images.length;j++){im=d.images[j];h=im.onerror;if(!im.complete&&typeof h==='function'&&` +
     `/\\[native code\\]/.test(Function.prototype.toString.call(h))){im.onload=im.onerror=null;h()}}},500);` +
     // Web fonts first: an icon font that has not loaded draws as boxes or as its ligature text.
-    `Promise.resolve(document.fonts&&document.fonts.ready).then(function(){return f(el,o)})` +
+    `Promise.resolve(doc.fonts&&doc.fonts.ready).then(function(){return f(el,o)})` +
     // Reading the canvas back throws when something drawn in it still is not the page's to read: the
     // drawing then ends as an error here, instead of the throw going nowhere and the state staying
-    // "running" until our own deadline.
-    `.then(function(c){clearInterval(tick);var data;try{data=c.toDataURL('image/jpeg',0.8).split(',')[1]}catch(x){` +
+    // "running" until our own deadline. A long page of photos is encoded again, more coarsely, until
+    // it fits through the bridge, which takes 10 MB. An element without a size gives no data at all.
+    `.then(function(c){clearInterval(tick);var data,q,s;try{for(q=0.8;q>0.3;q-=0.2){data=c.toDataURL('image/jpeg',q).split(',')[1];if(!data||data.length<8e6)break}}catch(x){` +
     `${put("{state:'error',error:'the browser will not let the page read back part of what it drew ('+String(x&&x.message||x)+')'}")};return}` +
-    `${put("{state:'done',data:data}")}},` +
+    `s=!data?{state:'empty'}:data.length>9e6?{state:'error',error:'the picture is too large to hand over'}:{state:'done',data:data};` +
+    `if(full&&ht>${Number(most)})s.of=ht;${put("s")}},` +
     `function(e){clearInterval(tick);${put("{state:'error',error:String(e&&e.message||e)}")}});return 'started'})()`;
+}
+
+// The page was asked and could not: asking it once more, another way, would only take as long again.
+function _notDrawn(message, how) {
+  const instead = _orShown(how);
+  return Object.assign(new Error(instead ? `${message}.${instead}` : message), { notDrawn: true });
 }
 
 // The tab draws its own DOM onto a canvas with html2canvas-pro (a re-implementation of
@@ -4429,9 +4491,11 @@ export function domShotScript({ fullPage = false, selector = null, key = _SHOT_K
 // no screen at all; fidelity is a little below a real capture (no video frames, plugins or
 // cross-origin images without CORS). Start-then-poll so it also works on the AppleScript
 // path, where `do JavaScript` cannot await a Promise.
-// `run`/`runLarge` take one script and return its value. They default to AppleScript; a
-// profile session passes the extension's evaluate instead, pinned to the receipt's tab.
-export async function domScreenshot({ fullPage = false, selector = null, timeoutMs = 45000, run = runJS, runLarge = runJSLarge } = {}) {
+// `run`/`runLarge` take one script and return its value. They default to the page route, or to
+// AppleScript; index.js passes the extension's evaluate instead, pinned to the receipt's tab.
+// `most` is how much of a long page is drawn. `how` says why the page is drawn (see _pictured), and
+// hears when that was not all of it.
+export async function domScreenshot({ fullPage = false, selector = null, most = 8000, how = {}, timeoutMs = 45000, run = runJS, runLarge = runJSLarge } = {}) {
   const ready = await run(`(function(){return !!window[${JSON.stringify(_SHOT_KEY)}]})()`);
   if (String(ready) !== "true") {
     if (!_html2canvasSource) {
@@ -4443,9 +4507,9 @@ export async function domScreenshot({ fullPage = false, selector = null, timeout
       _html2canvasSource = source;
     }
     const loaded = await runLarge(domShotLoaderScript(_html2canvasSource));
-    if (String(loaded) !== "loaded") throw new Error("screen is locked and the page could not load its drawing code");
+    if (String(loaded) !== "loaded") throw _notDrawn("the page could not load the code it draws itself with", how);
   }
-  const started = await run(domShotScript({ fullPage, selector }));
+  const started = await run(domShotScript({ fullPage, selector, most }));
   if (String(started) === "missing") return `Element not found: ${selector}`;
   const deadline = Date.now() + timeoutMs;
   // An element usually draws in under a second (0.16-0.7 s per icon in Safari 27.2): look again
@@ -4458,10 +4522,36 @@ export async function domScreenshot({ fullPage = false, selector = null, timeout
       { timeout: 30000 }
     );
     const shot = JSON.parse(String(raw || "{}"));
-    if (shot.state === "done" && shot.data) return shot.data;
-    if (shot.state === "error") throw new Error(`screen is locked and the page could not draw itself: ${shot.error}`);
+    if (shot.state === "done" && shot.data) {
+      if (shot.of) Object.assign(how, { most, of: shot.of });
+      return shot.data;
+    }
+    if (shot.state === "empty" && selector) return `Element has no visible area: ${selector}`;
+    if (shot.state === "empty") throw _notDrawn("the page could not draw itself: it has no size", how);
+    if (shot.state === "error") throw _notDrawn(`the page could not draw itself: ${shot.error}`, how);
   }
-  throw new Error("screen is locked and the page did not finish drawing itself in time");
+  throw _notDrawn("the page did not finish drawing itself in time", how);
+}
+
+// Darwin 25 is macOS 26. From there on no window of Safari is captured by its id, only the screen (see
+// _screenshotFronted), which shows no whole page: Safari is then not asked about its windows either.
+const _capturesWindows = () => Number(release().split(".")[0]) < 25;
+
+// The whole page as Safari shows it, into `file`: for a moment its window is as tall as the page, at
+// most `most`.
+async function _captureWholePage(file, most) {
+  const box = await _windowBox(_frontedWindowRef());
+  const id = box.pop();
+  const { h, w } = JSON.parse(await runJS("JSON.stringify({h:document.documentElement.scrollHeight,w:document.documentElement.scrollWidth})"));
+  try {
+    await _setBounds(id, `0,0,${Number(w)},${Math.min(Number(h) + 100, most)}`);
+    await new Promise((r) => setTimeout(r, 500)); // let the page reflow
+    // Through the TCC-granted helper (NSAppleScript → do shell script): under the launchd daemon, node
+    // has no Screen Recording grant — the helper does.
+    await osascriptFast(`do shell script "/usr/sbin/screencapture -l${id} -o -x '${file}'"`, { timeout: 15000 });
+  } finally {
+    await _setBounds(id, box.join(",")).catch(() => {}); // always, even if the capture failed
+  }
 }
 
 async function _screenshotFronted({ fullPage }) {
@@ -4486,28 +4576,7 @@ async function _screenshotFronted({ fullPage }) {
     if (windowId) {
       try {
         if (fullPage) {
-          const bounds = await osascript(
-            `tell application "Safari" to return bounds of ${_frontedWindowRef()}`
-          );
-          const dims = await runJS("JSON.stringify({h:document.documentElement.scrollHeight,w:document.documentElement.scrollWidth})");
-          const { h, w } = JSON.parse(dims);
-          await osascript(
-            `tell application "Safari" to set bounds of ${_frontedWindowRef()} to {0, 0, ${Number(w)}, ${Math.min(Number(h) + 100, 5000)}}`
-          );
-          try {
-            await new Promise((r) => setTimeout(r, 500));
-            // Route capture through the TCC-granted helper (NSAppleScript → do shell script):
-            // under the launchd daemon, node has no Screen Recording grant — the helper does.
-            await osascriptFast(
-              `do shell script "/usr/sbin/screencapture -l${windowId} -o -x '${tmpFile}'"`,
-              { timeout: 15000 }
-            );
-          } finally {
-            // Always restore bounds — even if screencapture fails
-            await osascript(
-              `tell application "Safari" to set bounds of ${_frontedWindowRef()} to {${bounds}}`
-            ).catch(() => {});
-          }
+          await _captureWholePage(tmpFile, 5000);
         } else {
           // Try direct execFile first (works if VS Code has Screen Recording permission)
           try {
@@ -4548,8 +4617,9 @@ async function _screenshotFronted({ fullPage }) {
         const data = await readFile(tmpFile);
         await unlink(tmpFile).catch(() => {});
         if (data.length > 100) return data.toString("base64");
-      } catch (_) {
-        // screencapture failed, fall through to JS method
+      } catch (err) {
+        if (fullPage) throw err; // the screen does not show a whole page either
+        // screencapture failed, fall through to the capture of the whole screen
       }
     }
 
@@ -4606,37 +4676,10 @@ async function _screenshotFronted({ fullPage }) {
           throw new Error("screenshot unavailable — the screen is locked, so the capture would be solid black. Unlock the Mac and retry. (Text-based tools — safari_snapshot / safari_read_page / safari_evaluate — work regardless.)");
         }
         if (/ — not sent\./.test(e?.message)) throw e; // another page is in front: say so
-        // crop path failed too — fall through to the JS canvas method
+        // crop path failed too
       }
     }
 
-    // Fallback: JS-based screenshot via canvas (no permissions needed)
-    const dataUrl = await runJS(
-      `(async function(){` +
-      `var c=document.createElement('canvas');var ctx=c.getContext('2d');` +
-      `c.width=window.innerWidth;c.height=${fullPage ? 'document.documentElement.scrollHeight' : 'window.innerHeight'};` +
-      `var svg='<svg xmlns="http://www.w3.org/2000/svg" width="'+c.width+'" height="'+c.height+'">' +` +
-      `'<foreignObject width="100%" height="100%">' +` +
-      `'<div xmlns="http://www.w3.org/1999/xhtml">' + document.documentElement.outerHTML + '</div>' +` +
-      `'</foreignObject></svg>';` +
-      `var blob=new Blob([svg],{type:'image/svg+xml'});` +
-      `var url=URL.createObjectURL(blob);` +
-      `var img=new Image();` +
-      `return new Promise(function(resolve){` +
-      `img.onload=function(){ctx.drawImage(img,0,0);resolve(c.toDataURL('image/png').split(',')[1]);};` +
-      `img.onerror=function(){resolve('FALLBACK_TEXT')};` +
-      `img.src=url;});})()`,
-      { timeout: 30000 }
-    );
-
-    // canvas/SVG returns a Promise `do JavaScript` can't await → guard against the
-    // unsettled "[object Promise]"/empty value and only return a real base64 PNG.
-    const looksBase64 = typeof dataUrl === 'string' && dataUrl.length > 100 && /^[A-Za-z0-9+/]+={0,2}$/.test(dataUrl.slice(0, 120));
-    if (looksBase64) {
-      return dataUrl;
-    }
-
-    // Final fallback: throw with clear message for the retry logic in index.js
     throw new Error("screencapture failed — Screen Recording permission may have been lost. Grant permission in System Settings → Privacy & Security → Screen & System Audio Recording, then restart Safari.");
   } finally {
     await unlink(tmpFile).catch(() => {});
@@ -4645,127 +4688,64 @@ async function _screenshotFronted({ fullPage }) {
 
 // ========== ELEMENT SCREENSHOT ==========
 
-export async function screenshotElement({ selector }) {
-  await refreshTargetWindow();
-  // Locked: no capture shows the page (and fronting the tab would be for nothing), but the
-  // element can still draw itself, as safari_screenshot's page does.
-  if (await isScreenLocked()) return domScreenshot({ selector });
-  return _withTargetTabFronted(() => _screenshotElementFronted({ selector }));
+export async function screenshotElement({ selector, exact = false, how }) {
+  return _pictured(() => _screenshotElementFronted({ selector }), { selector }, { exact, how });
 }
 
+// The element, cut out of a capture of its window.
 async function _screenshotElementFronted({ selector }) {
-  const sel = escJsSingleQuote(selector);
-  // Use html2canvas-like approach: capture element via SVG foreignObject
-  const result = await runJS(
-    `(async function(){
-      var el = document.querySelector('${sel}');
-      if (!el) return 'Element not found: ${sel}';
-      var rect = el.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) return 'Element has no dimensions';
+  const tmpFile = join(tmpdir(), `safari-el-${Date.now()}.png`);
+  const cropFile = tmpFile.replace(/\.png$/, "-crop.png");
+  try {
+    const windowIdRaw = await osascript(`tell application "Safari" to return id of ${_frontedWindowRef()}`).catch(() => null);
+    const windowId = windowIdRaw != null && /^\d+$/.test(String(windowIdRaw).trim()) ? String(windowIdRaw).trim() : null;
+    if (!windowId) throw new Error("Cannot get Safari window ID");
 
-      // Scroll element into view
-      el.scrollIntoView({block:'center'});
-      await new Promise(r => setTimeout(r, 100));
-      rect = el.getBoundingClientRect();
+    // Where the element is in the page's viewport, once it is in view: a window shows no more.
+    const bounds = await runJS(
+      `(function(){var el=document.querySelector('${escJsSingleQuote(selector)}');if(!el)return '';el.scrollIntoView({block:'center',inline:'center',behavior:'instant'});var r=el.getBoundingClientRect();return JSON.stringify({x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height),dpr:(window.devicePixelRatio||1)});})()`
+    );
+    if (!bounds) return `Element not found: ${selector}`;
+    await new Promise((r) => setTimeout(r, 100)); // let it paint there
 
-      // Use canvas + drawImage from window screenshot approach
-      var c = document.createElement('canvas');
-      c.width = Math.ceil(rect.width * window.devicePixelRatio);
-      c.height = Math.ceil(rect.height * window.devicePixelRatio);
-      var ctx = c.getContext('2d');
-      ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
-
-      // Clone element to avoid cross-origin issues
-      var clone = el.cloneNode(true);
-      var styles = window.getComputedStyle(el);
-      var wrapper = document.createElement('div');
-      wrapper.style.cssText = 'position:absolute;left:-99999px;top:0;width:'+rect.width+'px;height:'+rect.height+'px;overflow:hidden;background:'+styles.backgroundColor;
-      wrapper.appendChild(clone);
-      document.body.appendChild(wrapper);
-
-      // Serialize to SVG foreignObject
-      var html = new XMLSerializer().serializeToString(wrapper);
-      document.body.removeChild(wrapper);
-      var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="'+rect.width+'" height="'+rect.height+'">' +
-        '<foreignObject width="100%" height="100%">' + html + '</foreignObject></svg>';
-      var blob = new Blob([svg], {type:'image/svg+xml;charset=utf-8'});
-      var url = URL.createObjectURL(blob);
-      var img = new Image();
-      return new Promise(function(resolve){
-        img.onload = function(){
-          ctx.drawImage(img, 0, 0, rect.width, rect.height);
-          URL.revokeObjectURL(url);
-          resolve(c.toDataURL('image/png').split(',')[1]);
-        };
-        img.onerror = function(){ resolve('SVG_RENDER_FAILED'); };
-        img.src = url;
-      });
-    })()`,
-    { timeout: 15000 }
-  );
-
-  // The canvas/SVG path returns a Promise that `do JavaScript` can't await (so it yields
-  // "[object Promise]"/empty), and foreignObject can't render cross-origin images/fonts.
-  // Treat anything that isn't a valid base64 PNG as a render failure and fall through to
-  // the reliable screencapture+crop path.
-  const looksBase64 = typeof result === 'string' && result.length > 100 && /^[A-Za-z0-9+/]+={0,2}$/.test(result.slice(0, 120));
-  if (!looksBase64) {
-    // Fallback: use screencapture + crop
-    const tmpFile = join(tmpdir(), `safari-el-${Date.now()}.png`);
-    let cropFile = null;
+    // Full window screenshot then crop with sips. Direct execFile works when this process
+    // has Screen Recording (stdio mode); under the launchd daemon it doesn't — fall back
+    // to the TCC-granted helper.
     try {
-      const windowIdRaw = await osascript(`tell application "Safari" to return id of ${_frontedWindowRef()}`).catch(() => null);
-      const windowId = windowIdRaw != null && /^\d+$/.test(String(windowIdRaw).trim()) ? String(windowIdRaw).trim() : null;
-      if (!windowId) throw new Error("Cannot get Safari window ID");
-
-      // Get element bounds relative to screen
-      const bounds = await runJS(
-        `(function(){var el=document.querySelector('${sel}');if(!el)return '';var r=el.getBoundingClientRect();return JSON.stringify({x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height),dpr:(window.devicePixelRatio||1)});})()`
+      await execFileAsync("/usr/sbin/screencapture", ["-l" + windowId, "-o", "-x", tmpFile]);
+    } catch {
+      await osascriptFast(
+        `do shell script "/usr/sbin/screencapture -l${windowId} -o -x '${tmpFile}'"`,
+        { timeout: 15000 }
       );
-      if (!bounds) throw new Error(typeof result === 'string' && result.startsWith('Element') ? result : 'Element not found for screenshot');
-
-      // Full window screenshot then crop with sips. Direct execFile works when this process
-      // has Screen Recording (stdio mode); under the launchd daemon it doesn't — fall back
-      // to the TCC-granted helper.
-      try {
-        await execFileAsync("/usr/sbin/screencapture", ["-l" + windowId, "-o", "-x", tmpFile]);
-      } catch {
-        await osascriptFast(
-          `do shell script "/usr/sbin/screencapture -l${windowId} -o -x '${tmpFile}'"`,
-          { timeout: 15000 }
-        );
-      }
-      const { x, y, w, h, dpr = 1 } = JSON.parse(bounds);
-      // Use sips to crop (macOS built-in). Use the DYNAMIC toolbar height — Sequoia+ chrome is
-      // ~90px, not 74, so a hardcoded 74 left element screenshots vertically offset. Fall back
-      // to 74 only if geometry can't be read.
-      let toolbarHeight = 74;
-      try { const g = await _getSafariWindowGeometry(); if (g?.toolbarHeight) toolbarHeight = g.toolbarHeight; } catch {}
-      // screencapture writes the window PNG at PHYSICAL resolution (2× on Retina), but the
-      // bounds + toolbar height are CSS points. Scale every crop dimension by devicePixelRatio
-      // so the crop lands on the right physical pixels instead of a half-size top-left region.
-      const sw = Math.round(w * dpr);
-      const sh = Math.round(h * dpr);
-      const sx = Math.round(x * dpr);
-      const sy = Math.round((y + toolbarHeight) * dpr);
-      cropFile = join(tmpdir(), `safari-el-crop-${Date.now()}.png`);
-      await execFileAsync("sips", [
-        "-c", String(sh), String(sw),
-        "--cropOffset", String(sy), String(sx),
-        tmpFile, "--out", cropFile
-      ]);
-      const data = await readFile(cropFile);
-      await unlink(tmpFile).catch(() => {});
-      await unlink(cropFile).catch(() => {});
-      if (data.length > 100) return data.toString("base64");
-    } catch (e) {
-      await unlink(tmpFile).catch(() => {});
-      if (cropFile) await unlink(cropFile).catch(() => {});  // captured path — old code rebuilt it with the wrong timestamp and leaked it
-      throw new Error(`Element screenshot failed: ${e.message}`);
     }
+    const { x, y, w, h, dpr = 1 } = JSON.parse(bounds);
+    // Use sips to crop (macOS built-in). Use the DYNAMIC toolbar height — Sequoia+ chrome is
+    // ~90px, not 74, so a hardcoded 74 left element screenshots vertically offset. Fall back
+    // to 74 only if geometry can't be read.
+    let toolbarHeight = 74;
+    try { const g = await _getSafariWindowGeometry(); if (g?.toolbarHeight) toolbarHeight = g.toolbarHeight; } catch {}
+    // screencapture writes the window PNG at PHYSICAL resolution (2× on Retina), but the
+    // bounds + toolbar height are CSS points. Scale every crop dimension by devicePixelRatio
+    // so the crop lands on the right physical pixels instead of a half-size top-left region.
+    const sw = Math.round(w * dpr);
+    const sh = Math.round(h * dpr);
+    const sx = Math.round(x * dpr);
+    const sy = Math.round((y + toolbarHeight) * dpr);
+    await execFileAsync("sips", [
+      "-c", String(sh), String(sw),
+      "--cropOffset", String(sy), String(sx),
+      tmpFile, "--out", cropFile
+    ]);
+    const data = await readFile(cropFile);
+    if (data.length <= 100) throw new Error("the capture of its window came out empty");
+    return data.toString("base64");
+  } catch (e) {
+    throw new Error(`Element screenshot failed: ${e.message}`, { cause: e });
+  } finally {
+    await unlink(tmpFile).catch(() => {});
+    await unlink(cropFile).catch(() => {});
   }
-
-  return result;
 }
 
 // ========== SCROLL ==========
@@ -6220,75 +6200,30 @@ export async function clearConsoleCapture() {
 // ========== PDF SAVE ==========
 
 export async function savePDF({ path: pdfPath }) {
-  await refreshTargetWindow();
   _validateFilePath(pdfPath);  // allowlist (/Users//tmp//var-folders) + block sensitive paths — prevents arbitrary overwrite
-  // NO app focus stealing — tab selection, window resize and screencapture all stay
-  // inside our window; the user's frontmost app is never activated.
-
-  // Locked: screencapture shows the lock screen, not the window, so the page draws itself
-  // (as safari_screenshot does) and that image becomes the PDF. No resize, no fronting.
-  const locked = await isScreenLocked();
-  const tmpPng = join(tmpdir(), `safari-mcp-pdf-${Date.now()}.${locked ? "jpg" : "png"}`);
-  if (locked) {
-    await writeFile(tmpPng, Buffer.from(await domScreenshot({ fullPage: true }), "base64"), { mode: 0o600 });
-  } else {
-    // screencapture -l grabs the window's SELECTED tab — front ours for the duration
-    // (selection restored by _withTargetTabFronted), otherwise the PDF shows whatever
-    // tab the user last left selected in that window.
-    await _withTargetTabFronted(async () => {
-      // Step 1: Get full page dimensions
-      const dims = await runJS("JSON.stringify({h:document.documentElement.scrollHeight,w:document.documentElement.scrollWidth})");
-      const { h, w } = JSON.parse(dims);
-
-      // Step 2: Save current bounds and resize to capture full page
-      const origBounds = await osascript(
-        `tell application "Safari" to return bounds of ${_frontedWindowRef()}`
-      );
-      const captureHeight = Math.min(Number(h) + 100, 16000);
-      await osascript(
-        `tell application "Safari" to set bounds of ${_frontedWindowRef()} to {0, 0, ${Number(w)}, ${captureHeight}}`
-      );
-      await new Promise(r => setTimeout(r, 500)); // Let page reflow
-
-      // Step 3: Take screenshot via screencapture -l (window-targeted, NO focus steal)
-      const windowIdRaw = await osascript(
-        `tell application "Safari" to return id of ${_frontedWindowRef()}`
-      );
-      const windowId = windowIdRaw != null && /^\d+$/.test(String(windowIdRaw).trim()) ? String(windowIdRaw).trim() : null;
-      if (!windowId) throw new Error("Cannot get Safari window ID for PDF capture");
-      try {
-        // Route capture through the TCC-granted helper (NSAppleScript → do shell script):
-        // under the launchd daemon, node has no Screen Recording grant — the helper does.
-        await osascriptFast(
-          `do shell script "/usr/sbin/screencapture -l${windowId} -o -x '${tmpPng}'"`,
-          { timeout: 15000 }
-        );
-      } catch (err) {
-        // Restore bounds on failure
-        await osascript(`tell application "Safari" to set bounds of ${_frontedWindowRef()} to {${origBounds}}`).catch(() => {});
-        throw new Error(`PDF screenshot capture failed: ${err.message}`);
-      }
-
-      // Step 4: Restore original bounds
-      await osascript(
-        `tell application "Safari" to set bounds of ${_frontedWindowRef()} to {${origBounds}}`
-      ).catch(() => {});
-    });
-  }
-
-  // Step 5: Convert screenshot to PDF with sips (macOS built-in). Replaces the previous
-  // python3+Quartz converter: current macOS ships pyobjc for neither the system nor the
-  // homebrew python3, so any bare `python3` died with ModuleNotFoundError: Quartz.
+  // NO app focus stealing — the user's frontmost app is never activated, and a tab behind another
+  // one stays there (_pictured).
+  const how = {};
+  const shot = join(tmpdir(), `safari-mcp-pdf-${Date.now()}.png`);
   try {
-    await execFileAsync("/usr/bin/sips", ["-s", "format", "pdf", tmpPng, "--out", pdfPath], { timeout: 15000 });
-  } catch (err) {
-    throw new Error(`PDF conversion failed: ${err.message}`);
+    const capture = _capturesWindows() && (() => _captureWholePage(shot, 16000));
+    const drawn = await _pictured(capture, { fullPage: true, most: 16000 }, { how });
+    if (drawn) await writeFile(shot, Buffer.from(drawn, "base64"), { mode: 0o600 });
+
+    // The picture becomes a PDF with sips (macOS built-in, and it reads a JPEG under any name).
+    // Replaces the previous python3+Quartz converter: current macOS ships pyobjc for neither the
+    // system nor the homebrew python3, so any bare `python3` died with ModuleNotFoundError: Quartz.
+    try {
+      await execFileAsync("/usr/bin/sips", ["-s", "format", "pdf", shot, "--out", pdfPath], { timeout: 15000 });
+    } catch (err) {
+      throw new Error(`PDF conversion failed: ${err.message}`, { cause: err });
+    }
   } finally {
-    unlink(tmpPng).catch(() => {});
+    unlink(shot).catch(() => {});
   }
 
-  return locked
-    ? `PDF saved to: ${pdfPath} (image-based, drawn by the page itself because the screen is locked)`
+  return how.drawn
+    ? `PDF saved to: ${pdfPath} (image-based). ${drawnNote(how)}`
     : `PDF saved to: ${pdfPath} (image-based, no focus stealing)`;
 }
 

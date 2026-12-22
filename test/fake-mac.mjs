@@ -19,13 +19,22 @@ export const SHOP = "https://shop.example/cart";
 export const COPIED = "what the user copied";
 const MARKER = "MCP_sess0001_mine";
 
+// A picture is a JPEG's first bytes and, in place of pixels, what it shows. A capture shows the tab
+// that is selected in the captured window; html2canvas, for which this stands in, the page it runs in.
+export const captureOf = (what) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.from(JSON.stringify(what).padEnd(200))]);
+export const shownIn = (data) => JSON.parse(Buffer.from(data, "base64").subarray(3).toString());
+const HTML2CANVAS = `!function(A,e){"object"==typeof exports&&"undefined"!=typeof module?module.exports=e():(A.html2canvas=e())}(this,function(){return function(el,o){
+  window.drawings=(window.drawings||0)+1;if(window.cannotDraw)return Promise.reject(new Error(window.cannotDraw));
+  return Promise.resolve({toDataURL:function(){return "data:image/jpeg;base64,/9j/"+btoa(JSON.stringify({drawn:location.href,what:el.id||el.tagName,height:o.height}))}})}});`;
+
 // Every page has the same elements with the same ids: the user may look at the same site.
 function page(url) {
   const { window } = new JSDOM(`<body><form><button type="button" id="go">Buy</button><input id="email" value="ab"></form>
     <div id="note" tabindex="0" contenteditable="true">draft</div></body>`, { url, runScripts: "outside-only", pretendToBeVisual: true });
-  window.Element.prototype.scrollIntoView = () => {};
+  window.Element.prototype.scrollIntoView = function () { window.inView = this.id; };
   window.Element.prototype.getBoundingClientRect = () => ({ left: 10, top: 20, right: 110, bottom: 70, x: 10, y: 20, width: 100, height: 50 });
   window.document.elementFromPoint = () => window.document.getElementById("go");
+  for (const [side, size] of [["scrollHeight", 2400], ["scrollWidth", 1200]]) Object.defineProperty(window.document.documentElement, side, { value: size, writable: true });
   return window;
 }
 export function tab(id, url, title = `Tab ${id}`) {
@@ -51,9 +60,10 @@ const REPLACED = `
 
 /**
  * A Mac with the user's windows on it. Without other wishes: one window that shows the user's mail,
- * the session's tab behind it, and a second window. `setting` is the hidden Safari switch.
+ * the session's tab behind it, and a second window. `setting` is the hidden Safari switch. `darwin`
+ * is the system's number: from 25 (macOS 26) on, no window of Safari is captured by its id.
  */
-export function mac({ profile = "", setting = false, locked = false, ...options } = {}) {
+export function mac({ profile = "", setting = false, locked = false, darwin = 27, ...options } = {}) {
   const app = fakeWindows({
     session: OURS, profile,
     windows: [
@@ -62,7 +72,7 @@ export function mac({ profile = "", setting = false, locked = false, ...options 
     ],
     ...options,
   });
-  Object.assign(app, { setting, locked, events: [], clipboard: COPIED, copies: [], shownBefore: app.shows() });
+  Object.assign(app, { setting, locked, events: [], clipboard: COPIED, copies: [], files: new Map(), shownBefore: app.shows() });
   const inFront = (id) => app.selected(id);
 
   app.press = (id, action, value) => app.step(action, () => {
@@ -86,6 +96,23 @@ export function mac({ profile = "", setting = false, locked = false, ...options 
   app.key = (keys) => app.step("key", () => { app.events.push(`key ${keys} in ${inFront(app.front).id}`); return "sent"; });
   app.hover = (windowId) => app.step("hover", () => { app.events.push(`hover in ${inFront(windowId).id}`); return "sent"; });
 
+  // The commands of macOS that a picture goes through. `unrecorded`: no Screen Recording permission,
+  // or "by id" where macOS captures the screen and no single window.
+  const capture = (args) => app.step(args[0] === "-x" ? "capture the screen" : `capture window ${args[0].slice(2)}`, () => {
+    if (app.unrecorded === true) throw new Error("could not create image from display");
+    if (args[0] !== "-x" && (darwin >= 25 || app.unrecorded)) throw new Error("could not create image from window");
+    const w = app.window(args[0] === "-x" ? app.front : args[0].slice(2));
+    app.files.set(args.at(-1), captureOf({ captured: inFront(w.id).url, height: w.bounds[3] - w.bounds[1] }));
+    return "";
+  });
+  app.exec = async (command, args) => {
+    if (command === "osascript") return { stdout: await app.apple(String(app.files.get(args[0]))) };
+    if (command.endsWith("screencapture")) return { stdout: capture(args) };
+    if (!command.endsWith("sips")) throw new Error(`the test let safari.js reach ${command}`);
+    app.files.set(args.at(-1), app.files.get(args.at(-3))); // sips … <from> --out <to>
+    return { stdout: "" };
+  };
+
   const windowOf = (ref) => app.window(ref === "front window" ? app.front : /\d+/.exec(ref)[0]);
   app.other = (script) => {
     let hit;
@@ -99,12 +126,19 @@ export function mac({ profile = "", setting = false, locked = false, ...options 
       const w = windowOf(hit[1]);
       return app.step(`resize ${w.id}`, () => { w.bounds = hit[2].split(",").map(Number); return ""; });
     }
+    if (is(/^tell application "Safari" to return (id|bounds) of (.+)$/)) return String(windowOf(hit[2])[hit[1]]);
+    if (is(/^do shell script "\/usr\/sbin\/screencapture (.+) '(.+)'"$/)) return capture([...hit[1].split(" "), hit[2]]);
     // The other proof, for a Mac where the switch is on: the marker in the page.
     if (!app.setting) app.log.push("a page script from AppleScript");
     assert.ok(app.setting, `this Safari runs no page script for AppleScript:\n${script}`);
     if (isMarkerScan(script)) {
       const w = windowOf(scriptWindowRef(script));
       return app.step("scan", () => answerMarkerScan(script, { windowId: w.id, tabs: w.tabs, pageOf: (t) => ({ name: t.id === OURS ? MARKER : "" }) }));
+    }
+    if (is(/^tell application "Safari" to do JavaScript "([^]*)" in tab (\d+) of (.+)$/)) {
+      const { id, page: view } = windowOf(hit[3]).tabs[hit[2] - 1];
+      view.name = id === OURS ? MARKER : "";
+      return app.step("page script from AppleScript", () => String(view.eval(hit[1].replace(/\\(["\\])/g, "$1")) ?? ""));
     }
     if (is(/ to tell (window id \d+) to return \(index of current tab\) as text$/)) return String(windowOf(hit[1]).current);
     if (is(/ to tell (window id \d+) to set current tab to tab (\d+)$/)) {
@@ -118,7 +152,13 @@ export function mac({ profile = "", setting = false, locked = false, ...options 
 
   const safari = wholeSafari({
     app, replaced: REPLACED, env: profile ? { SAFARI_PROFILE: profile } : {},
-    give: "nativeClick, nativeHover, nativeType, nativeKeyboard, resizeWindow, emulate, resetEmulation, withPageRoute, state: _st",
+    give: `nativeClick, nativeHover, nativeType, nativeKeyboard, resizeWindow, emulate, resetEmulation, screenshot, screenshotElement, savePDF,
+      domScreenshot, drawnNote, isScreenLocked, appleScriptJSAllowed, hasOwnedTab, isTabFromExtension, saveFrontmostApp, setFocusGuard, restoreFocusIfStolen,
+      withPageRoute, state: _st`,
+    promisify: () => app.exec, release: () => `${darwin}.0.0`,
+    readFile: async (path) => (/html2canvas/.test(path) ? HTML2CANVAS : app.files.get(path)),
+    writeFile: async (path, data) => { app.files.set(path, Buffer.from(data)); },
+    unlink: async (path) => { app.files.delete(path); },
   });
   app.safari = safari;
   Object.assign(safari.state(), { hasOwnedTab: true, activeTabIndex: 2, activeTabURL: SHOP, activeTabMarker: MARKER });

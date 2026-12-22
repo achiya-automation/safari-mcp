@@ -36,6 +36,12 @@ export function unproven(message) {
   return Object.assign(new Error(message), { unproven: true });
 }
 
+// An error for a tab that stayed where it is, because showing it would take away the tab the user
+// looks at and the caller has another way (see show()).
+export function behind() {
+  return Object.assign(new Error("another tab is on show in this tab's window"), { behind: true });
+}
+
 const RETRY = "Call again: repeating is safe";
 const DOCTOR = "safari_doctor says what is wrong if it stays this way";
 const WHY = {
@@ -286,12 +292,17 @@ end tell`);
    * `prepare` runs once, after the window was found and before anything changes on the screen, for
    * what a tool can do to a page in the background. What it throws is thrown, with the user's tab
    * still in place. Safari is never activated and no window is raised: see notOnShow().
+   *
+   * With `switches: false` a tab that is not on show stays behind, and the error says so (behind()).
+   * The extension alone knows that, so Safari is not even asked about its windows.
    */
-  async function show(ask, { prepare = async () => {} } = {}) {
+  async function show(ask, { prepare = async () => {}, switches = true } = {}) {
     const until = now() + FIND_MS;
+    if (!switches && !(await where(ask, until - now())).active) throw behind();
     let prepared = false;
     for (let round = 1; ; round++) {
       const { at, window, by } = await find(ask, until - now());
+      if (!at.active && !switches) throw behind();
       if (!prepared) { await prepare(); prepared = true; }
       const shown = { id: window.id, count: window.count };
       if (at.active) {
