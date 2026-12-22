@@ -303,6 +303,7 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
         return onPage(target.tabId, async (page) => {
           if (files) return [{ frameId: 0, result: null }];
           if (page.slowMs) await sleep(page.slowMs);
+          if (page.busy) await page.busy;
           const run = vm.runInContext(`(${String(func)})`, world === "MAIN" ? page.world : page.beside);
           const result = await run(...structuredClone(args));
           if (world === "MAIN" && page.losesAnswers) return new Promise(() => {});
@@ -372,10 +373,11 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
       background.heard = new Set(Object.keys(events).filter((name) => background.running.hears(name).length));
       background.running.stop();
     },
-    /** Safari quits. What was stored stays, the background and the page of browser.offscreen do not. */
+    /** Safari quits. What was stored stays. The background, its alarms and the page of browser.offscreen do not. */
     quit() {
       background.running?.stop();
       background.heard = new Set();
+      kept.alarms.clear();
       kept.bell?.close();
       kept.bell = null;
     },
@@ -472,6 +474,7 @@ export async function startBridge({ lanes = 3, wake = "bell", profile = null, to
       const on = url.searchParams.get("on");
       state.bells.push({ at: Date.now(), ctx, on, ok: url.searchParams.get("cap") === cap, url: url.href });
       if (state.wake === null) return answer(404);
+      if (!/^[0-9a-f]{32}$/.test(ctx || "")) return answer(400);
       if (state.bellSays) return answer(state.bellSays);
       if (url.searchParams.get("cap") !== cap) return answer(401);
       if (state.wake !== "bell") return answer(200, { retire: true });

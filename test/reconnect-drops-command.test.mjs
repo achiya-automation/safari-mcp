@@ -75,6 +75,8 @@ test("a reconnect scheduled before a successful connect never runs after it", as
      const _lanesFrom = () => 1;
      const _bellPossible = () => false;
      const _settle = () => {};
+     const _mayRest = async () => {};
+     let _role = "";
      ${sourceBetween("let _connecting = false", "async function pollForCommands(")}
      return { connect, scheduleReconnect, state: () => ({ isConnected, generation: _pollLoopGeneration }) };`
   )(
@@ -142,6 +144,8 @@ function connectHarness(answers, { token = "0".repeat(64) } = {}) {
      const _lanesFrom = () => 1;
      const _bellPossible = () => false;
      const _settle = () => {};
+     const _mayRest = async () => {};
+     let _role = "";
      ${sourceBetween("let _connecting = false", "async function pollForCommands(")}
      return { connect, state: () => ({ isConnected, auth: _bridgeAuthProblem }) };`
   )(
@@ -214,9 +218,9 @@ test("a lease held on every bridge still retries soon instead of backing off", a
   assert.deepEqual(delays, [3000], "a possible successor retries on the short lease interval");
 });
 
-test("the minute alarm leaves a connect that is already in flight alone", () => {
-  const alarmSource = sourceBetween('browser.alarms.create("keepalive"', "// ========== STARTUP");
-  const run = (connecting) => {
+test("the minute alarm leaves a connect that is already in flight alone", async () => {
+  const alarmSource = sourceBetween("browser.alarms.onAlarm.addListener(", "// ========== STARTUP");
+  const run = async (connecting) => {
     let listener = null;
     let scheduled = 0;
     Function(
@@ -227,6 +231,8 @@ test("the minute alarm leaves a connect that is already in flight alone", () => 
        let _bridgeWorkerRetiring = false;
        let _reconnectTimer = null;
        let _heartbeatTimer = 1;
+       let _role = "automation";
+       const _startupReady = Promise.resolve();
        let _connecting = ${connecting};
        ${alarmSource}`
     )(
@@ -234,11 +240,11 @@ test("the minute alarm leaves a connect that is already in flight alone", () => 
       () => { scheduled += 1; },
       () => {}
     );
-    listener({ name: "keepalive" });
+    await listener({ name: "keepalive" });
     return scheduled;
   };
-  assert.equal(run(true), 0, "a retry queued behind an in-flight connect becomes a duplicate connect");
-  assert.equal(run(false), 1, "a worker that is really disconnected still gets a retry");
+  assert.equal(await run(true), 0, "a retry queued behind an in-flight connect becomes a duplicate connect");
+  assert.equal(await run(false), 1, "a worker that is really disconnected still gets a retry");
 });
 
 test("a command handed to a poll that a reconnect invalidated still runs", async () => {

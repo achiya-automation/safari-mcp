@@ -1,6 +1,6 @@
-// Safari MCP Bridge — Background Service Worker
-// Uses HTTP long-polling to communicate with MCP server
-// Safari terminates idle service workers after ~30s, so we keep an active fetch() going
+// Safari MCP Bridge — the background script
+// It takes commands from the server on this Mac by HTTP long-polling. Safari unloads it when nothing
+// happens and loads it again for an event: see WHO WAKES THIS SCRIPT.
 
 // Each Safari profile can have its own MCP daemon. The extension worker is also
 // profile-scoped, so it discovers the daemon whose declared profile matches its
@@ -22,6 +22,9 @@ const _bridgeWorkerId = (() => {
 })();
 let _bridgeWorkerSuperseded = false;
 let _bridgeWorkerRetiring = false;
+// What this profile is to the servers, and how one of them wakes this script (see WHO WAKES THIS SCRIPT).
+let _role = "";
+let _wake = "";
 const _BRIDGE_RELOAD_HANDOFF_KEY = "mcpBridgeReloadHandoffV1";
 
 async function _storedReloadHandoffToken() {
@@ -92,7 +95,7 @@ async function _builtInBridgeToken() {
 
 function _showPairingNeeded(problem) {
   _bridgeAuthProblem = problem;
-  browser.storage.local.set({ mcpStatus: problem }).catch(() => {});
+  _publishStatus(problem);
   globalThis.Engine?.changed();
   if (globalThis.Face) return Face.changed(problem); // face.js draws the toolbar button
   try {
@@ -259,6 +262,7 @@ async function _bridgeFetch(url, init = {}, controlKey = "") {
 const _CONTENT_WAKE_TOKEN_STORAGE_KEY = "mcpContentWakeTokenV1";
 const _CONTENT_WAKE_LABEL = "safari-mcp-content-wakeup-v1";
 async function _publishContentWakeToken() {
+  if (_wake !== "legacy") return; // the pages say nothing to a server that calls (command-content.js)
   try {
     const bridgeToken = await _bridgeAuthToken();
     const encoder = new TextEncoder();
@@ -670,8 +674,18 @@ self.addEventListener("unhandledrejection", (e) => {
 // Default: always enabled. Only disabled when user explicitly toggles OFF.
 // Storage is read BEFORE connect() to avoid race condition.
 // NOTE: connect() at bottom of file is now called AFTER this resolves.
-let _startupReady = browser.storage.local.get("mcpEnabled").then(data => {
+let _statusWritten = null;
+let _startupReady = browser.storage.local.get(["mcpEnabled", "mcpRole", "mcpWake", "mcpBridgeUrl", "mcpBellV1", "mcpStatus"]).then(data => {
   _enabled = data.mcpEnabled !== false;
+  _statusWritten = data.mcpStatus ?? null;
+  if (data.mcpRole === undefined && data.mcpBridgeUrl) {
+    // A version from before the roles left the server that had accepted it, and nothing else.
+    Object.assign(data, { mcpRole: "automation", mcpWake: "legacy" });
+    browser.storage.local.set({ mcpRole: "automation", mcpWake: "legacy" }).catch(() => {});
+  }
+  _role = data.mcpRole || "";
+  _wake = data.mcpWake || "";
+  HTTP_URL = (_role === "idle" ? data.mcpBellV1?.url : data.mcpBridgeUrl) || HTTP_URL;
   if (!_enabled) updateBadge("OFF");
 });
 
@@ -691,7 +705,9 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     // worker). Retry now instead of waiting out a backoff of up to a minute.
     if (!isConnected && !_connecting) {
       if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
-      connect();
+      // A page of the server itself is open to say that it looks for this profile, whatever its role.
+      if (_isServerPage(sender.url || sender.tab.url)) _lookNow();
+      else if (_role !== "idle") connect();
     }
     sendResponse({ ok: true });
     return false;
@@ -707,6 +723,7 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     // sendResponse here and the page got undefined.
     // _sessionOwnedTabs, not the receipts: a new tab is owned before it navigates, but its
     // receipt is minted after, so the page's first load would ask too early.
+    _watchTabs();
     return _hydrateOwnedTabs().catch(() => {}).then(() => ({
       owned: _tokenByTabId.has(tabId) || [..._sessionOwnedTabs.values()].some((ids) => ids.has(tabId)),
     }));
@@ -725,19 +742,19 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       _reconnectDelay = 3000;
       _stopHeartbeat();
       _disconnectContentKeepalivePort();
+      _wakeEvery(() => 0);
+      _closeBell();
       updateBadge("OFF");
     } else {
       updateBadge("");
+      _liveByRole();
       // Switching the bridge on by hand is a reason to look now, orphan pause or not.
       _lookNow();
     }
     sendResponse({ ok: true });
     return false;
   }
-  if (msg.action === "getStatus") {
-    sendResponse({ connected: isConnected, enabled: _enabled, auth: _bridgeAuthProblem });
-    return false; // Synchronous response
-  }
+  if (msg.action === "getStatus") return _statusForPopup(); // a Promise, like the others
   // Only the popup pairs. A content script's message always names its sender tab.
   if (msg.action === "pairBridge") {
     if (sender?.tab) return false;
@@ -785,10 +802,15 @@ browser.runtime.onConnect.addListener((port) => {
 
 // ========== BADGE ==========
 
-function updateBadge(text) {
-  // Also write status to storage so popup can read it
-  const status = text === "ON" ? "connected" : text === "OFF" ? "paused" : text === "" ? "checking" : "disconnected";
+/** In storage.local, so that the popup has a word to show before this script answers it. */
+function _publishStatus(status) {
+  if (status === _statusWritten) return;
+  _statusWritten = status;
   browser.storage.local.set({ mcpStatus: status }).catch(() => {});
+}
+
+function updateBadge(text) {
+  _publishStatus(text === "ON" ? "connected" : text === "OFF" ? "paused" : text === "" ? "checking" : "disconnected");
   globalThis.Engine?.changed();
   if (globalThis.Face) return Face.changed(text); // face.js draws the toolbar button
   try {
@@ -804,7 +826,7 @@ globalThis.Engine = (() => {
   const listeners = new Set();
   let last = "";
   const connection = () => ({
-    connected: isConnected, enabled: _enabled, role: isConnected ? "automation" : "idle", problem: _bridgeAuthProblem,
+    connected: isConnected, enabled: _enabled, role: _role === "automation" ? "automation" : "idle", problem: _bridgeAuthProblem,
   });
   return {
     connection,
@@ -861,11 +883,164 @@ browser.permissions?.onAdded?.addListener(() => {
   _lookNow(); // a profile that could not be told apart without it can be now
 });
 
-// ========== THE BELL ==========
+// ========== WHO WAKES THIS SCRIPT ==========
+// Safari unloads this script about 30 seconds after the last event that it was given, and that is as it
+// should be: a person has several profiles, and no agent works all day. So a profile has a role.
+//
+//   automation  A server has accepted it, and says how it wakes this script when a command comes: "bell"
+//               (below), or "tab" for a page of its own that it opens for a moment. A server from before
+//               this says nothing. That is "legacy", and only then does anything keep this script loaded:
+//               the one-minute alarm, a write every 20 seconds and the pings of a page.
+//   idle        Servers answered, and none of them works in this profile. Nothing runs here, no alarm, no
+//               timer, no listener on the person's tabs, until there is a reason to look (_lookNow).
+//
+// Until one of the two is known the role is "", and the script looks now and then. The pages read both
+// words from storage.local before they say anything (command-content.js).
+
+/** What this profile is from now on, and how the server wakes this script. */
+function _settle(role, wake) {
+  const changed = role !== _role || wake !== _wake;
+  _role = role;
+  _wake = wake;
+  _liveByRole();
+  browser.storage.local.remove(_TURNED_AWAY_KEY).catch(() => {});
+  if (!changed) return;
+  browser.storage.local.set({ mcpRole: role, mcpWake: wake }).catch(() => {});
+  if (wake === "legacy") _publishContentWakeToken().catch(() => {});
+  else browser.storage.local.remove(_CONTENT_WAKE_TOKEN_STORAGE_KEY).catch(() => {});
+  globalThis.Engine?.changed();
+}
+
+/** Everything that follows from the role, whether a server has just said it or storage.local did. */
+function _liveByRole() {
+  if (!_enabled) return;
+  if (_wake !== "legacy") {
+    _stopHeartbeat();
+    _disconnectContentKeepalivePort();
+  }
+  const rings = _wake === "bell" && _bellPossible();
+  if (_role === "automation") _wakeEvery(() => (_wake === "legacy" ? 1 : rings ? 0 : 5));
+  else if (_role === "idle") _wakeEvery(() => 0);
+  else _wakeEvery((minutes) => minutes || 1); // less often each time: see the alarm
+  if (!rings) return void _closeBell();
+  _ensureBell(_role).then((there) => { if (!there && _role === "automation") _wakeEvery(() => 5); });
+}
+
+let _alarmWork = Promise.resolve();
+/** `choose` gets the minutes between two alarms as it is, and says how many it should be. 0: no alarm. */
+function _wakeEvery(choose) {
+  _alarmWork = _alarmWork.then(async () => {
+    const now = (await browser.alarms.get("keepalive"))?.periodInMinutes || 0;
+    const wanted = choose(now);
+    if (wanted === now) return;
+    if (wanted) browser.alarms.create("keepalive", { periodInMinutes: wanted });
+    else await browser.alarms.clear("keepalive");
+  }).catch(() => {});
+}
+
+// Servers answered and none took this profile. Once says little: a server that starts again is away for
+// seconds, and its neighbours turn this profile away meanwhile. So it has to happen several times, and to
+// a profile that has a server, at that server's own address. A server from before the roles cannot call a
+// profile that has stopped looking, so it is given more time, and never one that nobody has told apart yet.
+const _TURNED_AWAY_KEY = "mcpTurnedAwayV1"; // { times, at }
+async function _mayRest(turnedAway, home) {
+  if (_role === "automation" && !turnedAway.some(({ url }) => url === home)) return;
+  let calling = turnedAway.filter(({ wake }) => wake);
+  if (_role !== "idle") {
+    const stored = await browser.storage.local.get([_TURNED_AWAY_KEY, "mcpVerifiedProfile"]).catch(() => ({}));
+    const { times = 0, at = 0 } = stored[_TURNED_AWAY_KEY] || {};
+    let enough = calling.length ? 3 : 5;
+    if (turnedAway.every(({ held }) => held)) {
+      // Another worker holds the lease. For some seconds that can be this script's own predecessor.
+      if (Date.now() - at < 60000) return;
+      for (const { url } of turnedAway) if (await _knowsBells(url)) calling.push({ url, wake: "bell" });
+      if (!calling.length) return;
+      enough = 5;
+    } else if (!calling.length && !stored.mcpVerifiedProfile) return;
+    await browser.storage.local.set({ [_TURNED_AWAY_KEY]: { times: times + 1, at: Date.now() } }).catch(() => {});
+    if (times + 1 < enough) return;
+  }
+  // The lowest port is the first server of this Mac, the one with the control routes.
+  const [first] = calling.sort((a, b) => (a.url < b.url ? -1 : 1));
+  if (first) HTTP_URL = first.url;
+  _settle("idle", first?.wake === "bell" ? "bell" : "");
+}
+
+/** A server that has the route of the bell refuses a request without a context with 400, an older one has no such route. */
+async function _knowsBells(url) {
+  const reply = await fetch(`${url}/bell`, { cache: "no-store", signal: AbortSignal.timeout(1500) }).catch(() => null);
+  return reply?.status === 400;
+}
+
+// A reason to look for a server now, whatever was found before: the person did something, Safari has just
+// started, or the server itself called.
+async function _lookNow() {
+  await _startupReady.catch(() => {}); // a script that has just been loaded for this does not know its role yet
+  if (isConnected || _connecting || !_enabled) return;
+  if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
+  _reconnectDelay = 3000;
+  _appKeyAskedAt = 0;
+  if (!_role) _wakeEvery(() => 1);
+  await connect({ fresh: true });
+}
+browser.runtime.onStartup?.addListener(() => { _lookNow(); });
+browser.runtime.onInstalled?.addListener(() => { _lookNow(); });
+
+function _isServerPage(address) {
+  try {
+    const { protocol, hostname, port } = new URL(address);
+    return protocol === "http:" && hostname === "127.0.0.1" && BRIDGE_PORTS.includes(Number(port));
+  } catch {
+    return false;
+  }
+}
+
+// Whoever opens the popup wants to know how it is now, not how it was when this script was unloaded. So a
+// first attempt to connect is waited for, and while the popup stays open there is another now and then.
+let _popupLookedAt = 0;
+async function _statusForPopup() {
+  await _startupReady.catch(() => {});
+  const until = Date.now() + 1500;
+  if (_enabled && Date.now() - _popupLookedAt > 10000) {
+    _popupLookedAt = Date.now();
+    await Promise.race([_lookNow(), sleep(1500)]);
+  }
+  while (!isConnected && _connecting && Date.now() < until) await sleep(25); // the attempt of somebody else
+  return { connected: isConnected, enabled: _enabled, auth: _bridgeAuthProblem, role: _role };
+}
+
+// Safari counts the events it gives this script, not its requests, timers, answers or storage writes. With
+// a listener on storage.onChanged a write is an event.
+let _hearsWrites = false;
+function _makeEvent() {
+  if (!_hearsWrites) browser.storage.onChanged?.addListener(() => {});
+  _hearsWrites = true;
+  browser.storage.local.set({ _heartbeat: Date.now() }).catch(() => {});
+}
+
+// A command may come at the end of the 30 seconds, or take longer than that. The rings of the server
+// (every 20 seconds while a command runs) do the same from its side.
+const _HOLD_EVERY_MS = 10000;
+let _heldAt = 0;
+function _holdAwake() {
+  if (_wake === "legacy") return () => {}; // it is held already (_startHeartbeat)
+  const started = Date.now();
+  const hold = () => {
+    if (Date.now() - started > _WEDGED_COMMAND_MS) return clearInterval(timer); // nobody waits for it any more
+    if (Date.now() - _heldAt < _HOLD_EVERY_MS * 0.9) return; // another command has just done it
+    _heldAt = Date.now();
+    _makeEvent();
+  };
+  const timer = setInterval(hold, _HOLD_EVERY_MS);
+  hold();
+  return () => clearInterval(timer);
+}
+
+// ---------- The bell ----------
 // popup/bell.html, which browser.offscreen keeps open (Safari 27.3 and later) while this script sleeps.
-// A server that rings gets one for each profile that it accepted, and bell.js says how it works. It is
-// opened after that, and stays until Safari quits, the server says it is not used, or what it was told is
-// no longer right. Where it cannot be, the server opens a page of its own to wake this script.
+// bell.js says how it works. It is opened after a server has accepted this profile or turned it away for
+// good, and again when Safari has started. It stays until Safari quits, the server says that it is not
+// used, or what it was told is no longer right.
 const _BELL_PAGE = "popup/bell.html";
 const _BELL_KEY = "mcpBellV1"; // what the page was last told: { ctx, url, on, cap }
 let _bellBroken = false; // no page could be opened, or it was sent away: no server is promised one
@@ -879,7 +1054,7 @@ function _fromBell(sender) {
   return !sender?.tab && sender?.url === browser.runtime.getURL(_BELL_PAGE);
 }
 
-/** Opens the page for the server in use, or another one when it was told something else. False when it is not there. */
+/** Opens the page for the server in use, or a new one when it was told something else. False when it is not there. */
 function _ensureBell(on) {
   const url = HTTP_URL;
   _bellWork = _bellWork.then(async () => {
@@ -915,32 +1090,18 @@ function _closeBell() {
 
 async function _answerBell(type) {
   if (type === "mcpBell") return (await browser.storage.local.get(_BELL_KEY))[_BELL_KEY] || null;
+  await _startupReady.catch(() => {});
   if (type === "mcpBellRetire") {
     // The server does not ring, or it is one from before the bell. Its reply to /connect says what else
-    // wakes this script. Until this script starts again it is not promised a bell, or the two of them
-    // could open and close the page without end.
+    // wakes this script, and until then there is the alarm. Until this script starts again no server is
+    // promised a bell, or the two of them could open and close the page without end.
     _bellBroken = true;
-    await _closeBell();
+    if (_role === "idle") _settle("idle", "");
+    else _liveByRole();
   }
-  _lookNow();
+  // In an idle profile a ring is news for the toolbar button, which hears it as well (face.js).
+  if (_role !== "idle") _lookNow();
   return { ok: true };
-}
-
-// A server has accepted this profile, and says how it wakes this script (null: a server from before that).
-function _settle(wake) {
-  if (wake === "bell" && _bellPossible()) _ensureBell("automation");
-  else _closeBell();
-}
-
-// A reason to look for a server now, whatever was found before: the person did something, or the server
-// itself called.
-async function _lookNow() {
-  await _startupReady.catch(() => {}); // a script that has just been loaded for this does not know yet whether it is on
-  if (isConnected || _connecting || !_enabled) return;
-  if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
-  _reconnectDelay = 3000;
-  _appKeyAskedAt = 0;
-  await connect({ fresh: true });
 }
 
 // ========== HTTP LONG-POLLING TRANSPORT ==========
@@ -1043,6 +1204,7 @@ async function connect({ fresh = false } = {}) {
   let leaseHeld = false;
   let tokenRejected = false;
   let identityRejected = false;
+  const turnedAway = []; // the servers that did not take this profile: { url, held, wake }
   for (const candidate of candidates) {
     try {
       HTTP_URL = candidate;
@@ -1062,6 +1224,7 @@ async function connect({ fresh = false } = {}) {
       if (_restartInvalidatedConnect(pollGeneration)) return;
       if (res.status === 423) {
         leaseHeld = true;
+        turnedAway.push({ url: candidate, held: true });
         continue;
       }
       if (res.status === 401) tokenRejected = true;
@@ -1077,6 +1240,7 @@ async function connect({ fresh = false } = {}) {
         if (!isCorrectProfile) {
           console.log(`Safari MCP: bridge ${candidate} wants profile "${data.profile}" \u2014 trying next bridge`);
           identityRejected = true;
+          turnedAway.push({ url: candidate, wake: data.wake });
           continue;
         }
         const verifiedResponse = await _bridgeFetch(`${HTTP_URL}/extension-verified`, {
@@ -1110,7 +1274,7 @@ async function connect({ fresh = false } = {}) {
       if (lanes === 1) await Promise.all([..._running].map((entry) => entry.done));
       if (_restartInvalidatedConnect(pollGeneration)) return;
       await browser.storage.local.remove(_BRIDGE_RELOAD_HANDOFF_KEY).catch(() => {});
-      await browser.storage.local.set({ mcpBridgeUrl: HTTP_URL }).catch(() => {});
+      if (storedBridge.mcpBridgeUrl !== HTTP_URL) await browser.storage.local.set({ mcpBridgeUrl: HTTP_URL }).catch(() => {});
       if (_restartInvalidatedConnect(pollGeneration)) return;
       isConnected = true;
       _bridgeAuthProblem = "";
@@ -1120,9 +1284,9 @@ async function connect({ fresh = false } = {}) {
       // drop the command it had just been handed (15.9.26: every keepalive list_tabs).
       if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
       _clearOrphanPause();
+      _settle("automation", data.wake || "legacy");
       updateBadge("ON");
       _startHeartbeat(); // Keep service worker alive between polls
-      _settle(data.wake);
       _connecting = false;
       pollForCommands(pollGeneration, lanes);
       return;
@@ -1134,6 +1298,7 @@ async function connect({ fresh = false } = {}) {
   // No matching server available — retry with exponential backoff.
   if (_restartInvalidatedConnect(pollGeneration)) return;
   isConnected = false;
+  HTTP_URL = candidates[0]; // the server in use, not the last one that was asked
   if (tokenRejected && !leaseHeld) {
     // A stale built-in token, or a pairing older than the bridge's token file: the user has
     // to pair (again). The retry stays on, since the bridge that knows this token may not be up yet.
@@ -1141,6 +1306,10 @@ async function connect({ fresh = false } = {}) {
   } else {
     _bridgeAuthProblem = "";
     updateBadge("");
+  }
+  if (turnedAway.length && !tokenRejected) {
+    await _mayRest(turnedAway, storedBridge.mcpBridgeUrl);
+    if (_restartInvalidatedConnect(pollGeneration)) return;
   }
   if (leaseHeld) {
     // This worker may be the valid successor once the lease holder exits.
@@ -1155,8 +1324,10 @@ async function connect({ fresh = false } = {}) {
   _connecting = false;
 }
 
+// In memory only: when Safari unloads this script before the time is up, the alarm or the server's call
+// loads it again. An idle profile waits for a reason instead.
 function scheduleReconnect(delayOverrideMs = null) {
-  if (!_enabled || _bridgeWorkerSuperseded || _bridgeWorkerRetiring) return;
+  if (!_enabled || _bridgeWorkerSuperseded || _bridgeWorkerRetiring || _role === "idle") return;
   // Cancel any existing reconnect to prevent exponential growth
   if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
 
@@ -1171,11 +1342,6 @@ function scheduleReconnect(delayOverrideMs = null) {
   if (!Number.isFinite(delayOverrideMs)) {
     _reconnectDelay = Math.min(_reconnectDelay * 2, _RECONNECT_MAX);
   }
-
-  // Alarm as backup — wakes terminated service worker (Safari minimum 1 minute)
-  try {
-    browser.alarms.create("reconnect", { delayInMinutes: 1 });
-  } catch {}
 }
 
 async function pollForCommands(pollGeneration, lanes = 1) {
@@ -1455,6 +1621,8 @@ async function _tabOfCommand(type, payload) {
 async function executeAndReply(msg, bridgeUrl = HTTP_URL, run = handleCommand) {
   if (!msg || !msg.id || !msg.type) return;
 
+  const letGo = _holdAwake();
+  _watchTabs();
   let response;
   try {
     // Loading new code touches no page.
@@ -1505,6 +1673,8 @@ async function executeAndReply(msg, bridgeUrl = HTTP_URL, run = handleCommand) {
     }
   } catch (err) {
     console.warn("Safari MCP Bridge: failed to send result to server:", err.message);
+  } finally {
+    letGo();
   }
 }
 
@@ -4263,12 +4433,13 @@ const _readOnlyCommands = new Set([
 function _getSessionCache(sessionId) {
   const sid = sessionId || _DEFAULT_SESSION;
   if (!_sessionTabCache.has(sid)) {
+    _pruneSessionCache();
     _sessionTabCache.set(sid, { tabId: null, tabUrl: null, time: 0 });
   }
   return _sessionTabCache.get(sid);
 }
 
-// Prune stale sessions — runs every 60s
+// Prune stale sessions, whenever a new one comes
 function _pruneSessionCache() {
   const now = Date.now();
   for (const [sid, cache] of _sessionTabCache) {
@@ -4289,7 +4460,6 @@ function _pruneSessionCache() {
     }
   }
 }
-setInterval(_pruneSessionCache, 60000);
 
 // `turn`: the number of the command that asks. A slow navigation that ends after a later command
 // chose another tab no longer takes the session back to its own.
@@ -4302,15 +4472,21 @@ function _setSessionTab(sessionId, tabId, tabUrl, turn = _commandTurn) {
   cache.time = Date.now();
 }
 
-browser.tabs.onActivated.addListener(({ tabId, windowId }) => {
-  // Only track activations from the profile window
-  if (_profileWindowId && windowId !== _profileWindowId) return;
-  // Do NOT update any session cache — onActivated fires for ALL tab switches
-  // (including those triggered by other sessions). Updating here is what caused
-  // the cross-session interference. Sessions track their own tabs explicitly.
-});
+// ========== WHAT HAPPENS TO THE TABS ==========
+// Each of these events loads this script when it sleeps, and in a profile that a person uses too most of
+// them are the person's. So it listens from its first command on and not before. What has happened to the
+// agent's tabs until then is read from Safari together with the receipts (_hydrateOwnedTabs).
+let _watchingTabs = false;
+function _watchTabs() {
+  if (_watchingTabs) return;
+  _watchingTabs = true;
+  browser.tabs.onRemoved.addListener(_onTabRemoved);
+  browser.tabs.onUpdated.addListener(_onTabUpdated);
+}
 
-browser.tabs.onRemoved.addListener((tabId) => {
+function _onTabRemoved(tabId) {
+  _helpersInjected.delete(tabId);
+  _injectionBlockedTabs.delete(tabId);
   _withReceiptMutationLock(async () => {
     // A cold worker can receive tab events before its durable maps are hydrated. Never
     // persist an empty in-memory state over valid receipts/ownership from the last worker.
@@ -4331,9 +4507,15 @@ browser.tabs.onRemoved.addListener((tabId) => {
     if (token) _receiptByToken.delete(token);
     await _persistOwnedTabs();
   }).catch(() => {});
-});
+}
 
-browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+function _onTabUpdated(tabId, changeInfo, tab) {
+  if (changeInfo.status === "loading") {
+    _helpersInjected.delete(tabId);
+    // A new page may well allow injection — never keep a tab downgraded across
+    // navigations, or one hardened page would permanently slow that tab.
+    _injectionBlockedTabs.delete(tabId);
+  }
   if (!changeInfo.url) return;
   _hydrateOwnedTabs().then(() => {
     if (!_tokenByTabId.has(tabId)) return null;
@@ -4343,7 +4525,7 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   }).then((resolved) => {
     if (resolved) return _refreshTabReceiptIdentity(resolved);
   }).catch(() => {});
-});
+}
 
 // Verify this extension instance is running in the expected profile.
 // Safari extensions see only their own profile's windows/tabs.
@@ -4610,21 +4792,8 @@ async function getActiveTab() {
   return tabs[0];
 }
 
-// Track which tabs already have the deep query helpers injected
+// Track which tabs already have the deep query helpers injected (_onTabRemoved and _onTabUpdated clean up)
 const _helpersInjected = new Set();
-// Clean up when tabs are removed or navigated
-browser.tabs.onRemoved.addListener((tabId) => {
-  _helpersInjected.delete(tabId);
-  _injectionBlockedTabs.delete(tabId);
-});
-browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.status === "loading") {
-    _helpersInjected.delete(tabId);
-    // A new page may well allow injection — never keep a tab downgraded across
-    // navigations, or one hardened page would permanently slow that tab.
-    _injectionBlockedTabs.delete(tabId);
-  }
-});
 
 // How long an action that reached the page may wait for its answer. A heavy page is busy for a few
 // seconds and then does what it was sent; a page with an open dialog never gets to it.
@@ -5898,46 +6067,50 @@ async function waitForTabSettled(tabId, timeout = 3000) {
   // No else needed — if not loading, page is already settled
 }
 
-// ========== KEEP-ALIVE VIA ALARMS + HEARTBEAT ==========
-// Safari kills service workers after ~30s of inactivity.
-// Three-layer strategy:
-// 1. Active fetch() in pollForCommands() keeps the worker alive while connected
-// 2. Storage write every 20s keeps the worker alive between polls (Safari counts storage access as activity)
-// 3. browser.alarms (1 min minimum) re-wakes the worker if it was terminated
+// ========== THE ALARM, AND STAYING LOADED FOR AN OLDER SERVER ==========
+// A server from before the bell cannot call this script, so for such a server it must not be unloaded.
+// An event of its own every 20 seconds and the ping of a page see to that, and the alarm every minute
+// loads it again when Safari has unloaded it all the same. With a server that calls there is none of
+// this, see WHO WAKES THIS SCRIPT.
 let _heartbeatTimer = null;
-// Safari counts events, not storage writes or fetches: with a listener here the write below is one.
-browser.storage.onChanged?.addListener(() => {});
 function _startHeartbeat() {
-  if (_heartbeatTimer || !_enabled || _bridgeWorkerSuperseded || _bridgeWorkerRetiring) return;
+  if (_wake !== "legacy" || _heartbeatTimer || !_enabled || _bridgeWorkerSuperseded || _bridgeWorkerRetiring) return;
+  _makeEvent();
   _heartbeatTimer = setInterval(() => {
-    if (_enabled) {
-      browser.storage.local.set({ _heartbeat: Date.now() }).catch(() => {});
-    }
+    if (_enabled) _makeEvent();
   }, 20000); // Every 20s — keeps service worker alive between alarm intervals
 }
 function _stopHeartbeat() {
   if (_heartbeatTimer) { clearInterval(_heartbeatTimer); _heartbeatTimer = null; }
 }
 
-browser.alarms.create("keepalive", { periodInMinutes: 1 });
-browser.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === "keepalive" || alarm.name === "reconnect") {
-    // Only reconnect if disconnected, enabled, and no reconnect already scheduled or in
-    // flight — a worker woken by this alarm is still connecting, not disconnected
-    if (!isConnected && !_connecting && _enabled && !_bridgeWorkerSuperseded && !_bridgeWorkerRetiring && !_reconnectTimer) {
-      scheduleReconnect();
-    }
-    // Restart heartbeat in case it was lost on worker restart
-    if (_enabled && !_bridgeWorkerSuperseded && !_bridgeWorkerRetiring && !_heartbeatTimer) _startHeartbeat();
+browser.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name !== "keepalive") return;
+  await _startupReady.catch(() => {}); // loaded for this alarm, the script does not know its role yet
+  // Only reconnect if disconnected, enabled, and no reconnect already scheduled or in
+  // flight — a worker woken by this alarm is still connecting, not disconnected
+  if (!isConnected && !_connecting && _enabled && !_bridgeWorkerSuperseded && !_bridgeWorkerRetiring && !_reconnectTimer) {
+    scheduleReconnect();
   }
+  // Restart heartbeat in case it was lost on worker restart
+  if (_enabled && !_bridgeWorkerSuperseded && !_bridgeWorkerRetiring && !_heartbeatTimer) _startHeartbeat();
+  // Nobody has taken this profile yet: it looks less and less often, in the end every 5 minutes.
+  if (!_role) _wakeEvery((minutes) => Math.min(minutes * 2, 5));
 });
 
 // ========== STARTUP ==========
 console.log("Safari MCP Bridge: service worker started");
-updateBadge("");
+browser.alarms.clear("reconnect")?.catch?.(() => {}); // an earlier version left it
 // Wait for storage to load before connecting (prevents race condition with _enabled)
 _startupReady.then(() => {
+  if (!_enabled) {
+    _wakeEvery(() => 0);
+    updateBadge("OFF");
+    return;
+  }
+  // Somebody who works with a server that calls does not see it "checking" at every command.
+  if (_wake === "legacy" || !_role) updateBadge("");
+  _liveByRole(); // also when no server answers: after a restart of Safari nothing else would wake this script
   _publishContentWakeToken().catch(() => {});
-  if (_enabled) connect();
-  else updateBadge("OFF");
+  if (_role !== "idle") connect();
 }).catch(() => connect());

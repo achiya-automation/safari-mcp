@@ -386,6 +386,8 @@ test("reload occurs only after the host accepts the result acknowledgement", asy
      let _pollLoopGeneration = 1;
      let pollAbort = { abort: () => events.push("poll-aborted") };
      const connect = () => events.push("connect");
+     const _holdAwake = () => () => {};
+     const _watchTabs = () => {};
      ${executeSource}; return {
       execute: executeAndReply,
       connected: () => isConnected,
@@ -430,7 +432,10 @@ test("a rejected reload result never reloads the worker", async () => {
   const harness = Function(
     "handleCommand", "_bridgeFetch", "browser", "chrome", "setTimeout", "HTTP_URL", "console",
     "_stopHeartbeat", "scheduleReconnect",
-    `let isConnected = true; ${executeSource}; return {
+    `let isConnected = true;
+     const _holdAwake = () => () => {};
+     const _watchTabs = () => {};
+     ${executeSource}; return {
       execute: executeAndReply,
       connected: () => isConnected,
     };`

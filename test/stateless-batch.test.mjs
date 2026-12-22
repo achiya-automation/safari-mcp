@@ -667,8 +667,8 @@ test("worker hydration retries after live-tab or durable-storage read failures",
 test("cold-worker tab events hydrate durable state before mutating or persisting it", () => {
   const removed = extract(
     background,
-    "browser.tabs.onRemoved.addListener((tabId) => {",
-    "\nbrowser.tabs.onUpdated.addListener("
+    "function _onTabRemoved(tabId) {",
+    "\nfunction _onTabUpdated("
   );
   const hydrateAt = removed.indexOf("await _hydrateOwnedTabs()");
   assert.ok(hydrateAt >= 0);
@@ -677,7 +677,7 @@ test("cold-worker tab events hydrate durable state before mutating or persisting
 
   const updated = extract(
     background,
-    "browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {",
+    "function _onTabUpdated(tabId, changeInfo, tab) {",
     "\n// Verify this extension instance"
   );
   assert.ok(updated.indexOf("_hydrateOwnedTabs()") < updated.indexOf("_tokenByTabId.has(tabId)"));

@@ -66,7 +66,7 @@ test("connect() honours the pause and only a profile refusal counts as an orphan
   const body = SOURCE.slice(SOURCE.indexOf("async function connect("), SOURCE.indexOf("function scheduleReconnect("));
   assert.match(body, /if \(fresh\) \{\s*await _clearOrphanPause\(\);\s*\} else if \(await _orphanPauseActive\(\)\)/);
   assert.equal((SOURCE.match(/connect\(\{ fresh: true \}\)/g) || []).length, 2, "pairing and _lookNow() look at once");
-  assert.equal((SOURCE.match(/_lookNow\(\);/g) || []).length, 3, "switching on, new access to websites and the bell");
+  // Who may call _lookNow() is in test/extension-roles.test.mjs.
   assert.match(body, /identityRejected = true;/);
   assert.match(body, /identityRejected && !tokenRejected[\s\S]*_noteOrphanScan\(\)/);
   assert.match(body, /_clearOrphanPause\(\);/, "a successful connect clears the pause");
