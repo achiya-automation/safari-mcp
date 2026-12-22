@@ -123,6 +123,36 @@ for (const [op, call] of Object.entries(CALLS)) {
   });
 }
 
+// One script of several MB took the extension seconds, and at 10 MB the bridge refused it.
+test("a large file goes to the page in parts, and the page puts the same file together", async () => {
+  const large = join(dir, "large.bin");
+  const bytes = Buffer.alloc(2_600_000, (i) => i).map((_, i) => (i * 7 + (i >> 9)) & 255);
+  writeFileSync(large, bytes);
+  const page = vm.createContext({});
+  vm.runInContext("var window = globalThis", page);
+  let whole = null;
+  const sizes = [];
+  const run = async (script) => {
+    sizes.push(script.length);
+    const file = /var b64 = (\(function\(\)\{var all=window\.__mcpFileParts.*?\}\)\(\));/.exec(script);
+    if (!file) return String(vm.runInContext(script, page));
+    whole = vm.runInContext(file[1], page);
+    return "Uploaded: large.bin (2539 KB, verified 1 file(s)) [previews=0]";
+  };
+  await safari.withPageRoute({ run }, () => safari.uploadFile({ selector: "input", filePath: large }));
+  assert.ok(sizes.length > 3 && Math.max(...sizes) < 1_100_000, `scripts of ${sizes.join(", ")} characters`);
+  assert.ok(Buffer.from(whole, "base64").equals(bytes), "the page got another file");
+  assert.deepEqual(vm.runInContext("Object.keys(window.__mcpFileParts)", page).length, 0, "the parts stayed in the page");
+});
+
+test("a page replaced while a large file is on its way gets no half of it", async () => {
+  const large = join(dir, "large.bin");
+  let calls = 0;
+  const run = async () => { calls++; return "1"; }; // the second part finds no first one
+  await assert.rejects(safari.withPageRoute({ run }, () => safari.uploadFile({ selector: "input", filePath: large })), /page was replaced .* nothing was uploaded/);
+  assert.equal(calls, 2);
+});
+
 test("AppleScript itself runs outside the route, and so does a call beside the routed one", async () => {
   const seen = [];
   const outside = [];

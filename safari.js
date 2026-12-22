@@ -5646,6 +5646,23 @@ const _PREVIEW_COUNT_JS = `function(){try{
   return n;}catch(_){return -1;}}`;
 
 // `locate`: how index.js asks the extension where this session's tab is (see _locusWindows).
+// A file reaches the page as base64 inside a script. One script for a file of several MB took the
+// extension 8 s at 5 MB, against 0.3 s at 1 MB, and at 10 MB the bridge refused it. So a large file goes
+// in parts, which wait on the page's window for the script that uses them. Returns the JavaScript
+// expression of the whole text, for that script; it removes the parts.
+const _FILE_PART = 1024 * 1024;
+async function _base64InPage(base64) {
+  if (base64.length <= _FILE_PART || !_pageRoute.getStore()) return `'${base64}'`;
+  const id = randomUUID();
+  for (let at = 0, count = 1; at < base64.length; at += _FILE_PART, count++) {
+    const held = await runJSLarge(
+      `(function(){var all=window.__mcpFileParts=window.__mcpFileParts||{};return (all['${id}']=all['${id}']||[]).push('${base64.slice(at, at + _FILE_PART)}')})()`
+    );
+    if (Number(held) !== count) throw new Error("The page was replaced while the file was on its way to it, so nothing was uploaded. Call again once the page has settled.");
+  }
+  return `(function(){var all=window.__mcpFileParts,parts=all['${id}'];delete all['${id}'];return parts.join('')})()`;
+}
+
 export async function uploadFile({ selector, filePath, forceNative = false, verifyPreview = false, locate = null }) {
   _validateFilePath(filePath);
   const elsewhere = _locusWindows(locate);
@@ -5711,8 +5728,6 @@ export async function uploadFile({ selector, filePath, forceNative = false, veri
 
   // Read file as base64
   const fileData = await readFile(resolvedPath);
-  const base64 = fileData.toString("base64");
-
   // Determine MIME type
   const mimeMap = {
     png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif",
@@ -5729,6 +5744,7 @@ export async function uploadFile({ selector, filePath, forceNative = false, veri
   // forceNative: skip synthetic injection entirely. Attempting it first would leave a stray
   // media item behind on sites that register the pickup in their UI without ingesting it
   // (Google Business Profile), so the native dialog would then add a SECOND copy.
+  const base64 = forceNative ? "" : await _base64InPage(fileData.toString("base64"));
   const result = forceNative ? '' : await runJSLarge(
     `(function(){
       // Deep query: main document → shadow DOM → iframes
@@ -5746,11 +5762,11 @@ export async function uploadFile({ selector, filePath, forceNative = false, veri
         }
         return null;
       }
+      var b64 = ${base64};
       var el = deepQuery('${sel}');
       if (!el) return 'Element not found: ${sel}';
 
       // Decode base64 to binary
-      var b64 = '${base64}';
       var binary = atob(b64);
       var bytes = new Uint8Array(binary.length);
       for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
@@ -5977,17 +5993,17 @@ export async function pasteImageFromFile({ filePath, locate = null }) {
 
   // Read image as base64
   const fileData = await readFile(filePath);
-  const base64 = fileData.toString("base64");
+  const base64 = await _base64InPage(fileData.toString("base64"));
   const fileName = escJsSingleQuote(filePath.split("/").pop());
 
   // Use runJSLarge — images are often >260KB as base64
   const result = await runJSLarge(
     `(function(){
+      var b64 = ${base64};
       var el = document.activeElement;
       if (!el) return 'No focused element';
 
       // Decode base64 to blob
-      var b64 = '${base64}';
       var binary = atob(b64);
       var bytes = new Uint8Array(binary.length);
       for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
