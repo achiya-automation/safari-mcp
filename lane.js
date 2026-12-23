@@ -404,6 +404,18 @@ export function emptyAnswer({ type, reads = false }) {
     : { code: "MAYBE_RAN", ran: "maybe", message: `The page took the ${plain(type)} and gave no answer: it may have moved on in that moment. It may have happened: look at the page before repeating it.` };
 }
 
+/**
+ * The answer was larger than one call can bring back, `most` MB, and is lost. What was asked for has happened, so nobody
+ * does it again to get the same answer, and AppleScript, which brings back no more than that either, does not try.
+ */
+export function tooLargeAnswer({ type, reads = false, most }) {
+  const done = type === "evaluate" ? "The script ran" : reads ? `${ABOUT_TABS.has(type) ? "The Safari extension" : "The page"} answered ${tool(type)}` : `The ${plain(type)} was done`;
+  const next = type === "evaluate"
+    ? "Let the script return less: only the values you need, or one part of a long text, with .slice(0, 1000000)."
+    : "Ask for less: one part of the page with a selector, a smaller limit, or only the values you need with safari_evaluate.";
+  return { code: "MAYBE_RAN", ran: "yes", message: `${done}, but its answer is larger than ${most} MB, the most that one call brings back, so it is lost. ${next}` };
+}
+
 /** What every call is told while the person at the Mac has paused the agents. */
 export function pausedAnswer(hold) {
   return { code: "PAUSED_BY_USER", ran: "no", message: pauseText(untilWords(hold)) };

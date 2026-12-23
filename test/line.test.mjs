@@ -610,6 +610,27 @@ describe("the line to Safari", TOGETHER, () => {
       });
     }
 
+    // The bridge used to refuse it without a word: the caller waited for 30 s and heard that the page had not answered, and
+    // whoever wanted the same tab was told for 20 s that it was busy.
+    test("an answer that is larger than one call brings back: the caller hears it at once, and how to ask for less", async (t) => {
+      const { server, worker } = await ready(t, { profile: "" });
+      const agent = await withTab(server, worker);
+      const script = agent("safari_evaluate", { script: "document.documentElement.outerHTML" });
+      const running = await worker.take();
+      const next = agent("safari_click", { ref: "1_1" });
+      await worker.answer(running, "x".repeat(11 * 1024 * 1024)).catch(() => {}); // the bridge hangs up in the middle of it
+      const { text, isError, took } = await script;
+      assert.equal(isError, true);
+      assert.equal(text, "The script ran, but its answer is larger than 10 MB, the most that one call brings back, so it is lost. " +
+        "Let the script return less: only the values you need, or one part of a long text, with .slice(0, 1000000).");
+      assert.ok(took < 10, `${took.toFixed(1)} s`);
+      const click = await worker.take();
+      assert.equal(click.type, "click", "the tab is free for the next call");
+      await worker.answer(click, "Clicked");
+      assert.ok((await next).took < 15);
+      assert.doesNotMatch(server.log(), /falling back to AppleScript/, "it is not run a second time");
+    });
+
     test("without a profile AppleScript still does what surely did not run", async (t) => {
       const { server, worker } = await ready(t, { profile: "" });
       const agent = await withTab(server, worker);

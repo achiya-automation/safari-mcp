@@ -44,7 +44,7 @@ import { safariSessionHint } from "./safari-session-hint.js";
 import { createStaleWorkerPolicy, leaseBuildVerdict, LEASE_BUILD_PREFERENCE_MS, HOME_CONTEXT_ALIVE_MS } from "./worker-upgrade.js";
 import {
   LINE_TICK_MS, MAX_LANES, MAX_WAIT_MS, WAKE_WAIT_MS,
-  createLine, emptyAnswer, failureLine, inOneRow, lineError, lineReport, noAnswer, patience, pausedAnswer, takenBackAnswer, withAnswer,
+  createLine, emptyAnswer, failureLine, inOneRow, lineError, lineReport, noAnswer, patience, pausedAnswer, takenBackAnswer, tooLargeAnswer, withAnswer,
 } from "./lane.js";
 import { PIECE_MS, PROXIED_PIECE_MS, keepsItsPlace, waitInPieces } from "./long-wait.js";
 import {
@@ -1848,7 +1848,7 @@ try {
       let body = "";
       let bodyTooLarge = false; // 'end' can still fire after destroy() — never parse/respond then
       req.setEncoding("utf8");
-      req.on("data", (chunk) => { if (bodyTooLarge || res.headersSent) return; body += chunk; if (body.length > MAX_BODY_SIZE) { bodyTooLarge = true; res.writeHead(413); res.end("Payload too large"); req.destroy(); } });
+      req.on("data", (chunk) => { if (bodyTooLarge || res.headersSent) return; body += chunk; if (body.length > MAX_BODY_SIZE) { bodyTooLarge = true; res.writeHead(413); res.end("Payload too large"); req.destroy(); _loseAnswer(body, respondingWorkerId); } });
       req.on("end", () => {
         if (bodyTooLarge) return;
         let accepted = false;
@@ -2686,6 +2686,18 @@ function _handleExtensionResponse(msg, respondingWorkerId = "") {
   }
   pending.resolve(msg.result);
   return true;
+}
+
+/** An answer larger than the bridge takes is not read to its end. Its first words say whose it is, and that caller hears it at once. */
+function _loseAnswer(body, respondingWorkerId) {
+  const id = /^\{"type":"response","id":"([^"]+)"/.exec(body)?.[1];
+  _line.end(id); // the page is free again
+  const pending = _pendingRequests.get(id);
+  if (pending?.dispatchedWorkerId === respondingWorkerId) {
+    _failCommand(id, lineError(tooLargeAnswer({ type: pending.as, reads: pending.reads, most: MAX_BODY_SIZE / 1024 / 1024 }), true));
+    _waker.answered();
+  }
+  setImmediate(_wakeHttpPolls);
 }
 
 // Send command to extension (via WebSocket, HTTP command queue, or proxy to primary)
