@@ -257,17 +257,45 @@ export function openRefBook(first, frame) {
     };
 
     const said = (place) => place.told ? place.lasting : place.full;
-    /* What the others of a list say, in the way of this place. */
-    const othersOf = (place, list) => list
-      .filter((one) => one.part !== place.part && one.side === place.side && one.el.localName === place.el.localName)
-      .map((one) => place.told ? one.lasting : one.full);
+    /* Which texts and which words are said, and by whom. */
+    const countSaid = (sayings) => {
+      const [texts, words] = [new Map(), new Map()];
+      const add = (map, key, who) => map.has(key) ? map.get(key).add(who) : map.set(key, new Set([who]));
+      for (const [text, who] of sayings) {
+        if (text === undefined || texts.get(text)?.has(who)) continue;
+        add(texts, text, who);
+        for (const word of wordsOf(text)) add(words, word, who);
+      }
+      return { texts, words };
+    };
+    /* The same without what only `self` says. */
+    const without = ({ texts, words }, self) => {
+      const isSaid = (map, key) => map.has(key) && (map.get(key).size > 1 || !map.get(key).has(self));
+      return {
+        says: (text) => isSaid(texts, text), hasWord: (word) => isSaid(words, word),
+        texts: () => [...texts.keys()].filter((text) => isSaid(texts, text)),
+      };
+    };
+    /* What the others of a list say, in the way of this place. Each place of a list asks, and there may be thousands: the
+       list is read once for all of them. */
+    const counted = new WeakMap();
+    const othersOf = (place, list) => {
+      const way = [place.side, place.told, place.el.localName].join();
+      if (!counted.has(list)) counted.set(list, new Map());
+      const ways = counted.get(list);
+      if (!ways.has(way)) {
+        const alike = list.filter((one) => one.side === place.side && one.el.localName === place.el.localName);
+        ways.set(way, countSaid(alike.map((one) => [place.told ? one.lasting : one.full, one.part])));
+      }
+      return without(ways.get(way), place.part);
+    };
     /* Whether one says what another said, or another says what it said. */
     const isSwapped = (was, now, among, theirs) => was !== now &&
-      ((!!was && theirs.includes(was) && !among.includes(was)) || (!!now && among.includes(now) && !theirs.includes(now)));
+      ((!!was && theirs.says(was) && !among.says(was)) || (!!now && among.says(now) && !theirs.says(now)));
     /* How much is left of the words that only this one had. */
     const leftOf = (was, now, among) => {
-      const [shared, still, words] = [new Set(among.flatMap(wordsOf)), new Set(wordsOf(now)), wordsOf(was)];
-      const own = words.filter((word) => !shared.has(word));
+      const [still, words] = [new Set(wordsOf(now)), wordsOf(was)];
+      const own = words.filter((word) => !among.hasWord(word));
       const telling = own.length ? own : words;
       return telling.length ? telling.filter((word) => still.has(word)).length / telling.length : 1;
     };
@@ -308,7 +336,10 @@ export function openRefBook(first, frame) {
       }
       if (page.nameOf(el) === was.name && !changed.length && page.aroundOf(el, was.told ? 0 : 2) === was.around) return false;
       const now = page.describe(el);
-      const isGoneFrom = (theirs) => (one) => !theirs.includes(one);
+      const [isSomeGone, areAllGone] = [
+        (among, theirs) => among.texts().some((text) => !theirs.says(text)),
+        (among, theirs) => among.texts().length > 0 && !among.texts().some((text) => theirs.says(text)),
+      ];
       /* "Play" that is called "Pause" now is still that button. It is another when what stood beside it is gone too, or when it leads elsewhere. */
       const isToggle = isButton(el) || (el.localName === "a" && was.href === now.href);
       for (const [place, again] of changed) {
@@ -316,17 +347,17 @@ export function openRefBook(first, frame) {
         if (isSwapped(said(place), again, among, theirs)) return true;
         if (isTyped(place, page)) continue;
         const left = leftOf(said(place), again, among);
-        if (!left && (place.side !== "=" || !isToggle || among.some(isGoneFrom(theirs)))) return true;
+        if (!left && (place.side !== "=" || !isToggle || isSomeGone(among, theirs))) return true;
         /* Little is left, and none of the others is as it was. */
-        if (place.told && left < 0.5 && among.length && among.every(isGoneFrom(theirs))) return true;
+        if (place.told && left < 0.5 && areAllGone(among, theirs)) return true;
       }
-      const namesOf = (one, near) => one.names.filter((name, i) => i !== one.at && Math.abs(i - one.at) <= near);
+      const namesOf = (one, near) => without(countSaid(one.names.map((name, i) => [name, i]).filter(([, i]) => Math.abs(i - one.at) <= near)), one.at);
       if (isSwapped(was.name, now.name, namesOf(was, Infinity), namesOf(now, Infinity))) return true;
       if (!stays.some((place) => place.told)) {
         const [among, theirs] = [namesOf(was, 3), namesOf(now, 3)];
         const left = leftOf(was.name, now.name, among);
-        if (!left && (!isToggle || among.some(isGoneFrom(theirs)))) return true;
-        if (left < 0.5 && among.length && among.every(isGoneFrom(theirs))) return true;
+        if (!left && (!isToggle || isSomeGone(among, theirs))) return true;
+        if (left < 0.5 && areAllGone(among, theirs)) return true;
       }
       /* A list has grown around it, and one that is new there says what stood here. */
       const more = was.told ? 0 : 1;

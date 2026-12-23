@@ -365,6 +365,18 @@ test("fields that only what stands in them tells apart keep their refs while an 
   refs.forEach((ref, i) => assert.deepEqual(carries(ref), [all[i]]));
 });
 
+test("when a line changes in every list of a long page, the next look reads each list once, not once for each of its buttons", () => {
+  const tasks = (project) => rows(({ name, id }) => `<li>Call ${name} about ${project * 1000 + id} <button>Edit</button><button>Done</button></li>`, ["<ul>", "</ul>"])(PEOPLE);
+  const { window, document } = open(Array.from({ length: 30 }, (_, i) => `<section class="project"><h2>Project ${i}</h2><p class="who">Changed by Ada</p>${tasks(i)}</section>`).join(""));
+  const openBook = window.eval(`(${openRefBook})`);
+  const count = window.eval("(() => { const { match } = String.prototype; let read = 0; String.prototype.match = function (...how) { read++; return match.apply(this, how); }; return () => { const times = read; read = 0; return times; }; })()");
+  const look = (gen) => { const refOf = openBook(gen, ""); document.querySelectorAll("button").forEach(refOf); return count(); };
+  const first = look(1);
+  document.querySelectorAll(".who").forEach((line, i) => { line.textContent = `Changed by ${i % 2 ? "Bob" : "Cy"}`; });
+  const second = look(2);
+  assert.ok(second < 10 * first, `the first look read ${first} texts, the second one ${second}`); // it was 83 times as many
+});
+
 test("a page that has put a Map of its own in the place of the browser's still gets refs that work", () => {
   const { window, document, look, carries } = open('<ul><li>Ada <button>Delete</button></li><li>Bob <button>Delete</button></li></ul>');
   window.eval("Map = function () { this.items = {}; }");
