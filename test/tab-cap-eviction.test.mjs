@@ -24,6 +24,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { redactPath } from "../url-redact.js";
 import "./ask-once.mjs";
+import { RECEIPT_STATE } from "./receipt-state.mjs";
 
 // ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-evict-"));
@@ -110,7 +111,7 @@ function makeProfile(userUrls = []) {
     "_persistOwnedTabs", "_withReceiptMutationLock", "_ensureBrowserSessionEpoch",
     "_isTabOwnedBySession", "_addOwnedTab", "_removeOwnedTab",
     "_windowForSession", "_windowQuery", "_safeTabUrl",
-    `const _missedReceipts = new Map();\n${extensionSource}\nreturn { _resolveReceiptTab, _closeTabForSession };`
+    `${RECEIPT_STATE}\n${extensionSource}\nreturn { _resolveReceiptTab, _closeTabForSession };`
   )(
     browser, receipts, tokenByTab, async (url) => digest(url), anyOwner,
     async () => {}, (operation) => operation(), async () => EPOCH,

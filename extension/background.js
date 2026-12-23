@@ -1973,7 +1973,7 @@ async function _tabOfCommand(type, payload) {
   await _hydrateOwnedTabs();
   const token = _receiptTokenFromPayload(payload);
   return (token
-    ? _receiptByToken.get(token)?.tabId
+    ? _recordOf(token)?.tabId
     : _sessionTabCache.get(payload.sessionId || _DEFAULT_SESSION)?.tabId) ?? null;
 }
 
@@ -4027,6 +4027,9 @@ const _ENVELOPE_WRITER = _bridgeWorkerId.slice(0, 8);
 // to a live page URL: doing so corrupts signed queries and application hash routers.
 const _receiptByToken = new Map(); // token → { tabId, windowId, receiptOrigin, identityDigest, documentId, issuedAt }
 const _tokenByTabId = new Map(); // concrete live tab id → token
+/** What is known of a receipt, also of one that getReceipt has replaced: an agent goes on with the one it got first. */
+const _recordOf = (token, among = _receiptByToken) => among.get(token) ||
+  [...among.values()].find((record) => record.was?.includes(token));
 const _pageOfTab = new Map(); // tab id → Safari's name for the page in it (_notePage)
 let _missedReceipts = new Map(); // token → a record whose page has not said yet in which tab it is (_findAgain)
 let _receiptMutationTail = Promise.resolve(); // serialize every mutation covered by the full persisted envelope
@@ -4388,6 +4391,7 @@ async function _hydrateOwnedTabs() {
         receiptOrigin: String(storedRecord?.receiptOrigin || ""),
         identityDigest: String(storedRecord?.identityDigest || ""),
         documentId: String(storedRecord?.documentId || ""),
+        was: Array.isArray(storedRecord?.was) ? storedRecord.was.map(String) : [],
         issuedAt: Number(storedRecord?.issuedAt) || Date.now(),
       };
       if (!_isValidReceiptRecord(token, record)) continue;
@@ -4552,8 +4556,11 @@ async function _issueTabReceipt(tab, options = {}) {
     const token = _mintMcpTabMarker();
     const oldToken = _tokenByTabId.get(tabId) || "";
     const oldRecord = oldToken ? _receiptByToken.get(oldToken) : null;
+    const was = oldRecord ? [...(oldRecord.was || []), oldToken] : []; // the tab's receipts before this one
+    if (was.length > 20) was.splice(1, 1); // the first one stays: that is the one an agent keeps
     const record = {
       token,
+      was,
       tabId,
       windowId: Number(tab.windowId),
       browserEpoch,
@@ -4646,15 +4653,13 @@ async function _refreshAllReceiptIdentities() {
 // receipt this worker had simply never seen was told to rotate a tab that never moved.
 async function _resolveReceiptTab(token, { allowOriginChange = false } = {}) {
   const normalized = String(token || "");
-  if (_missedReceipts.has(normalized)) { // outside the lock, so nobody else waits for this page
+  const silent = () => _recordOf(normalized, _missedReceipts);
+  if (silent()) { // outside the lock, so nobody else waits for this page
     const end = Date.now() + _PAGE_SAYS_LATE_MS;
-    while (_missedReceipts.has(normalized) && Date.now() < end) await sleep(100);
+    while (silent() && Date.now() < end) await sleep(100);
   }
   return _withReceiptMutationLock(async () => {
-    if (_missedReceipts.has(normalized)) {
-      throw new Error("Tab safety: nothing ran. The Safari extension was started again, and the page of that receipt has not answered since, so it is not known which tab it is in. Repeat the call in a moment.");
-    }
-    if (!_receiptByToken.has(normalized) && /^[A-Za-z0-9_-]{24,}$/.test(normalized)) {
+    if (!_recordOf(normalized) && !silent() && /^[A-Za-z0-9_-]{24,}$/.test(normalized)) {
       // Another worker instance may have minted it after this one hydrated: read the
       // shared envelope again before refusing (#143). Every mutation persists before it
       // returns, so nothing in memory is lost by rebuilding the maps from storage.
@@ -4664,9 +4669,12 @@ async function _resolveReceiptTab(token, { allowOriginChange = false } = {}) {
         await _hydrateOwnedTabs();
       })().catch(() => {});
     }
-    const record = _receiptByToken.get(normalized);
+    if (silent()) {
+      throw new Error("Tab safety: nothing ran. The Safari extension was started again, and the page of that receipt has not answered since, so it is not known which tab it is in. Repeat the call in a moment.");
+    }
+    const record = _recordOf(normalized);
     if (!/^[A-Za-z0-9_-]{24,}$/.test(normalized) || !_isValidReceiptRecord(normalized, record)) {
-      throw new Error("Tab safety: this extension has no record of that receipt. It was never issued by this extension instance, or it ended when its tab closed, when getReceipt replaced it, or when Safari or the extension restarted. Open the tab again with safari_new_tab.");
+      throw new Error("Tab safety: this extension has no record of that receipt. It was never issued by this extension, or it ended when its tab closed, when Safari restarted, or when the extension was started again and did not find its page any more (that page is open still, and out of reach). Open the tab again with safari_new_tab.");
     }
     const browserEpoch = await _ensureBrowserSessionEpoch();
     if (record.browserEpoch !== browserEpoch) {
@@ -4678,7 +4686,7 @@ async function _resolveReceiptTab(token, { allowOriginChange = false } = {}) {
     if (!direct) throw new Error("Tab safety: the receipt's tab is closed. Open a new one with safari_new_tab.");
     const directDigest = await _digestTabUrl(direct.url || "");
     if (directDigest === record.identityDigest ||
-      (_tokenByTabId.get(direct.id) === normalized && _isTabOwnedByAnySession(direct.id))) {
+      (_receiptByToken.get(_tokenByTabId.get(direct.id)) === record && _isTabOwnedByAnySession(direct.id))) {
       if (directDigest !== record.identityDigest) {
         const previousWindowId = record.windowId;
         const previousIdentityDigest = record.identityDigest;

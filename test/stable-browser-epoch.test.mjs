@@ -21,6 +21,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import "./ask-once.mjs";
+import { RECEIPT_STATE } from "./receipt-state.mjs";
 
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
 
@@ -196,7 +197,7 @@ function persistHarness(flags) {
     let _browserEpochStorageTail = Promise.resolve();
     const _sessionOwnedTabs = new Map([["s", new Set([7])]]);
     const _receiptByToken = new Map([["t".repeat(32), { token: "t".repeat(32), tabId: 7 }]]);
-    let _persistTimer = null; const _missedReceipts = new Map();
+    ${RECEIPT_STATE}
     async function _ensureBrowserSessionEpoch() { return _browserSessionEpoch; }
     ${fnSource("_withBrowserEpochStorageLock")}
     ${fnSource("_mayPersistOwnership")}
@@ -254,7 +255,7 @@ function resolver({ envelopeHas }) {
     "use strict";
     let _ownedTabsHydrated = true;
     let _ownedTabsHydrationPromise = null;
-    const _missedReceipts = new Map();
+    ${RECEIPT_STATE}
     ${fnSource("_isValidReceiptRecord")}
     ${fnSource("_resolveReceiptTab")}
     return _resolveReceiptTab;`;

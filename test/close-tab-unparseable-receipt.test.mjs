@@ -33,6 +33,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import "./ask-once.mjs";
+import { RECEIPT_STATE } from "./receipt-state.mjs";
 
 // ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-close-receipt-"));
@@ -134,7 +135,7 @@ function makeExtension() {
     "_isTabOwnedBySession", "_addOwnedTab", "_removeOwnedTab", "_hydrateOwnedTabs",
     "_adoptWindowForSession", "_windowForSession", "_windowQuery", "getTargetTab",
     "_getReceiptTargetTab", "_DEFAULT_SESSION",
-    `const _pageOfTab = new Map(), _missedReceipts = new Map(); // nothing was started anew
+    `${RECEIPT_STATE}
     ${extensionParts}
     return {
       _issueTabReceipt,

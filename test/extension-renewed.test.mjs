@@ -146,3 +146,29 @@ test("the page is written down once, and no command writes", async (t) => {
   await sleep(400);
   assert.ok(writes() - before <= 2, `${writes() - before} writes for one change of page`);
 });
+
+test("a receipt that getReceipt replaced names its tab still, when nobody but the extension remembers it", async (t) => {
+  // The server keeps which receipt replaced which in its memory, and has forgotten it when it was started again. An agent
+  // whose tab went to another site then came with the receipt that it got first, and had lost its tab.
+  const { safari, bridge, open, renew, tabAt, stored } = await lab(t);
+  const a = await open("A", "https://shop.example/cart");
+  await open("B", "https://shop.example/two");
+  let newest = a.receipt;
+  const replaced = async () => { newest = (await bridge.send("get_tab_receipt", { receipt: newest, sessionId: "A" })).result.receipt; };
+  const reads = async (receipt) => page(await bridge.send("read_page", { receipt, sessionId: "after" }));
+  await replaced();
+  assert.notEqual(newest, a.receipt);
+  assert.equal(await reads(a.receipt), "https://shop.example/cart");
+  safari.unload();
+  assert.equal(await reads(a.receipt), "https://shop.example/cart", "for the next script of the background");
+  await renew();
+  assert.equal(await reads(a.receipt), "https://shop.example/cart", "and after the extension was started anew");
+  for (let n = 0; n < 25; n++) await replaced();
+  assert.equal(await reads(a.receipt), "https://shop.example/cart", "an agent keeps the first one that it got");
+  assert.equal(await reads(newest), "https://shop.example/cart");
+  assert.deepEqual(stored().map((record) => record.was.length).sort(), [0, 20].sort(), "the list stays short");
+  // It ends with its tab.
+  assert.equal((await bridge.send("close_tab", { receipt: a.receipt, sessionId: "A" })).result, "Tab closed");
+  assert.match((await bridge.send("read_page", { receipt: a.receipt, sessionId: "A" })).error, /no record of that receipt/);
+  assert.deepEqual([tabAt("https://shop.example/cart").length, tabAt("https://shop.example/two").length], [0, 1]);
+});

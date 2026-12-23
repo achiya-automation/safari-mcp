@@ -13,6 +13,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { leaseBuildVerdict } from "../worker-upgrade.js";
 import { createLine } from "../lane.js";
 import "./ask-once.mjs";
+import { RECEIPT_STATE } from "./receipt-state.mjs";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
@@ -1007,7 +1008,7 @@ test("opaque receipts resolve by token, digest, and original origin and fail clo
       "_receiptOrigin",
       "_withReceiptMutationLock",
       "_ensureBrowserSessionEpoch",
-      `const _missedReceipts = new Map(); ${resolveSource}; return _resolveReceiptTab;`
+      `${RECEIPT_STATE} ${resolveSource}; return _resolveReceiptTab;`
     )(
       receiptByToken,
       Function(`${validSource}; return _isValidReceiptRecord;`)(),
