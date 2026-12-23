@@ -34,6 +34,7 @@ import { saveOutput, pageAsText } from "./output-file.js";
 import { SERVER_INSTRUCTIONS, annotationsFor } from "./agent-guide.js";
 import { ACTS_ON_NO_TAB, toolName, withReceipt } from "./registry.js";
 import { createWall, shownInside } from "./blocked-hosts.js";
+import { createDialogs } from "./dialogs.js";
 import { holdFormer, runBatch } from "./batch.js";
 import { createBatchHost } from "./host.js";
 import { announce, createCommandLine } from "./endpoint.js";
@@ -4522,6 +4523,19 @@ function _addressOf(named) {
     .then((page) => (typeof page === "string" ? JSON.parse(page) : page).url);
 }
 
+// ========== THE NEXT DIALOG OF A PAGE ==========
+// The answer that safari_handle_dialog left there, and what it met, which the reply of that call then says (dialogs.js).
+const _dialogs = createDialogs({
+  tabOf: (receipt) => _receiptToken(receipt) || _getActiveReceipt() || _receiptSessionKey(),
+  fresh: (tab) => _receiptToken(tab) || tab,
+  look: async (tab, script) => {
+    const receipt = _receiptToken(tab);
+    if (!_extensionReaches(receipt)) return safari.runJSQuick(script);
+    const target = { ...(receipt ? { receipt } : {}), sessionId: `${SESSION_ID}:${currentSessionId()}` };
+    return sendToExtension("evaluate", { script: `/*window*/${script}`, ...target }, _commandTimeouts.evaluate, { as: "handle_dialog", reads: true });
+  },
+});
+
 // ========== SEVERAL STEPS IN ONE CALL ==========
 // safari_run_script (batch.js) with what it needs of this file: the way to the extension, the tabs and their receipts.
 
@@ -4584,7 +4598,7 @@ const finish = (name, definition) => {
   const [description, shape, handler] = withReceipt(name, definition, { param: _RECEIPT_PARAM, useTab: (receipt) => _explicitReceipt({ receipt }) });
   // A pause comes first: while the person has stopped the agents nothing happens, not even the wall's look at where the tab is.
   const guarded = _control.gate(name, server, _wall.guard(name, handler));
-  const tool = { description, shape, handler: (args, extra) => _runTool(name, guarded, args, extra) };
+  const tool = { description, shape, handler: (args, extra) => _dialogs.around(name, args, () => _runTool(name, guarded, args, extra)) };
   tools.set(name, tool);
   return tool;
 };
@@ -5888,14 +5902,15 @@ server.tool(
 
 server.tool(
   "safari_handle_dialog",
-  "Answer the page's next confirm or alert in advance, or its next prompt with `text`, so that no dialog opens. Call it before the click that brings one up.",
+  "Answer the page's next dialog (alert, confirm or prompt) in advance, right before the click that brings it up. One that opens stops the page until the person at the Mac answers it. It holds for one dialog and for two minutes; the reply of the call that meets the dialog says what the page asked and what it got.",
   {
     receipt: _RECEIPT_PARAM,
-    action: z.enum(["accept", "dismiss"]).optional().describe("Accept or dismiss (default: accept)"),
-    text: z.string().optional().describe("Text to enter for prompt dialogs"),
+    action: z.enum(["accept", "dismiss"]).optional().describe("OK or Cancel (default: accept)"),
+    text: z.string().optional().describe("What to enter if the dialog asks for a text (default: what it suggests itself)"),
   },
   async (args) => {
     const result = await safari.handleDialog(args);
+    _dialogs.set(args.receipt);
     return textResult(result);
   }
 );
@@ -5920,10 +5935,10 @@ server.tool(
 
 server.tool(
   "safari_drag",
-  "Drag an element onto another one or to a position, by selectors or x/y",
+  "Drag an element onto another one or to a position: a card, a row, a slider's knob, a frame's corner. Each end is a selector or x/y in the window. The reply says where it stands afterwards, or that the page took nothing there.",
   {
-    sourceSelector: z.string().optional().describe("CSS selector of element to drag"),
-    targetSelector: z.string().optional().describe("CSS selector of drop target"),
+    sourceSelector: z.string().optional().describe("CSS selector of what to drag (its handle, if it has one)"),
+    targetSelector: z.string().optional().describe("CSS selector of where to drop it"),
     sourceX: z.coerce.number().optional().describe("Source X coordinate"),
     sourceY: z.coerce.number().optional().describe("Source Y coordinate"),
     targetX: z.coerce.number().optional().describe("Target X coordinate"),
@@ -5939,21 +5954,21 @@ server.tool(
 
 server.tool(
   "safari_upload_file",
-  "Give a file of this Mac to an <input type='file'>, without a file dialog. Do not click the input first; a dialog that is open already is closed. 'verified 0 files' can also mean that the site took the file with a handler of its own: look at the page. For an image in a composer pass verifyPreview:true, since some sites say 'attached' and publish without it.",
+  "Give a page a file of this Mac, without a file window. ref or selector names the file field, the button or label that opens it, or the place where files are dropped: do not click it first. The reply says what holds the file now, or what the page shows of it. For an image in a composer pass verifyPreview:true, since some sites say 'attached' and publish without it.",
   {
     receipt: _RECEIPT_PARAM,
-    ref: z.string().optional().describe("Ref of the file input from safari_snapshot, which lists a hidden one too"),
-    selector: z.string().optional().describe("CSS selector of the file input"),
+    ref: z.string().optional().describe("Ref from safari_snapshot: the file field (a hidden one is listed too), what opens it, or the drop zone"),
+    selector: z.string().optional().describe("CSS selector of the same"),
     filePath: z.string().describe("Absolute path to the file to upload"),
-    verifyPreview: z.boolean().optional().describe("Expect the page to show a preview of the image; without one, use the real file dialog. For images in a composer."),
-    forceNative: z.boolean().optional().describe("Use the real file dialog at once, for a site that refuses other uploads. Needs an unlocked screen and brings Safari forward for a moment."),
+    verifyPreview: z.boolean().optional().describe("Wait for the page to show a picture of the file, and fail with NO PREVIEW when none comes. The Mac's own file window is tried before that, where it can be used."),
+    forceNative: z.boolean().optional().describe("Use the Mac's own file window at once, for a site that refuses other uploads. Needs an unlocked screen and Safari in front."),
   },
   async (args) => {
     // The receipt first: for a caller with no state of its own it is what names the tab, and the
     // guard has to see it. The upload bypasses extensionOrFallback, so assert ownership here.
     _assertTabOwnership("upload_file", _explicitReceipt(args));
     if (!args.ref && !args.selector) {
-      throw new Error("Nothing was uploaded: say which file input is meant, with `ref` or `selector`. safari_snapshot lists it, also one that the page hides.");
+      throw new Error("Nothing was uploaded: say where the file goes, with `ref` or `selector`: the file field, the button that opens it, or the place for dropped files. safari_snapshot lists a field that the page hides, too.");
     }
     const selector = args.ref ? safari.refSelector(args.ref) : args.selector;
     if (args.forceNative) safari.needsMacPermission("Choosing the file in the Mac's own window (forceNative)");
@@ -5968,7 +5983,7 @@ server.tool(
 
 server.tool(
   "safari_paste_image",
-  "Paste an image file of this Mac into the focused editor (Medium, dev.to and the like). The clipboard stays as it is.",
+  "Paste an image file of this Mac into the editor that has the focus (Medium, dev.to and the like): click into it first. One that takes no pasted file gets it as a drop. The clipboard stays as it is.",
   {
     receipt: _RECEIPT_PARAM,
     filePath: z.string().describe("Absolute path to the image file (PNG, JPG, WebP)"),

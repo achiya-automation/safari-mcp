@@ -20,7 +20,9 @@ import { test } from "node:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import vm from "node:vm";
+import { JSDOM } from "jsdom";
+import { shownOf } from "../give-file.js";
+import { roots } from "../in-page.js";
 import { startSafari } from "./fake-extension.mjs";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
@@ -51,7 +53,7 @@ for (const [tool, op] of [["safari_upload_file", "upload_file"], ["safari_paste_
   });
 }
 
-test("the file input is named by its ref or by a selector, and has to be named", async (t) => {
+test("the place for the file is named by its ref or by a selector, and has to be named", async (t) => {
   const folder = mkdtempSync(join(tmpdir(), "safari-mcp-upload-"));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const filePath = join(folder, "note.txt");
@@ -64,13 +66,13 @@ test("the file input is named by its ref or by a selector, and has to be named",
     s.safari.commands.length = 0;
     const reply = await s.call("safari_upload_file", { receipt, filePath, ...input });
     const scripts = s.safari.sent("evaluate").map(({ payload }) => payload.script);
-    return { ...reply, where: scripts.map((script) => script.match(/var el = deepQuery\('(.*)'\);/)?.[1]).filter(Boolean) };
+    return { ...reply, where: scripts.map((script) => /\}\)\((".*"),"note\.txt",/.exec(script)?.[1]).filter(Boolean).map((selector) => JSON.parse(selector)) };
   };
   assert.deepEqual((await lookedFor({ ref: "0_5" })).where, ['[data-mcp-ref="0_5"]']);
   assert.deepEqual((await lookedFor({ selector: "input[type=file]" })).where, ["input[type=file]"]);
   const unnamed = await lookedFor({});
   assert.deepEqual([unnamed.isError, unnamed.where], [true, []]);
-  assert.match(unnamed.text, /^Nothing was uploaded: say which file input is meant, with `ref` or `selector`\./);
+  assert.match(unnamed.text, /^Nothing was uploaded: say where the file goes, with `ref` or `selector`: the file field, the button that opens it, or the place for dropped files\./);
 });
 
 // ---------- _locusWindows ----------
@@ -98,44 +100,18 @@ test("no locus, no matching window, or a failing extension leave the scan as it 
 
 // ---------- the preview count ----------
 
-const PREVIEW_COUNT_JS = (() => {
-  const m = /const _PREVIEW_COUNT_JS = `([\s\S]*?)`;/.exec(safariSource);
-  assert.ok(m, "no _PREVIEW_COUNT_JS");
-  return m[1];
-})();
-
-// A page with the given <img>/<video> sources, inline background images and SVG <image> hrefs.
-function page({ imgs = [], backgrounds = [], svgHrefs = [] } = {}) {
-  const XLINK = "http://www.w3.org/1999/xlink";
-  const document = {
-    querySelectorAll(sel) {
-      if (sel.startsWith("img[")) return imgs.filter((s) => /^(blob:|data:image)/.test(s));
-      if (sel === "div,span,a,figure") return backgrounds.map((b) => ({ style: { backgroundImage: b } }));
-      if (sel === "image") {
-        return svgHrefs.map(({ href = null, xlink = null }) => ({
-          getAttribute: (name) => (name === "href" ? href : null),
-          getAttributeNS: (ns, name) => (ns === XLINK && name === "href" ? xlink : null),
-        }));
-      }
-      throw new Error(`unexpected selector ${sel}`);
-    },
-  };
-  return vm.runInNewContext(`(${PREVIEW_COUNT_JS})()`, { document });
+/** How many pictures of files a page shows that has this in it, as the upload and its verifyPreview count them. */
+function pictures(html) {
+  const { window } = new JSDOM(`<!doctype html><body>${html}</body>`, { runScripts: "outside-only" });
+  return window.eval(`${roots}${shownOf}shownOf("").pictures`);
 }
 
 test("an SVG <image> preview counts, by href or xlink:href, as GBP draws it", () => {
-  assert.equal(page(), 0);
-  assert.equal(page({ svgHrefs: [{ href: "blob:https://business.google.com/1f2e" }] }), 1);
-  assert.equal(page({ svgHrefs: [{ xlink: "blob:https://business.google.com/1f2e" }] }), 1);
-  assert.equal(page({ svgHrefs: [{ href: "data:image/png;base64,AAAA" }] }), 1);
-  assert.equal(page({ svgHrefs: [{ href: "https://lh3.googleusercontent.com/logo.png" }] }), 0, "an icon is not a preview");
-  assert.equal(page({ imgs: ["blob:x"], backgrounds: ["url(blob:y)"], svgHrefs: [{ href: "blob:z" }] }), 3);
-});
-
-test("the upload script and the Node-side recount share one counter", () => {
-  const upload = between(safariSource, "export async function uploadFile(", "\n// ========== NATIVE FILE UPLOAD");
-  assert.match(upload, /var __mcpPreviewCount = \$\{_PREVIEW_COUNT_JS\};/);
-  assert.match(upload, /runJS\(`\(\$\{_PREVIEW_COUNT_JS\}\)\(\)`, \{ elsewhere \}\)/);
-  // The upload script is flattened onto one line: a // comment inside it would swallow the rest.
-  assert.doesNotMatch(PREVIEW_COUNT_JS, /(^|[^:])\/\//);
+  const drawn = (attribute) => `<svg role="img"><image ${attribute}/></svg>`;
+  assert.equal(pictures("<p>Nothing yet</p>"), 0);
+  assert.equal(pictures(drawn('href="blob:https://business.google.com/1f2e"')), 1);
+  assert.equal(pictures(drawn('xlink:href="blob:https://business.google.com/1f2e"')), 1);
+  assert.equal(pictures(drawn('href="data:image/png;base64,AAAA"')), 1);
+  assert.equal(pictures(drawn('href="https://lh3.googleusercontent.com/logo.png"')), 0, "an icon is not a preview");
+  assert.equal(pictures(`<img src="blob:x"><video src="blob:v"></video><div style="background-image:url(blob:y)"></div>${drawn('href="blob:z"')}`), 4);
 });

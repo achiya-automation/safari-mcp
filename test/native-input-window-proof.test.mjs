@@ -30,6 +30,8 @@ import * as validators from "../injected-validators.js";
 import * as escapes from "../injected-escape.js";
 import * as extensionOnly from "../extension-only.js";
 import * as fields from "../sensitive-fields.js";
+import * as givenFile from "../give-file.js";
+import * as inPageScripts from "../in-page.js";
 import * as nativeWindow from "../native-window.js";
 
 const file = new URL("../safari.js", import.meta.url);
@@ -49,7 +51,7 @@ const MARKER = "MCP_sess0001_mine";
 function fakeSafari({ profile = null, front = MINE, onShow = false, windowCapture = true, sheet = true, deaf = null, after = null } = {}) {
   const tab = (url, name = "") => ({ url, name });
   const app = {
-    front, resized: [], captures: [], events: [], typed: [],
+    front, resized: [], captures: [], events: [], typed: [], overlay: false,
     windows: [
       { id: MINE, bounds: "0,25,1200,825", current: onShow ? 2 : 1, tabs: [tab("mail"), tab("ours", MARKER)] },
       { id: THEIRS, bounds: "300,125,1500,925", current: 3, tabs: [tab("draft"), tab("bank"), tab("news")] },
@@ -58,7 +60,15 @@ function fakeSafari({ profile = null, front = MINE, onShow = false, windowCaptur
   const windowOf = (ref) => app.windows.find((w) => (ref === "front window" ? w.id === app.front : ref === `window id ${w.id}` || ref === `(first window whose id is ${w.id})`));
   const selected = (w) => w.tabs[w.current - 1];
   const element = { getAttribute: () => null, setAttribute() {}, scrollIntoView() {}, style: {}, getBoundingClientRect: () => ({ left: 10, top: 20, x: 10, y: 20, width: 100, height: 50 }) };
+  // The page scripts of an upload run in give-file.test.mjs. Here the page has a field, which can lie over everything.
+  const ofUpload = {
+    placeForFile: () => ({ how: "itself", on: "INPUT#f", field: "INPUT#f", accept: "", off: false, had: [] }),
+    layField: () => { app.overlay = true; return { x: 60, y: 45 }; },
+    liftField: () => { app.overlay = false; return { took: app.typed.length, holds: app.typed.length }; },
+  };
   const inPage = (t, js) => {
+    const [, script] = /function (placeForFile|layField|liftField)\(/.exec(js) || [];
+    if (script) return JSON.stringify(ofUpload[script]());
     const out = vm.runInNewContext(js, {
       window: { name: t.name, outerHeight: 900, innerHeight: 810, devicePixelRatio: 2 },
       document: { body: {}, documentElement: { scrollHeight: 2400, scrollWidth: 1200 }, activeElement: { tagName: "DIV", focus() {} }, querySelector: () => element },
@@ -144,7 +154,7 @@ const REPLACED = `
 function session(options = {}) {
   const app = fakeSafari(options);
   const world = {
-    app, ...validators, ...escapes, ...fields, ...nativeWindow, ...extensionOnly,
+    app, ...validators, ...escapes, ...fields, ...nativeWindow, ...extensionOnly, ...givenFile, ...inPageScripts,
     execFile() {}, spawn() {}, spawnSync() {}, promisify: () => app.exec,
     readFile: async (path, as) => (as ? "no drawing code" : Buffer.alloc(200, "x")), writeFile: async () => {}, unlink: async () => {}, appendFile: async () => {}, mkdir: async () => {},
     existsSync: () => true, readFileSync, realpathSync: (p) => p, statSync: () => ({ size: 1, isFile: () => true, isDirectory: () => false }),
@@ -193,6 +203,7 @@ const MEASURED = /window\.outerHeight/; // the last thing read from the page bef
 function assertGivenBack(app, name, { onShow = false } = {}) {
   assert.deepEqual(app.windows.map((w) => [w.current, w.bounds]), [[onShow ? 2 : 1, "0,25,1200,825"], [3, "300,125,1500,925"]],
     `${name}: a window kept another tab or another size`);
+  assert.equal(app.overlay, false, `${name}: the page's file field was left lying over the page, where it takes the user's clicks`);
 }
 
 // ---------- what reaches the session's tab ----------

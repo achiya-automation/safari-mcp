@@ -24,6 +24,10 @@ import { PAGE_SUBMIT_JS } from "./submit-form.js";
 import { PAGE_FORMS_JS } from "./list-forms.js";
 import { PAGE_EDITOR_TEXT_JS } from "./editor-text.js";
 import { holdClipboard } from "./clipboard.js";
+import { answerLeft, leaveAnswerJS } from "./dialogs.js";
+import { dragJS, toldDrag } from "./drag.js";
+import { SAID_JS } from "./in-page.js";
+import { LAY_JS, LIFT_JS, accepts, fileType, giveJS, pasteJS, placeJS, previewJS, toldPaste, toldUpload, withoutPlace } from "./give-file.js";
 import { openRefBook } from "./snapshot-refs.js";
 import { askForFile } from "./pdf-text.js";
 import { currentSessionId } from "./session-context.js";
@@ -5646,22 +5650,7 @@ export async function hover({ selector, x, y, ref }) {
 // ========== DIALOG HANDLING ==========
 
 export async function handleDialog({ action = "accept", text }) {
-  if (text !== undefined) {
-    const safeText = escJsSingleQuote(text);
-    await runJS(
-      `(function(){window.__mcp_dialog_response='${safeText}';window.__origPrompt=window.prompt;window.prompt=function(){var r=window.__mcp_dialog_response;window.prompt=window.__origPrompt;return r;}})()`
-    );
-  }
-  if (action === "accept") {
-    await runJS(
-      "(function(){window.__origConfirm=window.__origConfirm||window.confirm;window.confirm=function(){window.confirm=window.__origConfirm;return true;};window.__origAlert=window.__origAlert||window.alert;window.alert=function(){window.alert=window.__origAlert;};})()"
-    );
-  } else {
-    await runJS(
-      "(function(){window.__origConfirm=window.__origConfirm||window.confirm;window.confirm=function(){window.confirm=window.__origConfirm;return false;};})()"
-    );
-  }
-  return `Dialog handler set: ${action}${text ? ' with "' + text + '"' : ""}`;
+  return answerLeft({ action, text }, JSON.parse(await runJS(leaveAnswerJS({ action, text }))));
 }
 
 // ========== WINDOW ==========
@@ -5718,41 +5707,32 @@ export async function getNetworkRequests({ limit = 50 } = {}) {
 
 // ========== DRAG ==========
 
+// A page script that waits for something (in-page.js). The extension brings its answer. AppleScript cannot wait, so there the page
+// is asked for the answer until it has one.
+async function _waitingInPage(tool, script, { gone, late, ms = 20000, ...more }) {
+  let facts = await (script.length > 200_000 ? runJSLarge : runJS)(script, more);
+  for (const until = Date.now() + ms; !String(facts).startsWith("{"); ) {
+    await new Promise((done) => { setTimeout(done, 150); });
+    const said = JSON.parse(await runJS(SAID_JS, more));
+    if (said.failed) throw new Error(`${tool}: ${said.failed}`);
+    if (!said.gone && !said.facts && Date.now() > until) throw new Error(`${tool}: ${late}`);
+    facts = said.gone ? '{"gone":true}' : said.facts;
+  }
+  const told = JSON.parse(facts);
+  if (told.gone) throw new Error(`${tool}: ${gone}`);
+  return told;
+}
+
 export async function drag({ sourceSelector, targetSelector, sourceX, sourceY, targetX, targetY }) {
-  if (sourceSelector && targetSelector) {
-    const srcSel = escJsSingleQuote(sourceSelector);
-    const tgtSel = escJsSingleQuote(targetSelector);
-    return runJS(
-      `(function(){` +
-      `var src=document.querySelector('${srcSel}');var tgt=document.querySelector('${tgtSel}');` +
-      `if(!src)return 'Source not found: ${srcSel}';if(!tgt)return 'Target not found: ${tgtSel}';` +
-      `var sr=src.getBoundingClientRect();var tr=tgt.getBoundingClientRect();` +
-      `var sx=sr.x+sr.width/2,sy=sr.y+sr.height/2,tx=tr.x+tr.width/2,ty=tr.y+tr.height/2;` +
-      `var dt=new DataTransfer();` +
-      `src.dispatchEvent(new DragEvent('dragstart',{clientX:sx,clientY:sy,bubbles:true,cancelable:true,dataTransfer:dt}));` +
-      `src.dispatchEvent(new MouseEvent('mousedown',{clientX:sx,clientY:sy,bubbles:true}));` +
-      `src.dispatchEvent(new MouseEvent('mousemove',{clientX:sx,clientY:sy,bubbles:true}));` +
-      `tgt.dispatchEvent(new DragEvent('dragover',{clientX:tx,clientY:ty,bubbles:true,cancelable:true,dataTransfer:dt}));` +
-      `tgt.dispatchEvent(new MouseEvent('mousemove',{clientX:tx,clientY:ty,bubbles:true}));` +
-      `tgt.dispatchEvent(new MouseEvent('mouseup',{clientX:tx,clientY:ty,bubbles:true}));` +
-      `tgt.dispatchEvent(new DragEvent('drop',{clientX:tx,clientY:ty,bubbles:true,cancelable:true,dataTransfer:dt}));` +
-      `src.dispatchEvent(new DragEvent('dragend',{bubbles:true}));` +
-      `return 'Dragged from '+src.tagName+' to '+tgt.tagName;})()`
-    );
-  }
-  if (sourceX !== undefined && sourceY !== undefined && targetX !== undefined && targetY !== undefined) {
-    return runJS(
-      `(function(){` +
-      `var src=document.elementFromPoint(${Number(sourceX)},${Number(sourceY)});` +
-      `if(!src)return 'No element at source';` +
-      `src.dispatchEvent(new MouseEvent('mousedown',{clientX:${Number(sourceX)},clientY:${Number(sourceY)},bubbles:true}));` +
-      `src.dispatchEvent(new MouseEvent('mousemove',{clientX:${Number(sourceX)},clientY:${Number(sourceY)},bubbles:true}));` +
-      `document.elementFromPoint(${Number(targetX)},${Number(targetY)})?.dispatchEvent(new MouseEvent('mousemove',{clientX:${Number(targetX)},clientY:${Number(targetY)},bubbles:true}));` +
-      `document.elementFromPoint(${Number(targetX)},${Number(targetY)})?.dispatchEvent(new MouseEvent('mouseup',{clientX:${Number(targetX)},clientY:${Number(targetY)},bubbles:true}));` +
-      `return 'Dragged from (${Number(sourceX)},${Number(sourceY)}) to (${Number(targetX)},${Number(targetY)})';})()`
-    );
-  }
-  throw new Error("drag requires sourceSelector+targetSelector or sourceX/Y+targetX/Y");
+  const end = (selector, x, y) => (selector ? { selector } : x !== undefined && y !== undefined ? { x: Number(x), y: Number(y) } : null);
+  const from = end(sourceSelector, sourceX, sourceY);
+  const to = end(targetSelector, targetX, targetY);
+  if (!from || !to) throw new Error("safari_drag: nothing was dragged. Say both ends, each by its selector or by x and y: sourceSelector or sourceX and sourceY, and targetSelector or targetX and targetY.");
+  const facts = await _waitingInPage("safari_drag", dragJS(from, to), {
+    gone: "the page changed to another one while it was dragged, so what became of it is not known. Look at the page.",
+    late: "the drag was sent and the page has not come to its end. It may still move something: look at the page before you drag again.",
+  });
+  return toldDrag(facts, from, to);
 }
 
 // ========== FILE PATH SAFETY ==========
@@ -5846,19 +5826,6 @@ export function readScriptFile(filePath) {
 
 // ========== UPLOAD FILE ==========
 
-// How many previews of ingested files the page shows: object-URL / data-URL images and videos,
-// background images, and SVG <image> elements. Google Business Profile draws its preview as
-// <svg role=img><image href="blob:…">, which went uncounted, so a real upload read as a ghost
-// pickup and was escalated to a native dialog that added a second copy. -1: the page was unreadable.
-const _PREVIEW_COUNT_JS = `function(){try{
-  var n=document.querySelectorAll('img[src^="blob:"], img[src^="data:image"], video[src^="blob:"]').length;
-  var all=document.querySelectorAll('div,span,a,figure');
-  for(var i=0;i<all.length;i++){var b=all[i].style&&all[i].style.backgroundImage||'';if(b.indexOf('blob:')>-1||b.indexOf('data:image')>-1)n++;}
-  var svg=document.querySelectorAll('image');
-  for(var j=0;j<svg.length;j++){var h=svg[j].getAttribute('href')||svg[j].getAttributeNS('http://www.w3.org/1999/xlink','href')||'';if(h.indexOf('blob:')===0||h.indexOf('data:image')===0)n++;}
-  return n;}catch(_){return -1;}}`;
-
-// `locate`: how index.js asks the extension where this session's tab is (see _locusWindows).
 // A file reaches the page as base64 inside a script. One script for a file of several MB took the
 // extension 8 s at 5 MB, against 0.3 s at 1 MB, and at 10 MB the bridge refused it. So a large file goes
 // in parts, which wait on the page's window for the script that uses them. Returns the JavaScript
@@ -5876,11 +5843,52 @@ async function _base64InPage(base64) {
   return `(function(){var all=window.__mcpFileParts,parts=all['${id}'];delete all['${id}'];return parts.join('')})()`;
 }
 
+// What the page and the reply say of a file. `nothing`: the words for a call that did nothing.
+function _fileAt(path, nothing) {
+  const about = statSync(path, { throwIfNoEntry: false });
+  if (!about?.isFile()) throw new Error(`${nothing} ${about ? "This is not a file" : "There is no such file"}: ${path}`);
+  const name = basename(path);
+  return { path, name, type: fileType(name), bytes: about.size, modified: Math.round(about.mtimeMs) };
+}
+
+// A field that names the kinds it takes drops the others without a word: Quora takes png and jpeg, and no webp. macOS turns such a
+// picture into one that the field takes, under its own name, which the page may show. A photo becomes a jpeg first: as a png it
+// has many times the size, and the way it is turned gets lost.
+async function _asTaken(file, accept) {
+  if (accepts(accept, file) || !/\.(webp|avif|hei[cf]|tiff?|bmp)$/i.test(file.name)) return file;
+  const kinds = [["png", "png"], ["jpg", "jpeg"]];
+  for (const [ext, format] of /\.hei[cf]$/i.test(file.name) ? kinds.reverse() : kinds) {
+    const name = file.name.replace(/[^.]+$/, ext);
+    if (!accepts(accept, { name, type: fileType(name) })) continue;
+    const path = join(tmpdir(), `safari-mcp-upload-${randomUUID()}.${ext}`);
+    try {
+      await execFileAsync("sips", ["-s", "format", format, file.path, "--out", path], { timeout: 15000 });
+      return { ..._fileAt(path, "The picture was not turned into another kind."), name, modified: file.modified, from: file.name, made: true };
+    } catch (err) {
+      console.error(`[Safari MCP] sips made no ${format} of a picture: ${err.message}. It goes as it is.`);
+    }
+  }
+  return file;
+}
+
+// How many pictures more than before the page shows of files, after some waiting. Null: it cannot be seen. With the screen locked
+// every window is covered, Safari slows the page down, and a site can take 30 to 90 s (Google Business Profile, 26.9.2026).
+async function _morePictures(before, elsewhere) {
+  const until = Date.now() + (await isScreenLocked() ? 90000 : 5000);
+  let seen;
+  do {
+    const about = { elsewhere, gone: "the page changed to another one", late: "the page does not answer" };
+    seen = await _waitingInPage("safari_upload_file", previewJS(before, 5000), about).catch(() => ({}));
+  } while (!seen.more && !seen.unread && Date.now() < until);
+  return seen.more ?? null;
+}
+
+// `locate`: how index.js asks the extension where this session's tab is (see _locusWindows).
 export async function uploadFile({ selector, filePath, forceNative = false, verifyPreview = false, locate = null }) {
   _validateFilePath(filePath);
+  const given = _fileAt(filePath, "safari_upload_file: nothing was uploaded.");
   const elsewhere = _locusWindows(locate);
-  // Read file in Node.js, send as base64 to Safari JS, create File + DataTransfer
-  // NO file dialog, NO System Events, NO focus stealing
+  // The file is read here and given to the page by a script: no file window, no System Events, no focus taken.
 
   // Safety: close any open file dialog first (in case Claude clicked the input before calling this).
   // Not on the extension's route: it needs System Events, for which macOS asks the user's permission,
@@ -5906,208 +5914,65 @@ export async function uploadFile({ selector, filePath, forceNative = false, veri
     end tell`
   ).catch(() => {}); // Ignore if no dialog open
 
-  const sel = escJsSingleQuote(selector);
-  const { basename, extname } = await import("node:path");
-  let fileName = basename(filePath);
-  let ext = extname(filePath).toLowerCase().replace(".", "");
-  let resolvedPath = filePath;
-
-  // Auto-convert images that the target input rejects.
-  // Quora is the canonical case — declares accept="image/png,image/jpeg" and silently
-  // ignores webp drops. Convert webp/heic to PNG via macOS sips (no extra deps).
-  const imageFormats = new Set(['webp', 'heic', 'heif', 'tiff', 'tif']);
-  if (imageFormats.has(ext)) {
-    const accept = await runJS(
-      `(function(){var el=document.querySelector('${sel}');if(!el){var roots=window.mcpCollectRoots?window.mcpCollectRoots():[document];for(var i=0;i<roots.length;i++){el=roots[i].querySelector('${sel}');if(el)break;}}return el?(el.getAttribute('accept')||''):'';})()`,
-      { elsewhere }
-    ).catch(() => '');
-    const acceptStr = String(accept || '').toLowerCase();
-    const accepted = !acceptStr ||
-      acceptStr.includes('image/*') ||
-      acceptStr.includes(`image/${ext}`) ||
-      acceptStr.includes(`.${ext}`);
-    if (!accepted) {
-      const tmpPng = join(tmpdir(), `safari-mcp-upload-${Date.now()}.png`);
-      try {
-        await execFileAsync('sips', ['-s', 'format', 'png', resolvedPath, '--out', tmpPng], { timeout: 15000 });
-        resolvedPath = tmpPng;
-        fileName = basename(tmpPng);
-        ext = 'png';
-      } catch (sipsErr) {
-        console.error(`[Safari MCP] sips conversion failed (${ext}→png): ${sipsErr.message}. Continuing with original.`);
-      }
-    }
-  }
-
-  // Read file as base64
-  const fileData = await readFile(resolvedPath);
-  // Determine MIME type
-  const mimeMap = {
-    png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif",
-    webp: "image/webp", svg: "image/svg+xml", pdf: "application/pdf",
-    mp4: "video/mp4", mp3: "audio/mpeg", txt: "text/plain", csv: "text/csv",
-    json: "application/json", zip: "application/zip", doc: "application/msword",
-    docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    xls: "application/vnd.ms-excel",
-    xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  const look = (onlyPress) => _waitingInPage("safari_upload_file", placeJS(selector, given, onlyPress), {
+    elsewhere,
+    gone: "the page changed to another one before it had the file, so nothing was uploaded. Look at the page, and call again once it has settled.",
+    late: "nothing was uploaded. The page has not answered for 20 seconds: look at it with safari_snapshot.",
+  });
+  const made = [];
+  const give = async (place) => {
+    const file = await _asTaken(given, place.accept);
+    if (file.made) made.push(file.path);
+    if (forceNative) return { file, facts: await _nativeFileUpload(file.path) };
+    const bytes = await _base64InPage((await readFile(file.path)).toString("base64"));
+    const facts = await _waitingInPage("safari_upload_file", giveJS({ ...file, keep: verifyPreview }, bytes), {
+      elsewhere,
+      gone: "the page changed to another one when it was given the file. Look at the page before you give it again: it may have it.",
+      late: "the file was given and the page has not come to its end. It may have it already: look at the page before you give it again.",
+    });
+    if (facts.left) throw new Error("safari_upload_file: nothing was uploaded. The page took its place for files away in the meantime. Take a new safari_snapshot and call again.");
+    return { file, facts };
   };
-  const mime = mimeMap[ext] || "application/octet-stream";
-  const safeName = escJsSingleQuote(fileName);
 
-  // forceNative: skip synthetic injection entirely. Attempting it first would leave a stray
-  // media item behind on sites that register the pickup in their UI without ingesting it
-  // (Google Business Profile), so the native dialog would then add a SECOND copy.
-  const base64 = forceNative ? "" : await _base64InPage(fileData.toString("base64"));
-  const result = forceNative ? '' : await runJSLarge(
-    `(function(){
-      // Deep query: main document → shadow DOM → iframes
-      function deepQuery(sel) {
-        var el = document.querySelector(sel);
-        if (el) return el;
-        var all = document.querySelectorAll('*');
-        for (var i = 0; i < all.length; i++) {
-          var sr = all[i].shadowRoot;
-          if (sr) { el = sr.querySelector(sel); if (el) return el; }
-        }
-        var iframes = document.querySelectorAll('iframe');
-        for (var i = 0; i < iframes.length; i++) {
-          try { var doc = iframes[i].contentDocument; if (doc) { el = doc.querySelector(sel); if (el) return el; } } catch(_) {}
-        }
-        return null;
-      }
-      var b64 = ${base64};
-      var el = deepQuery('${sel}');
-      if (!el) return 'Element not found: ${sel}';
-
-      // Decode base64 to binary
-      var binary = atob(b64);
-      var bytes = new Uint8Array(binary.length);
-      for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-
-      var file = new File([bytes], '${safeName}', { type: '${mime}' });
-      var dt = new DataTransfer();
-      dt.items.add(file);
-
-      // Counts the visual proof that a site actually ingested the file: object-URL previews
-      // it created for it. Ghost pickups (see Strategy 1) leave this at the pre-upload value.
-      var __mcpPreviewCount = ${_PREVIEW_COUNT_JS};
-
-      // Baseline BEFORE any dispatch — after the change event a site that works has already
-      // painted its preview, so sampling then makes an honest pickup look identical to a ghost.
-      var __mcpPreviewsBefore = __mcpPreviewCount();
-
-      // Strategy 1: Direct files assignment (works on most inputs)
-      try { el.files = dt.files; } catch(_) {}
-
-      if (el.files && el.files.length > 0) {
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        // el.files being set proves the DOM accepted the handle — NOT that the site ingested it.
-        // Google Business Profile is the canonical liar: it flips its UI to "image attached"
-        // yet renders no preview and publishes the post with no image (2026-08-23). Report the
-        // preview count so the Node side can escalate when the caller asked to verify.
-        return 'Uploaded: ${safeName} (' + Math.round(bytes.length / 1024) + ' KB, verified ' + el.files.length + ' file(s)) [previews=' + __mcpPreviewsBefore + ']';
-      }
-
-      // Strategy 2: Drop event on the input or its container (works when files property is read-only)
-      var dropTarget = el.closest('[class*="upload"], [class*="drop"], [class*="file"]') || el.parentElement || el;
-      var dropEvent = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt });
-      dropTarget.dispatchEvent(new DragEvent('dragenter', { bubbles: true, dataTransfer: dt }));
-      dropTarget.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
-      dropTarget.dispatchEvent(dropEvent);
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-
-      // No await here: do-JavaScript cannot await a Promise, and the drop events above
-      // already dispatched synchronously. A framework that needs a tick is surfaced by the hint below.
-
-      // Re-check after drop
-      if (el.files && el.files.length > 0) {
-        return 'Uploaded via drop: ${safeName} (' + Math.round(bytes.length / 1024) + ' KB, verified ' + el.files.length + ' file(s))';
-      }
-      // Check if any new images/files appeared on the page after the drop
-      var newImgs = document.querySelectorAll('img[src*="blob:"], img[src*="data:"], [style*="background-image"]');
-      var hint = newImgs.length > 0 ? ' (detected ' + newImgs.length + ' blob/data images on page — upload likely succeeded)' : '';
-      return 'Upload attempted: ${safeName} (' + Math.round(bytes.length / 1024) + ' KB) — drop event dispatched. el.files is empty (normal for custom upload handlers).' + hint + ' Verify with safari_snapshot.';
-    })()`,
-    { timeout: 30000, elsewhere }
-  );
-
-  // Strategy 3: synthetic injection (files=/drop) is silently rejected by isTrusted-gated
-  // or custom upload handlers — GitHub's <file-attachment>, some WAF-fronted forms. Escalate
-  // to a REAL native file dialog: a CGEvent click opens the OS NSOpenPanel, then System Events
-  // types the path. That is an isTrusted:true selection, which those handlers accept.
-  let finalResult = result;
-
-  // verifyPreview: the caller states this upload must produce a visible preview (an image
-  // going into a composer). Strategy 1 can "succeed" while the site ingested nothing, so
-  // re-read the preview count after giving the page a beat to react; if it never moved, the
-  // pickup was a ghost and only a real (isTrusted) OS selection will do.
-  let ghostPickup = false;
-  if (verifyPreview && !forceNative && /verified [1-9]\d* file/i.test(result)) {
-    const before = Number((result.match(/\[previews=(-?\d+)\]/) || [])[1] ?? -1);
-    const countPreviews = async () => Number(
-      await runJS(`(${_PREVIEW_COUNT_JS})()`, { elsewhere }).catch(() => -1)
-    );
-    // Locked screen: every window is occluded, Safari throttles the page, and the site can take
-    // 30–90 s to render the preview (GBP, 26.9.2026) — while the native-dialog escalation cannot
-    // run at all. So poll for up to 90 s instead of judging after 1.4 s.
-    const locked = await isScreenLocked();
-    const deadline = Date.now() + (locked && before >= 0 ? 90000 : 0);
-    let after;
-    do {
-      await new Promise((r) => setTimeout(r, locked ? 2000 : 1400));
-      after = await countPreviews();
-    } while (Date.now() < deadline && !(before >= 0 && after > before));
-    if (before >= 0 && after >= 0 && after <= before) {
-      ghostPickup = true;
-      console.error(`[Safari MCP] upload_file: ghost pickup on ${sel} (previews ${before}→${after}) — escalating to native dialog`);
+  try {
+    let place = await look(forceNative);
+    const missing = withoutPlace(place, selector);
+    if (missing) return missing;
+    let { file, facts } = await give(place);
+    if (facts.nobody && !place.pressed) {
+      // It lets everything fall on it and looked at nothing. It may still be the button that opens the page's field.
+      const other = await look(true);
+      if (other.field && !other.off) { place = other; ({ file, facts } = await give(place)); }
     }
+    const told = toldUpload(facts, place, file);
+    if (!verifyPreview || forceNative || facts.shown?.pictures) return told;
+
+    const { pictures: before } = facts.before;
+    const more = await _morePictures(before, elsewhere);
+    if (more === null) return `${told} Whether it shows a preview could not be seen.`;
+    if (more) return `${told} The page shows a preview of it.`;
+    // A site can say "attached" and publish without the picture (Google Business Profile, 23.8.2026). A file that is chosen in the
+    // Mac's own window is one it takes.
+    const none = `NO PREVIEW. ${told.replace("Uploaded: ", "")} The page has shown no picture of it, so it may publish without it.`;
+    if (!place.field) throw new Error(`safari_upload_file: ${none} Look at the page before you go on.`);
+    const second = await _nativeFileUpload(file.path).catch((err) => {
+      throw new Error(`safari_upload_file: ${none} The Mac's own file window could not be used instead: ${err.message}`);
+    });
+    const again = `${toldUpload(second, place, file)} It was chosen there after a first try had shown no preview.`;
+    if (await _morePictures(before, elsewhere) === 0) throw new Error(`safari_upload_file: NO PREVIEW. ${again.replace("Uploaded: ", "")} There is still none. Look at the page before you go on.`);
+    return `${again} The page shows a preview of it.`;
+  } finally {
+    for (const path of made) await unlink(path).catch(() => {});
   }
-
-  if (forceNative || ghostPickup) {
-    try {
-      finalResult = await _nativeFileUpload(sel, resolvedPath, safeName);
-      if (ghostPickup) finalResult = `${finalResult} [escalated: synthetic pickup produced no preview]`;
-    } catch (nativeErr) {
-      finalResult = `${ghostPickup ? "NO PREVIEW — the page never showed the file. " : ""}${result} | Native file-dialog ${forceNative ? '(forced)' : '(ghost-pickup escalation)'} failed: ${nativeErr.message}`;
-    }
-  } else if (/verified 0 file|Upload attempted|el\.files is empty/i.test(result)) {
-    // Some composers (Google Business Profile, 26.10.2026) read the file and clear the input at
-    // once, so "verified 0" can be a success. With verifyPreview, a preview that appears settles
-    // it; on a locked screen that is the only check left, as the native dialog cannot open.
-    const before = Number((result.match(/\[previews=(-?\d+)\]/) || [])[1] ?? -1);
-    if (verifyPreview && before >= 0) {
-      const locked = await isScreenLocked();
-      const deadline = Date.now() + (locked ? 90000 : 3000);
-      let after = -1;
-      do {
-        await new Promise((r) => setTimeout(r, 2000));
-        after = Number(await runJS(`(${_PREVIEW_COUNT_JS})()`, { elsewhere }).catch(() => -1));
-      } while (Date.now() < deadline && !(after > before));
-      if (after > before) return `${result} | preview appeared (${before}→${after}): the page read the file and cleared the input`;
-    }
-    try {
-      finalResult = await _nativeFileUpload(sel, resolvedPath, safeName);
-    } catch (nativeErr) {
-      finalResult = `${result} | Native file-dialog fallback failed: ${nativeErr.message}`;
-    }
-  }
-
-  // Clean up the temp PNG produced by any sips image conversion above (was leaked before).
-  if (resolvedPath !== filePath) await unlink(resolvedPath).catch(() => {});
-  return finalResult;
 }
 
 // ========== NATIVE FILE UPLOAD (real NSOpenPanel — isTrusted, works on GitHub etc.) ==========
-// Fallback for uploadFile when synthetic injection is rejected by isTrusted-gated / custom
-// upload handlers (GitHub <file-attachment>, WAF forms). Momentarily makes the (usually
-// hidden) <input type=file> clickable, native-clicks it to open the OS file dialog, then
-// drives the dialog via System Events (Cmd+Shift+G → path → Return → Return). `sel` is
-// already escJsSingleQuote-escaped by the caller.
-async function _nativeFileUpload(sel, absPath, safeName) {
+// For handlers that take only what a person chose (event.isTrusted): makes the field that placeForFile found clickable for a
+// moment, clicks it natively, which opens the OS file dialog, and drives that via System Events (Cmd+Shift+G, path, Return,
+// Return). Gives what the field holds afterwards.
+async function _nativeFileUpload(absPath) {
   needsMacPermission("Choosing the file in the Mac's own window");
-  // Gate first: step 1 restyles the input into an invisible full-size overlay.
+  // Gate first: what follows lays the field over the page, invisible and large.
   await assertScreenUnlocked();
   // The OS file dialog only opens for a frontmost Safari and is driven with real
   // keystrokes, so this path would pull Safari in front of whatever the user is doing.
@@ -6116,51 +5981,48 @@ async function _nativeFileUpload(sel, absPath, safeName) {
   if (front !== "com.apple.Safari") {
     throw new Error("the native file dialog needs Safari in front, and taking the focus from the user is not allowed — skipped. Retry when Safari is the active app, or upload through the page's own drop zone.");
   }
-  // 1. Make the input clickable (hidden inputs have no hit-box) and read its viewport centre.
-  const coordsJson = await runJS(
-    `(function(){var el=document.querySelector('${sel}');if(!el){var all=document.querySelectorAll('*');for(var i=0;i<all.length;i++){var sr=all[i].shadowRoot;if(sr){el=sr.querySelector('${sel}');if(el)break;}}}if(!el)return JSON.stringify({error:'Element not found: ${sel}'});el.setAttribute('data-mcp-oldstyle',el.getAttribute('style')||'');el.style.cssText='position:fixed !important;top:42% !important;left:38% !important;width:320px !important;height:120px !important;opacity:0.02 !important;z-index:2147483647 !important;display:block !important;visibility:visible !important;pointer-events:auto !important';var r=el.getBoundingClientRect();return JSON.stringify({x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)});})()`
-  );
-  let c;
-  try { c = JSON.parse(coordsJson); } catch { throw new Error("coord parse failed: " + coordsJson); }
-  if (c.error) throw new Error(c.error);
-
-  let dlgStatus;
-  let filesLen;
+  let status, chosen;
+  const about = {}; // where runJS finds the page again when the user brings another window forward meanwhile
   try {
-    dlgStatus = await _withTargetTabFronted(() => _clickInputAndDriveDialog(c, absPath));
+    status = await _withTargetTabFronted(() => {
+      const { winRef } = _fronted.getStore();
+      about.elsewhere = async () => [winRef];
+      return _clickInputAndDriveDialog(absPath, about);
+    });
   } finally {
-    // 4. Restore the input's original style — also when the click or the dialog threw, or the
-    //    page keeps an invisible full-size overlay that swallows clicks.
-    filesLen = await runJS(
-      `(function(){var el=document.querySelector('${sel}');if(!el)return 'gone';var old=el.getAttribute('data-mcp-oldstyle');if(old!==null){if(old){el.setAttribute('style',old);}else{el.removeAttribute('style');}el.removeAttribute('data-mcp-oldstyle');}return String(el.files?el.files.length:0);})()`
-    ).catch(() => "?");
+    // The field goes back by itself with the click, or after a few seconds when the page cannot be asked. This is for all else.
+    for (let i = 0; i < 10; i++) {
+      chosen = JSON.parse(await runJS(LIFT_JS, about).catch(() => "{}"));
+      if (chosen.took || status !== "sheet=true") break;
+      await new Promise((r) => setTimeout(r, 300));
+    }
   }
   // A dialog that never opened selected nothing; reporting "Uploaded" here sent callers on as if it had.
-  if (/sheet=false/.test(dlgStatus)) {
-    throw new Error(`the OS file dialog never opened (${dlgStatus}, input.files=${filesLen}) — nothing was selected`);
-  }
-  return `Uploaded via native file dialog (isTrusted): ${safeName} — input.files=${filesLen}, ${dlgStatus}. Real OS selection; accepted by isTrusted-gated handlers (GitHub etc.). Verify with safari_snapshot.`;
+  if (status === "sheet=false") throw new Error("the OS file dialog never opened, so nothing was selected");
+  if (status !== "sheet=true") throw new Error(`the OS file dialog could not be used (${status}). It may still be open in Safari: close it there.`);
+  if (!chosen.took) throw new Error("the OS file dialog opened, and no file came from it. It may still be open in Safari: close it there.");
+  return { ...chosen, native: true };
 }
 
-// Steps 2–3 of _nativeFileUpload: a native click on the restyled input opens the NSOpenPanel,
-// then System Events drives it. Returns the dialog status ("sheet=true|false" or "osaerr:…").
-async function _clickInputAndDriveDialog(c, absPath) {
-  // 2. Native (CGEvent, isTrusted:true) click on the input → opens the OS file dialog.
+// A native click on the field opens the NSOpenPanel, then System Events drives it. Returns "sheet=true|false" or "osaerr:…".
+async function _clickInputAndDriveDialog(absPath, about) {
   const geo = await _getSafariWindowGeometry();
   if (!geo.windowId) throw new Error("no Safari window id (cannot native-click without focus steal)");
-  const screenX = geo.windowX + c.x;
-  const screenY = geo.windowY + geo.toolbarHeight + c.y;
   // Safari must already be frontmost when the file input is clicked, otherwise the OS file
   // dialog either does not open or opens unfocused. Activate with noFocusGuard so it STAYS
   // frontmost (the normal osascript focus-guard would immediately restore focus elsewhere).
   await osascriptFast('tell application "Safari" to activate', { noFocusGuard: true }).catch(() => {});
   await new Promise((r) => setTimeout(r, 450));
+  // Only now, with everything ready for the click: until it has come the field lies over the page and takes every click there.
+  const at = JSON.parse(await runJS(LAY_JS, about));
+  if (at.gone) throw new Error("the page took its file field away in the meantime, so nothing was chosen. Take a new safari_snapshot and call again.");
+  if (at.covered) throw new Error("the page keeps its file field where no click reaches it, so nothing was chosen.");
   // A targeted (windowId) click does NOT open the OS file dialog — that requires a real,
   // hardware-like click that physically moves the cursor. Use the legacy path (windowId=0)
   // for THIS click only; it briefly moves the mouse to the input, which opens the NSOpenPanel.
-  await _helperNativeClick(screenX, screenY, false, 0);
+  await _helperNativeClick(geo.windowX + at.x, geo.windowY + geo.toolbarHeight + at.y, false, 0);
 
-  // 3. Drive the NSOpenPanel: wait for the sheet, Cmd+Shift+G, type the absolute path, confirm.
+  // Drive the NSOpenPanel: wait for the sheet, Cmd+Shift+G, type the absolute path, confirm.
   const pathEsc = escAppleScriptString(absPath);
   // Activate + drive the dialog in ONE osascript so Safari stays frontmost throughout (a
   // separate activate call would be undone by osascript()'s focus-guard restore). Generous
@@ -6196,56 +6058,18 @@ async function _clickInputAndDriveDialog(c, absPath) {
 
 // ========== PASTE IMAGE FROM FILE ==========
 
-// `locate`: as for uploadFile.
+// `locate`: as for uploadFile. The clipboard is not touched: the page gets a paste event that brings the file along.
 export async function pasteImageFromFile({ filePath, locate = null }) {
   _validateFilePath(filePath);
-  // Paste image via JS ClipboardEvent — NO clipboard touch, NO System Events, NO focus steal
-  const { extname } = await import("node:path");
-  const ext = extname(filePath).toLowerCase().replace(".", "");
-  const mimeMap = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
-  const mime = mimeMap[ext] || "image/png";
-
-  // Read image as base64
-  const fileData = await readFile(filePath);
-  const base64 = await _base64InPage(fileData.toString("base64"));
-  const fileName = escJsSingleQuote(filePath.split("/").pop());
-
-  // Use runJSLarge — images are often >260KB as base64
-  const result = await runJSLarge(
-    `(function(){
-      var b64 = ${base64};
-      var el = document.activeElement;
-      if (!el) return 'No focused element';
-
-      // Decode base64 to blob
-      var binary = atob(b64);
-      var bytes = new Uint8Array(binary.length);
-      for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-      var blob = new Blob([bytes], { type: '${mime}' });
-      var file = new File([blob], '${fileName}', { type: '${mime}' });
-
-      // Method 1: Synthetic paste event with DataTransfer (works on Medium, dev.to, etc.)
-      var dt = new DataTransfer();
-      dt.items.add(file);
-      var pasteEvent = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
-      var handled = el.dispatchEvent(pasteEvent);
-
-      // Method 2: If paste didn't work, try drop event (works on drag-drop zones)
-      if (!handled || !document.querySelector('img[src^="blob:"],img[src^="data:"]')) {
-        var dropDt = new DataTransfer();
-        dropDt.items.add(file);
-        var dropEvent = new DragEvent('drop', { dataTransfer: dropDt, bubbles: true, cancelable: true });
-        el.dispatchEvent(new DragEvent('dragenter', { dataTransfer: dropDt, bubbles: true }));
-        el.dispatchEvent(new DragEvent('dragover', { dataTransfer: dropDt, bubbles: true }));
-        el.dispatchEvent(dropEvent);
-      }
-
-      return 'Pasted image: ${fileName} (' + Math.round(bytes.length / 1024) + ' KB)';
-    })()`,
-    { timeout: 30000, elsewhere: _locusWindows(locate) }
-  );
-
-  return result;
+  const file = _fileAt(filePath, "safari_paste_image: nothing was pasted.");
+  file.type ||= "image/png";
+  const bytes = await _base64InPage((await readFile(filePath)).toString("base64"));
+  const facts = await _waitingInPage("safari_paste_image", pasteJS(file, bytes), {
+    elsewhere: _locusWindows(locate),
+    gone: "the page changed to another one when it was given the picture. Look at the page before you paste it again: it may have it.",
+    late: "the picture was pasted and the page has not come to its end. It may have it already: look at the page before you paste it again.",
+  });
+  return toldPaste(facts, file);
 }
 
 // ========== EMULATE (VIEWPORT) ==========

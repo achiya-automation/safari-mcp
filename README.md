@@ -558,8 +558,8 @@ None of the three takes away the tab you are looking at, and all of them work on
 ### File Operations (2)
 | Tool | Description |
 |------|-------------|
-| `safari_upload_file` | Upload file via JS DataTransfer (no file dialog!) |
-| `safari_paste_image` | Paste image into editor (no clipboard touch!) |
+| `safari_upload_file` | Give a file to a file field, to the button that opens one, or to a drop zone (no file dialog!) |
+| `safari_paste_image` | Paste an image file into the focused editor (no clipboard touch!) |
 
 ### Dialog & Window (2)
 | Tool | Description |
