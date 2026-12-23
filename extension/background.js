@@ -3593,7 +3593,8 @@ async function handleCommand(type, payload) {
 
           // Skip wrapper-only non-interactive elements
           if (!interactive && !attrs && children && !KEPT_TAGS.includes(tag)) {
-            return children;
+            // A term and what is said of it are one line, and the next term begins another.
+            return children + (tag === "dt" ? " " : tag === "dd" ? "\n" : "");
           }
 
           if (!children.trim() && !interactive) return "";

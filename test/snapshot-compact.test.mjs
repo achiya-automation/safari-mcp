@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
+import { findInSnapshot } from "../snapshot-diff.js";
 
 const SOURCE = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
 
@@ -56,4 +57,21 @@ test("a wrapper with an id, a role or a label of its own is kept", () => {
   assert.match(out, /<div aria-label="Sign in"><input ref="[^"]+"/);
   assert.match(out, /plain/);
   assert.doesNotMatch(out, /<(div|span)>/, "a bare wrapper is left in");
+});
+
+test("find gives no thing the button of the one before it, whatever tag begins the thing", () => {
+  const press = "<button>Delete</button>";
+  for (const [shape, thing] of Object.entries({
+    "a term": (name) => `<dt>${name}</dt><dd>${press}</dd>`,
+    "a figure": (name) => `<figure aria-label="${name}">${press}</figure>`,
+    "a fieldset": (name) => `<fieldset id="${name}">${press}</fieldset>`,
+    "a part that folds": (name) => `<details open><summary>${name}</summary>${press}</details>`,
+    "a component": (name) => `<photo-card aria-label="${name}">${press}</photo-card>`,
+  })) {
+    const page = snapshotOf(`<main>${["Beach", "Dog", "Snow"].map(thing).join("")}</main>`);
+    const [beach, dog, snow] = [...page.matchAll(/<button ref="([^"]+)"/g)].map(([, ref]) => ref);
+    const found = findInSnapshot(page, "Dog");
+    assert.ok(snow && ![beach, snow].some((ref) => found.includes(`"${ref}"`)), `${shape}: ${found}`);
+    if (shape === "a term") assert.ok(found.includes(`Dog <button ref="${dog}">Delete`), found);
+  }
 });
