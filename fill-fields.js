@@ -184,7 +184,11 @@ export function fire(el, ...names) {
 
 /** The field that an element stands for: itself, the one its label belongs to, or the only one in it, as in a component. */
 export function fieldIn(el) {
-  const fields = 'input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="checkbox"],[role="switch"],[role="radio"]';
+  const drawn = '[role="checkbox"],[role="switch"],[role="radio"]';
+  const fields = `input,textarea,select,[contenteditable]:not([contenteditable="false"]),${drawn}`;
+  /* A page that draws its own box may keep the browser's right behind it, hidden from everybody, for the form to send. */
+  const before = isBox(el) && el.getAttribute("aria-hidden") === "true" && el.previousElementSibling;
+  if (before && before.matches(drawn)) return before;
   if (el.matches(fields) || el.isContentEditable) return el;
   if (el.control) return el.control;
   const inside = everyMatch(fields, el).filter((one) => one.type !== "hidden");

@@ -219,6 +219,17 @@ test("a check box is ticked by true or false, or by the words beside the boxes o
   assert.deepEqual(stuck.said, ["Not filled: #own was to be checked, and is not"]);
 });
 
+test("the hidden box that a page keeps behind the one it has drawn stands for that one", async () => {
+  const twin = (type, value) => `<input type="${type}" name="${type}" value="${value}" aria-hidden="true" tabindex="-1" style="opacity:0">`;
+  const page = `<button type="button" role="checkbox" aria-checked="false" id="terms"></button>${twin("checkbox", "on")}
+    <div role="radiogroup">${["Monthly", "Yearly"].map((name) => `<button type="button" role="radio" aria-checked="false" aria-label="${name}"></button>${twin("radio", name)}`).join("")}</div>`;
+  const { said, document } = await fill(page, [["[name=checkbox]", "true"], ["[name=radio]", "Yearly"]], { prepare: ({ document }) => document.addEventListener("click", ({ target }) => {
+    if (target.getAttribute("role")) target.setAttribute("aria-checked", "true");
+  }) });
+  assert.deepEqual(Array.from(document.querySelectorAll("[aria-checked]"), (box) => box.getAttribute("aria-checked")), ["true", "false", "true"]);
+  assert.deepEqual(said, ["Checked: [name=checkbox]", 'Checked: [name=radio] "Yearly"']);
+});
+
 test("a radio button is chosen by its own selector, or by the value or the words of its question", async () => {
   const sizes = '<label><input type="radio" name="size" value="s" checked> Small</label><label><input type="radio" name="size" value="l"> Large</label><label><input type="radio" name="size" value="xl" disabled> Huge</label>';
   const chosen = async (...field) => { const { document, said } = await fill(sizes, [field]); return [document.querySelector("input:checked").value, ...said]; };
@@ -336,18 +347,18 @@ test("a field in a web component or in a frame of the page is filled and sent", 
   assert.equal(frame.getElementById("deep").value, "x");
 });
 
-test("React hears of a new value, and of a field that is emptied", async () => {
+test("React hears of a new value, of a field that is emptied, and of one that was filled before it had woken up", async () => {
   // It keeps the value that it saw last beside the field, and an event with that same value says nothing to it.
-  const state = { name: "old", note: "old" };
-  const { said } = await fill('<input id="name" value="old"><textarea id="note">old</textarea>', [["#name", "new"], ["#note", ""]], { prepare: ({ document }) => {
-    for (const id of ["name", "note"]) {
+  const state = { name: "old", note: "old", early: "" };
+  const { said } = await fill('<input id="name" value="old"><textarea id="note">old</textarea><input id="early" value="Dana">', [["#name", "new"], ["#note", ""], ["#early", "Dana"]], { prepare: ({ document }) => {
+    for (const id of Object.keys(state)) {
       const field = document.getElementById(id);
-      let last = "old";
+      let last = field.value;
       field._valueTracker = { getValue: () => last, setValue: (value) => { last = value; } };
       field.addEventListener("input", () => { if (field.value !== last) { last = field.value; state[id] = last; } });
     }
   } });
-  assert.deepEqual([state, said], [{ name: "new", note: "" }, ["Filled: #name", "Filled: #note"]]);
+  assert.deepEqual([state, said], [{ name: "new", note: "", early: "Dana" }, ["Filled: #name", "Filled: #note", "Filled: #early"]]);
 });
 
 // ---------- the server's part ----------
@@ -410,6 +421,21 @@ test("a page that is gone before it answers is not reported as filled", async ()
   const sent = await through("<input id=a>", [{ selector: "#a", value: "1" }], { run: async () => (asked++ ? "" : '{"told":[{"state":"set"}]}'), last: "return JSON.stringify({told:told,sent:{}});" });
   assert.deepEqual(sent.sent, {});
   assert.deepEqual((await through("<input id=a>", [{ selector: "#a" }])).lines, ["Not filled: #a was given no value"]);
+});
+
+test("a page hears that a field was left, but not in a dialog, which may close on that", async () => {
+  const left = async (html) => {
+    const heard = [];
+    await fill(html, [["#who", "Dana"]], { prepare: ({ document }) => { for (const name of ["blur", "focusout"]) document.getElementById("who").addEventListener(name, (event) => { if (!event.isTrusted) heard.push(name); }); } });
+    return heard;
+  };
+  assert.deepEqual(await left('<input id="who">'), ["blur", "focusout"]);
+  assert.deepEqual(await left('<div role="dialog"><input id="who"></div>'), []);
+});
+
+test("a time that names its zone is no time for a field that knows none", async () => {
+  const { said } = await fill('<input id="when" type="datetime-local"><input id="day" type="date">', [["#when", "2026-12-25T14:30Z"], ["#day", "2026-12-25T14:30Z"]]);
+  assert.deepEqual(said, ['Not filled: #when takes a time without its zone, and "2026-12-25T14:30Z" has one. Write it as 2026-12-25T14:30', 'Filled: #day, which shows "2026-12-25"']);
 });
 
 test("a page that has loaded anew has the fields of another page, and nothing is pressed there", async () => {
