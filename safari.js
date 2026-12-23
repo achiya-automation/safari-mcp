@@ -3178,7 +3178,9 @@ export async function fill({ selector, value, ref }) {
   // silent catch made the whole strategy vanish without a trace.
   const lexVal = JSON.stringify(String(value)).slice(1, -1).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
   const result = await runJS(
-    `(function(){${PAGE_FIELD_JS}try{var el=document.querySelector('${sel}');if(!el){var q=function(r){var a=r.querySelectorAll('*');for(var i=0;i<a.length;i++){if(a[i].shadowRoot){el=a[i].shadowRoot.querySelector('${sel}');if(el)return el;el=q(a[i].shadowRoot);if(el)return el;}}return null;};el=q(document);}if(!el)return 'Element not found: ${sel}';el.focus();if(el.isContentEditable||el.getAttribute('contenteditable')==='true'){` +
+    `(function(){${PAGE_FIELD_JS}try{var el=document.querySelector('${sel}');if(!el){var q=function(r){var a=r.querySelectorAll('*');for(var i=0;i<a.length;i++){if(a[i].shadowRoot){el=a[i].shadowRoot.querySelector('${sel}');if(el)return el;el=q(a[i].shadowRoot);if(el)return el;}}return null;};el=q(document);}if(!el)return 'Element not found: ${sel}';` +
+    `if(el.tagName!=='SELECT'&&(el.readOnly||el.matches(':disabled')||/^(?:checkbox|radio|date|time|datetime-local|number|range|color)$/.test(el.type)))return '__BY_HAND__';` +
+    `el.focus();if(el.isContentEditable||el.getAttribute('contenteditable')==='true'){` +
     // Quill editor detection (LinkedIn share composer in 2026 — they migrated from
     // ProseMirror, Slack message editor, many enterprise apps). The Quill instance is
     // attached to `.ql-container.__quill` (v2) or accessible via React Fiber's
@@ -3296,6 +3298,12 @@ export async function fill({ selector, value, ref }) {
     `if(actual!=='${val}'){return '__FILL_VALUE_MISMATCH__:'+__mcpValue(el,actual).substring(0,80);}` +
     `return 'Filled: '+__mcpValue(el,actual).substring(0,50);}catch(e){return 'ERR: '+e.message;}})()`
   );
+
+  // A box, a date, an amount, a colour, or a field that the page keeps locked: by the rules of extension/hand.js.
+  if (result === "__BY_HAND__") {
+    await ensureHelpers();
+    return runJS(`mcpHand({do:'fill',selector:'${sel}',value:'${val}'}).result`);
+  }
 
   // ProseMirror editor with no view access: use char-by-char with beforeinput events
   if (result === "__PM_CHARBYCHAR__") {

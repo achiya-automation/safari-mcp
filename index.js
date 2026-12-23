@@ -5068,7 +5068,7 @@ server.tool(
     receipt: _RECEIPT_PARAM,
     ref: z.string().optional().describe("Ref from safari_snapshot"),
     selector: z.string().optional().describe("CSS selector"),
-    value: z.string().describe("Value to fill"),
+    value: z.string().describe("Value to fill. For a check box or a radio button true or false"),
     timeout: _AUTO_WAIT_PARAM,
   },
   async (args) => {

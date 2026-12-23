@@ -329,22 +329,66 @@ function mcpHand(order) {
 
   // ---------- filling ----------
 
+  const cannot = (why) => refused("Element is not fillable" + why);
+
   function fill(el) {
     // Both are for background.js, which has one way for every tool: it chooses from a list, and it writes into an editor
     // in more than one step.
     if (el.tagName === "SELECT") return { list: true };
-    if (el.disabled || el.getAttribute("aria-disabled") === "true") return refused("Element is DISABLED \u2014 cannot fill");
+    const type = el.tagName === "INPUT" ? el.type : "";
+    // A person's press comes first: it leaves the field before, which may switch this one on, and many pages keep a field
+    // read-only until it has the focus. What is locked even then takes nothing that no person could write.
+    const isOff = () => el.matches(":disabled") || el.getAttribute("aria-disabled") === "true";
+    const isLocked = () => el.readOnly && !/^(?:checkbox|radio|range|color|hidden)$/.test(type);
+    if (isOff() || isLocked()) takeFocus(el);
+    if (isOff()) return refused("Element is DISABLED \u2014 cannot fill: the page has locked it");
+    if (isLocked()) return cannot(": the page has locked it (read-only). If it opens a calendar or a list, press it with safari_click and choose there");
     if (el.isContentEditable) return { editor: true };
-    if (!("value" in el)) return refused("Element is not fillable");
+    if (!("value" in el)) return cannot("");
+    const given = String(order.value ?? "");
+    if (type === "checkbox" || type === "radio") return tick(el, given);
+
+    // These take a value in one form only. What has another one Safari drops, and says nothing: a copy of the field shows it.
+    const form = {
+      date: "a date is written 2026-12-25", time: "a time is written 14:30", "datetime-local": "a date with its time is written 2026-12-25T14:30",
+      number: "a number is written 1000 or 12.5", range: `it goes from ${el.min || 0} to ${el.max || 100}${/\d/.test(el.step) ? " in steps of " + el.step : ""}`, color: "a colour is written #ff8800",
+    }[type];
+    const value = form ? given.trim() : given;
+    // The setter of the page's own fields is behind any that a framework has put over it.
+    const kind = el.tagName === "TEXTAREA" ? HTMLTextAreaElement : HTMLInputElement;
+    const write = (field) => Object.getOwnPropertyDescriptor(kind.prototype, "value").set.call(field, value);
+    const alike = (text) => (/^(?:number|range)$/.test(type) && text ? String(Number(text)) : text.replace(" ", "T").replace(/(:\d\d):00(?:\.0+)?$/, "$1"));
+    // Safari reads any name of a colour, and makes black of what is none.
+    const holds = (field) => (type === "color" ? field.value !== "#000000" || /^(?:#0+|black)$/i.test(value) : alike(field.value) === alike(value));
+    // The number of a payment card is told to nobody (sensitive-fields.js).
+    const told = (text) => (/\b(?:cc-|one-time-code)/i.test(el.getAttribute("autocomplete")) ? `[redacted ${text.length} chars]` : JSON.stringify(text));
+    const now = () => (el.value ? "holds " + told(el.value) : "is empty") + " now";
+    if (form) {
+      const copy = el.cloneNode();
+      write(copy);
+      if (!holds(copy)) return cannot(` with ${told(given)}. It was left alone and ${now()}: ${form}`);
+    }
     return () => {
-      const value = String(order.value ?? "");
       el.focus();
-      // The setter of the page's own fields is behind any that a framework has put over it.
-      const kind = el.tagName === "TEXTAREA" ? HTMLTextAreaElement : HTMLInputElement;
-      Object.getOwnPropertyDescriptor(kind.prototype, "value").set.call(el, value);
+      write(el);
       tell(el, new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText", data: value }));
       tell(el, new Event("change", { bubbles: true, composed: true }));
+      if (form && !holds(el)) return cannot(` with ${told(given)}. The page made something else of it, and it ${now()}`);
       return said("Filled " + el.tagName + ": " + value.length + " chars");
+    };
+  }
+
+  // A check box or a radio button is pressed, as a person does it, and only when it stands otherwise.
+  function tick(box, word) {
+    const radio = box.type === "radio", name = radio ? "a radio button" : "a check box";
+    const [known, yes] = /^\s*(?:(true|yes|on|1|checked)|false|no|off|0|unchecked|)\s*$/i.exec(word) || [];
+    if (known === undefined) return cannot(` with ${JSON.stringify(word)}: it is ${name} and takes true or false. It was left as it is`);
+    if (radio && !yes && box.checked) return cannot(` with ${JSON.stringify(word)}: a radio button goes off only when another one is chosen. Choose that one`);
+    return () => {
+      const done = `${yes ? "Checked" : "Unchecked"}: INPUT`;
+      if (box.checked === Boolean(yes)) return said(done + ", as it was before");
+      press(box);
+      return box.checked === Boolean(yes) ? said(done) : cannot(`: ${name} was pressed, and it is still ${yes ? "unchecked" : "checked"}. Look at the page before you press it again`);
     };
   }
 
