@@ -610,7 +610,9 @@ describe("the line to Safari", TOGETHER, () => {
       const doctor = await server.agent();
       const calls = ["r1", "r2"].map((receipt) => server.send(receipt, "click", { receipt }));
       const running = [await worker.take(), await worker.take()];
+      const third = worker.next();
       assert.match(await line(doctor), /^ {3}line: 2 of 3 at once running, the longest is click for \d+ s$/);
+      assert.equal(await third, null, "it asks the extension nothing: behind calls that hang it would wait for its answer");
       for (const command of running) await worker.answer(command);
       await Promise.all(calls);
     });

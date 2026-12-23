@@ -747,7 +747,9 @@ function _connectionSigns() {
 }
 // Whether Safari lets the extension work on websites. Only the extension can tell, and it does when it gets a
 // command (background.js, _requireSites): false is that answer. One that sleeps or is busy has said nothing.
+// What runs was let through, and behind calls that hang the question would wait, with the report about them.
 async function _worksOnSites() {
+  if (_line.runsOf(_activeHttpWorkerId, Date.now()).length) return true;
   return sendToExtension("list_tabs", { sessionId: `${SESSION_ID}:${currentSessionId()}` }, GLANCE_MS)
     .then(() => true, (error) => (error.code === "SITE_ACCESS" ? false : undefined));
 }
