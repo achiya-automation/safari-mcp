@@ -93,6 +93,7 @@
     "choose-option.js",
     "submit-form.js",
     "editor-text.js",
+    "clipboard.js",
     "agent-guide.js",
     "registry.js",
     "batch.js",

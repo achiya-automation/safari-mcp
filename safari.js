@@ -3,7 +3,7 @@
 // 2. AppleScript + Swift daemon (~5ms) — keeps logins, always available
 // Extension is preferred. AppleScript is fallback when extension is not connected.
 
-import { execFile, spawn, spawnSync } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { tmpdir, homedir, release } from "node:os";
 import { join, dirname, basename, resolve as resolvePath } from "node:path";
@@ -21,6 +21,7 @@ import { PAGE_FIELD_JS, redactMarkupFieldValues } from "./sensitive-fields.js";
 import { PAGE_CHOOSE_JS } from "./choose-option.js";
 import { PAGE_SUBMIT_JS } from "./submit-form.js";
 import { PAGE_EDITOR_TEXT_JS } from "./editor-text.js";
+import { holdClipboard } from "./clipboard.js";
 import { currentSessionId } from "./session-context.js";
 import { parses } from "./script-repair.js";
 import { allowUserTabs } from "./ownership-state.js";
@@ -241,9 +242,8 @@ function safariNotRunningError() {
 // ========== CLIPBOARD LOCK ==========
 // Prevents concurrent clipboard operations from clobbering the user's clipboard.
 // While locked, any new clipboard operation waits until the current one completes.
+// What the user had copied is held, and given back, by clipboard.js.
 let _clipboardLocked = false;
-let _clipboardRestoreTimer = null;
-let _pendingClipboardRestore; // content stashed for a synchronous flush on shutdown (see flushClipboardRestore)
 
 async function _acquireClipboardLock(timeoutMs = 10000) {
   const start = Date.now();
@@ -260,40 +260,9 @@ function _releaseClipboardLock() {
   _clipboardLocked = false;
 }
 
-// pbcopy/pbpaste pick the text encoding from the locale, and under launchd there is none:
-// they fall back to MacRoman, so Hebrew (any non-ASCII) went in and out as mojibake —
-// both the text the tool pasted and the user's own clipboard it put back.
+// pbpaste picks the text encoding from the locale, and under launchd there is none: it falls
+// back to MacRoman, so Hebrew (any non-ASCII) came out as mojibake.
 const PB_ENV = { ...process.env, LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8" };
-
-// Save current clipboard and return it for later restore
-async function _saveClipboard() {
-  try {
-    const { stdout } = await execFileAsync("pbpaste", [], { env: PB_ENV });
-    return stdout;
-  } catch { return null; }
-}
-
-// Write text to the macOS clipboard via pbcopy. Single place that handles EPIPE on the stdin
-// stream (pbcopy exiting before it reads) — an unhandled 'error' there would otherwise reach
-// uncaughtException and kill the whole server.
-function _pbcopy(text) {
-  return new Promise((resolve, reject) => {
-    const proc = spawn("pbcopy", [], { stdio: ["pipe", "ignore", "ignore"], env: PB_ENV });
-    proc.stdin.on("error", reject);
-    proc.on("error", reject);
-    proc.on("close", resolve);
-    proc.stdin.write(text);
-    proc.stdin.end();
-  });
-}
-
-// Restore clipboard immediately (no async setTimeout leak)
-async function _restoreClipboard(savedContent) {
-  if (savedContent === null) return;
-  try {
-    await _pbcopy(savedContent);
-  } catch {}
-}
 
 // ========== ACTIVE TAB TRACKING ==========
 // Instead of visually switching tabs (which interrupts the user),
@@ -3381,6 +3350,9 @@ export async function fill({ selector, value, ref }) {
       await _nativeTypeViaClipboard(value);
       return `Filled (native paste fallback after value-mismatch, ${value.length} chars)`;
     } catch (e) {
+      if (/^CLIPBOARD_KEPT/.test(e.message)) {
+        return _lockedPasteResult(await runJS(lockedEditorPasteScript(selector, value)), result, NOT_PUT_BACK);
+      }
       return `${result} (native paste fallback failed: ${e.message})`;
     }
   }
@@ -3406,6 +3378,9 @@ export async function fill({ selector, value, ref }) {
       await _nativeTypeViaClipboard(value);
       return `Filled CE (native paste in dialog, ${value.length} chars)`;
     } catch (e) {
+      if (/^CLIPBOARD_KEPT/.test(e.message)) {
+        return _lockedPasteResult(await runJS(lockedEditorPasteScript(selector, value)), "ERR native paste in dialog", NOT_PUT_BACK);
+      }
       return `ERR native paste in dialog: ${e.message}`;
     }
   }
@@ -3413,8 +3388,9 @@ export async function fill({ selector, value, ref }) {
   return result;
 }
 
-// Locked-screen stand-in for the native Cmd+V of a fill: the screen takes no keystrokes,
-// but the browser's own editing commands still run. Select the field's content and replace
+// Stand-in for the native Cmd+V of a fill where there can be none: a locked screen takes no
+// keystrokes, and the clipboard may hold something that could not be put back (clipboard.js).
+// The browser's own editing commands still run. Select the field's content and replace
 // it with insertText, which goes through the editor's input pipeline (beforeinput/input
 // that ProseMirror, Lexical and React read) without a blur that would close a dialog and
 // without touching the clipboard. Answers 'ok', 'not-found' or 'mismatch' (never the field's
@@ -3431,9 +3407,10 @@ export function lockedEditorPasteScript(selector, value) {
     `if(now.indexOf(probe)>=0)return 'ok';` +
     `return 'mismatch';})()`;
 }
-function _lockedPasteResult(out, failure) {
-  if (out === "ok") return "Filled (screen locked: page editing commands, not native paste; clipboard untouched)";
-  return `${failure} (screen locked, page-event fallback: ${out})`;
+const NOT_PUT_BACK = "what is on the clipboard could not be put back";
+function _lockedPasteResult(out, failure, why = "screen locked") {
+  if (out === "ok") return `Filled (${why}: page editing commands, not native paste; clipboard untouched)`;
+  return `${failure} (${why}, page-event fallback: ${out})`;
 }
 
 // Verify the framework-level state of an editor or input matches `expected`.
@@ -3954,35 +3931,40 @@ export async function pressKey({ key, modifiers = [] }) {
 // state, not DOM, so Enter submits empty. This function fixes that by going through the
 // real paste pipeline.
 async function _nativeTypeViaClipboard(text) {
-  // The text would sit on the clipboard (and Universal Clipboard) for an input that cannot land.
+  // The text would sit on the clipboard for an input that cannot land.
   await assertScreenUnlocked();
   await _assertSessionTabInFront();
-  await _acquireClipboardLock();
-  let savedClipboard;
+  // MUST have windowId — global CGEvent (windowId=0) would steal focus and move mouse
+  const { windowId } = await _getSafariWindowGeometry();
+  if (!windowId) throw new Error("Cannot native-paste without Safari window ID — would steal focus");
+  await _pasteText(text, windowId);
+  return `Typed ${text.length} chars (native paste into iframe)`;
+}
+
+// Cmd+V in the Safari window (CGEvent: NO activate, NO focus steal) with `text` on the clipboard.
+// The user's clipboard and the user's tab come back only after Safari has read the text: a page
+// that is busy for a moment would otherwise get what the user had copied, or their tab the text.
+async function _pasteText(text, windowId) {
+  let held, late = 0;
+  // In this call's turn, with the user's tab still on show and their clipboard as it is.
+  const prepare = async () => {
+    await _acquireClipboardLock();
+    try { held = await holdClipboard(); } finally { if (!held) _releaseClipboardLock(); }
+  };
   try {
-    // Save current clipboard
-    savedClipboard = await _saveClipboard();
-
-    // Set clipboard to our text via pipe (safe from shell injection)
-    await _pbcopy(text);
-
-    // Paste via CGEvent Cmd+V targeted to Safari window — NO activate, NO focus steal
-    // MUST have windowId — global CGEvent (windowId=0) would steal focus and move mouse
-    const geo = await _getSafariWindowGeometry();
-    if (!geo.windowId) {
-      throw new Error("Cannot native-paste without Safari window ID — would steal focus");
-    }
-    // keyCode 9 = V key, flags: ["cmd"]
-    await _helperNativeKeyboard(9, ["cmd"], geo.windowId);
-
-    // Wait for paste to settle
-    await new Promise(r => setTimeout(r, 100)); // 100ms is enough for Cmd+V to process
-    return `Typed ${text.length} chars (native paste into iframe)`;
+    await _withTargetTabFronted(async () => {
+      if (!held) await prepare(); // the section was open already
+      await held.lend(text);
+      // keyCode 9 = V key, flags: ["cmd"]
+      await _helperNativeKeyboard(9, ["cmd"], windowId);
+      await held.taken();
+    }, { prepare });
+  } catch (err) {
+    if (/^native (keyboard|paste) timeout/.test(err.message)) late = 10_000; // the page may still get the key
+    throw err;
   } finally {
-    // ALWAYS restore the user's clipboard + release the lock — even if the daemon died
-    // mid-paste — so the user never silently inherits the tool's pasted text.
-    if (savedClipboard !== undefined) await _restoreClipboard(savedClipboard).catch(() => {});
-    if (_clipboardLocked) _releaseClipboardLock();
+    const back = held?.giveBack(late).finally(_releaseClipboardLock);
+    if (!late) await back;
   }
 }
 
@@ -4162,6 +4144,7 @@ export async function replaceEditorContent({ text }) {
   // textarea, and sends Cmd+A/Cmd+V to the Safari window (Safari stays in the background).
   // Not on a locked screen: the keystrokes would go to the lock screen and the text would
   // sit on the clipboard. The in-page editor paths below still run there.
+  let note = "";
   if (mpParsed && mpParsed.kind === 'monaco' && mpParsed.hasTextarea && !(await isScreenLocked())) {
     try {
       // Step 1: Install editor capture hook (if not already) + try to find visible editable editor
@@ -4191,20 +4174,12 @@ export async function replaceEditorContent({ text }) {
       // Step 3: Cmd+A, then the text through the clipboard + Cmd+V, to the Safari window
       await _helperNativeKeyboard(0, ["cmd"], winId);
       await new Promise(r => setTimeout(r, 100));
-      await _acquireClipboardLock();
-      try {
-        const savedClip = await _saveClipboard();
-        await _pbcopy(text);
-        await _helperNativeKeyboard(9, ["cmd"], winId);
-        await new Promise(r => setTimeout(r, 200));
-        await _restoreClipboard(savedClip);
-      } finally {
-        _releaseClipboardLock();
-      }
+      await _pasteText(text, winId);
       await new Promise(r => setTimeout(r, 300));
       return 'Monaco(native-paste): replaced ' + text.split('\n').length + ' lines';
     } catch(e) {
       // Fall through to remaining editor-type checks
+      if (/^CLIPBOARD_KEPT/.test(e.message)) note = ` (${NOT_PUT_BACK}, so this was no real paste: look whether the page kept it)`;
     }
   }
 
@@ -4315,7 +4290,7 @@ export async function replaceEditorContent({ text }) {
     })()`
     , { timeout: 15000 }
   );
-  return result;
+  return result + note;
 }
 
 // ========== SCREENSHOT ==========
@@ -6852,54 +6827,20 @@ export async function clipboardRead() {
   }
 }
 
-export async function clipboardWrite({ text, restore = true }) {
+export async function clipboardWrite({ text }) {
   await _acquireClipboardLock();
+  let held;
   try {
-    // Save current clipboard
-    const oldClipboard = restore ? await _saveClipboard() : null;
-
-    // Use spawn + stdin pipe — safe from shell injection (no shell involved)
-    await _pbcopy(text);
-
-    // Restore clipboard after 2 seconds (reduced from 5s — shorter exposure window)
-    if (restore && oldClipboard !== null) {
-      if (_clipboardRestoreTimer) clearTimeout(_clipboardRestoreTimer);
-      // Stash the content so flushClipboardRestore() can restore it synchronously if the
-      // process is signalled to exit inside this 2s window — otherwise the user is left
-      // holding the tool's pasted text (violates the clipboard-safety guarantee).
-      _pendingClipboardRestore = oldClipboard;
-      _clipboardRestoreTimer = setTimeout(async () => {
-        await _restoreClipboard(oldClipboard);
-        _pendingClipboardRestore = undefined;
-        _clipboardRestoreTimer = null;
-        _releaseClipboardLock();
-      }, 2000);
-      return `Copied ${text.length} chars to clipboard (will restore in 2s)`;
-    }
-
-    _releaseClipboardLock();
-    return `Copied ${text.length} chars to clipboard`;
+    held = await holdClipboard();
+    await held.lend(text);
   } catch (err) {
     _releaseClipboardLock();
     throw err;
   }
-}
-
-// Synchronously flush a pending clipboard restore — called from the shutdown handler so the
-// user never inherits the tool's pasted text if the process exits inside the 2s restore
-// window. Uses spawnSync (blocking) because we're on the exit path and can't await a Promise.
-export function flushClipboardRestore() {
-  if (_clipboardRestoreTimer) {
-    clearTimeout(_clipboardRestoreTimer);
-    _clipboardRestoreTimer = null;
-  }
-  if (_pendingClipboardRestore === undefined) return;
-  const content = _pendingClipboardRestore;
-  _pendingClipboardRestore = undefined;
-  try {
-    spawnSync("pbcopy", [], { input: content, env: PB_ENV });
-  } catch { /* best effort — we're exiting anyway */ }
-  _releaseClipboardLock();
+  // Two seconds are enough for whoever needs the text, and a short time for the user to miss
+  // their own. When this process ends before that, it comes back by itself (clipboard.js).
+  setTimeout(() => held.giveBack().finally(_releaseClipboardLock), 2000);
+  return `Copied ${text.length} chars to clipboard (will restore in 2s)`;
 }
 
 // ========== NETWORK MOCKING ==========

@@ -176,7 +176,7 @@ function stoodStill(before, after, by) {
 
 // `promise`, but for at most `ms`: a command waiting in line for the extension is allowed to take
 // minutes, and its late answer changes nothing.
-function within(promise, ms) {
+export function within(promise, ms) {
   let timer;
   const late = new Promise((_resolve, reject) => {
     timer = setTimeout(() => reject(new Error(`no answer within ${Math.max(1, Math.round(ms / 1000))} s`)), ms);
@@ -381,17 +381,17 @@ export function oneAtATime() {
 // ---------- what the tools say ----------
 
 const HELPER = /^safari-helper not available/;
-const MAY_HAVE_RUN = /^(ax-(press|value)-failed|accessibility input timeout|native (click|keyboard|hover) timeout)/;
+const MAY_HAVE_RUN = /^(ax-(press|value)-failed|accessibility input timeout|native (click|keyboard|hover|paste) timeout)/;
 
 /**
  * The error of a native tool, saying whether anything happened. `nothing` is the tool's own words
  * for "it did not happen", such as "Nothing was clicked". The text of a refusal that speaks for
- * itself stays: SCREEN_LOCKED and EXTENSION_ONLY send the call to page events (index.js), "Tab
- * safety:" says whose tab it is, and an answer of the line (lane.js) that nothing ran.
+ * itself stays: SCREEN_LOCKED, EXTENSION_ONLY and CLIPBOARD_KEPT send the call to page events
+ * (index.js), "Tab safety:" says whose tab it is, and an answer of the line (lane.js) that nothing ran.
  */
 export function sayWhatHappened(nothing, err) {
   const message = String(err?.message || err);
-  if (/^(SCREEN_LOCKED|EXTENSION_ONLY)|Tab safety:/.test(message) || err?.told || err?.ran === "no") return err;
+  if (/^(SCREEN_LOCKED|EXTENSION_ONLY|CLIPBOARD_KEPT)|Tab safety:/.test(message) || err?.told || err?.ran === "no") return err;
   const tell = (text) => Object.assign(new Error(text, { cause: err }), { told: true });
   if (MAY_HAVE_RUN.test(message)) {
     return tell(`It is not certain whether this reached the page (${message}). Look at the page first, with safari_snapshot, and repeat only if nothing changed there.`);

@@ -36,6 +36,14 @@ test("locked with requireTrusted: the SCREEN_LOCKED refusal stands", async () =>
   assert.equal(page, 0);
 });
 
+test("a clipboard that was left alone: page events do it as well, and the result says why", async () => {
+  const kept = () => { throw new Error("CLIPBOARD_KEPT: nothing was done. The clipboard holds more than 20 MB"); };
+  const out = await nativeOrPageEvents({}, kept, async () => "Typed 3 chars");
+  assert.match(out.content[0].text,
+    /^Typed 3 chars\n\[What is on the clipboard could not be put back, so it was left alone: done with page events \(isTrusted=false\), not native input\./);
+  await assert.rejects(nativeOrPageEvents({ requireTrusted: true }, kept, assert.fail), /^Error: CLIPBOARD_KEPT/);
+});
+
 test("any other failure is the native tool's own error, not a fallback", async () => {
   let page = 0;
   await assert.rejects(nativeOrPageEvents({}, () => { throw new Error("Element not found: #x"); }, () => { page++; }), /Element not found/);
@@ -63,6 +71,6 @@ test("each native entry point refuses a locked screen before it touches the page
     }
   }
   const paste = body(SAFARI, "_nativeTypeViaClipboard");
-  assert.ok(paste.indexOf("await assertScreenUnlocked()") < paste.indexOf("_acquireClipboardLock("),
+  assert.ok(paste.indexOf("await assertScreenUnlocked()") < paste.indexOf("_pasteText("),
     "the paste path puts text on the clipboard before the lock gate");
 });

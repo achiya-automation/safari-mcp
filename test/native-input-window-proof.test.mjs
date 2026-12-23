@@ -138,8 +138,7 @@ const REPLACED = `
   async function _helperGetFrontApp() { return null; }
   async function _helperNativeKeyboardRaw(key) { return app.event("key " + key); }
   async function _helperNativeClickRaw(x, y) { return app.event("click at " + x + "," + y); }
-  async function _saveClipboard() { return null; }
-  async function _pbcopy() {}
+  async function holdClipboard() { return { async lend() {}, async taken() {}, async giveBack() {} }; }
 `;
 
 function session(options = {}) {

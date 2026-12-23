@@ -612,9 +612,7 @@ let _cleaningUp = false;
 async function _shutdown() {
   if (_cleaningUp) return;
   _cleaningUp = true;
-  // Restore the user's clipboard synchronously FIRST — if a native paste is mid-flight, its
-  // 2s restore timer would never fire once we exit, leaving the tool's text on the clipboard.
-  try { safari.flushClipboardRestore(); } catch {}
+  // The user's clipboard needs nothing here: whoever holds it gives it back when this process ends (clipboard.js).
   // Cap tab cleanup — if the daemon/Safari is wedged at shutdown (exactly when a SIGTERM
   // tends to arrive), listTabs/closeTab can each block for their full timeout; never let
   // that hang the exit past 3s.
@@ -4510,16 +4508,21 @@ server.tool(
 // screen's password field), so the native tools refuse there (safari.js, SCREEN LOCK GATE). The
 // in-page tools keep working while locked: rather than fail, a native call on a locked screen
 // does the same thing with page events and says so. requireTrusted keeps the refusal, for a
-// page that ignores events a script made (isTrusted=false).
+// page that ignores events a script made (isTrusted=false). Text for an editor needs the clipboard,
+// and what the person has copied stays there when it could not be put back (clipboard.js).
 async function _nativeOrPageEvents(args, native, pageEvents) {
   try {
     return textResult(await native());
   } catch (err) {
-    const [why] = /^(SCREEN_LOCKED|EXTENSION_ONLY)/.exec(String(err?.message || "")) || [];
+    const why = {
+      SCREEN_LOCKED: "Screen locked",
+      EXTENSION_ONLY: "Extension-only mode",
+      CLIPBOARD_KEPT: "What is on the clipboard could not be put back, so it was left alone",
+    }[/^[A-Z_]+/.exec(String(err?.message || ""))?.[0]];
     if (args.requireTrusted || !why) throw err;
     const result = await pageEvents(err);
     const text = typeof result === "string" ? result : JSON.stringify(result);
-    return textResult(`${text}\n[${why === "SCREEN_LOCKED" ? "Screen locked" : "Extension-only mode"}: done with page events (isTrusted=false), not native input. requireTrusted:true fails instead.]`);
+    return textResult(`${text}\n[${why}: done with page events (isTrusted=false), not native input. requireTrusted:true fails instead.]`);
   }
 }
 
