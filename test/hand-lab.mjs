@@ -213,6 +213,12 @@ export function handLab(way, html) {
         for (const type of types) el.addEventListener(type, () => seen.push(`${type} ${el.id ? `#${el.id}` : el.localName}`));
       }
     },
+    /** The tab stands behind another one from now on. Safari tells of a focus that moves there by focusin and focusout alone. */
+    behind() {
+      for (const { view } of frames) {
+        for (const type of ["focus", "blur"]) view.addEventListener(type, (event) => { if (event.isTrusted) event.stopImmediatePropagation(); }, true);
+      }
+    },
     run: way === "AppleScript" ? appleScript(top) : extension(top, frames, way !== "the bridge is gone"),
     close() {
       try { top.__mcpContentCommandState?.cleanup?.(); } catch {}

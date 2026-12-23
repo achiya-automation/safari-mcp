@@ -3,8 +3,8 @@
 // It is also used by the extension's execInTab for the AppleScript fallback path.
 // IMPORTANT: Keep compatible with all browsers — no ES6+ modules, use var where possible.
 
-if (window.__mcpVersion !== 11) {
-  window.__mcpVersion = 11;
+if (window.__mcpVersion !== 12) {
+  window.__mcpVersion = 12;
   window.__mcpCachedRoots = null;
   window.__mcpRootsDirty = true;
   if (!window.__mcpRootsObserver) {
@@ -154,8 +154,8 @@ if (window.__mcpVersion !== 11) {
     from.dispatchEvent(new MouseEvent('mousemove', { ...s, buttons: 0 }));
     from.dispatchEvent(new PointerEvent('pointerdown', { ...p, buttons: 1 }));
     from.dispatchEvent(new MouseEvent('mousedown', { ...s, buttons: 1 }));
-    // Focus the actionable element, not the leaf — a <span> inside a button isn't focusable.
-    if (target.focus) { try { target.focus({ preventScroll: true }); } catch (e) { try { target.focus(); } catch (_) {} } }
+    // To the nearest thing around the leaf that can have it, as in extension/hand.js: a <span> inside a button cannot.
+    mcpHand({ do: 'focus', el: from });
     from.dispatchEvent(new PointerEvent('pointerup', { ...p, buttons: 0, pressure: 0 }));
     from.dispatchEvent(new MouseEvent('mouseup', { ...s, buttons: 0 }));
     // Exactly one click (#208), and nothing by hand after it. A dispatched click runs the element's

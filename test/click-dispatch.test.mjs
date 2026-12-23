@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Behavioral tests for mcpClick's event dispatch, run under jsdom against the SHIPPED
- * mcp-helpers.js (no copy, no drift).
+ * extension/hand.js and mcp-helpers.js (no copy, no drift).
  *
  * These pin down two regressions that silently turned a click into a navigation on
  * Meta Business Suite (rel="dialog" links) and on SPA routers generally:
@@ -29,10 +29,9 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
-const HELPERS = readFileSync(
-  join(dirname(fileURLToPath(import.meta.url)), "..", "mcp-helpers.js"),
-  "utf8"
-);
+// As safari.js puts them into a page: the hand first, which says where a press leaves the focus.
+const HELPERS = ["extension/hand.js", "mcp-helpers.js"]
+  .map((file) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", file), "utf8")).join("");
 
 const START_URL = "http://localhost/start";
 // A page follows a clicked link in a task of its own, after the click has returned.

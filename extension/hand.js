@@ -6,7 +6,8 @@
 // its own. Only ASCII outside comments.
 //
 // order.do      "click" or "fill". "find" and "reach" are for the agent's pointer (presence.js), which arrives where the
-//               click will: they give the element, or bring one into the window.
+//               click will: they give the element, or bring one into the window. "focus" is for the click by AppleScript:
+//               it takes the focus where a press takes it.
 // order.probe   only says whether this frame has the thing: true, "MAIN" when it stands in a closed shadow root, which
 //               opens in the page's own world alone, "WITHIN" when it stands in a frame of this one, or false
 // order.near    for words: not the thing with exactly these, but the nearest with these among others
@@ -216,10 +217,63 @@ function mcpHand(order) {
     return to.href.includes("#") && page(to.href) === page(location.href) ? "" : to.href;
   }
 
+  // In a tab behind others Safari tells the page by "focusin" and "focusout" alone that the focus moves, and many pages
+  // check or save a field on "blur". From the first click or fill on, such a page hears all four, in the order of a
+  // press in the tab in front: blur, focusout, focus, focusin. What Safari sends by itself is not sent again.
+  function feel(el) {
+    // One listener in each place, whichever way it came by. A move inside a web component is not heard around it.
+    for (let place = el.getRootNode(); place; place = place.host?.getRootNode()) {
+      if (!place.dispatchEvent(new Event("__mcp_feels", { cancelable: true }))) continue;
+      place.addEventListener("__mcp_feels", (event) => event.preventDefault());
+      const told = { blur: new WeakSet(), focus: new WeakSet() };
+      const hear = (event) => {
+        const { type, isTrusted, relatedTarget } = event, at = event.composedPath()[0];
+        const twin = { focusout: "blur", focusin: "focus" }[type];
+        if (type === "input") told.blur.delete(at);
+        else if (!twin) {
+          // Some tools write and send a "blur" at once: it counts until the next change. The one for a tab that the person
+          // leaves does not, for its field keeps the focus.
+          if (type === "focus" || !isTrusted || at.getRootNode().activeElement !== at) told[type].add(at);
+        } else if (isTrusted) {
+          if (!told[twin].has(at)) tell(at, new FocusEvent(twin, { composed: true, relatedTarget }));
+          told[twin].delete(at);
+          if (twin === "blur") told.focus.delete(at);
+        }
+      };
+      for (const type of ["blur", "focusout", "focus", "focusin", "input"]) place.addEventListener(type, hear, true);
+    }
+  }
+
+  // The element that has the focus, inside web components too.
+  function focused(page) {
+    let el = page.activeElement;
+    while (el && shadowOf(el)?.activeElement) el = shadowOf(el).activeElement;
+    return el;
+  }
+
+  // A press takes the focus to the nearest thing around it that can have it, and to nothing when there is none.
+  function takeFocus(el) {
+    const page = el.ownerDocument, before = focused(page), chosen = page.getSelection();
+    const { anchorNode, anchorOffset, focusNode, focusOffset } = chosen;
+    let at = el;
+    for (; at && at !== before && focused(page) === before; at = at.parentElement || at.getRootNode().host) {
+      try { at.focus({ preventScroll: true }); } catch (_) {}
+    }
+    if (!at) before?.blur();
+    // What is selected in an editor stays so when a person presses a button beside it. After a script has moved the focus
+    // Safari has let go of it.
+    if (before?.isContentEditable && anchorNode?.isConnected && !chosen.rangeCount) {
+      chosen.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+    }
+  }
+
   function click(el) {
     if (!(ref || selector ? isDrawn(el) : isSeen(el))) return refused("Element not visible");
-    if (el.disabled || el.getAttribute("aria-disabled") === "true") return refused("Element is DISABLED \u2014 cannot click");
-    return () => press(el);
+    const isOff = () => el.disabled || el.getAttribute("aria-disabled") === "true";
+    // A press leaves the field before also when it lands on a button that is switched off, and a page that checks the
+    // field then may switch the button on. A person needs one press for that.
+    if (isOff()) takeFocus(el);
+    return isOff() ? refused("Element is DISABLED \u2014 cannot click") : () => press(el);
   }
 
   function press(el) {
@@ -254,7 +308,7 @@ function mcpHand(order) {
     mouse("mousemove");
     pointer("pointerdown", 1, 0.5);
     mouse("mousedown", 1);
-    try { el.focus({ preventScroll: true }); } catch (_) {}
+    takeFocus(from);
     pointer("pointerup");
     mouse("mouseup");
 
@@ -297,6 +351,7 @@ function mcpHand(order) {
 
   if (order.do === "find") return { el: find() };
   if (order.do === "reach") return { rect: reach(order.el) };
+  if (order.do === "focus") return void (feel(order.el), takeFocus(order.el));
   if (order.probe) {
     const el = find();
     if (!el) return false;
@@ -316,6 +371,7 @@ function mcpHand(order) {
     if (!order.bridge && !claimed()) return { taken: true };
     const el = find();
     if (!el) return refused("Element not found");
+    feel(el);
     const act = order.do === "fill" ? fill(el) : click(el);
     if (act.list || act.editor) return act;
     if (order.bridge && !claimed()) return { taken: true };
