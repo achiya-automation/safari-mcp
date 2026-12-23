@@ -46,7 +46,7 @@ function app([name, does, what]) {
     board.clearContents;
     board.writeObjects($([item]));
     $.NSFileHandle.fileHandleWithStandardOutput.writeData($("ready").dataUsingEncoding($.NSUTF8StringEncoding));
-    $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.distantFuture);
+    $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(300)); // it may outlive a test that was stopped
   } else if (does === "pbcopy") {
     board.clearContents;
     board.setDataForType($.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile, "public.utf8-plain-text");
