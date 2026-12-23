@@ -143,7 +143,7 @@ function extension(top, frames, bridge) {
   };
   const given = {
     browser, targetTab: tab, tabId: tab.id, sessionId: "lab", sleep: moment, console: { ...console, warn() {}, error() {} },
-    _helpersInjected: new Set(), _keptOut: [], _REFUSED: /does not have access/, MAIN_WORLD_INJECT_MS: 3000,
+    _helpersInjected: new Map(), _injectionBlockedTabs: new Set(), _keptOut: [], _REFUSED: /does not have access/, MAIN_WORLD_INJECT_MS: 3000,
     _PAGE_ANSWER_MS: 10000, _PAGE_SILENT: "(the page is not answering)", crypto: globalThis.crypto, _whoseFrame() {},
     getActiveTab: async () => tab, waitForTabLoad: async () => {}, _ask: (question) => question(),
     _followed: async (_tab, { to }) => `Navigated to: ${to}`,

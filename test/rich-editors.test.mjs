@@ -71,8 +71,8 @@ function editorOn(el, { text = "", lateCut = false } = {}) {
   const editor = { text, pastes: 0, all: false };
   const draw = () => { el.innerHTML = ""; for (const line of editor.text.split("\n")) el.append(Object.assign(document.createElement("p"), { textContent: line })); };
   document.addEventListener("selectionchange", () => {
-    const { anchorNode, focusOffset } = window.getSelection();
-    editor.all = anchorNode === el && focusOffset === el.childNodes.length;
+    const { anchorNode, anchorOffset, focusOffset, isCollapsed } = window.getSelection();
+    editor.all = !isCollapsed && anchorNode === el && !anchorOffset && focusOffset === el.childNodes.length;
   });
   el.addEventListener("paste", (e) => {
     e.preventDefault();
@@ -95,6 +95,8 @@ function extension(html, { url = "https://social.example/", frame = "", bridge =
   const open = (body, at) => new JSDOM(`<!doctype html><body>${body}</body>`, { url: at, runScripts: "outside-only", pretendToBeVisual: true }).window;
   const top = open(html, url), inner = open(frame, "https://frame.example/");
   for (const window of [top, inner]) editable(window);
+  // To the end of the text: the only move of the caret that is asked for here, and jsdom knows none.
+  for (const { Selection, document } of [top, inner]) Selection.prototype.modify = function () { this.collapse(document.activeElement, document.activeElement.childNodes.length); };
   top.browser = {
     runtime: { connect: () => ({ postMessage() {}, disconnect() {}, onDisconnect: { addListener() {} } }), onMessage: { addListener() {}, removeListener() {} }, sendMessage: async () => ({}) },
     storage: { local: { get: async () => ({ mcpEnabled: false }), set: async () => {} }, onChanged: { addListener() {}, removeListener() {} } },
@@ -128,7 +130,7 @@ function extension(html, { url = "https://social.example/", frame = "", bridge =
     console: { ...console, warn() {} }, _keptOut: [],
   };
   const functions = ["_scriptArgs", "_withInjectionDeadline", "sendContentCommand", "_contentBridgeListening", "execInTab", "execInTabIsolated", "_runInFrames", "_executeInFrames",
-    "_executeAllFrames", "execInFirstMatchingFrameMutating", "_chooseInList", "chooseInTab", "_fillEditor", "fillEditorInTab", "_fillMedium", "_byHand", "_deepQueryScript"];
+    "_executeAllFrames", "execInFirstMatchingFrameMutating", "_chooseInList", "chooseInTab", "_fillEditor", "fillEditorInTab", "_typeText", "_fillMedium", "_byHand", "_deepQueryScript"];
   const cases = [commandCase("fill", "type_text"), commandCase("type_text", "extract_links"), commandCase("clear_field", "select_option"),
     commandCase("fill_form", "scroll_to"), commandCase("replace_editor", "get_element")];
   const run = new Function(...Object.keys(deps),

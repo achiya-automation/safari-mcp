@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { JSDOM } from "jsdom";
+import { likeAMac } from "./typing-lab.mjs";
 
 const BACKGROUND = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
 const SERVER = readFileSync(new URL("../safari.js", import.meta.url), "utf8");
@@ -25,6 +26,7 @@ function fixture() {
   dom.window.document.execCommand = () => true; // jsdom has none
   const input = dom.window.document.querySelector("input");
   const events = [];
+  likeAMac(dom.window);
   const chips = [];
   let submissions = 0;
   input.value = "owner@example.com";
@@ -46,11 +48,9 @@ function fixture() {
 
 /** The extension's own page function, called as index.js calls it: with the DOM key name. */
 function extensionPress(page, key, modifiers = []) {
-  const at = BACKGROUND.indexOf('case "press_key": {');
-  const begin = BACKGROUND.indexOf("(key, modifiers) => {", at);
-  const end = BACKGROUND.indexOf("}, [payload.key, payload.modifiers]", begin);
-  assert.ok(at > 0 && begin > at && end > begin);
-  return page.window.eval(`(${BACKGROUND.slice(begin, end + 1)})(${JSON.stringify(domKeyName(key))}, ${JSON.stringify(modifiers)})`);
+  const begin = BACKGROUND.indexOf("function _pressKey("), end = BACKGROUND.indexOf("\n}\n", begin) + 2;
+  assert.ok(begin > 0 && end > begin);
+  return page.window.eval(`(${BACKGROUND.slice(begin, end)})(${JSON.stringify(domKeyName(key))}, ${JSON.stringify(modifiers)})`);
 }
 
 /** The AppleScript path: safari.js builds the page script itself. */

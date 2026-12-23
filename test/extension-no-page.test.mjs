@@ -273,6 +273,12 @@ test("click_and_read gives the page that the click led to, and what was clicked"
 
 // Whatever still runs in a page is gone with it, and its answer too. The extension took that for a page that keeps quiet
 // about its own world, and sent the action once more, beside the page: by then the next page was there, and got it too.
+/** Tells of each scrolling that is done from this world of the page: it asks for the size of the window, once. */
+function onScroll({ world: { document } }, world, tell) {
+  Object.assign(document.documentElement, { scrollLeft: 0, scrollTop: 0, scrollHeight: 5000, clientHeight: 800, scrollTo({ top }) { this.scrollTop = top; } });
+  Object.defineProperty(world, "innerWidth", { configurable: true, get() { tell(); return 1024; } });
+}
+
 test("an action whose page went away in the middle is not done again in the page that is there now", async (t) => {
   const { open, page, tab, safari } = await lab(t, HELD);
   const { says } = await open("https://shop.test/step-1");
@@ -281,10 +287,10 @@ test("an action whose page went away in the middle is not done again in the page
   /** From now on the page notes each scrolling, and the first one leads its tab on before it can answer. */
   const watch = (name, goOn) => {
     const its = page();
-    for (const world of [its.world, its.beside]) world.scrollTo = () => {
+    for (const world of [its.world, its.beside]) onScroll(its, world, () => {
       did.push(name);
       if (goOn) { its.losesAnswers = true; goOn().then(() => watch("the page after " + name)); }
-    };
+    });
   };
   const MAY_BE_DONE = /^NO_PAGE: the tab was going from one page to another while this was at work, so it may have been done in part\. Look at the page before you repeat it\.$/;
 
@@ -327,8 +333,8 @@ test("a page that keeps quiet about its own world gets an action once, beside it
   const { says } = await open(HOME);
   const did = [];
   Object.assign(page(), { losesAnswers: true });
-  page().world.scrollTo = () => did.push("in the page");
-  page().beside.scrollTo = () => did.push("beside it");
+  onScroll(page(), page().world, () => did.push("in the page"));
+  onScroll(page(), page().beside, () => did.push("beside it"));
   assert.equal(await says("scroll_to", { x: 0, y: 500 }), "Scrolled to (0, 500)");
   assert.equal(await says("scroll_to", { x: 0, y: 900 }), "Scrolled to (0, 900)");
   assert.deepEqual(did, ["beside it", "beside it"]);
@@ -338,8 +344,8 @@ test("a page that falls quiet later: an action may have been done, is not done a
   const { open, page } = await lab(t, HELD);
   const { says } = await open(HOME);
   const did = [];
-  page().world.scrollTo = () => did.push("in the page");
-  page().beside.scrollTo = () => did.push("beside it");
+  onScroll(page(), page().world, () => did.push("in the page"));
+  onScroll(page(), page().beside, () => did.push("beside it"));
   assert.equal(await says("scroll_to", { x: 0, y: 1 }), "Scrolled to (0, 1)");
   page().losesAnswers = true;
   assert.match(await says("scroll_to", { x: 0, y: 2 }), /its answer has not come \(the page is not answering\)\. It may have been done, so look at the page before repeating it/);

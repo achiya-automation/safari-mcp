@@ -65,10 +65,9 @@ function formPage() {
   let submissions = 0;
   window.document.querySelector("form").addEventListener("submit", (event) => { submissions++; event.preventDefault(); });
   window.document.querySelector("input").focus();
-  const begin = BACKGROUND.indexOf("(key, modifiers) => {", BACKGROUND.indexOf('case "press_key": {'));
-  const end = BACKGROUND.indexOf("}, [payload.key, payload.modifiers]", begin);
+  const begin = BACKGROUND.indexOf("function _pressKey("), end = BACKGROUND.indexOf("\n}\n", begin) + 2;
   assert.ok(begin > 0 && end > begin);
-  return { pressKey: window.eval(`(${BACKGROUND.slice(begin, end + 1)})`), submissions: () => submissions };
+  return { pressKey: window.eval(`(${BACKGROUND.slice(begin, end)})`), submissions: () => submissions };
 }
 
 test("one Enter on a busy page submits the form once", async () => {

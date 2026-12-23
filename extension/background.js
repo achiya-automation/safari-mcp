@@ -2474,203 +2474,15 @@ async function handleCommand(type, payload) {
     }
 
     case "type_text": {
-      const result = await execInTab((text, selector) => {
-        if (selector) {
-          const el = (window.__mcpDeepQuery || document.querySelector.bind(document))(selector);
-          // __mcpDeepQuery also returns fields from same-origin iframes, but every strategy
-          // below types through THIS document (execCommand, activeElement) — into whichever
-          // top-frame field last had focus. A miss sends the frame fallback to type there.
-          if (!el || el.ownerDocument !== document) return "Element not found: " + selector;
-          el.focus();
-        }
-        // Focus inside a frame: this document's activeElement is the <iframe> itself, and
-        // execCommand here types nothing while the strategies below would still report
-        // "Typed N chars". Hand the text to the frame fallback, which runs in the frame
-        // that holds the focused field (cross-origin included).
-        if (!selector) {
-          const focused = document.activeElement;
-          if (focused && /^(IFRAME|FRAME)$/.test(focused.tagName)) return "__MCP_FOCUS_IN_FRAME__";
-        }
-
-        // === Strategy 1: ProseMirror native API ===
-        // ProseMirror stores the EditorView on .ProseMirror element via pmViewDesc
-        const pmEl = document.querySelector(".ProseMirror");
-        if (pmEl) {
-          try {
-            // Access view from multiple known locations
-            let view = (pmEl.pmViewDesc && pmEl.pmViewDesc.view)
-              || (pmEl.cmView && pmEl.cmView.view) // CodeMirror 6
-              || null;
-            if (!view) { const keys = Object.keys(pmEl); for (let i=0;i<keys.length;i++) { const o=pmEl[keys[i]]; if(o&&o.state&&o.dispatch){view=o;break;} } }
-            if (view && view.state && view.dispatch) {
-              const { state } = view;
-              const tr = state.tr.insertText(text);
-              view.dispatch(tr);
-              view.focus();
-              return "Typed " + text.length + " chars (ProseMirror API)";
-            }
-          } catch (e) { /* fall through to next strategy */ }
-        }
-
-        // === Strategy 2: Draft.js native API ===
-        // Draft.js editors have [data-editor] or [data-contents="true"]
-        const draftEl = document.querySelector("[data-editor]") || document.querySelector("[data-contents]");
-        if (draftEl) {
-          try {
-            // Walk React fiber tree to find the Editor component with onChange
-            const fiberKey = Object.keys(draftEl).find(function(k) {
-              return k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$");
-            });
-            if (fiberKey) {
-              let fiber = draftEl[fiberKey];
-              let editorState = null, onChange = null;
-              for (let i = 0; i < 30 && fiber; i++) {
-                const props = fiber.memoizedProps || (fiber.stateNode && fiber.stateNode.props);
-                if (props && props.editorState && props.onChange) {
-                  editorState = props.editorState;
-                  onChange = props.onChange;
-                  break;
-                }
-                // Also check stateNode for class components
-                if (fiber.stateNode && fiber.stateNode.props && fiber.stateNode.props.editorState) {
-                  editorState = fiber.stateNode.props.editorState;
-                  onChange = fiber.stateNode.props.onChange;
-                  break;
-                }
-                fiber = fiber.return;
-              }
-              if (editorState && onChange) {
-                // Use Draft.js Modifier API
-                const Draft = window.Draft || window.DraftJS;
-                if (Draft && Draft.Modifier && Draft.EditorState) {
-                  const contentState = Draft.Modifier.insertText(
-                    editorState.getCurrentContent(),
-                    editorState.getSelection(),
-                    text
-                  );
-                  const newState = Draft.EditorState.push(editorState, contentState, "insert-characters");
-                  onChange(newState);
-                  return "Typed " + text.length + " chars (Draft.js API)";
-                }
-                // Draft globals not found — try replaceText on selection
-                // Some Draft.js bundles don't expose globals but the editor still works
-                // Fall through to execCommand which may work via MutationObserver
-              }
-            }
-          } catch (e) { /* fall through */ }
-        }
-
-        // === Strategy 2.5: Closure/Medium — char-by-char with full keyboard events ===
-        var ae = document.activeElement || document.body;
-        var isClosure = ae.isContentEditable && (
-          Object.keys(ae).some(function(k) { return k.startsWith("closure_uid_"); }) ||
-          Object.keys(ae.parentElement || {}).some(function(k) { return k.startsWith("closure_uid_"); }) ||
-          location.hostname.includes("medium.com")
-        );
-        if (isClosure) {
-          (window.__mcpClosureType || function(){})(text, ae);
-          return "Typed " + text.length + " chars (Closure char-by-char)";
-        }
-
-        // A line break in the middle of insertText takes Draft.js apart, and Enter sends in a chat.
-        if (ae.isContentEditable && text.includes("\n")) return "__MCP_EDITOR__";
-
-        // === Strategy 3: execCommand (works for simple contenteditable + some frameworks) ===
-        var beforeLen = ae.isContentEditable ? ae.textContent.length : -1;
-        var field = /^(INPUT|TEXTAREA)$/.test(ae.tagName) && !ae.readOnly && !ae.disabled;
-        // A search box can fetch its suggestions on a key and not on the input event, so a short text
-        // goes in key by key. A key that the page keeps for itself writes nothing, as on a keyboard.
-        if (field && text.length <= 200 && !text.includes("\n")) {
-          var was = ae.value, before = ae;
-          for (var ch of text) {
-            ae = document.activeElement || ae; // a field for each digit passes the focus on
-            var plain = /^[a-z0-9 ]$/i.test(ch), kc = plain ? ch.toUpperCase().charCodeAt(0) : 0;
-            var key = {
-              key: ch, keyCode: kc, which: kc, bubbles: true, cancelable: true, composed: true,
-              code: !plain ? "" : ch === " " ? "Space" : (/[0-9]/.test(ch) ? "Digit" : "Key") + ch.toUpperCase(),
-            };
-            if (ae.dispatchEvent(new KeyboardEvent("keydown", key))) document.execCommand("insertText", false, ch);
-            ae.dispatchEvent(new KeyboardEvent("keyup", key));
-          }
-          if (ae !== before || ae.value !== was || !text) return "Typed " + text.length + " chars";
-          return "The field took nothing of the text. Look at the page before you go on";
-        }
-        var editable = ae.isContentEditable || field;
-        var inserted = document.execCommand("insertText", false, text);
-        // Nothing focused that takes text: say so (and let the frame fallback look) instead of
-        // claiming the characters went somewhere.
-        if (!inserted && !editable) return "Typed 0 chars";
-        // Deduplication check: if text was added twice (editor + execCommand), undo one copy
-        if (beforeLen >= 0 && ae.textContent.length > beforeLen + text.length * 1.5) {
-          document.execCommand("undo", false, null);
-          return "Typed " + text.length + " chars (deduplicated \u2014 editor handled insertion)";
-        }
-        return "Typed " + text.length + " chars";
-      }, [payload.text, payload.selector], tabId);
-
-      const addLines = () => fillEditorInTab(tabId, payload.selector, payload.text, "add");
-      if (result === "__MCP_EDITOR__") return await addLines();
-
-      // Fallback: if typing failed in main frame, try all frames (cross-origin iframes)
-      if (result === "__MCP_FOCUS_IN_FRAME__" || result === "Typed 0 chars" || !result || result.startsWith("Element not found")) {
-        const iframeResult = await execInFirstMatchingFrameMutating((selector) => {
-          if (selector) {
-            const deepQuery = (query, root = document) => {
-              const direct = root.querySelector(query);
-              if (direct) return direct;
-              for (const host of root.querySelectorAll("*")) {
-                if (!host.shadowRoot) continue;
-                const nested = deepQuery(query, host.shadowRoot);
-                if (nested) return nested;
-              }
-              return null;
-            };
-            document.dispatchEvent(new InputEvent("__mcp_ref", { data: selector, cancelable: true }));
-            return !!deepQuery(selector);
-          }
-          // The frame that holds the focused field, not a parent whose activeElement is the
-          // <iframe> on the way to it.
-          const active = document.activeElement;
-          return !!active && active !== document.body && !/^(IFRAME|FRAME)$/.test(active.tagName);
-        }, [payload.selector], (text, selector) => {
-          const deepQuery = (query, root = document) => {
-            const direct = root.querySelector(query);
-            if (direct) return direct;
-            for (const host of root.querySelectorAll("*")) {
-              if (!host.shadowRoot) continue;
-              const nested = deepQuery(query, host.shadowRoot);
-              if (nested) return nested;
-            }
-            return null;
-          };
-          const el = selector ? deepQuery(selector) : document.activeElement;
-          if (!el || el === document.body) return null;
-          if (selector) el.focus();
-          if (el.isContentEditable && text.includes("\n")) return "__MCP_EDITOR__";
-          // Try execCommand insert
-          const ok = document.execCommand("insertText", false, text);
-          if (ok) return "Typed " + text.length + " chars (iframe execCommand)";
-          // Fallback: contenteditable or input
-          if (el.isContentEditable) {
-            el.textContent = text;
-            el.dispatchEvent(new Event("input", { bubbles: true }));
-            return "Typed " + text.length + " chars (iframe contenteditable)";
-          }
-          if ("value" in el) {
-            el.value = text;
-            el.dispatchEvent(new Event("input", { bubbles: true }));
-            el.dispatchEvent(new Event("change", { bubbles: true }));
-            return "Typed " + text.length + " chars (iframe input)";
-          }
-          return null;
-        }, [payload.text, payload.selector], tabId);
-        if (iframeResult === "__MCP_EDITOR__") return await addLines();
-        if (iframeResult) return iframeResult;
-        if (result === "__MCP_FOCUS_IN_FRAME__") {
-          return "Typed 0 chars: the focused field is inside a frame the extension could not reach";
-        }
+      const { text, selector } = payload;
+      let result = await execInTab(_typeText, [text, selector], tabId);
+      // Not here, or the caret is in a frame: the frame that has it types.
+      if (!result || /^(?:Typed 0 chars|Element not found|__MCP_FOCUS_IN_FRAME__)/.test(result)) {
+        const inFrame = await execInFirstMatchingFrameMutating(_typeText, [text, selector, true], _typeText, [text, selector], tabId);
+        if (!inFrame && result === "__MCP_FOCUS_IN_FRAME__") return "Typed 0 chars: the focused field is inside a frame the extension could not reach";
+        result = inFrame || result;
       }
-      return result;
+      return result === "__MCP_EDITOR__" ? await fillEditorInTab(tabId, selector, text, "add") : result;
     }
 
     case "extract_links": {
@@ -2691,146 +2503,18 @@ async function handleCommand(type, payload) {
     }
 
     case "press_key": {
-      return await execInTab((key, modifiers) => {
-        const el = document.activeElement || document.body;
-        // Proper key→code mapping (KeyA for letters, special codes for others)
-        const codeMap = {
-          Enter: "Enter", Tab: "Tab", Escape: "Escape", Backspace: "Backspace",
-          Delete: "Delete", ArrowUp: "ArrowUp", ArrowDown: "ArrowDown",
-          ArrowLeft: "ArrowLeft", ArrowRight: "ArrowRight", Home: "Home", End: "End",
-          PageUp: "PageUp", PageDown: "PageDown", " ": "Space", space: "Space",
-          Space: "Space"
-        };
-        const code = codeMap[key]
-          || (/^[0-9]$/.test(key) ? "Digit" + key : key.length === 1 ? "Key" + key.toUpperCase() : key);
-        const opts = { key: key === "space" || key === "Space" ? " " : key, code, bubbles: true, cancelable: true };
-        if (modifiers) {
-          if (modifiers.includes("cmd") || modifiers.includes("meta")) opts.metaKey = true;
-          if (modifiers.includes("ctrl")) opts.ctrlKey = true;
-          if (modifiers.includes("shift")) opts.shiftKey = true;
-          if (modifiers.includes("alt")) opts.altKey = true;
-        }
-        // Deprecated, but many widgets compare nothing else: Angular Material's chip input
-        // takes an address only on keyCode 13. A synthetic event reads 0 unless given one.
-        const keyCodes = {
-          Backspace: 8, Tab: 9, Enter: 13, Escape: 27, " ": 32, PageUp: 33, PageDown: 34,
-          End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
-          Delete: 46, F1: 112, F2: 113, F3: 114, F4: 115, F5: 116, F6: 117, ",": 188
-        };
-        const keyCode = keyCodes[opts.key] || (/^[a-z0-9]$/i.test(key) ? key.toUpperCase().charCodeAt(0) : 0);
-        const keyEvent = (type, legacy) =>
-          new KeyboardEvent(type, Object.assign({}, opts, { keyCode: legacy, which: legacy }));
-        const printable = opts.key.length === 1;
-        // As in a browser, a cancelled keydown sends no keypress, and a cancelled keypress
-        // keeps the key from typing or submitting.
-        const notPrevented = el.dispatchEvent(keyEvent("keydown", keyCode));
-        const pressed = notPrevented && (printable || opts.key === "Enter")
-          ? el.dispatchEvent(keyEvent("keypress", printable ? opts.key.charCodeAt(0) : keyCode))
-          : notPrevented;
-        // A synthetic key event does nothing by itself: the browser runs a key's default
-        // action only for real input. Without one, Enter submitted no form, Tab moved no focus
-        // and Backspace deleted nothing, while the reply still said "Pressed" (and on a locked
-        // screen native keys are not an option). Run the default the page did not cancel, and
-        // only the one a real key has: nothing on a div acting as a button, no edit in a
-        // read-only field or past its maxlength.
-        let effect = "";
-        let onRelease = null; // Space works a button or a checkbox on key release, as in a browser
-        const plain = !opts.metaKey && !opts.ctrlKey && !opts.altKey;
-        if (pressed && plain) {
-          const tag = el.tagName;
-          const type = String(el.type || "").toLowerCase();
-          const textInput = (tag === "INPUT" && !/^(button|submit|reset|checkbox|radio|file|image|range|color|hidden)$/.test(type)) || tag === "TEXTAREA";
-          const editable = textInput || el.isContentEditable;
-          const buttonLike = tag === "BUTTON" || (tag === "INPUT" && /^(button|submit|reset|image)$/.test(type));
-          const checkable = tag === "INPUT" && /^(checkbox|radio)$/.test(type);
-          const notify = () => el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText" }));
-          const editRange = (insert, back) => {
-            if (el.readOnly || el.disabled) return false;
-            const start = el.selectionStart, end = el.selectionEnd;
-            if (start == null) return false;
-            const from = start !== end ? start : Math.max(0, start - (back ? 1 : 0));
-            const to = start !== end ? end : Math.min(el.value.length, end + (back === false ? 1 : 0));
-            let text = insert;
-            const max = Number(el.maxLength);
-            if (text && max >= 0) text = text.slice(0, Math.max(0, max - (el.value.length - (to - from))));
-            if (!text && from === to) return false;
-            el.setRangeText(text, from, to, "end");
-            notify();
-            return true;
-          };
-          // Enter in a form follows HTML's implicit submission: it clicks the form's default
-          // button (and does nothing when that button is disabled); a form without one is
-          // submitted only when it has no more than one field that blocks implicit submission.
-          const implicitSubmit = (form) => {
-            const controls = Array.from(form.elements);
-            const byDefault = controls.find((c) => (c.tagName === "BUTTON" && c.type === "submit") || (c.tagName === "INPUT" && /^(submit|image)$/i.test(c.type)));
-            if (byDefault) {
-              if (byDefault.disabled) return "";
-              byDefault.click();
-              return "submitted the form";
-            }
-            const blocking = controls.filter((c) => c.tagName === "INPUT" && /^(text|search|url|tel|email|password|date|month|week|time|datetime-local|number)$/i.test(c.type));
-            if (blocking.length > 1) return "";
-            if (typeof form.requestSubmit === "function") form.requestSubmit(); else form.submit();
-            return "submitted the form";
-          };
-          if (opts.key === "Enter") {
-            if ((tag === "INPUT" && textInput) || checkable) {
-              if (el.form) effect = implicitSubmit(el.form);
-            } else if (tag === "TEXTAREA") {
-              if (editRange("\n")) effect = "inserted a line break";
-            } else if (el.isContentEditable) {
-              if (document.execCommand("insertParagraph")) effect = "inserted a paragraph";
-            } else if (buttonLike || (tag === "A" && el.hasAttribute("href"))) {
-              el.click();
-              effect = "activated " + tag.toLowerCase();
-            }
-          } else if (opts.key === "Tab") {
-            const candidates = Array.from(document.querySelectorAll('a[href],button,input,select,textarea,iframe,[tabindex],[contenteditable="true"]'))
-              .filter((c) => !c.disabled && c.tabIndex >= 0 && c.getClientRects().length > 0);
-            const at = candidates.indexOf(el);
-            let next = null;
-            if (at >= 0) {
-              next = candidates[(at + (opts.shiftKey ? -1 : 1) + candidates.length) % candidates.length];
-            } else if (candidates.length) {
-              // Focus sits on something that is not in the list (inside a frame, in a shadow
-              // root): move from its place in the document, not from the top of the page.
-              const after = (c) => !!(el.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING);
-              next = opts.shiftKey
-                ? candidates.filter((c) => !after(c)).pop() || candidates[candidates.length - 1]
-                : candidates.find(after) || candidates[0];
-            }
-            if (next && next !== el) { next.focus(); effect = "moved focus to " + next.tagName.toLowerCase(); }
-          } else if ((opts.key === "Backspace" || opts.key === "Delete") && editable) {
-            if (textInput) { if (editRange("", opts.key === "Backspace")) effect = "deleted"; }
-            else if (document.execCommand(opts.key === "Backspace" ? "delete" : "forwardDelete")) effect = "deleted";
-          } else if (printable && editable) {
-            if (textInput) { if (editRange(opts.key)) effect = "typed"; }
-            else if (document.execCommand("insertText", false, opts.key)) effect = "typed";
-          } else if (opts.key === " " && (buttonLike || checkable)) {
-            onRelease = () => {
-              el.click();
-              effect = checkable ? (el.checked ? "checked it" : "unchecked it") : "activated " + tag.toLowerCase();
-            };
-          } else if (type === "radio" && tag === "INPUT" && /^Arrow(Up|Down|Left|Right)$/.test(opts.key) && el.name) {
-            const scope = el.form ? Array.from(el.form.elements) : Array.from(document.querySelectorAll('input[type="radio"]')).filter((r) => !r.form);
-            const group = scope.filter((r) => r.tagName === "INPUT" && r.type === "radio" && r.name === el.name && (!r.disabled || r === el));
-            const step = opts.key === "ArrowDown" || opts.key === "ArrowRight" ? 1 : -1;
-            const next = group[(group.indexOf(el) + step + group.length) % group.length];
-            if (next && next !== el) { next.focus(); next.click(); effect = "checked the next option"; }
-          } else if (!editable && tag !== "SELECT" && !(tag === "INPUT" && type === "range")) {
-            const page = window.innerHeight * 0.875;
-            const scrolls = { ArrowDown: 40, ArrowUp: -40, PageDown: page, PageUp: -page, " ": opts.shiftKey ? -page : page };
-            if (opts.key in scrolls) { window.scrollBy(0, scrolls[opts.key]); effect = "scrolled"; }
-            else if (opts.key === "Home") { window.scrollTo(0, 0); effect = "scrolled to the top"; }
-            else if (opts.key === "End") { window.scrollTo(0, document.documentElement.scrollHeight); effect = "scrolled to the end"; }
-          }
-        }
-        const released = el.dispatchEvent(keyEvent("keyup", keyCode));
-        if (onRelease && released) onRelease();
-        if (!pressed) return "Pressed: " + key + " (the page handled it)";
-        return "Pressed: " + key + (effect ? " (" + effect + ")" : "");
-      }, [payload.key, payload.modifiers], tabId);
+      const { key, modifiers } = payload;
+      let result = await execInTab(_pressKey, [key, modifiers], tabId);
+      if (result === "__MCP_FOCUS_IN_FRAME__") {
+        result = await execInFirstMatchingFrameMutating(_pressKey, [key, modifiers, true], _pressKey, [key, modifiers], tabId)
+          // Nothing in there takes keys. The page around it may still wait for one: Escape closes the box that a film is in.
+          || await execInTab(_pressKey, [key, modifiers, "around"], tabId);
+      }
+      // A key that scrolls the page says how far.
+      const scroll = typeof result === "string" && result.split("__MCP_SCROLL__")[1];
+      if (!scroll) return result;
+      const went = String(await execInTab(mcpHand, [{ do: "scroll", ...JSON.parse(scroll) }], tabId) || "scrolled");
+      return "Pressed: " + key + " (" + went[0].toLowerCase() + went.slice(1) + ")";
     }
 
     // --- Tab Management ---
@@ -2872,10 +2556,8 @@ async function handleCommand(type, payload) {
 
     // --- Scroll ---
     case "scroll": {
-      return await execInTab((dir, amount) => {
-        window.scrollBy(0, dir === "up" ? -amount : amount);
-        return "Scrolled " + dir + " " + amount + "px";
-      }, [payload.direction || "down", payload.amount || 500], tabId);
+      const amount = Number(payload.amount) || 500;
+      return await execInTab(mcpHand, [{ do: "scroll", by: payload.direction === "up" ? -amount : amount }], tabId);
     }
 
     // --- Wait ---
@@ -2921,24 +2603,7 @@ async function handleCommand(type, payload) {
     }
 
     // --- Hover ---
-    case "hover": {
-      return await execInTab((selector) => {
-        const el = (window.__mcpDeepQuery || document.querySelector.bind(document))(selector);
-        if (!el) return "Element not found: " + selector;
-        el.scrollIntoView({ block: "center" });
-        const r = el.getBoundingClientRect();
-        const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-        const s = { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy };
-        const p = { ...s, pointerId: 1, pointerType: "mouse", isPrimary: true, width: 1, height: 1, pressure: 0 };
-        el.dispatchEvent(new PointerEvent("pointerover", p));
-        el.dispatchEvent(new MouseEvent("mouseover", s));
-        el.dispatchEvent(new PointerEvent("pointerenter", { ...p, bubbles: false }));
-        el.dispatchEvent(new MouseEvent("mouseenter", { ...s, bubbles: false }));
-        el.dispatchEvent(new PointerEvent("pointermove", p));
-        el.dispatchEvent(new MouseEvent("mousemove", s));
-        return "Hovered: " + el.tagName;
-      }, [payload.selector], tabId);
-    }
+    case "hover": return await _gesture("hover", payload, tabId);
 
     // --- Navigate + Read (combo — saves 2 round-trips) ---
     case "navigate_and_read": {
@@ -3717,49 +3382,19 @@ async function handleCommand(type, payload) {
     }
 
     // --- Double Click ---
-    case "double_click": {
-      return await execInTab((selector, x, y) => {
-        const dq = window.__mcpDeepQuery || document.querySelector.bind(document);
-        let el = null;
-        if (selector) el = dq(selector);
-        else if (x != null && y != null) el = document.elementFromPoint(x, y);
-        if (!el) return "Element not found: " + (selector || "x=" + x + ",y=" + y);
-        el.scrollIntoView({ block: "center" });
-        const r = el.getBoundingClientRect();
-        const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-        const opts = { bubbles: true, cancelable: true, clientX: cx, clientY: cy };
-        el.dispatchEvent(new MouseEvent("mousedown", opts));
-        el.dispatchEvent(new MouseEvent("mouseup", opts));
-        el.dispatchEvent(new MouseEvent("click", opts));
-        el.dispatchEvent(new MouseEvent("mousedown", { ...opts, detail: 2 }));
-        el.dispatchEvent(new MouseEvent("mouseup", { ...opts, detail: 2 }));
-        el.dispatchEvent(new MouseEvent("click", { ...opts, detail: 2 }));
-        el.dispatchEvent(new MouseEvent("dblclick", { ...opts, detail: 2 }));
-        return "Double-clicked: " + el.tagName;
-      }, [payload.selector, payload.x, payload.y], tabId);
-    }
+    case "double_click": return await _gesture("double_click", payload, tabId);
 
     // --- Right Click ---
-    case "right_click": {
-      return await execInTab((selector, x, y) => {
-        const dq = window.__mcpDeepQuery || document.querySelector.bind(document);
-        let el = null;
-        if (selector) el = dq(selector);
-        else if (x != null && y != null) el = document.elementFromPoint(x, y);
-        if (!el) return "Element not found: " + (selector || "x=" + x + ",y=" + y);
-        el.scrollIntoView({ block: "center" });
-        const r = el.getBoundingClientRect();
-        const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-        el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: cx, clientY: cy }));
-        return "Right-clicked: " + el.tagName;
-      }, [payload.selector, payload.x, payload.y], tabId);
-    }
+    case "right_click": return await _gesture("right_click", payload, tabId);
 
     // --- Clear Field ---
     case "clear_field": {
       const clear = (selector, typed) => {
         const el = (window.__mcpDeepQuery || document.querySelector.bind(document))(selector);
         if (!el) return "Element not found: " + selector;
+        // Nobody can delete what stands in these.
+        if (el.readOnly) return "Nothing was cleared: " + selector + " is read-only: nobody can type into it. If it opens a calendar or a list, press it with safari_click and choose there";
+        if (el.matches(":disabled")) return "Nothing was cleared: " + selector + " is switched off now (disabled)";
         if (el.isContentEditable) {
           if (!typed) return "__MCP_EDITOR__";
           // Contenteditable: use selectAll+delete to let editor handle clearing properly
@@ -3768,6 +3403,9 @@ async function handleCommand(type, payload) {
           document.execCommand("delete", false, null);
           el.dispatchEvent(new Event("input", { bubbles: true }));
           return "Cleared (contenteditable)";
+        }
+        if (!/^(?:INPUT|TEXTAREA)$/.test(el.tagName) || /^(?:button|submit|reset|image|checkbox|radio|file|hidden)$/.test(el.type)) {
+          return "Nothing was cleared: " + selector + " is not a field with a text";
         }
         // Standard input/textarea: use native setter for React compatibility
         const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -3854,10 +3492,7 @@ async function handleCommand(type, payload) {
 
     // --- Scroll To ---
     case "scroll_to": {
-      return await execInTab((x, y) => {
-        window.scrollTo(x || 0, y || 0);
-        return "Scrolled to (" + (x || 0) + ", " + (y || 0) + ")";
-      }, [payload.x, payload.y], tabId);
+      return await execInTab(mcpHand, [{ do: "scroll", to: [Number(payload.x) || 0, Number(payload.y) || 0] }], tabId);
     }
 
     // --- Scroll To Element ---
@@ -5538,7 +5173,7 @@ function _chooseInList(selector, wanted, probe) {
     };
     return all.find(shows) || all.find((el) => el.type !== "hidden") || all[0] || null;
   };
-  document.dispatchEvent(new InputEvent("__mcp_ref", { data: selector, cancelable: true }));
+  try { document.dispatchEvent(new InputEvent("__mcp_ref", { data: selector, cancelable: true })); } catch (_) {} // a page can have an InputEvent of its own that is no event
   const list = inside(document);
   if (probe) {
     if (!list) return false;
@@ -5788,7 +5423,7 @@ async function _fillEditor(selector, value, how) {
     };
     return all.find(shows) || all.find((el) => el.type !== "hidden") || all[0] || null;
   };
-  document.dispatchEvent(new InputEvent("__mcp_ref", { data: selector, cancelable: true }));
+  try { document.dispatchEvent(new InputEvent("__mcp_ref", { data: selector, cancelable: true })); } catch (_) {} // a page can have an InputEvent of its own that is no event
   const el = selector ? inside(document) : document.activeElement;
   if (how === "probe") {
     if (!el?.isContentEditable) return false;
@@ -5836,7 +5471,13 @@ async function _fillEditor(selector, value, how) {
   const taken = !el.dispatchEvent(new ClipboardEvent(value ? "paste" : "cut", {
     bubbles: true, cancelable: true, composed: true, clipboardData: data,
   }));
-  if (!taken) document.execCommand(value ? "insertText" : "delete", false, value);
+  if (!taken) {
+    // As it was given: where the spelling is checked, macOS makes curly quotes and long dashes out of it.
+    const was = el.getAttribute("spellcheck");
+    el.setAttribute("spellcheck", "false");
+    document.execCommand(value ? "insertText" : "delete", false, value);
+    if (was === null) el.removeAttribute("spellcheck"); else el.setAttribute("spellcheck", was);
+  }
   // What an editor makes of it can be on the page a moment later. Behind another tab a timer takes a
   // second, so the first looks do without one.
   const until = Date.now() + 1500;
@@ -5861,6 +5502,391 @@ async function fillEditorInTab(tabId, selector, value, how) {
   return await execInFirstMatchingFrameMutating(_fillEditor, [selector, "", "probe"], _fillEditor, args, tabId, _PAGE_ANSWER_MS) || result;
 }
 
+/**
+ * One key, pressed on what has the focus, also inside of web components. A frame that has the focus is asked by the same
+ * function (`probe`), and presses the key itself. "around": no frame took it, so the page around it hears it.
+ */
+function _pressKey(key, modifiers, probe) {
+  const shadowOf = window.__mcpGetShadowRoot || ((host) => host.shadowRoot);
+  const held = () => {
+    let it = document.activeElement || document.body;
+    for (let within; (within = shadowOf(it)?.activeElement);) it = within;
+    return it;
+  };
+  const el = held(), around = probe === "around";
+  if (probe && !around) {
+    // The whole of a frame can be one text, as in many mail and page editors: then its body has the caret.
+    const frame = window.frameElement, isText = el.isContentEditable && (frame ? frame.getRootNode().activeElement === frame : getSelection().rangeCount > 0);
+    if ((el === document.body && !isText) || /^I?FRAME$/.test(el.tagName)) return false;
+    for (let root = el.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) {
+      if (root.mode === "closed") return "MAIN";
+    }
+    return true;
+  }
+  if (!around && /^I?FRAME$/.test(el.tagName)) return "__MCP_FOCUS_IN_FRAME__"; // no key that is pressed here is heard in there
+  // Proper key→code mapping (KeyA for letters, special codes for others)
+  const codeMap = {
+    Enter: "Enter", Tab: "Tab", Escape: "Escape", Backspace: "Backspace",
+    Delete: "Delete", ArrowUp: "ArrowUp", ArrowDown: "ArrowDown",
+    ArrowLeft: "ArrowLeft", ArrowRight: "ArrowRight", Home: "Home", End: "End",
+    PageUp: "PageUp", PageDown: "PageDown", " ": "Space", space: "Space",
+    Space: "Space"
+  };
+  const code = codeMap[key]
+    || (/^[0-9]$/.test(key) ? "Digit" + key : key.length === 1 ? "Key" + key.toUpperCase() : key);
+  const opts = { key: key === "space" || key === "Space" ? " " : key, code, bubbles: true, cancelable: true, composed: true };
+  if (modifiers) {
+    if (modifiers.includes("cmd") || modifiers.includes("meta")) opts.metaKey = true;
+    if (modifiers.includes("ctrl")) opts.ctrlKey = true;
+    if (modifiers.includes("shift")) opts.shiftKey = true;
+    if (modifiers.includes("alt")) opts.altKey = true;
+  }
+  // Deprecated, but many widgets compare nothing else: Angular Material's chip input
+  // takes an address only on keyCode 13. A synthetic event reads 0 unless given one.
+  const keyCodes = {
+    Backspace: 8, Tab: 9, Enter: 13, Escape: 27, " ": 32, PageUp: 33, PageDown: 34,
+    End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
+    Delete: 46, F1: 112, F2: 113, F3: 114, F4: 115, F5: 116, F6: 117, ",": 188
+  };
+  const keyCode = keyCodes[opts.key] || (/^[a-z0-9]$/i.test(key) ? key.toUpperCase().charCodeAt(0) : 0);
+  const keyEvent = (type, legacy) =>
+    new KeyboardEvent(type, Object.assign({}, opts, { keyCode: legacy, which: legacy }));
+  const printable = opts.key.length === 1;
+  // As in a browser, a cancelled keydown sends no keypress, and a cancelled keypress
+  // keeps the key from typing or submitting.
+  const notPrevented = el.dispatchEvent(keyEvent("keydown", keyCode));
+  const pressed = notPrevented && (printable || opts.key === "Enter")
+    ? el.dispatchEvent(keyEvent("keypress", printable ? opts.key.charCodeAt(0) : keyCode))
+    : notPrevented;
+  // A synthetic key event does nothing by itself: the browser runs a key's default
+  // action only for real input. Without one, Enter submitted no form, Tab moved no focus
+  // and Backspace deleted nothing, while the reply still said "Pressed" (and on a locked
+  // screen native keys are not an option). Run the default the page did not cancel, and
+  // only the one a real key has: nothing on a div acting as a button, no edit in a
+  // read-only field or past its maxlength.
+  let effect = "";
+  let onRelease = null; // Space works a button or a checkbox on key release, as in a browser
+  const plain = !opts.metaKey && !opts.ctrlKey && !opts.altKey;
+  const caretKeys = {
+    ArrowLeft: ["left", "character"], ArrowRight: ["right", "character"], ArrowUp: ["backward", "line"], ArrowDown: ["forward", "line"],
+    Home: ["backward", "lineboundary"], End: ["forward", "lineboundary"],
+  };
+  if (pressed && !plain && !opts.altKey && !opts.shiftKey && /^a$/i.test(key)) {
+    if (typeof el.select === "function") el.select(); else document.execCommand("selectAll");
+    effect = "marked all of the text";
+  }
+  if (pressed && plain) {
+    const tag = el.tagName;
+    const type = String(el.type || "").toLowerCase();
+    const textInput = (tag === "INPUT" && !/^(button|submit|reset|checkbox|radio|file|image|range|color|hidden)$/.test(type)) || tag === "TEXTAREA";
+    const editable = textInput || el.isContentEditable;
+    const buttonLike = tag === "BUTTON" || (tag === "INPUT" && /^(button|submit|reset|image)$/.test(type));
+    const checkable = tag === "INPUT" && /^(checkbox|radio)$/.test(type);
+    // macOS would make curly quotes and long dashes out of the word that a key ends.
+    const asGiven = (command, words) => {
+      const caret = getSelection().focusNode, asks = (caret?.nodeType === 1 ? caret : caret?.parentElement)?.closest("[spellcheck]");
+      const field = held(), place = asks && field.contains(asks) ? asks : field, was = place.getAttribute("spellcheck");
+      place.setAttribute("spellcheck", "false");
+      try { return document.execCommand(command, false, words); } finally {
+        if (was === null) place.removeAttribute("spellcheck"); else place.setAttribute("spellcheck", was);
+      }
+    };
+    // By the browser's own editing: it knows the caret of a number or email field, keeps to maxlength and leaves a
+    // locked field alone.
+    const edits = (command, words) => {
+      const field = held(), was = field.value, did = asGiven(command, words); // the page may have passed the focus on
+      return field.isContentEditable || field.type === "number" ? did : field.value !== was;
+    };
+    // Enter in a form follows HTML's implicit submission: it clicks the form's default
+    // button (and does nothing when that button is disabled); a form without one is
+    // submitted only when it has no more than one field that blocks implicit submission.
+    const implicitSubmit = (form) => {
+      const controls = Array.from(form.elements);
+      const byDefault = controls.find((c) => (c.tagName === "BUTTON" && c.type === "submit") || (c.tagName === "INPUT" && /^(submit|image)$/i.test(c.type)));
+      if (byDefault) {
+        if (byDefault.disabled) return "";
+        // The browser holds a form back that has a required field empty, or a wrong address in it.
+        let stuck = null;
+        const hear = (event) => { stuck ||= event.target; };
+        form.addEventListener("invalid", hear, true);
+        byDefault.click();
+        form.removeEventListener("invalid", hear, true);
+        if (!stuck) return "submitted the form";
+        const name = stuck.labels?.[0]?.textContent.trim().slice(0, 50) || stuck.getAttribute("aria-label") || stuck.name || stuck.id || stuck.localName;
+        return `the form was not sent: "${name}" - ${stuck.validationMessage || "is not filled in as it has to be"}`;
+      }
+      const blocking = controls.filter((c) => c.tagName === "INPUT" && /^(text|search|url|tel|email|password|date|month|week|time|datetime-local|number)$/i.test(c.type));
+      if (blocking.length > 1) return "";
+      if (typeof form.requestSubmit === "function") form.requestSubmit(); else form.submit();
+      return "submitted the form";
+    };
+    if (opts.key === "Enter") {
+      if ((tag === "INPUT" && textInput) || checkable) {
+        if (el.form) effect = implicitSubmit(el.form);
+      } else if (tag === "TEXTAREA") {
+        if (edits("insertParagraph")) effect = "inserted a line break";
+      } else if (el.isContentEditable) {
+        if (edits("insertParagraph")) effect = "inserted a paragraph";
+      } else if (buttonLike || (tag === "A" && el.hasAttribute("href"))) {
+        el.click();
+        effect = "activated " + tag.toLowerCase();
+      }
+    } else if (opts.key === "Tab") {
+      const stops = []; // in the order of the page, and what has the focus among them
+      const gather = (root) => {
+        for (const c of root.querySelectorAll("*")) {
+          const isStop = c.matches('a[href],button,input,select,textarea,iframe,[tabindex],[contenteditable="true"]') && !c.disabled && c.tabIndex >= 0 && c.getClientRects().length > 0;
+          if (c === el || isStop) stops.push(c);
+          if (shadowOf(c)) gather(shadowOf(c));
+        }
+      };
+      gather(document);
+      const at = stops.indexOf(el), step = opts.shiftKey ? -1 : 1;
+      const next = at < 0 ? stops.at(opts.shiftKey ? -1 : 0) : stops[(at + step + stops.length) % stops.length];
+      if (next && next !== el) { next.focus(); effect = "moved focus to " + next.tagName.toLowerCase(); }
+    } else if ((opts.key === "Backspace" || opts.key === "Delete") && editable) {
+      effect = edits(opts.key === "Backspace" ? "delete" : "forwardDelete") ? "deleted" : el.readOnly ? "the field is read-only" : "there was nothing it could delete";
+    } else if (printable && editable) {
+      effect = edits("insertText", opts.key) ? "typed" : el.readOnly ? "the field is read-only" : "the field did not take it";
+    } else if (opts.key === " " && (buttonLike || checkable)) {
+      onRelease = () => {
+        el.click();
+        effect = checkable ? (el.checked ? "checked it" : "unchecked it") : "activated " + tag.toLowerCase();
+      };
+    } else if (type === "radio" && tag === "INPUT" && /^Arrow(Up|Down|Left|Right)$/.test(opts.key) && el.name) {
+      const scope = el.form ? Array.from(el.form.elements) : Array.from(document.querySelectorAll('input[type="radio"]')).filter((r) => !r.form);
+      const group = scope.filter((r) => r.tagName === "INPUT" && r.type === "radio" && r.name === el.name && (!r.disabled || r === el));
+      const step = opts.key === "ArrowDown" || opts.key === "ArrowRight" ? 1 : -1;
+      const next = group[(group.indexOf(el) + step + group.length) % group.length];
+      if (next && next !== el) { next.focus(); next.click(); effect = "checked the next option"; }
+    } else if (editable && caretKeys[opts.key] && !(type === "number" && /^Arrow(?:Up|Down)$/.test(opts.key))) {
+      getSelection().modify(opts.shiftKey ? "extend" : "move", ...caretKeys[opts.key]);
+      effect = opts.shiftKey ? "marked the text up to there" : "moved the caret";
+    } else if (opts.key === "Escape") {
+      const open = [...document.querySelectorAll("dialog[open]")].filter((dialog) => dialog.matches(":modal")).pop();
+      if (open?.requestClose) { open.requestClose(); effect = open.open ? "the dialog stays open" : "closed the dialog"; }
+    } else if (!editable && tag !== "SELECT" && !(tag === "INPUT" && type === "range")) {
+      const pages = opts.shiftKey ? -1 : 1;
+      const scrolls = { ArrowDown: { by: 40 }, ArrowUp: { by: -40 }, PageDown: { pages: 1 }, PageUp: { pages: -1 }, " ": { pages }, Home: { to: [0, 0] }, End: { to: [0, "end"] } };
+      if (opts.key in scrolls) effect = "__MCP_SCROLL__" + JSON.stringify(scrolls[opts.key]) + "__MCP_SCROLL__";
+      else if ((around || el === document.body) && printable) effect = "no field has the caret, so nothing was typed";
+    }
+  }
+  const released = el.dispatchEvent(keyEvent("keyup", keyCode));
+  if (onRelease && released) onRelease();
+  if (!pressed) return "Pressed: " + key + " (the page handled it)";
+  if (around) effect ||= "a frame has the focus, and only the page around it heard the key";
+  return "Pressed: " + key + (effect ? " (" + effect + ")" : "");
+}
+
+// Types a text as keys would, into the element that is named or where the caret is: in the page, or in a frame of it.
+// Safari serializes it into the page, so it stays self-contained. probe: only says whether that place is in this frame,
+// "MAIN" when it stands in a closed shadow root.
+function _typeText(text, selector, probe) {
+  const shadowOf = window.__mcpGetShadowRoot || ((host) => host.shadowRoot);
+  // The first one that shows, else the first, as for a click (firstShown in hand.js).
+  const inside = (root) => {
+    const all = [];
+    const look = (place) => {
+      all.push(...place.querySelectorAll(selector));
+      for (const host of place.querySelectorAll("*")) if (shadowOf(host)) look(shadowOf(host));
+    };
+    look(root);
+    const shows = (el) => {
+      const rect = el.getBoundingClientRect(), style = getComputedStyle(el);
+      return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden";
+    };
+    return all.find(shows) || all.find((el) => el.type !== "hidden") || all[0] || null;
+  };
+  // What has the caret, also inside of web components.
+  const held = () => {
+    let it = document.activeElement || document.body || document.documentElement;
+    for (let within; (within = shadowOf(it)?.activeElement);) it = within;
+    return it;
+  };
+  // As a click does it: caretInto in hand.js, where it says why.
+  const caretInto = (el) => {
+    let field = el;
+    while (field.isContentEditable && field.parentElement?.isContentEditable) field = field.parentElement;
+    const caret = getSelection(), editor = field.isContentEditable;
+    if (held() !== field || field === document.body) {
+      const fresh = editor ? !field.contains(caret.focusNode) : field.selectionEnd === 0;
+      if (fresh && !editor) field.setSelectionRange(field.value.length, field.value.length);
+      field.focus();
+      if (editor ? fresh : /^(?:email|number)$/.test(field.type)) caret.modify("move", "forward", "documentboundary");
+    }
+    if (field !== el && !el.contains(caret.focusNode)) { caret.selectAllChildren(el); caret.collapseToEnd(); }
+  };
+  if (selector) try { document.dispatchEvent(new InputEvent("__mcp_ref", { data: selector, cancelable: true })); } catch (_) {} // a page can have an InputEvent of its own that is no event
+  let at = selector ? inside(document) : held();
+  if (probe) {
+    const frame = window.frameElement, isText = at?.isContentEditable && (frame ? frame.getRootNode().activeElement === frame : getSelection().rangeCount > 0);
+    if (!at || (!selector && ((at === document.body && !isText) || /^I?FRAME$/.test(at.tagName)))) return false;
+    for (let root = at.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) {
+      if (root.mode === "closed") return "MAIN";
+    }
+    return true;
+  }
+  if (!at) return "Element not found: " + selector;
+  // Nobody can type into these.
+  const locked = at.readOnly ? "is read-only: nobody can type into it. If it opens a calendar or a list, press it with safari_click and choose there"
+    : at.matches(":disabled") ? "is switched off now (disabled)" : "";
+  if (locked) return `Nothing was typed: ${selector || "the field that has the caret"} ${locked}`;
+  const isField = () => at.tagName === "TEXTAREA" || (at.tagName === "INPUT" && !/^(?:button|submit|reset|image|checkbox|radio|file|range|color|hidden)$/.test(at.type));
+  if (selector) {
+    const named = at, was = held();
+    caretInto(named);
+    at = held();
+    const has = (whole, part) => {
+      for (; part; part = part.parentElement || part.getRootNode().host) if (part === whole) return true;
+      return false;
+    };
+    // The focus stayed where it was, or went to what takes no text: what is typed would go nowhere, or into a field that
+    // nobody named.
+    const meant = at !== was || has(named, at) || (at.isContentEditable && has(at, named));
+    if (!meant || !(isField() || at.isContentEditable)) {
+      return `Nothing was typed: ${selector} ` + (named.tagName === "SELECT" ? "is a list: choose from it with safari_select_option"
+        : !named.getBoundingClientRect().height ? "does not show, so nobody can type into it. Press what opens it with safari_click, or give it its text with safari_fill"
+        : "is not a field and has none that got the caret. Name the field itself, or press what opens it with safari_click");
+    }
+  } else if (/^I?FRAME$/.test(at.tagName)) return "__MCP_FOCUS_IN_FRAME__"; // nothing that is typed here goes in there
+
+  // macOS makes curly quotes and long dashes out of what somebody types, wherever the spelling is checked. A search,
+  // a command or a piece of code has to stand there as it was given.
+  const put = (words) => {
+    const field = held(), caret = field.isContentEditable && getSelection().focusNode;
+    const asks = caret && (caret.nodeType === 1 ? caret : caret.parentElement)?.closest("[spellcheck]");
+    const place = asks && field.contains(asks) ? asks : field, was = place.getAttribute("spellcheck");
+    place.setAttribute("spellcheck", "false");
+    try { return document.execCommand("insertText", false, words); } finally {
+      if (was === null) place.removeAttribute("spellcheck"); else place.setAttribute("spellcheck", was);
+    }
+  };
+
+  // === Strategy 1: ProseMirror native API ===
+  // ProseMirror stores the EditorView on .ProseMirror element via pmViewDesc
+  // It keeps its caret when a button of its tool bar has the focus.
+  const pmEl = at.closest(".ProseMirror") || (!isField() && !at.isContentEditable && document.querySelector(".ProseMirror"));
+  if (pmEl) {
+    try {
+      // Access view from multiple known locations
+      let view = (pmEl.pmViewDesc && pmEl.pmViewDesc.view)
+        || (pmEl.cmView && pmEl.cmView.view) // CodeMirror 6
+        || null;
+      if (!view) { const keys = Object.keys(pmEl); for (let i=0;i<keys.length;i++) { const o=pmEl[keys[i]]; if(o&&o.state&&o.dispatch){view=o;break;} } }
+      if (view && view.state && view.dispatch) {
+        const { state } = view;
+        const tr = state.tr.insertText(text);
+        view.dispatch(tr);
+        view.focus();
+        return "Typed " + text.length + " chars (ProseMirror API)";
+      }
+    } catch (e) { /* fall through to next strategy */ }
+  }
+
+  // === Strategy 2: Draft.js native API ===
+  // Draft.js editors have [data-editor] or [data-contents="true"]
+  const draftEl = document.querySelector("[data-editor]") || document.querySelector("[data-contents]");
+  if (draftEl) {
+    try {
+      // Walk React fiber tree to find the Editor component with onChange
+      const fiberKey = Object.keys(draftEl).find(function(k) {
+        return k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$");
+      });
+      if (fiberKey) {
+        let fiber = draftEl[fiberKey];
+        let editorState = null, onChange = null;
+        for (let i = 0; i < 30 && fiber; i++) {
+          const props = fiber.memoizedProps || (fiber.stateNode && fiber.stateNode.props);
+          if (props && props.editorState && props.onChange) {
+            editorState = props.editorState;
+            onChange = props.onChange;
+            break;
+          }
+          // Also check stateNode for class components
+          if (fiber.stateNode && fiber.stateNode.props && fiber.stateNode.props.editorState) {
+            editorState = fiber.stateNode.props.editorState;
+            onChange = fiber.stateNode.props.onChange;
+            break;
+          }
+          fiber = fiber.return;
+        }
+        if (editorState && onChange) {
+          // Use Draft.js Modifier API
+          const Draft = window.Draft || window.DraftJS;
+          if (Draft && Draft.Modifier && Draft.EditorState) {
+            const contentState = Draft.Modifier.insertText(
+              editorState.getCurrentContent(),
+              editorState.getSelection(),
+              text
+            );
+            const newState = Draft.EditorState.push(editorState, contentState, "insert-characters");
+            onChange(newState);
+            return "Typed " + text.length + " chars (Draft.js API)";
+          }
+          // Draft globals not found — try replaceText on selection
+          // Some Draft.js bundles don't expose globals but the editor still works
+          // Fall through to execCommand which may work via MutationObserver
+        }
+      }
+    } catch (e) { /* fall through */ }
+  }
+
+  // === Strategy 2.5: Closure/Medium — char-by-char with full keyboard events ===
+  const isClosure = at.isContentEditable && window.__mcpClosureType && (
+    Object.keys(at).some((k) => k.startsWith("closure_uid_")) ||
+    Object.keys(at.parentElement || {}).some((k) => k.startsWith("closure_uid_")) ||
+    location.hostname.includes("medium.com")
+  );
+  if (isClosure) {
+    window.__mcpClosureType(text, at);
+    return "Typed " + text.length + " chars (Closure char-by-char)";
+  }
+
+  // A line break in the middle of insertText takes Draft.js apart, and Enter sends in a chat.
+  if (at.isContentEditable && text.includes("\n")) return "__MCP_EDITOR__";
+
+  // === Strategy 3: execCommand (works for simple contenteditable + some frameworks) ===
+  if (isField()) {
+    const first = at, was = at.value;
+    let took = false; // also when the page has made a tag of it and emptied the field
+    // A search box can fetch its suggestions on a key and not on the input event, so a short text
+    // goes in key by key. A key that the page keeps for itself writes nothing, as on a keyboard.
+    if (text.length <= 200 && !text.includes("\n")) {
+      for (const ch of text) {
+        at = held(); // a field for each digit passes the focus on
+        const had = at.value;
+        const plain = /^[a-z0-9 ]$/i.test(ch), kc = plain ? ch.toUpperCase().charCodeAt(0) : 0;
+        const key = {
+          key: ch, keyCode: kc, which: kc, bubbles: true, cancelable: true, composed: true,
+          code: !plain ? "" : ch === " " ? "Space" : (/[0-9]/.test(ch) ? "Digit" : "Key") + ch.toUpperCase(),
+        };
+        if (at.dispatchEvent(new KeyboardEvent("keydown", key))) put(ch);
+        at.dispatchEvent(new KeyboardEvent("keyup", key));
+        took ||= at.value !== had;
+      }
+    } else put(text);
+    const typed = "Typed " + text.length + " chars", now = first.value;
+    if (at !== first || !text || now === text) return typed;
+    if (now === was && !took) return "The field took nothing of the text. Look at the page before you go on";
+    // There was some text before, the field has room for less, or the page writes it in its own way. A password, a code
+    // and a card's number are not told (sensitive-fields.js).
+    const secret = first.type === "password" || /(?:^|\s)(?:current-password|new-password|one-time-code|cc-\S*)(?:\s|$)/i.test(first.getAttribute("autocomplete") || "");
+    return typed + ". The field now holds " + (secret ? now.length + " characters" : JSON.stringify(now.length > 80 ? now.slice(0, 40) + " ... " + now.slice(-40) : now));
+  }
+  const before = at.isContentEditable ? at.textContent.length : -1;
+  const inserted = put(text);
+  // Nothing focused that takes text: say so (and let the frame fallback look) instead of
+  // claiming the characters went somewhere.
+  if (!inserted && !(at.isContentEditable && getSelection().rangeCount)) return "Typed 0 chars";
+  // Deduplication check: if text was added twice (editor + execCommand), undo one copy
+  if (before >= 0 && at.textContent.length > before + text.length * 1.5) {
+    document.execCommand("undo", false, null);
+    return "Typed " + text.length + " chars (deduplicated \u2014 editor handled insertion)";
+  }
+  return "Typed " + text.length + " chars";
+}
+
 // Medium's editor loses its structure to a selection of everything, so what it holds is left alone, and it keeps
 // only what is typed into it.
 function _fillMedium(selector, value) {
@@ -5876,6 +5902,16 @@ function _fillMedium(selector, value) {
   el.dispatchEvent(new Event("focusout", { bubbles: true }));
   el.focus(); // Re-focus for continued interaction
   return "Filled contenteditable (Closure char-by-char, " + value.length + " chars)";
+}
+
+/** A double click, a right click or the pointer at rest, on an element or at a point of the window (gesture in hand.js). */
+async function _gesture(what, { selector, x, y }, tabId) {
+  const it = { do: what, selector, x, y, frames: true };
+  let answer = await execInTab(mcpHand, [it], tabId);
+  if (answer?.result === "Element not found" && selector) {
+    answer = await execInFirstMatchingFrameMutating(mcpHand, [{ ...it, probe: true }], mcpHand, [it], tabId) || { result: "Element not found: " + selector };
+  }
+  return answer?.result ?? answer;
 }
 
 // What a person's hand does (hand.js) in a tab. The bridge in the page does it, or the page itself when the bridge is
@@ -5903,7 +5939,7 @@ function _popupClickFrameAction(selector, ref, mode) {
     ? '[data-mcp-ref="' + String(ref).replace(/["\\]/g, "\\$&") + '"]'
     : String(selector || "");
   if (!query) return isProbe ? { count: 0 } : { ok: false, code: "missing_target" };
-  document.dispatchEvent(new InputEvent("__mcp_ref", { data: query, cancelable: true }));
+  try { document.dispatchEvent(new InputEvent("__mcp_ref", { data: query, cancelable: true })); } catch (_) {} // a page can have an InputEvent of its own that is no event
 
   const found = [];
   const seen = new Set();
@@ -7096,6 +7132,9 @@ function _deepQueryScript() {
   // Handles Enter→insertParagraph, re-acquires activeElement per iteration.
   // Used by fill (empty editor), type_text, and fill_form contenteditable.
   window.__mcpClosureType = function(text, el) {
+    // As it was given, without the curly quotes and long dashes that macOS makes where the spelling is checked.
+    var was = el.getAttribute("spellcheck");
+    el.setAttribute("spellcheck", "false");
     for (var i = 0; i < text.length; i++) {
       var target = document.activeElement || el;
       var ch = text[i];
@@ -7115,6 +7154,7 @@ function _deepQueryScript() {
       target.dispatchEvent(new InputEvent("input", { data: ch, inputType: "insertText", bubbles: true }));
       target.dispatchEvent(new KeyboardEvent("keyup", { key: ch, keyCode: kc, bubbles: true }));
     }
+    if (was === null) el.removeAttribute("spellcheck"); else el.setAttribute("spellcheck", was);
   };
 
   window.__mcpDeepQueryAll = function(selector, limit) {

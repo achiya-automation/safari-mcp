@@ -124,11 +124,12 @@ if (window.__mcpVersion !== 12) {
     }
     return base;
   };
-  window.mcpClick = function(el) {
+  // `at`: the point of the window that was asked for, as [x, y]. Without one it is the middle of the element.
+  window.mcpClick = function(el, at) {
     var target = window.mcpResolveTarget(el);
     if (!window.mcpIsActionable(target)) return false;
     var r = target.getBoundingClientRect();
-    var x = r.left + r.width / 2, y = r.top + r.height / 2;
+    var x = at ? at[0] : r.left + r.width / 2, y = at ? at[1] : r.top + r.height / 2;
     var beforeUrl = location.href;
     var anchor = target.closest ? target.closest('a[href]') : null;
     var href = anchor && typeof anchor.href === 'string' && !/^javascript:/i.test(anchor.href) ? anchor.href : '';
@@ -155,7 +156,7 @@ if (window.__mcpVersion !== 12) {
     // As in extension/hand.js: the focus goes to the nearest thing around the leaf that can have it, unless the page
     // has cancelled the press, and after a cancelled 'pointerdown' the mouse is not heard before the click.
     var pressed = from.dispatchEvent(new PointerEvent('pointerdown', { ...p, buttons: 1 }));
-    if (pressed && from.dispatchEvent(new MouseEvent('mousedown', { ...s, buttons: 1 }))) mcpHand({ do: 'focus', el: from, lands: hit || from });
+    if (pressed && from.dispatchEvent(new MouseEvent('mousedown', { ...s, buttons: 1 }))) mcpHand({ do: 'focus', el: from, lands: hit || from, named: target });
     from.dispatchEvent(new PointerEvent('pointerup', { ...p, buttons: 0, pressure: 0 }));
     if (pressed) from.dispatchEvent(new MouseEvent('mouseup', { ...s, buttons: 0 }));
     // Exactly one click (#208), and nothing by hand after it. A dispatched click runs the element's

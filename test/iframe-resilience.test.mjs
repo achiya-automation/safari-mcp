@@ -79,12 +79,12 @@ test("mutating iframe fallbacks target one proven frame and never auto-retry", (
 });
 
 test("type_text does not type into a top-frame field when an iframe ref is missing there", () => {
-  const source = commandCase("type_text", "press_key");
-  assert.match(source, /if \(!el \|\| el\.ownerDocument !== document\) return "Element not found: " \+ selector/);
-  assert.match(source, /result\.startsWith\("Element not found"\)/);
-  assert.match(source, /return !!deepQuery\(selector\)/);
-  assert.match(source, /selector \? deepQuery\(selector\) : document\.activeElement/);
-  assert.ok((source.match(/host\.shadowRoot/g) || []).length >= 2, "type_text probe and dispatch must traverse open shadow roots");
+  const source = background.slice(background.indexOf("function _typeText("), background.indexOf("function _fillMedium("));
+  assert.match(source, /if \(!at\) return "Element not found: " \+ selector/);
+  assert.match(source, /let at = selector \? inside\(document\) : held\(\)/, "a named field that is not here is never the focused one");
+  assert.match(source, /window\.__mcpGetShadowRoot \|\| \(\(host\) => host\.shadowRoot\)/, "open roots everywhere, closed roots from MAIN");
+  // The frames are asked with the function that types, so both agree on the field: test/type-text-frame-focus.test.mjs.
+  assert.match(commandCase("type_text", "press_key"), /Element not found/);
 });
 
 test("all-frame injection has a deadline and MAIN-to-ISOLATED fallback", () => {

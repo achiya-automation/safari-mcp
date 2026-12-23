@@ -2874,10 +2874,11 @@ export async function click({ selector, text, x, y, ref }) {
   // the click's own handlers — there is no window for ambient ad/lazy-load noise. Catches
   // DOM add/remove, class/attribute/text mutations, navigation, and focus changes.
   const FP = `(location.href+'|'+document.querySelectorAll('*').length+'|'+document.documentElement.innerHTML.length+'|'+(document.activeElement?(document.activeElement.tagName+'#'+(document.activeElement.id||'')):''))`;
+  const at = ref || selector || text ? "" : `,[${Number(x)},${Number(y)}]`;
   const coreJS = (finderExpr, notFound) =>
     `(function(){var el=${finderExpr};if(!el)return JSON.stringify({err:${JSON.stringify(notFound)}});${selectGuard}` +
     `var target=mcpResolveTarget(el)||el;var text=mcpNormalizeText(target.innerText||target.textContent).substring(0,50);var before=${FP};` +
-    `if(!mcpClick(target))return JSON.stringify({err:target.disabled||target.getAttribute('aria-disabled')==='true'?'Element is DISABLED \u2014 cannot click':'Element not visible, or it lets no press reach it'});` +
+    `if(!mcpClick(target${at}))return JSON.stringify({err:target.disabled||target.getAttribute('aria-disabled')==='true'?'Element is DISABLED \u2014 cannot click':'Element not visible, or it lets no press reach it'});` +
     `return JSON.stringify({tag:target.tagName,text:text,changed:before!==(${FP}),fp:before});})()`;
 
   let result;
@@ -2920,35 +2921,23 @@ export async function click({ selector, text, x, y, ref }) {
     'A site that takes only a real press needs safari_native_click';
 }
 
+// The page's hand does these as it does them for the extension: gesture in extension/hand.js.
+async function _gesture(what, selector, x, y) {
+  await ensureHelpers();
+  const where = selector ? `selector:'${escJsSingleQuote(selector)}',frames:true` : `x:${Number(x)},y:${Number(y)}`;
+  const result = await runJS(`(function(){return mcpHand({do:'${what}',${where}}).result;})()`);
+  return result === "Element not found" ? `Element not found: ${selector}` : result;
+}
+
 export async function doubleClick({ selector, x, y, ref }) {
   if (ref) selector = refSelector(ref);
-  if (selector) {
-    const sel = escJsSingleQuote(selector);
-    return runJS(
-      `(function(){var el=document.querySelector('${sel}');if(!el)return 'Element not found: ${sel}';el.scrollIntoView({block:'center'});el.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true}));return 'Double-clicked: '+el.tagName;})()`
-    );
-  }
-  if (x !== undefined && y !== undefined) {
-    return runJS(
-      `(function(){var el=document.elementFromPoint(${Number(x)},${Number(y)});if(!el)return 'No element at (${Number(x)},${Number(y)})';el.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true}));return 'Double-clicked: '+el.tagName+' at (${Number(x)},${Number(y)})';})()`
-    );
-  }
-  throw new Error("doubleClick requires selector or x/y coordinates");
+  if (!selector && (x === undefined || y === undefined)) throw new Error("doubleClick requires selector or x/y coordinates");
+  return _gesture("double_click", selector, x, y);
 }
 
 export async function rightClick({ selector, x, y }) {
-  if (selector) {
-    const sel = escJsSingleQuote(selector);
-    return runJS(
-      `(function(){var el=document.querySelector('${sel}');if(!el)return 'Element not found: ${sel}';el.scrollIntoView({block:'center'});el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}));return 'Right-clicked: '+el.tagName;})()`
-    );
-  }
-  if (x !== undefined && y !== undefined) {
-    return runJS(
-      `(function(){var el=document.elementFromPoint(${Number(x)},${Number(y)});if(!el)return 'No element at (${Number(x)},${Number(y)})';el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}));return 'Right-clicked: '+el.tagName+' at (${Number(x)},${Number(y)})';})()`
-    );
-  }
-  throw new Error("rightClick requires selector or x/y coordinates");
+  if (!selector && (x === undefined || y === undefined)) throw new Error("rightClick requires selector or x/y coordinates");
+  return _gesture("right_click", selector, x, y);
 }
 
 // ========== NATIVE CLICK (accessibility press — produces isTrusted: true) ==========
@@ -3587,7 +3576,12 @@ export async function verifyState({ selector, expected, ref }) {
 export async function clearField({ selector }) {
   const sel = escJsSingleQuote(selector);
   return runJS(
-    `(function(){var el=document.querySelector('${sel}');if(!el)return 'Element not found: ${sel}';if(el.isContentEditable){el.focus();document.execCommand('selectAll');document.execCommand('delete');el.dispatchEvent(new Event('input',{bubbles:true}));return 'Cleared (contenteditable)';}var t=el._valueTracker;if(t)t.setValue('x');var p=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;var d=Object.getOwnPropertyDescriptor(p,'value');if(d&&d.set)d.set.call(el,'');else el.value='';el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));el.dispatchEvent(new Event('blur',{bubbles:true}));return 'Cleared';})()`
+    `(function(){var el=document.querySelector('${sel}');if(!el)return 'Element not found: ${sel}';` +
+    `if(el.readOnly)return 'Nothing was cleared: ${sel} is read-only: nobody can type into it. If it opens a calendar or a list, press it with safari_click and choose there';` +
+    `if(el.matches(':disabled'))return 'Nothing was cleared: ${sel} is switched off now (disabled)';` +
+    `if(el.isContentEditable){el.focus();document.execCommand('selectAll');document.execCommand('delete');el.dispatchEvent(new Event('input',{bubbles:true}));return 'Cleared (contenteditable)';}` +
+    `if(!/^(INPUT|TEXTAREA)$/.test(el.tagName)||/^(button|submit|reset|image|checkbox|radio|file|hidden)$/.test(el.type))return 'Nothing was cleared: ${sel} is not a field with a text';` +
+    `var t=el._valueTracker;if(t)t.setValue('x');var p=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;var d=Object.getOwnPropertyDescriptor(p,'value');if(d&&d.set)d.set.call(el,'');else el.value='';el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));el.dispatchEvent(new Event('blur',{bubbles:true}));return 'Cleared';})()`
   );
 }
 
@@ -3920,7 +3914,8 @@ export async function pressKey({ key, modifiers = [] }) {
   const result = await runJS(
     `(function(){
       var el = document.activeElement || document.body;
-      var opts = {key:'${safeKey}',code:'${safeCode}',keyCode:${jsKeyCode},which:${jsKeyCode},bubbles:true,cancelable:true,shiftKey:${shiftKey},altKey:${altKey}};
+      for (var within; (within = el.shadowRoot && el.shadowRoot.activeElement);) el = within;
+      var opts = {key:'${safeKey}',code:'${safeCode}',keyCode:${jsKeyCode},which:${jsKeyCode},bubbles:true,cancelable:true,composed:true,shiftKey:${shiftKey},altKey:${altKey}};
       var down = new KeyboardEvent('keydown', opts);
       var prevented = !el.dispatchEvent(down);
       if (!prevented) {
@@ -3950,9 +3945,11 @@ export async function pressKey({ key, modifiers = [] }) {
       if ('${safeKey}' === 'Enter' && el.isContentEditable && !${shiftKey} && !prevented) {
         return '__ENTER_NOT_HANDLED__';
       }
-      return 'OK';
+      return el.tagName === 'IFRAME' ? 'FOCUS_IN_FRAME' : 'OK';
     })()`
   );
+
+  if (result === "FOCUS_IN_FRAME") return `Pressed: ${key} (a frame has the focus, and only the page around it heard the key)`;
 
   // Fallback for ContentEditable Enter that wasn't handled by JS keydown:
   // apps like Discord/Slack require isTrusted:true. Briefly activate Safari
@@ -4021,8 +4018,26 @@ export async function typeText({ text, selector, ref }) {
     const sel = escJsSingleQuote(selector);
     // A field that is not there must not pass the text to whatever has focus: that could be
     // a chat box or another form. The extension's type_text refuses the same way.
-    const focused = await runJS(`(function(){var el=document.querySelector('${sel}');if(!el)return 'missing';el.focus();return 'ok';})()`);
+    // The caret goes behind the text, and one that is there stays: caretInto in extension/hand.js.
+    const focused = await runJS(`(function(){var el=document.querySelector('${sel}');if(!el)return 'missing';` +
+      `if(el.readOnly)return 'read-only';if(el.matches(':disabled'))return 'disabled';` +
+      `var f=el;while(f.isContentEditable&&f.parentElement&&f.parentElement.isContentEditable)f=f.parentElement;` +
+      `var c=getSelection(),ed=f.isContentEditable,was=document.activeElement;` +
+      `if(was!==f||f===document.body){var fresh=ed?!f.contains(c.focusNode):f.selectionEnd===0;if(fresh&&!ed)f.setSelectionRange(f.value.length,f.value.length);` +
+      `f.focus();if(ed?fresh:/^(email|number)$/.test(f.type))c.modify('move','forward','documentboundary');}` +
+      `if(f!==el&&!el.contains(c.focusNode)){c.selectAllChildren(el);c.collapseToEnd();}` +
+      // A frame is pasted into (below); anything else that takes no text gets none
+      `var now=document.activeElement,takes=now.isContentEditable||/^(TEXTAREA|IFRAME)$/.test(now.tagName)||(now.tagName==='INPUT'&&!/^(button|submit|reset|image|checkbox|radio|file|range|color|hidden)$/.test(now.type));` +
+      `return takes&&(now!==was||now===f||el.contains(now))?'ok':el.tagName==='SELECT'?'list':'elsewhere';})()`);
     if (focused === 'missing') return `Element not found: ${selector}`;
+    if (focused === 'read-only') {
+      return `Nothing was typed: ${selector} is read-only: nobody can type into it. If it opens a calendar or a list, press it with safari_click and choose there`;
+    }
+    if (focused === 'list') return `Nothing was typed: ${selector} is a list: choose from it with safari_select_option`;
+    if (focused === 'disabled') return `Nothing was typed: ${selector} is switched off now (disabled)`;
+    if (focused === 'elsewhere') {
+      return `Nothing was typed: ${selector} is not a field and has none that got the caret. Name the field itself, or press what opens it with safari_click`;
+    }
     // Quick poll for focus to settle (was 200ms fixed sleep)
     await new Promise((r) => setTimeout(r, 30));
   }
@@ -4042,20 +4057,23 @@ export async function typeText({ text, selector, ref }) {
   const safeText = text.replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n");
   const result = await runJS(
     `(function(){var el=document.activeElement;if(!el)return 'No focused element';` +
+    // As it was given: macOS makes curly quotes and long dashes out of what is typed where the spelling is checked
+    `var put=function(t){var at=document.activeElement||el,was=at.getAttribute('spellcheck');at.setAttribute('spellcheck','false');` +
+    `try{return document.execCommand('insertText',false,t);}finally{if(was===null)at.removeAttribute('spellcheck');else at.setAttribute('spellcheck',was);}};` +
     // ProseMirror: use native API
     `var pm=el.closest&&el.closest('.ProseMirror');if(pm){try{var v=null;if(pm.pmViewDesc&&pm.pmViewDesc.view)v=pm.pmViewDesc.view;else{var keys=Object.keys(pm);for(var ki=0;ki<keys.length;ki++){var o=pm[keys[ki]];if(o&&o.state&&o.dispatch){v=o;break;}}}if(v&&v.dispatch){var tr=v.state.tr.insertText('${safeText}');v.dispatch(tr);v.focus();return 'Typed ${text.length} chars (ProseMirror)';}}catch(e){}}` +
     // Closure/Medium: char-by-char with keyboard events + Enter handling
     `var isClosure=el.isContentEditable&&(Object.keys(el).some(function(k){return k.startsWith('closure_uid_');})||location.hostname.includes('medium.com'));` +
-    `if(isClosure){var txt='${safeText}';for(var i=0;i<txt.length;i++){var target=document.activeElement||el;var ch=txt[i];if(ch==='\\n'){target.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',keyCode:13,bubbles:true}));document.execCommand('insertParagraph');target.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',keyCode:13,bubbles:true}));continue;}var kc=ch.charCodeAt(0);target.dispatchEvent(new KeyboardEvent('keydown',{key:ch,keyCode:kc,bubbles:true}));document.execCommand('insertText',false,ch);target.dispatchEvent(new InputEvent('input',{data:ch,inputType:'insertText',bubbles:true}));target.dispatchEvent(new KeyboardEvent('keyup',{key:ch,keyCode:kc,bubbles:true}));}return 'Typed ${text.length} chars (Closure char-by-char)';}` +
+    `if(isClosure){var txt='${safeText}';for(var i=0;i<txt.length;i++){var target=document.activeElement||el;var ch=txt[i];if(ch==='\\n'){target.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',keyCode:13,bubbles:true}));document.execCommand('insertParagraph');target.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',keyCode:13,bubbles:true}));continue;}var kc=ch.charCodeAt(0);target.dispatchEvent(new KeyboardEvent('keydown',{key:ch,keyCode:kc,bubbles:true}));put(ch);target.dispatchEvent(new InputEvent('input',{data:ch,inputType:'insertText',bubbles:true}));target.dispatchEvent(new KeyboardEvent('keyup',{key:ch,keyCode:kc,bubbles:true}));}return 'Typed ${text.length} chars (Closure char-by-char)';}` +
     // Typeahead/combobox (LinkedIn Ember, ARIA autocomplete): needs real per-char key
     // events so the widget runs its async server search. execCommand's single InputEvent
     // opens the menu (aria-expanded=true) but never fires the fetch → empty option list.
     `var isCombo=('value' in el)&&(el.getAttribute('role')==='combobox'||el.getAttribute('aria-autocomplete')||el.hasAttribute('aria-controls'));` +
-    `if(isCombo){var tc='${safeText}';for(var j=0;j<tc.length;j++){var cc=tc[j];var kk=cc.charCodeAt(0);el.dispatchEvent(new KeyboardEvent('keydown',{key:cc,keyCode:kk,bubbles:true}));document.execCommand('insertText',false,cc);el.dispatchEvent(new InputEvent('input',{data:cc,inputType:'insertText',bubbles:true}));el.dispatchEvent(new KeyboardEvent('keyup',{key:cc,keyCode:kk,bubbles:true}));}return 'Typed '+${text.length}+' chars (combobox char-by-char)';}` +
+    `if(isCombo){var tc='${safeText}';for(var j=0;j<tc.length;j++){var cc=tc[j];var kk=cc.charCodeAt(0);el.dispatchEvent(new KeyboardEvent('keydown',{key:cc,keyCode:kk,bubbles:true}));put(cc);el.dispatchEvent(new InputEvent('input',{data:cc,inputType:'insertText',bubbles:true}));el.dispatchEvent(new KeyboardEvent('keyup',{key:cc,keyCode:kk,bubbles:true}));}return 'Typed '+${text.length}+' chars (combobox char-by-char)';}` +
     // Default: execCommand
-    `var ok=document.execCommand('insertText',false,'${safeText}');if(ok)return 'Typed '+${text.length}+' chars';` +
-    // Fallback for inputs where execCommand failed
-    `if('value' in el){var start=el.selectionStart||0;el.value=el.value.substring(0,start)+'${safeText}'+el.value.substring(el.selectionEnd||start);el.selectionStart=el.selectionEnd=start+${text.length};el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return 'Typed '+${text.length}+' chars via value set';}return 'Could not type';})()`
+    `var ok=put('${safeText}');if(ok)return 'Typed '+${text.length}+' chars';` +
+    // A field that is locked or full takes none of it, as on a keyboard
+    `if(/^(INPUT|TEXTAREA)$/.test(el.tagName))return 'The field took nothing of the text. Look at the page before you go on';return 'Could not type';})()`
   );
 
   // If JS typing failed and we're somehow in an iframe context, try native fallback
@@ -4927,14 +4945,15 @@ async function _screenshotElementFronted({ selector }) {
 
 export async function scroll({ direction = "down", amount = 500 }) {
   const y = direction === "up" ? -Number(amount) : Number(amount);
-  // Single call: scroll + return position
+  await ensureHelpers();
   return runJS(
-    `(function(){window.scrollBy(0,${y});return 'Scrolled ${y < 0 ? "up" : "down"} ${Math.abs(y)}px. Position: '+JSON.stringify({x:window.scrollX,y:window.scrollY,height:document.documentElement.scrollHeight});})()`
+    `(function(){return mcpHand({do:'scroll',by:${y}})+'. Position: '+JSON.stringify({x:window.scrollX,y:window.scrollY,height:document.documentElement.scrollHeight});})()`
   );
 }
 
 export async function scrollTo({ x = 0, y = 0 }) {
-  return runJS(`(function(){window.scrollTo(${Number(x)},${Number(y)});return 'Scrolled to (${Number(x)},${Number(y)})';})()`);
+  await ensureHelpers();
+  return runJS(`mcpHand({do:'scroll',to:[${Number(x) || 0},${Number(y) || 0}]})`);
 }
 
 // ========== TAB MANAGEMENT ==========
@@ -5631,18 +5650,8 @@ export async function querySelectorAll({ selector, limit = 20 }) {
 
 export async function hover({ selector, x, y, ref }) {
   if (ref) selector = refSelector(ref);
-  if (selector) {
-    const sel = escJsSingleQuote(selector);
-    return runJS(
-      `(function(){var el=document.querySelector('${sel}');if(!el)return 'Element not found';el.scrollIntoView({block:'center'});el.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));el.dispatchEvent(new MouseEvent('mouseenter',{bubbles:true}));return 'Hovered: '+el.tagName;})()`
-    );
-  }
-  if (x !== undefined && y !== undefined) {
-    return runJS(
-      `(function(){var el=document.elementFromPoint(${Number(x)},${Number(y)});if(!el)return 'No element';el.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));el.dispatchEvent(new MouseEvent('mouseenter',{bubbles:true}));return 'Hovered: '+el.tagName+' at (${Number(x)},${Number(y)})';})()`
-    );
-  }
-  throw new Error("hover requires selector or x/y coordinates");
+  if (!selector && (x === undefined || y === undefined)) throw new Error("hover requires selector or x/y coordinates");
+  return _gesture("hover", selector, x, y);
 }
 
 // ========== DIALOG HANDLING ==========

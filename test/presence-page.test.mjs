@@ -175,7 +175,7 @@ test("it aims with the search of the click itself: by ref, by words, by place", 
   await page.tell({ do: "point", how: "press", target: { text: "Buy" } });
   assert.deepEqual(page.tip(), { x: 140, y: 220 });
   await page.tell({ do: "point", how: "press", target: { x: 320, y: 110 } });
-  assert.deepEqual(page.tip(), { x: 500, y: 115 }, "the middle of the field at that place, where the click goes");
+  assert.deepEqual(page.tip(), { x: 320, y: 110 }, "that place itself, where the click goes");
   await page.tell({ do: "point", how: "press", target: { ref: "4_7" } });
   assert.deepEqual(page.tip(), { x: 140, y: 350 }, "scrolled into view first");
   assert.deepEqual(page.scrolled.map((one) => [one.id, one.options.behavior]), [["far", "instant"]], "and only that one was scrolled to");
