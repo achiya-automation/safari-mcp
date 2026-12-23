@@ -13,7 +13,7 @@
 // locked and busy Mac. `safari.hang(tabId)` is a page that never answers again.
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { randomBytes, webcrypto } from "node:crypto";
+import { randomBytes, randomUUID, webcrypto } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import vm from "node:vm";
 import { createChallengeStore, hmacHex, issueChallenge, nonceIsCurrent, verifyRequest } from "../bridge-challenge.js";
@@ -112,7 +112,8 @@ function makePage(url, above = []) {
   const shut = kind.has("fails") || kind.has("denied") || (above.length && !/^https?:/.test(url)) ? { MAIN: NO_ACCESS.frame, ISOLATED: NO_ACCESS.frame }
     : kind.has("sealed") ? { MAIN: "A JavaScript exception occurred" } : {};
   if (kind.has("fails")) document.title = "Failed to open page";
-  return { url, world, beside, shut, leads: kind.get("leads"), stays: kind.has("stays"), app: kind.has("app"), clicks: 0, blocked: null, ran: [], frames: inside.flatMap((page) => [page, ...page.frames]) };
+  // `documentId`: Safari's own name for this page, for as long as it is there.
+  return { url, documentId: randomUUID(), world, beside, shut, leads: kind.get("leads"), stays: kind.has("stays"), app: kind.has("app"), clicks: 0, blocked: null, ran: [], frames: inside.flatMap((page) => [page, ...page.frames]) };
 }
 
 /**
@@ -403,7 +404,8 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
           const answers = [];
           for (const [frameId, shown] of [page, ...page.frames].entries()) {
             if (!target.allFrames && !(target.frameIds || [0]).includes(frameId)) continue;
-            if (shown.shut[world]) { answers.push({ frameId, error: shown.shut[world] }); continue; }
+            const { documentId } = shown;
+            if (shown.shut[world]) { answers.push({ frameId, documentId, error: shown.shut[world] }); continue; }
             shown.ran.push(`${func.name || "a function"} in ${world}`);
             const run = vm.runInContext(`(${String(func)})`, world === "MAIN" ? shown.world : shown.beside);
             const running = run(...structuredClone(args));
@@ -412,7 +414,7 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
             // tab is closed it says this (measured in the WebKit of macOS 27.3).
             if (typeof running?.then === "function" && !tabs.has(target.tabId)) throw new Error("JavaScript execution returned a result of an unsupported type");
             if (typeof running?.then === "function" && pages.get(target.tabId) !== page) return new Promise(() => {});
-            answers.push({ frameId, result: result === undefined ? null : structuredClone(result) });
+            answers.push({ frameId, documentId, result: result === undefined ? null : structuredClone(result) });
           }
           if (world === "MAIN" && page.losesAnswers) return new Promise(() => {});
           return answers.reverse(); // Safari gives them as the frames finish, the page's own at any place
@@ -505,6 +507,25 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
     unload() {
       background.heard = new Set(Object.keys(events).filter((name) => background.running.hears(name).length));
       background.running.stop();
+    },
+    /**
+     * The extension is started anew, after an update of the app or because the person switched it off and on. The pages
+     * stay as they are, and every tab and every window has another number.
+     */
+    renew() {
+      background.running?.stop();
+      background.heard = new Set();
+      kept.session = {};
+      kept.alarms.clear();
+      kept.bell?.close();
+      kept.bell = null;
+      const numbers = new Map([...windows.keys()].map((id) => [id, nextWindow++ + 1000]));
+      for (const [id, win] of [...windows]) { windows.delete(id); windows.set(numbers.get(id), Object.assign(win, { id: numbers.get(id) })); }
+      for (const [id, tab] of [...tabs]) {
+        Object.assign(tab, { id: nextTab++, windowId: numbers.get(tab.windowId) });
+        for (const all of [tabs, pages, ways]) { all.set(tab.id, all.get(id)); all.delete(id); }
+      }
+      background.start();
     },
     /** Safari quits. What was stored stays. The background, its alarms and the page of browser.offscreen do not. */
     quit() {

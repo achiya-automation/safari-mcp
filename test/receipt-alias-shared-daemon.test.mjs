@@ -51,6 +51,7 @@ import { join } from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
 import "./no-pause.mjs";
 import "./ask-once.mjs";
+import { RECEIPT_STATE } from "./receipt-state.mjs";
 
 // ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-alias-"));
@@ -171,7 +172,8 @@ function makeExtension() {
     "_isTabOwnedBySession", "_addOwnedTab", "_sessionOwnedTabs", "_getSessionCache", "_setSessionTab",
     "_adoptWindowForSession", "_windowForSession", "getTargetTab", "_hydrateOwnedTabs",
     "_extractMcpTabMarker", "_DEFAULT_SESSION", "_pageArrives", "_LINK_WAIT_MS", "_GAVE_NO_PAGE",
-    `${extensionParts}
+    `${RECEIPT_STATE}
+    ${extensionParts}
     return {
       _issueTabReceipt,
       async handleCommand(type, payload, pageCommand) {
@@ -460,7 +462,8 @@ for (const rotation of ROTATIONS) {
       const fresh = await rotation.rotate(server, extension, shop, receipt, LOGIN);
       assert.match(fresh ?? "", RECEIPT, "the rotation handed back no receipt");
       assert.notEqual(fresh, receipt, "a rotation mints a new receipt");
-      // Presented to the extension as it is, the receipt the subagent holds is gone.
+      // An extension from before 2.26 has forgotten the receipt the subagent holds, so the server has to send the new one.
+      for (const record of extension.receiptsOf(shop.id)) record.was = [];
       await assert.rejects(extension.send("click", { receipt, sessionId: "daemon:subagent" }), /no record of that receipt/);
 
       sid = "subagent";

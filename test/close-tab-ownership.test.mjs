@@ -26,6 +26,7 @@ import assert from "node:assert";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import "./ask-once.mjs";
+import { RECEIPT_STATE } from "./receipt-state.mjs";
 
 const safari = readFileSync(new URL("../safari.js", import.meta.url), "utf8");
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
@@ -59,7 +60,7 @@ function makeReceiptResolver({ records = new Map(), tabs = [] } = {}) {
     "_receiptOrigin",
     "_withReceiptMutationLock",
     "_ensureBrowserSessionEpoch",
-    `"use strict"; return (${resolveReceiptSource});`
+    `"use strict"; ${RECEIPT_STATE} return (${resolveReceiptSource});`
   )(
     records,
     (token, record) => !!record && record.token === token,

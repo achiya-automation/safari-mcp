@@ -40,6 +40,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import "./no-pause.mjs";
 import "./ask-once.mjs";
+import { RECEIPT_STATE } from "./receipt-state.mjs";
 
 // ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-rotate-"));
@@ -147,7 +148,8 @@ function makeExtension() {
     "_isTabOwnedBySession", "_addOwnedTab", "_sessionOwnedTabs", "_getSessionCache", "_setSessionTab",
     "_adoptWindowForSession", "_windowForSession", "_windowQuery", "getTargetTab", "_hydrateOwnedTabs",
     "_extractMcpTabMarker", "_DEFAULT_SESSION",
-    `${extensionParts}
+    `${RECEIPT_STATE}
+    ${extensionParts}
     return {
       _issueTabReceipt, _listTabsForSession, _switchTabForSession,
       async handleCommand(type, payload, pageCommand) {
@@ -401,17 +403,12 @@ for (const mode of MODES) {
     assert.deepEqual(extension.ran, [{ type: "click", tabId: tab.id, url: LOGIN }]);
   });
 
-  test(`${mode.name}: the renewed receipt is bound to the new origin, and the extension retired the old one`, async () => {
+  test(`${mode.name}: the renewed receipt is bound to the new origin, and the extension knows the old one as the same tab's`, async () => {
     const { server, extension } = setup(mode);
     const { receipt, tab } = await strandedTab(server, extension);
     await outcome(() => server.safari_click({ selector: "#continue", receipt }));
 
-    // Presented to the extension as it is, bypassing the server's alias, the old receipt is gone.
-    await assert.rejects(
-      extension.send("click", { receipt, sessionId: `daemon:${sid}` }),
-      /no record of that receipt/
-    );
-    assert.deepEqual(extension.receiptsOf(tab.id).map((r) => r.receiptOrigin), ["https://login.example"]);
+    assert.deepEqual(extension.receiptsOf(tab.id).map((r) => [r.receiptOrigin, r.was]), [["https://login.example", [receipt]]]);
 
     // When the page moves on again, the new receipt is refused there too, and is renewed the same way.
     extension.pageMoves(tab.id, THIRD);

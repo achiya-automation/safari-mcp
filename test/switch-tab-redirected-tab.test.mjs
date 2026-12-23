@@ -39,6 +39,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import "./no-pause.mjs";
 import "./ask-once.mjs";
+import { RECEIPT_STATE } from "./receipt-state.mjs";
 
 // ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-switch-"));
@@ -151,7 +152,8 @@ function makeExtension() {
     "_isTabOwnedBySession", "_addOwnedTab", "_sessionOwnedTabs", "_getSessionCache", "_setSessionTab",
     "_adoptWindowForSession", "_windowForSession", "_windowQuery", "getTargetTab", "_hydrateOwnedTabs",
     "_extractMcpTabMarker", "_DEFAULT_SESSION",
-    `${extensionParts}
+    `${RECEIPT_STATE}
+    ${extensionParts}
     return {
       _issueTabReceipt, _listTabsForSession, _switchTabForSession,
       async handleCommand(type, payload, pageCommand) {

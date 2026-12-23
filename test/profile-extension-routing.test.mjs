@@ -13,6 +13,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { leaseBuildVerdict } from "../worker-upgrade.js";
 import { createLine } from "../lane.js";
 import "./ask-once.mjs";
+import { RECEIPT_STATE } from "./receipt-state.mjs";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
@@ -1008,7 +1009,7 @@ test("opaque receipts resolve by token, digest, and original origin and fail clo
       "_receiptOrigin",
       "_withReceiptMutationLock",
       "_ensureBrowserSessionEpoch",
-      `${resolveSource}; return _resolveReceiptTab;`
+      `${RECEIPT_STATE} ${resolveSource}; return _resolveReceiptTab;`
     )(
       receiptByToken,
       Function(`${validSource}; return _isValidReceiptRecord;`)(),
@@ -1063,9 +1064,9 @@ test("V4 receipts persist with a browser epoch and survive worker suspension saf
   );
   assert.match(hydrate, /browser\.storage\.local\.get\(_TAB_RECEIPTS_KEY\)/);
   assert.match(hydrate, /receiptEnvelope\.version === _TAB_RECEIPTS_VERSION/);
-  assert.match(hydrate, /receiptEnvelope\.browserEpoch === browserEpoch/);
+  assert.match(hydrate, /envelope\.browserEpoch !== browserEpoch/);
   assert.match(hydrate, /_resolveHydratedReceiptTab\(/);
-  assert.match(hydrate, /if \(!resolved\) continue/);
+  assert.match(hydrate, /if \(!resolved\) \{\s[^}]*continue;/);
   assert.match(hydrate, /const claimedTabIds = new Set\(\)/);
   assert.match(hydrate, /validatedIds\.get\(oldId\)/);
 
@@ -1075,7 +1076,7 @@ test("V4 receipts persist with a browser epoch and survive worker suspension saf
   );
   assert.match(persist, /version: _TAB_RECEIPTS_VERSION/);
   assert.match(persist, /browserEpoch/);
-  assert.match(persist, /records: \[\.\.\._receiptByToken\.values\(\)\]/);
+  assert.match(persist, /records: \[\.\.\._receiptByToken\.values\(\), \.\.\._missedReceipts\.values\(\)\]/);
   assert.match(persist, /browser\.storage\.local\.set\(\{/);
   assert.match(persist, /\[_TAB_RECEIPTS_KEY\]: receiptEnvelope/);
 

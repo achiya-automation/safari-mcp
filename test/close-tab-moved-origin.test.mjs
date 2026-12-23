@@ -23,6 +23,7 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import "./ask-once.mjs";
+import { RECEIPT_STATE } from "./receipt-state.mjs";
 
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
 
@@ -81,7 +82,8 @@ function makeExtension() {
     "_persistOwnedTabs", "_withReceiptMutationLock", "_ensureBrowserSessionEpoch", "_mintMcpTabMarker",
     "_setSessionTab", "_adoptWindowForSession", "_windowForSession", "_windowQuery", "getTargetTab",
     "_getReceiptTargetTab", "_hydrateOwnedTabs", "_extractMcpTabMarker", "_DEFAULT_SESSION",
-    `${extensionParts}
+    `${RECEIPT_STATE}
+    ${extensionParts}
     return {
       _issueTabReceipt, _addOwnedTab,
       async handleCommand(type, payload, ran) {

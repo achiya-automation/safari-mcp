@@ -24,6 +24,7 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import "./ask-once.mjs";
+import { RECEIPT_STATE } from "./receipt-state.mjs";
 
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
@@ -66,7 +67,7 @@ function resolver({ records = [record()], tabs = [], owned = [] } = {}) {
   return Function(
     "_receiptByToken", "_tokenByTabId", "browser", "_digestTabUrl", "_isTabOwnedByAnySession",
     "_persistOwnedTabs", "_withReceiptMutationLock", "_ensureBrowserSessionEpoch",
-    `${validSource}\n${originSource}\n${resolveSource}\nreturn _resolveReceiptTab;`
+    `${RECEIPT_STATE}\n${validSource}\n${originSource}\n${resolveSource}\nreturn _resolveReceiptTab;`
   )(
     receiptByToken,
     tokenByTabId,
