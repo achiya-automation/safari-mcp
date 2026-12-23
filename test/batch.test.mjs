@@ -134,7 +134,7 @@ test("every action of the first version goes by its tool, so a list of tools hol
 
 test("what the call is for is passed on, whichever tab it works in", async () => {
   const opened = [];
-  await reply({ url: URL_, task: "Compare prices" }, { open: async (...args) => { opened.push(args); return { receipt: "NEW" }; } });
+  await reply({ url: URL_, task: "Compare prices" }, { open: async (url, task) => { opened.push([url, task]); return { receipt: "NEW" }; } });
   assert.deepEqual(opened, [[URL_, "Compare prices"]]);
   assert.deepEqual((await reply({ steps: [{ do: "read" }], task: "Compare prices" })).ran("task").map(({ task }) => task), ["Compare prices"]);
 });

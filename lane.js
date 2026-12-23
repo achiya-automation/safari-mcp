@@ -14,7 +14,7 @@
  * @typedef {{ command: Command, as: string, at: number, over: boolean, worker?: string, lane?: string }} Run
  *   A command a worker took and has not finished. `as` is the tool's name for it, `at` when it
  *   started, `over` that its caller was answered already: the worker may never finish it.
- * @typedef {{ code: "BUSY" | "ASLEEP" | "MAYBE_RAN" | "PAUSED_BY_USER" | "SITE_ACCESS" | "BLOCKED" | "PAGE_NOT_OPENED" | "NO_ANSWER_YET" | "NO_PAGE", ran: "no" | "yes" | "maybe", message: string }} Answer
+ * @typedef {{ code: "BUSY" | "ASLEEP" | "MAYBE_RAN" | "PAUSED_BY_USER" | "SITE_ACCESS" | "BLOCKED" | "TAKEN_BACK" | "PAGE_NOT_OPENED" | "NO_ANSWER_YET" | "NO_PAGE", ran: "no" | "yes" | "maybe", message: string }} Answer
  */
 
 import { pauseText, untilWords } from "./control.js";
@@ -103,6 +103,9 @@ function conflicts(a, b) {
   return receiptOf(a) && receiptOf(b) ? receiptOf(a) === receiptOf(b) : sessionOf(a) === sessionOf(b);
 }
 
+/** Whether two calls that wait are of one session and for one tab, so that they run in the order they stand in. */
+export const inOneRow = (a, b) => sessionOf(a) === sessionOf(b) && conflicts(a, b);
+
 const isStuck = (run, now) => run.over || now - run.at >= STUCK_AFTER_MS;
 
 function blocks(run, command, now) {
@@ -162,7 +165,7 @@ export function nextAmongLanes(queue, servedAt, runs, state) {
     .map((command, i) => ({ command, i, at: servedAt.get(sessionOf(command)) ?? 0 }))
     .sort((a, b) => a.at - b.at || a.i - b.i);
   for (const { command, i } of inOrder) {
-    const behindItsOwn = queue.slice(0, i).some((earlier) => sessionOf(earlier) === sessionOf(command) && conflicts(earlier, command));
+    const behindItsOwn = queue.slice(0, i).some((earlier) => inOneRow(earlier, command));
     if (behindItsOwn) continue;
     if (!inTheWay(command, runs, { ...state, servedAt })) return i;
     // A command that runs alone would never find Safari empty if others kept passing it.
@@ -401,9 +404,26 @@ export function emptyAnswer({ type, reads = false }) {
     : { code: "MAYBE_RAN", ran: "maybe", message: `The page took the ${plain(type)} and gave no answer: it may have moved on in that moment. It may have happened: look at the page before repeating it.` };
 }
 
+/**
+ * The answer was larger than one call can bring back, `most` MB, and is lost. What was asked for has happened, so nobody
+ * does it again to get the same answer, and AppleScript, which brings back no more than that either, does not try.
+ */
+export function tooLargeAnswer({ type, reads = false, most }) {
+  const done = type === "evaluate" ? "The script ran" : reads ? `${ABOUT_TABS.has(type) ? "The Safari extension" : "The page"} answered ${tool(type)}` : `The ${plain(type)} was done`;
+  const next = type === "evaluate"
+    ? "Let the script return less: only the values you need, or one part of a long text, with .slice(0, 1000000)."
+    : "Ask for less: one part of the page with a selector, a smaller limit, or only the values you need with safari_evaluate.";
+  return { code: "MAYBE_RAN", ran: "yes", message: `${done}, but its answer is larger than ${most} MB, the most that one call brings back, so it is lost. ${next}` };
+}
+
 /** What every call is told while the person at the Mac has paused the agents. */
 export function pausedAnswer(hold) {
   return { code: "PAUSED_BY_USER", ran: "no", message: pauseText(untilWords(hold)) };
+}
+
+/** What ends a call that its caller took back while it waited: the client cancelled it, or the shell it came from is gone. */
+export function takenBackAnswer() {
+  return { code: "TAKEN_BACK", ran: "no", message: "Nothing ran. This call was taken back before its turn came: send it again if it is still wanted." };
 }
 
 /** The answer as the error a command ends with. `dispatched` is whether a worker took the command. */
@@ -453,7 +473,7 @@ export const hasNoPage = (error) => /^(?:PAGE_NOT_OPENED|NO_ANSWER_YET|NO_PAGE)$
  * Whether an answer is the last word, so that nobody tries the same thing through AppleScript: the person
  * stopped it, or the tab has no page, for AppleScript either.
  */
-export const isFinal = (error) => hasNoPage(error) || /^(?:PAUSED_BY_USER|SITE_ACCESS|BLOCKED)$/.test(error?.code || "");
+export const isFinal = (error) => hasNoPage(error) || /^(?:PAUSED_BY_USER|SITE_ACCESS|BLOCKED|TAKEN_BACK)$/.test(error?.code || "");
 
 // ---------- what the log and safari_doctor say ----------
 

@@ -44,6 +44,7 @@ function call(port, method, path, headers = {}, body = undefined) {
   const reply = new Promise((resolve, reject) => {
     const req = request({ host: "127.0.0.1", port, method, path, headers, agent: false }, (res) => {
       let text = "";
+      res.setEncoding("utf8");
       res.on("data", (chunk) => { text += chunk; });
       res.on("end", () => {
         let parsed = text;
@@ -256,16 +257,26 @@ export async function startServer(t, { step = 100, mac = makeMac(t, step), port 
       return { status: code, ...body, took: clock.now() - started };
     },
 
-    /** An agent with the MCP tools: tool(name, args) resolves to { text, isError, took }. `signal` takes the call back. */
+    /** A command of a shell, the way cli.js sends it: `body` has its steps. gone() on what this returns hangs up, as Ctrl-C does. */
+    shell: (body) => call(bridge, "POST", "/cli",
+      { "Content-Type": "application/json", "x-local-token": mac.secret(".safari-mcp-proxy-token") }, { v: 1, caller: "0123456789abcdef", ...body }),
+
+    /**
+     * An agent with the MCP tools: tool(name, args) resolves to { text, isError, took }. `signal` takes the call back,
+     * `patience` is how long its client waits for an answer. tool.leave() ends the agent's session, and tool.client.close()
+     * only hangs up.
+     */
     async agent(name = "test-agent") {
       const client = new Client({ name, version: "0.0.0" });
-      await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${httpPort}/mcp`)));
+      const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${httpPort}/mcp`));
+      await client.connect(transport);
       clients.push(client);
-      return async (tool, args = {}, { signal } = {}) => {
+      const use = async (tool, args = {}, { signal, patience } = {}) => {
         const started = clock.now();
-        const reply = /** @type {any} */ (await client.callTool({ name: tool, arguments: args }, undefined, { signal }));
+        const reply = /** @type {any} */ (await client.callTool({ name: tool, arguments: args }, undefined, { signal, timeout: patience }));
         return { text: reply.content.map((part) => part.text).join("\n"), isError: Boolean(reply.isError), took: clock.now() - started };
       };
+      return Object.assign(use, { client, leave: () => transport.terminateSession() });
     },
 
     /**

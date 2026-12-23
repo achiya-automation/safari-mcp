@@ -236,6 +236,282 @@ describe("the line to Safari", TOGETHER, () => {
     });
   });
 
+  // Before, the clicks waited for their turn and then landed one after the other, although their caller had pressed Esc.
+  describe("a call that its caller took back never begins", TOGETHER, () => {
+    const PAY = { selector: "#pay" };
+    /** Whether the client still heard of a call. */
+    const heard = (call) => call.then(() => "answered", () => "taken back");
+    /** The next thing the worker is asked is the click of `agent` that is still wanted, and after it there is nothing. */
+    async function onlyWhatIsWanted(agent, worker) {
+      const wanted = agent("safari_click", { selector: "#ok" });
+      const command = await worker.take();
+      assert.deepEqual([command.type, command.payload.selector], ["click", "#ok"]);
+      await worker.answer(command, { ok: true });
+      assert.equal((await wanted).text, '{"ok":true}');
+      assert.equal(await worker.next(), null);
+    }
+
+    for (const [where, second] of [["through the server that has the extension", false], ["through the server of a second client", true]]) {
+      test(`four clicks behind a script, ${where}`, async (t) => {
+        const { server, worker } = await ready(t);
+        const agent = await withTab(second ? await startServer(t, { mac: server.mac, port: server.port }) : server, worker);
+        const esc = new AbortController();
+        const calls = [agent("safari_evaluate", { script: "1" }, { signal: esc.signal })];
+        const running = await worker.take();
+        for (let i = 0; i < 4; i++) calls.push(agent("safari_click", PAY, { signal: esc.signal }));
+        await server.secs(2);
+        esc.abort("Esc");
+        assert.deepEqual(await Promise.all(calls.map(heard)), Array(5).fill("taken back"));
+        await server.secs(2);
+        await worker.answer(running, "1"); // what had begun runs to its end
+        await onlyWhatIsWanted(agent, worker);
+        assert.match((await failures(server, 4)).join("\n"), /^(click failed \(TAKEN_BACK\): waited [2-4]\.\d s, never started\n?){4}$/);
+      });
+    }
+
+    test("a click of a second client whose server is gone", async (t) => {
+      const { server, worker } = await ready(t);
+      const second = await startServer(t, { mac: server.mac, port: server.port });
+      const [agent, theirs] = [await withTab(server, worker, 1), await withTab(second, worker, 2)];
+      const script = agent("safari_evaluate", { script: "1" });
+      const running = await worker.take();
+      const click = heard(theirs("safari_click", PAY));
+      await server.secs(2);
+      await second.stop();
+      await click;
+      await server.secs(2);
+      await worker.answer(running, "1");
+      assert.equal((await script).text, "1");
+      await onlyWhatIsWanted(agent, worker);
+    });
+
+    test("a call that waits for the extension to come back", async (t) => {
+      const server = await startServer(t);
+      const [gone, stays] = [await server.agent(), await server.agent()];
+      const esc = new AbortController();
+      const taken = heard(gone("safari_new_tab", { url: "https://example.com/gone" }, { signal: esc.signal }));
+      await server.secs(2);
+      const wanted = stays("safari_new_tab", { url: "https://example.com/stays" });
+      await server.secs(3);
+      esc.abort("Esc");
+      assert.equal(await taken, "taken back");
+      await server.secs(3);
+      const worker = server.worker();
+      await worker.connect();
+      const command = await worker.take();
+      assert.equal(command.payload.url, "https://example.com/stays");
+      await worker.answer(command, opened(command));
+      assert.equal((await wanted).isError, false);
+      assert.equal(await worker.next(), null);
+    });
+
+    for (const [why, take] of [
+      ["when its client takes the script back", async (server, esc) => { await server.secs(3); esc.abort("Esc"); }],
+      ["when the time of the script is over", async () => {}],
+    ]) {
+      test(`a step of a script that waits for its turn, ${why}`, async (t) => {
+        const { server, worker } = await ready(t);
+        const [other, agent] = [await withTab(server, worker, 1), await withTab(server, worker, 2)];
+        const slow = other("safari_evaluate", { script: "1" });
+        const running = await worker.take();
+        const esc = new AbortController();
+        const script = heard(agent("safari_run_script", { steps: [{ do: "click", ...PAY }, { do: "click", ...PAY }], timeout: 6000 }, { signal: esc.signal }));
+        await take(server, esc);
+        await script;
+        await server.secs(2);
+        await worker.answer(running, "1");
+        assert.equal((await slow).text, "1");
+        await onlyWhatIsWanted(agent, worker);
+      });
+    }
+
+    test("a command of a shell that was ended with Ctrl-C", async (t) => {
+      const { server, worker } = await ready(t);
+      const agent = await withTab(server, worker);
+      const slow = agent("safari_evaluate", { script: "1" });
+      const running = await worker.take();
+      const click = server.shell({ steps: [{ do: "click", ...PAY, receipt: opened(running, 2).receipt }] });
+      await server.secs(3);
+      click.gone();
+      await assert.rejects(click);
+      await server.secs(2);
+      await worker.answer(running, "1");
+      assert.equal((await slow).text, "1");
+      await onlyWhatIsWanted(agent, worker);
+    });
+
+    test("but the tabs of a session that ends are closed all the same", async (t) => {
+      const { server, worker } = await ready(t);
+      const agent = await withTab(server, worker);
+      void heard(agent("safari_click", PAY));
+      const running = await worker.take();
+      await agent.leave();
+      await worker.answer(running, { ok: true });
+      const close = await worker.take();
+      assert.deepEqual([close.type, close.payload.receipt], ["close_tab", opened(running).receipt]);
+      await worker.answer(close, "Tab closed");
+    });
+  });
+
+  // As one command it kept its tab, and a lane, for its whole time: long-wait.js.
+  describe("a wait for something on a page", TOGETHER, () => {
+    const SAVED = { selector: "#saved" };
+    const notThere = (ms) => `TIMEOUT after ${ms}ms waiting for selector: #saved`;
+    /** The page looks for as long as it is asked to, and does not find it. */
+    async function looks(server, worker, command) {
+      assert.equal(command.type, "wait_for");
+      await server.secs(command.payload.timeout / 1000);
+      await worker.answer(command, notThere(command.payload.timeout));
+    }
+    /** Serves every command until `last` is answered, and gives the commands in their order. */
+    async function serve(server, worker, last) {
+      const served = [];
+      let over = false;
+      void last.finally(() => { over = true; });
+      while (!over) {
+        const command = await Promise.race([worker.take(), last]);
+        if (!command.type) break;
+        served.push(command.type);
+        if (command.type === "wait_for") await looks(server, worker, command);
+        else await worker.answer(command, { ok: true });
+        await server.secs(0.5);
+      }
+      return served;
+    }
+
+    for (const [where, second] of [["through the server that has the extension", false], ["through the server of a second client", true]]) {
+      const starts = async (t) => {
+        const { server, worker } = await ready(t);
+        const agent = await withTab(second ? await startServer(t, { mac: server.mac, port: server.port }) : server, worker);
+        return { server, worker, agent };
+      };
+
+      test(`its tab is free a few seconds after its caller took it back, ${where}`, async (t) => {
+        const { server, worker, agent } = await starts(t);
+        const esc = new AbortController();
+        const gone = agent("safari_wait_for", { ...SAVED, timeout: 40_000 }, { signal: esc.signal }).catch(() => "taken back");
+        const running = await worker.take();
+        await server.secs(1);
+        esc.abort("Esc");
+        assert.equal(await gone, "taken back");
+        const next = agent("safari_click", { selector: "#ok" }); // it was told after 19 s that the wait had its tab
+        await looks(server, worker, running);
+        const command = await worker.take();
+        assert.equal(command.type, "click");
+        await worker.answer(command, { ok: true });
+        const { text, took } = await next;
+        assert.equal(text, '{"ok":true}');
+        assert.ok(took < 8, `${took} s`);
+        assert.equal(await worker.next(), null, "nobody waits any more");
+      });
+
+      test(`a pause ends it, ${where}`, async (t) => {
+        const { server, worker, agent } = await starts(t);
+        const wait = agent("safari_wait_for", { ...SAVED, timeout: 40_000 });
+        const running = await worker.take();
+        server.mac.pause(new Date(2030, 0, 1, 14, 30).getTime());
+        await looks(server, worker, running);
+        const { text, isError, took } = await wait;
+        about(5, took);
+        assert.equal(isError, true);
+        assert.match(text, /^PAUSED_BY_USER until 14:30\. The user paused browser agents/);
+      });
+    }
+
+    // One command may run for three minutes, and a server that works through another one sends its waits in longer pieces.
+    test("it may take longer than one command may", async (t) => {
+      const { server, worker } = await ready(t, { step: 2000 });
+      const agent = await withTab(await startServer(t, { mac: server.mac, port: server.port }), worker);
+      const wait = agent("safari_wait_for", { ...SAVED, timeout: 190_000 }, { patience: 400_000 });
+      await serve(server, worker, wait);
+      const { text, took } = await wait;
+      assert.match(text, /^TIMEOUT after (?:19|2[0-4])\d{4}ms waiting for selector: #saved$/);
+      assert.ok(took >= 190 && took < 250, `${took} s`);
+    });
+
+    test("another call in its tab has its turn between two pieces", async (t) => {
+      const { server, worker } = await ready(t);
+      const agent = await withTab(server, worker);
+      const wait = agent("safari_wait_for", { ...SAVED, timeout: 15_000 });
+      const running = await worker.take();
+      await server.secs(2);
+      const click = agent("safari_click", { selector: "#ok" });
+      await looks(server, worker, running);
+      assert.deepEqual((await serve(server, worker, wait)).slice(0, 2), ["click", "wait_for"]);
+      assert.ok((await click).took < 8);
+      assert.match((await wait).text, /^TIMEOUT after 1[5-9]\d{3}ms/);
+    });
+
+    test("what was sent together with it stays behind it, and has its turn when the wait is old", async (t) => {
+      const { server, worker } = await ready(t);
+      const agent = await withTab(server, worker);
+      const short = [agent("safari_wait_for", { ...SAVED, timeout: 9000 }), agent("safari_read_page")];
+      assert.deepEqual(await serve(server, worker, Promise.all(short)), ["wait_for", "wait_for", "read_page"]);
+      const long = [agent("safari_wait_for", { ...SAVED, timeout: 40_000 }), agent("safari_read_page")];
+      const served = await serve(server, worker, Promise.all(long));
+      const at = served.indexOf("read_page");
+      assert.ok(at >= 3 && at <= 4, served.join(", "));
+      assert.equal((await long[1]).isError, false, "it was told after 20 s that nothing ran");
+    });
+
+    test("three of them leave room for the other calls of their agent", async (t) => {
+      const { server, worker } = await ready(t, { can: "lanes" });
+      const agent = await withTab(server, worker, 1);
+      for (const n of [2, 3, 4]) {
+        const opening = agent("safari_new_tab", { url: "https://example.com/" });
+        const command = await worker.take();
+        await worker.answer(command, opened(command, n));
+        await opening;
+      }
+      const receipt = (n) => ({ receipt: `r_${String(n).padStart(32, "0")}` });
+      const esc = new AbortController();
+      for (const n of [1, 2, 3]) agent("safari_wait_for", { ...SAVED, timeout: 60_000, ...receipt(n) }, { signal: esc.signal }).catch(() => {});
+      const running = [await worker.take(), await worker.take(), await worker.take()];
+      const click = agent("safari_click", { selector: "#ok", ...receipt(4) }); // it was told after 19 s that all lanes were taken
+      await Promise.all(running.map((command) => looks(server, worker, command)));
+      let command = await worker.take();
+      if (command.type === "wait_for") command = await worker.take();
+      if (command.type === "wait_for") command = await worker.take();
+      assert.equal(command.type, "click");
+      await worker.answer(command, { ok: true });
+      assert.ok((await click).took < 8);
+      esc.abort("Esc");
+    });
+
+    test("it goes on, on its own clock, when its tab moves on to another site", async (t) => {
+      const { server, worker } = await ready(t);
+      const agent = await withTab(server, worker);
+      const wait = agent("safari_wait_for", { ...SAVED, timeout: 12_000 });
+      await looks(server, worker, await worker.take());
+      await worker.answer(await worker.take(), new Error("Tab safety: receipt is forged, stale, ambiguous, or not valid for this origin"));
+      const renewal = await worker.take();
+      assert.equal(renewal.type, "get_tab_receipt");
+      const fresh = `r_${"9".repeat(32)}`;
+      await worker.answer(renewal, { index: 1, receipt: fresh, url: "https://login.example.org/", title: "Sign in" });
+      const next = await worker.take();
+      assert.deepEqual([next.type, next.payload.receipt, next.payload.timeout], ["wait_for", fresh, 5000]);
+      await looks(server, worker, next);
+      const last = await worker.take();
+      assert.ok(last.payload.timeout < 2000, `${last.payload.timeout} ms are left`);
+      await worker.answer(last, "Found: #saved");
+      const { text } = await wait;
+      assert.match(text, /^Found: #saved\nThe tab had moved from https:\/\/example\.com to https:\/\/login\.example\.org\/, so this call ran there; its receipt still works\.$/);
+    });
+
+    test("a page that is busy for a while does not end it", async (t) => {
+      const { server, worker } = await ready(t);
+      const agent = await withTab(server, worker);
+      const wait = agent("safari_wait_for", { ...SAVED, timeout: 60_000 });
+      const busy = await worker.take();
+      await server.secs(15);
+      await worker.answer(busy, new Error("execInTab failed: injection stalled in both MAIN and ISOLATED worlds (the page is not answering)"));
+      const command = await worker.take();
+      assert.equal(command.type, "wait_for");
+      await worker.answer(command, "Found: #saved");
+      assert.deepEqual([(await wait).text, (await wait).isError], ["Found: #saved", false]);
+    });
+  });
+
   describe("a tool call while the extension is away, in a named profile", TOGETHER, () => {
     test("it waits, and the calls run in the order they came once the extension is back", async (t) => {
       const server = await startServer(t);
@@ -333,6 +609,27 @@ describe("the line to Safari", TOGETHER, () => {
         assert.doesNotMatch(server.log(), /falling back to AppleScript/);
       });
     }
+
+    // The bridge used to refuse it without a word: the caller waited for 30 s and heard that the page had not answered, and
+    // whoever wanted the same tab was told for 20 s that it was busy.
+    test("an answer that is larger than one call brings back: the caller hears it at once, and how to ask for less", async (t) => {
+      const { server, worker } = await ready(t, { profile: "" });
+      const agent = await withTab(server, worker);
+      const script = agent("safari_evaluate", { script: "document.documentElement.outerHTML" });
+      const running = await worker.take();
+      const next = agent("safari_click", { ref: "1_1" });
+      await worker.answer(running, "x".repeat(11 * 1024 * 1024)).catch(() => {}); // the bridge hangs up in the middle of it
+      const { text, isError, took } = await script;
+      assert.equal(isError, true);
+      assert.equal(text, "The script ran, but its answer is larger than 10 MB, the most that one call brings back, so it is lost. " +
+        "Let the script return less: only the values you need, or one part of a long text, with .slice(0, 1000000).");
+      assert.ok(took < 10, `${took.toFixed(1)} s`);
+      const click = await worker.take();
+      assert.equal(click.type, "click", "the tab is free for the next call");
+      await worker.answer(click, "Clicked");
+      assert.ok((await next).took < 15);
+      assert.doesNotMatch(server.log(), /falling back to AppleScript/, "it is not run a second time");
+    });
 
     test("without a profile AppleScript still does what surely did not run", async (t) => {
       const { server, worker } = await ready(t, { profile: "" });

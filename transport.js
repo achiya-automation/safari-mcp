@@ -13,6 +13,7 @@ import { sessionCtx } from "./session-context.js";
 import { _dropSession } from "./safari.js";
 
 const DEFAULT_HTTP_PORT = 9225; // distinct from the 9224 Safari-extension port
+const FORGOTTEN_AFTER_MS = 7 * 24 * 60 * 60_000;
 
 // Pure decision: env -> transport plan. No side effects, so it's trivially testable and the
 // stdio/HTTP branch is provable in isolation before any socket is opened.
@@ -112,6 +113,19 @@ export async function startTransport(createMcpServer, env = process.env, hooks =
       }, Math.min(60_000, idleMs / 2))
     : null;
   reaper?.unref();
+  // Most clients only hang up, they send no DELETE. What is kept of such a session goes after a week, without onSessionClosed:
+  // its tabs are not touched. A client that is only quiet has a line open all the time, its event stream, and one that comes
+  // back later still hears that its session is gone (404) and starts a new one.
+  const lines = new Map(); // of each session: how many answers are open, and since when there has been none
+  const forgetOldSessions = () => {
+    for (const [id, { open, since }] of lines) {
+      if (open || Date.now() - since < FORGOTTEN_AFTER_MS) continue;
+      const transport = transports.get(id);
+      for (const kept of [transports, lastSeen, lines]) kept.delete(id);
+      _dropSession(id);
+      transport.close().catch(() => {});
+    }
+  };
 
   const httpServer = createServer(async (req, res) => {
     try {
@@ -156,8 +170,10 @@ export async function startTransport(createMcpServer, env = process.env, hooks =
         transport = new StreamableHTTPServerTransport({
           sessionIdGenerator: () => randomUUID(),
           onsessioninitialized: (id) => {
+            if (!reaper) forgetOldSessions(); // the memory grows when an agent comes, so there is no need for a timer
             transports.set(id, transport);
             lastSeen.set(id, Date.now());
+            lines.set(id, { open: 0, since: Date.now() });
           },
         });
         transport.onclose = () => {
@@ -165,6 +181,7 @@ export async function startTransport(createMcpServer, env = process.env, hooks =
           if (!id || !transports.has(id)) return; // already ended
           transports.delete(id);
           lastSeen.delete(id);
+          lines.delete(id);
           _dropSession(id);
           Promise.resolve().then(() => hooks.onSessionClosed?.(id)).catch(() => {});
         };
@@ -193,7 +210,12 @@ export async function startTransport(createMcpServer, env = process.env, hooks =
         return;
       }
 
-      if (sid && lastSeen.has(sid)) lastSeen.set(sid, Date.now());
+      if (sid && lastSeen.has(sid)) {
+        lastSeen.set(sid, Date.now());
+        const line = lines.get(sid);
+        line.open += 1;
+        res.once("close", () => { line.open -= 1; line.since = Date.now(); });
+      }
       await sessionCtx.run({ sessionId: sid ?? "_init" }, () => transport.handleRequest(req, res, body));
     } catch {
       if (!res.headersSent) {

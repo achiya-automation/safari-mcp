@@ -5,6 +5,7 @@
 //
 // Extension transport: HTTP polling (Safari — WebSocket blocked by Apple)
 
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { planTransport, settingPath, startTransport } from "./transport.js";
@@ -45,8 +46,9 @@ import { safariSessionHint } from "./safari-session-hint.js";
 import { createStaleWorkerPolicy, leaseBuildVerdict, LEASE_BUILD_PREFERENCE_MS, HOME_CONTEXT_ALIVE_MS } from "./worker-upgrade.js";
 import {
   LINE_TICK_MS, MAX_LANES, MAX_WAIT_MS, WAKE_WAIT_MS,
-  createLine, emptyAnswer, failureLine, hasNoPage, isFinal, lineError, lineReport, noAnswer, patience, pausedAnswer, withAnswer,
+  createLine, emptyAnswer, failureLine, hasNoPage, inOneRow, isFinal, lineError, lineReport, noAnswer, patience, pausedAnswer, takenBackAnswer, tooLargeAnswer, withAnswer,
 } from "./lane.js";
+import { PIECE_MS, PROXIED_PIECE_MS, keepsItsPlace, waitInPieces } from "./long-wait.js";
 import {
   createLedger as createWorkerLedger,
   noteConnect as ledgerNoteConnect,
@@ -208,7 +210,7 @@ function _contentWakeTokenMatches(given) {
 const SESSION_ID = _daemonSessionId();
 
 function _daemonSessionId() {
-  if (!process.env.SAFARI_MCP_HTTP) return randomUUID().slice(0, 8);
+  if (planTransport(process.env).kind !== "http") return randomUUID().slice(0, 8);
   const file = join(OWNERSHIP_DIR, "daemon-session-id");
   try {
     const existing = readFileSync(file, "utf8").trim();
@@ -257,7 +259,7 @@ async function _closeTrackedTab(info) {
   if (receipt) {
     if (!_extensionConnected || (_preferAppleScript && !_profileExtensionVerified)) return "failed";
     const send = (type, token) =>
-      sendToExtension(type, { receipt: token, sessionId: info.sessionId }, _commandTimeouts.close_tab);
+      sendToExtension(type, { receipt: token, sessionId: info.sessionId }, _commandTimeouts.close_tab, { goesOn: true });
     try {
       await send("close_tab", receipt);
       return "closed";
@@ -806,11 +808,13 @@ async function _extensionBridgeReport() {
 // profile window was closed, so no AppleScript/UI-scripting recovery is needed.
 //
 // Waits for that worker: true once it is here, false when the time is over. It is woken at once, the
-// wait ends the moment it is back, and a pause ends it with the reply every call gets then.
+// wait ends the moment it is back, and a pause ends it with the reply every call gets then. So does the
+// caller, by taking its call back.
 async function _waitForVerifiedProfileExtension(timeoutMs, type = "") {
   // Someone who never connected the extension should hear the next step now, not in half a minute.
   if (safari.EXTENSION_ONLY && !_setup.known()) return false;
   const until = Date.now() + Math.min(timeoutMs, MAX_WAIT_MS);
+  const signal = sessionCtx.getStore()?.signal; // read here: whoever looks again may be another call
   return new Promise((resolve, reject) => {
     let timer = null;
     const end = (settle, value) => {
@@ -823,6 +827,7 @@ async function _waitForVerifiedProfileExtension(timeoutMs, type = "") {
       if (_extensionConnected && _profileExtensionVerified) return end(resolve, true);
       const left = until - Date.now();
       if (left <= 0) return end(resolve, false);
+      if (signal?.aborted) return end(reject, lineError(takenBackAnswer()));
       try { _endIfPaused(type); } catch (paused) { return end(reject, paused); }
       _wakeWorker("a call waits");
       timer = setTimeout(look, Math.min(left, LINE_TICK_MS));
@@ -1246,6 +1251,7 @@ function _namedInBeat(body) {
 
 function _dequeueHttpCommand(workerId) {
   _heedThePause();
+  _dropTakenBack();
   const now = Date.now();
   // A worker that answered its reload is on its way out, and what it took now would go with it.
   if (_reloadHttpWorkerHandoff?.armed && _reloadHttpWorkerHandoff.expiresAt >= now) return null;
@@ -1333,18 +1339,32 @@ function _endIfPaused(type) {
   if (!HARMLESS.has(type)) _control.whileWaiting();
 }
 
+/** For a call that is about to do something without the extension: throws when its caller took it back. */
+function _endIfTakenBack() {
+  if (sessionCtx.getStore()?.signal?.aborted) throw lineError(takenBackAnswer());
+}
+
 /** Waiting ends at once when the person pauses the agents. What runs already is not taken back. */
 function _heedThePause() {
   const hold = _commandQueue.length ? _pauseHold() : null;
   if (hold) _dropQueuedCommands((type) => !HARMLESS.has(type), () => lineError(pausedAnswer(hold)));
 }
 
-// Looks at the calls that wait: once a second, and only while any do. What ends a wait is its own
-// time, a command that holds Safari for long, or a pause, and none of them comes with an event.
+/**
+ * A call that its caller took back while it waited never begins. A person who presses Esc would otherwise see
+ * the clicks of that agent land one after the other, seconds later. What a worker has runs to its end.
+ */
+function _dropTakenBack() {
+  for (const { id } of [..._commandQueue]) if (_pendingRequests.get(id)?.signal?.aborted) _failCommand(id, lineError(takenBackAnswer()));
+}
+
+// Looks at the calls that wait: once a second, and only while any do. What ends a wait is its own time,
+// a command that holds Safari for long, a pause, or its caller, and none of them has to bring an event.
 let _lineTimer = null;
 function _lookAtTheLine() {
   clearTimeout(_lineTimer);
   _heedThePause();
+  _dropTakenBack();
   const now = Date.now();
   const atOnce = _commandsAtOnce();
   const waiting = _commandQueue.length;
@@ -1468,13 +1488,14 @@ const _control = createControl({
   dropQueued: _dropQueuedCommands,
   closeTab: (tab) => _oneCloseAtATime(() => _closeTrackedTab(tab)),
   forgetTab: _untrackTab,
-  send: (type, payload, timeoutMs) => sendToExtension(type, payload, timeoutMs),
+  send: (type, payload, timeoutMs) => sendToExtension(type, payload, timeoutMs, { goesOn: true }),
+  endIfTakenBack: _endIfTakenBack, takenBack: _peerTookBack,
   wake: (why) => _wakeWorker(why),
   reconnect: () => _wakeWorker("the person asked"),
   notices: process.env.SAFARI_MCP_NOTICES !== "off",
   // In the background, without a window. An app from before the notices does not know the address: `open` then
-  // fails, and nothing happens.
-  openApp: () => execFile("/usr/bin/open", ["-g", "safari-mcp-app:notices"], { timeout: 10_000 }, () => {}),
+  // fails, and nothing happens. Where macOS starts no program at all, Node throws, and from a timer that would end the server.
+  openApp: () => { try { execFile("/usr/bin/open", ["-g", "safari-mcp-app:notices"], { timeout: 10_000 }, () => {}); } catch {} },
 });
 // Null, or { by, until } while the person has paused the agents. A wait for the extension ends early then.
 function _pauseHold() {
@@ -1684,6 +1705,7 @@ try {
       }
       let body = "";
       let bodyTooLarge = false;
+      req.setEncoding("utf8");
       req.on("data", (chunk) => {
         if (bodyTooLarge) return;
         body += chunk;
@@ -1828,7 +1850,8 @@ try {
       if (!respondingWorkerId) return;
       let body = "";
       let bodyTooLarge = false; // 'end' can still fire after destroy() — never parse/respond then
-      req.on("data", (chunk) => { if (bodyTooLarge || res.headersSent) return; body += chunk; if (body.length > MAX_BODY_SIZE) { bodyTooLarge = true; res.writeHead(413); res.end("Payload too large"); req.destroy(); } });
+      req.setEncoding("utf8");
+      req.on("data", (chunk) => { if (bodyTooLarge || res.headersSent) return; body += chunk; if (body.length > MAX_BODY_SIZE) { bodyTooLarge = true; res.writeHead(413); res.end("Payload too large"); req.destroy(); _loseAnswer(body, respondingWorkerId); } });
       req.on("end", () => {
         if (bodyTooLarge) return;
         let accepted = false;
@@ -1840,7 +1863,7 @@ try {
         } catch {}
         res.writeHead(accepted ? 200 : 409);
         res.end(accepted ? "ok" : "Result was not accepted");
-        _wakeHttpPolls(); // what waited for this one may go now
+        setImmediate(_wakeHttpPolls); // what waited for this one may go now, once a wait could send its next piece (long-wait.js)
       });
       return;
     }
@@ -1946,6 +1969,7 @@ try {
       const heartbeatingWorkerId = _requireActiveHttpWorker(req, res);
       if (!heartbeatingWorkerId) return;
       let body = "";
+      req.setEncoding("utf8");
       req.on("data", (chunk) => { if (body.length < 4096) body += chunk; });
       req.on("end", () => {
         const named = _namedInBeat(body);
@@ -2033,6 +2057,7 @@ try {
       }
       let body = "";
       let bodyTooLarge = false; // 'end' can still fire after destroy() — never parse/respond then
+      req.setEncoding("utf8");
       req.on("data", (chunk) => { if (bodyTooLarge || res.headersSent) return; body += chunk; if (body.length > MAX_BODY_SIZE) { bodyTooLarge = true; res.writeHead(413); res.end("Payload too large"); req.destroy(); } });
       req.on("end", async () => {
         if (bodyTooLarge) return;
@@ -2146,15 +2171,22 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow", provenId)}
       }
       let body = "";
       let bodyTooLarge = false; // 'end' can still fire after destroy() — never parse/respond then
+      req.setEncoding("utf8");
       req.on("data", (chunk) => { if (bodyTooLarge || res.headersSent) return; body += chunk; if (body.length > MAX_BODY_SIZE) { bodyTooLarge = true; res.writeHead(413); res.end("Payload too large"); req.destroy(); } });
       req.on("end", async () => {
         if (bodyTooLarge) return;
         let call = { as: "", reads: false, waited: 0 };
         let tellWait = false; // only a server that says how long its call has waited hears how long it did in the end
+        let id = "";
         _peerCalls += 1;
         try {
-          const { type, payload, profile = "", as = type, reads, waited, agent, task, idleMin } = JSON.parse(body);
+          const { type, payload, profile = "", as = type, reads, waited, agent, task, idleMin, callId } = JSON.parse(body);
           tellWait = waited !== undefined;
+          id = String(callId || randomUUID());
+          const taken = _peersCall(id);
+          // Nobody is there any more to hear the answer. A server that ends closes its pages last, and may not wait for that.
+          res.on("close", () => { if (!res.writableEnded && !HARMLESS.has(type)) taken.abort(); });
+          const forPeer = (work) => sessionCtx.run({ signal: taken.signal }, work);
           const name = /^[a-z_]{1,40}$/.test(as) ? as : String(type);
           call = { as: name, reads: reads === true || _onlyReads(name), waited: Math.min(Math.max(Number(waited) || 0, 0), MAX_WAIT_MS) };
           const hostProfile = process.env.SAFARI_PROFILE || "";
@@ -2167,8 +2199,8 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow", provenId)}
           // not execute this host's tool bodies. Give a suspended worker time to
           // wake here, as they do: nothing was sent yet, so nothing is repeated.
           // The worker itself will create a background profile window if none exists.
-          if (_preferAppleScript) await _untilExtensionIsBack(name, call);
-          else if (type === "new_tab") await _waitForVerifiedProfileExtension(10500, type);
+          if (_preferAppleScript) await forPeer(() => _untilExtensionIsBack(name, call));
+          else if (type === "new_tab") await forPeer(() => _waitForVerifiedProfileExtension(10500, type));
           const timeout = _commandTimeouts[type] || 30000;
           const reloadHandoff = type === "reload_extension"
             ? _prepareReloadHttpWorkerHandoff()
@@ -2180,7 +2212,7 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow", provenId)}
           try {
             result = await _control.proxied(
               { type, payload, agent, task, idleMin },
-              async () => await sendToExtension(type, commandPayload, timeout, call)
+              () => forPeer(() => sendToExtension(type, commandPayload, timeout, call))
             );
           } catch (error) {
             if (reloadHandoff) _cancelReloadHttpWorkerHandoff(reloadHandoff);
@@ -2202,6 +2234,7 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow", provenId)}
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: message, dispatched, code, ran, waited: tellWait ? call.waited : undefined }));
         } finally {
+          _peersCalls.delete(id);
           _peerCalls -= 1;
           _peerHeardAt = Date.now();
         }
@@ -2304,12 +2337,30 @@ async function _checkPrimaryExtension() {
   _primaryCheckTimer = setTimeout(_checkPrimaryExtension, _extensionWaiters.size ? LINE_TICK_MS : 10000).unref();
 }
 
+// What other servers have under way here: the id each of them gave its command, and the controller that takes it back.
+const _peersCalls = new Map();
+function _peersCall(id) {
+  const call = _peersCalls.get(id) ?? new AbortController();
+  _peersCalls.set(id, call);
+  return call;
+}
+// It can be here before its command is, or after the answer, and then nothing else takes it out again.
+function _peerTookBack(id) {
+  if (!_peersCalls.has(id)) setTimeout(() => _peersCalls.delete(id), 60_000).unref?.();
+  _peersCall(id).abort();
+}
+
 // Send command to primary instance's extension via proxy
-async function _proxyToExtension(type, payload, timeoutMs = 30000, call = {}) {
+async function _proxyToExtension(type, payload, timeoutMs = 30000, call = {}, signal = undefined) {
   const { as = type, reads = _onlyReads(type), waited: before = 0 } = call;
   const from = Date.now();
+  // Its caller takes the call back: the primary hears it, and answers. The answer is awaited all the same, because what had
+  // begun over there has done something: the tab it opened, for one, is closed by whoever asked for it.
+  const callId = randomUUID();
+  const takeBack = () => void _control.takeBack(callId);
+  signal?.addEventListener("abort", takeBack, { once: true });
   try {
-    const reply = await _askPrimary({ type, payload, profile: process.env.SAFARI_PROFILE || "", as, reads, waited: before, ..._control.aboutCall() }, timeoutMs);
+    const reply = await _askPrimary({ type, payload, profile: process.env.SAFARI_PROFILE || "", as, reads, waited: before, callId, ..._control.aboutCall() }, timeoutMs);
     if (reply.waited > before) call.waited = reply.waited;
     if (!reply.error) return reply.result;
     const { error: message, dispatched, code, ran } = reply;
@@ -2319,6 +2370,8 @@ async function _proxyToExtension(type, payload, timeoutMs = 30000, call = {}) {
     const waited = error.dispatched === false ? took : (call.waited || 0) - before;
     if (type !== "pointer") console.error(`[Safari MCP] ${failureLine({ type: as, code: error.code, waitedMs: before + waited, ranMs: error.dispatched === false ? null : took - waited })}`);
     throw error;
+  } finally {
+    signal?.removeEventListener("abort", takeBack);
   }
 }
 
@@ -2638,6 +2691,18 @@ function _handleExtensionResponse(msg, respondingWorkerId = "") {
   return true;
 }
 
+/** An answer larger than the bridge takes is not read to its end. Its first words say whose it is, and that caller hears it at once. */
+function _loseAnswer(body, respondingWorkerId) {
+  const id = /^\{"type":"response","id":"([^"]+)"/.exec(body)?.[1];
+  _line.end(id); // the page is free again
+  const pending = _pendingRequests.get(id);
+  if (pending?.dispatchedWorkerId === respondingWorkerId) {
+    _failCommand(id, lineError(tooLargeAnswer({ type: pending.as, reads: pending.reads, most: MAX_BODY_SIZE / 1024 / 1024 }), true));
+    _waker.answered();
+  }
+  setImmediate(_wakeHttpPolls);
+}
+
 // Send command to extension (via WebSocket, HTTP command queue, or proxy to primary)
 // Thermal backpressure (opt-in). With SAFARI_MCP_THERMAL_FILE naming a JSON file whose `_t` is the chip
 // temperature and `_ts` its epoch seconds (e.g. a thermal monitor's latest sample), page-work commands wait
@@ -2674,15 +2739,18 @@ async function _thermalGate(type, call = {}) {
  * Sends a command to the extension and resolves with its result. A command that ends without one
  * rejects with { code, ran, dispatched, message } (lane.js): whether anything ran, and what to do next.
  *
- * `call` is the tool call the command belongs to: { as, reads, waited }. `as` is the name to give it
+ * `call` is the tool call the command belongs to: { as, reads, waited, goesOn }. `as` is the name to give it
  * in messages when the command's own is another one, `reads` whether it changes nothing, and `waited`
  * how long the call has waited so far. It is brought up to date here, so that a tool that sends more
- * than one command still waits no longer than one call may.
+ * than one command still waits no longer than one call may. `goesOn` says that the command is not the
+ * caller's own but the server's (a tab to close, a receipt to renew), and is sent although the caller took
+ * its call back.
  */
 function sendToExtension(type, payload = {}, timeoutMs = 30000, call = {}) {
+  const send = type === "wait_for" ? _sendWait : _sendToExtension;
   const reply = !_THERMAL_FILE || _THERMAL_FREE.has(type)
-    ? _sendToExtension(type, payload, timeoutMs, call)
-    : _thermalGate(type, call).then(() => _sendToExtension(type, payload, timeoutMs, call));
+    ? send(type, payload, timeoutMs, call)
+    : _thermalGate(type, call).then(() => send(type, payload, timeoutMs, call));
   // A password, one-time-code or card field is reported masked even by an extension built
   // before its page functions masked them (an installed app updates later than this server).
   return reply.then((result) => type === "read_page" && payload.selector
@@ -2690,14 +2758,30 @@ function sendToExtension(type, payload = {}, timeoutMs = 30000, call = {}) {
     : redactFieldValues(type, result));
 }
 
+/** A wait for something on a page goes in pieces, so that others have their turn between them (long-wait.js). */
+function _sendWait(type, payload, timeoutMs, call) {
+  return waitInPieces({
+    payload, call, now: Date.now,
+    piece: () => (!_isExtensionHost && _primaryHasExtension ? PROXIED_PIECE_MS : PIECE_MS),
+    async send(part, its) {
+      // It can go away between two of them. The first goes at once: what came in one go with the wait is right behind it.
+      if (_preferAppleScript && call.wait?.began) await _untilExtensionIsBack(type, its);
+      return await _sendToExtension(type, part, timeoutMs, its);
+    },
+    sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
+  });
+}
+
 function _sendToExtension(type, payload = {}, timeoutMs = 30000, call = {}) {
+  const signal = call.goesOn ? undefined : sessionCtx.getStore()?.signal;
+  if (signal?.aborted) return Promise.reject(lineError(takenBackAnswer()));
   const refused = _control.refuseCommand(type);
   if (refused) return Promise.reject(refused);
   const keptOut = _wall.hosts();
   if (keptOut.length) payload = { ...payload, keptOut };
   // If we're a secondary instance, proxy through primary
   if (!_isExtensionHost && _primaryHasExtension) {
-    return _proxyToExtension(type, payload, timeoutMs, call);
+    return _proxyToExtension(type, payload, timeoutMs, call, signal);
   }
 
   const { as = type, reads = _onlyReads(type) } = call;
@@ -2733,7 +2817,7 @@ function _sendToExtension(type, payload = {}, timeoutMs = 30000, call = {}) {
       _wakeHttpPolls();
     };
     const pending = {
-      as, reads, session: payload.sessionId || "", call, since, timeoutMs,
+      as, reads, session: payload.sessionId || "", call, signal, since, timeoutMs,
       // A short timeout is a caller that would rather go on without the answer.
       budget: timeoutMs < 30000 ? timeoutMs : MAX_WAIT_MS,
       resolve,
@@ -2763,8 +2847,10 @@ function _sendToExtension(type, payload = {}, timeoutMs = 30000, call = {}) {
       _startRun(pending, "", now);
       _extensionWs.send(JSON.stringify(command));
     } else {
-      // Otherwise, queue for HTTP polling
-      _commandQueue.push(command);
+      // Otherwise, queue for HTTP polling: at the end, or in its old place when it is the next piece of a wait
+      const keeps = (other) => inOneRow(other, command) && keepsItsPlace(call.wait, _pendingRequests.get(other.id)?.since, now);
+      const place = call.wait?.began ? _commandQueue.findIndex(keeps) : -1;
+      _commandQueue.splice(place < 0 ? _commandQueue.length : place, 0, command);
       _wakeHttpPolls();
       if (_commandQueue.length) _lookAtTheLine();
       // The pointer is drawn where a page is awake anyway. It is not worth waking anything for.
@@ -3644,7 +3730,7 @@ function _renewReceipt(receipt, from, marking) {
     let reason = "the extension gave no new one";
     try {
       const target = { receipt, sessionId: `${SESSION_ID}:${currentSessionId()}` };
-      const issued = _sanitizeTabResult(await sendToExtension("get_tab_receipt", target, 30000));
+      const issued = _sanitizeTabResult(await sendToExtension("get_tab_receipt", target, 30000, { goesOn: true }));
       if (issued?.receipt) {
         _aliasReceipt(receipt, issued.receipt);
         // safari.js may hold an address of this tab that the session never registered, where a redirect took an
@@ -3712,7 +3798,9 @@ async function _runTool(name, handler, args, extra) {
     if (args?.receipt && !_receiptToken(args.receipt)) {
       throw _tabError("nothing ran. This is not a whole receipt. Pass it exactly as safari_new_tab returned it, or leave it out to use this session's current tab.");
     }
-    const reply = await sessionCtx.run({ ...sessionCtx.getStore(), call }, () => handler(args, extra));
+    // `signal` is aborted once the client takes this call back. Everything that waits on the way to Safari asks it.
+    const signal = extra?.signal ?? sessionCtx.getStore()?.signal;
+    const reply = await sessionCtx.run({ ...sessionCtx.getStore(), call, signal }, () => handler(args, extra));
     _noteWhatWasSeen(name, args, reply);
     if (!call.moved || !Array.isArray(reply?.content)) return reply;
     return { ...reply, content: [...reply.content, { type: "text", text: `${itMoved()}, so this call ran there${itsReceipt}.` }] };
@@ -4402,34 +4490,45 @@ const _batchHost = createBatchHost({
   safeUrl: _safeUrlForOutput, missed: _isBatchSemanticFailure, noteTask, endSession: _endLook,
 });
 
-// The same steps from a shell (endpoint.js). Its tools belong to a server that no client is connected to, so each command
-// says itself who sent it.
-let _toolsOfShells = null;
-function _shellTools() {
-  if (_toolsOfShells) return _toolsOfShells;
-  _toolsOfShells = new Map();
-  buildServer(_toolsOfShells).server.getClientVersion = () => ({ name: sessionCtx.getStore()?.agent || "", version: "" });
-  return _toolsOfShells;
+// One set of the tools for the steps that come from a shell (endpoint.js) and for all agents of a shared server
+// (SAFARI_MCP_HTTP=1). It takes 700 KB: a set for each agent stayed in memory for good when its client only hung up. No client
+// is connected to the server it belongs to, so each call says itself who sent it.
+let _commonSet = null;
+function _commonTools() {
+  if (_commonSet) return _commonSet;
+  _commonSet = { tools: new Map(), answers: [] };
+  buildServer(_commonSet.tools, _commonSet.answers).server.getClientVersion = () => ({ name: sessionCtx.getStore()?.agent || "", version: "" });
+  return _commonSet;
+}
+
+/** What one agent of a shared server is connected to: a line of its own to the tools of all. */
+function _serverOfAgent() {
+  const server = new Server(_SERVER_INFO, { instructions: SERVER_INSTRUCTIONS, capabilities: { tools: { listChanged: true } } });
+  for (const [question, answer] of _commonTools().answers) {
+    server.setRequestHandler(question, (request, extra) =>
+      sessionCtx.run({ ...sessionCtx.getStore(), agent: server.getClientVersion()?.name }, () => answer(request, extra)));
+  }
+  return server;
 }
 const _commandLine = createCommandLine({
   authorized: (req) => _tokenMatches(req.headers["x-local-token"]), maxBody: MAX_BODY_SIZE, context: sessionCtx, wall: _wall,
-  hostFor: (signal) => { _noteWork(); return _batchHost(_shellTools(), { signal }, _shellHoldsTo); },
+  hostFor: (signal) => { _noteWork(); return _batchHost(_commonTools().tools, { signal }, _shellHoldsTo); },
   tabsOf: (session) => _sessionTabs(`${SESSION_ID}:${session}`), asks: (session) => _control.hasAsk(`${SESSION_ID}:${session}`),
   forget: (receipt) => { for (const [key, info] of _openedTabs) if (receipt && _receiptToken(info.receipt) === receipt) _untrackTab(key); },
   fresh: _receiptToken, howItClosed: _howItClosed, safeUrl: _safeUrlForOutput, endSession: _endLook,
 });
 
 // `tools` receives every tool by its name, as a client's call reaches it: what a step of safari_run_script can be. Those that
-// SAFARI_MCP_TOOLS leaves out are among them.
-function buildServer(tools = new Map()) {
-const server = new McpServer(
-  {
-    name: "safari-mcp",
-    version: _pkgVersion,
-    description: "Safari browser automation - lightweight, keeps logins",
-  },
-  { instructions: SERVER_INSTRUCTIONS },
-);
+// SAFARI_MCP_TOOLS leaves out are among them. `answers` receives what the server says to tools/list and tools/call.
+const _SERVER_INFO = {
+  name: "safari-mcp",
+  version: _pkgVersion,
+  description: "Safari browser automation - lightweight, keeps logins",
+};
+function buildServer(tools = new Map(), answers = []) {
+const server = new McpServer(_SERVER_INFO, { instructions: SERVER_INSTRUCTIONS });
+const setAnswer = server.server.setRequestHandler.bind(server.server);
+server.server.setRequestHandler = (question, answer) => { answers.push([question, answer]); setAnswer(question, answer); };
 const finish = (name, definition) => {
   const [description, shape, handler] = withReceipt(name, definition, { param: _RECEIPT_PARAM, useTab: (receipt) => _explicitReceipt({ receipt }) });
   // A pause comes first: while the person has stopped the agents nothing happens, not even the wall's look at where the tab is.
@@ -6704,8 +6803,8 @@ server.tool(
   }
 );
 
-  // HTTP mode builds one server per session; the daily state file keeps the banner
-  // to once a day anyway, and this flag keeps it to once a process.
+  // A process can build two (the commands of a shell have their own beside a stdio client's); the daily state file
+  // keeps the banner to once a day anyway, and this flag keeps it to once a process.
   if (!_bannerShown) { _bannerShown = true; _showStartupBanner(server); }
   return server;
 }
@@ -6758,8 +6857,8 @@ try {
 })();
 
 // Transport is chosen at runtime: default stdio (unchanged), or a shared HTTP instance when
-// SAFARI_MCP_HTTP=1 (many Claude sessions → one process). buildServer is the per-session factory.
-const transportHandle = await startTransport(buildServer, process.env, {
+// SAFARI_MCP_HTTP=1 (many Claude sessions → one process), which asks for a server for each session.
+const transportHandle = await startTransport(_IS_DAEMON ? _serverOfAgent : buildServer, process.env, {
   onSessionClosed: (sessionId) => _endSession(sessionId, "the session that opened it ended"),
 });
 

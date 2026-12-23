@@ -2301,8 +2301,8 @@ async function handleCommand(type, payload) {
         const _fid = await resolveFrameId(evalTabId, payload.frame);
         return await evaluateInFrame(evalTabId, _fid, payload.script);
       }
-      if (payload.readOnly === true) return await _evaluateReading(evalTabId, targetTab?.url, payload.script);
-      return await _evaluateOnce(evalTabId, targetTab?.url, payload.script);
+      const evaluate = payload.readOnly === true ? _evaluateReading : _evaluateOnce;
+      return await _saysIfNotBegun(evalTabId, (runId) => evaluate(evalTabId, targetTab?.url, payload.script, runId));
     }
 
     // --- Screenshot ---
@@ -6079,8 +6079,8 @@ const _SCRIPTS_REFUSED = "Error: CSP blocked all strategies - the script did not
 // world gives no answer, or none within this time, it is started once more beside the page, and the
 // first answer counts.
 const _READ_AGAIN_MS = 8000;
-async function _evaluateReading(tabId, pageUrl, script) {
-  const inPage = _evaluateOnce(tabId, pageUrl, script);
+async function _evaluateReading(tabId, pageUrl, script, runId) {
+  const inPage = _evaluateOnce(tabId, pageUrl, script, runId);
   if (await Promise.race([inPage.then(() => true, () => false), sleep(_READ_AGAIN_MS)])) return inPage;
   const beside = _evaluateIn("ISOLATED", tabId, 0, script, EVAL_BUDGET_MS - _READ_AGAIN_MS).then((answer) => {
     if (answer.refused) throw new Error(_SCRIPTS_REFUSED);
@@ -6089,8 +6089,29 @@ async function _evaluateReading(tabId, pageUrl, script) {
   return Promise.any([inPage, beside]).catch(() => inPage);
 }
 
-async function _evaluateOnce(tabId, pageUrl, script) {
+// A page takes one thing after the other. One that never answered what it was asked just before a script has not come
+// to the script either: it is stuck, or a dialog of it is open. (Where nothing can be asked, nothing is said about it.)
+// The caller is told that nothing ran, and may send the script again. So the question carries the script's id and the end
+// of its time: a page that comes to it later claims the run, answers "late", and the script behind it does not begin.
+async function _saysIfNotBegun(tabId, start) {
   const runId = crypto.randomUUID().replace(/-/g, "");
+  let word = null;
+  const says = (answer) => { word ??= answer === "late" ? answer : "in time"; };
+  browser.tabs.sendMessage(tabId, { type: "mcp-content-ping", runId, until: Date.now() + EVAL_BUDGET_MS * 0.96 }, { frameId: 0 }).then(says, says);
+  try {
+    return await start(runId);
+  } catch (err) {
+    if (word === "in time" || !/gave no result within/.test(err.message)) throw err;
+    // The answer may be here and not read yet. And Safari 18 loses every answer of a tab that was open when the
+    // extension was updated: a page that takes this one is not stuck.
+    await Promise.race([browser.scripting.executeScript({ target: { tabId }, func: () => true }).then(says, says), sleep(1000)]);
+    if (word === "in time") throw err;
+    throw new Error("evaluate: the page gave no result within " + EVAL_BUDGET_MS / 1000 + "s and has not begun the script " +
+      "(the page is not answering). It will not begin it later either.");
+  }
+}
+
+async function _evaluateOnce(tabId, pageUrl, script, runId) {
   const deadline = Date.now() + EVAL_BUDGET_MS;
   const origin = _originKey(pageUrl);
   const setBlocked = (blocked) => {

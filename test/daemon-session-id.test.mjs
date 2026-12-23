@@ -16,14 +16,17 @@ import { join } from "node:path";
 
 // index.js starts the server when it is imported, so the function is taken out of its source and runs
 // in a process of its own, with a home folder of its own.
-const source = readFileSync(new URL("../index.js", import.meta.url), "utf8");
-const fn = source.match(/function _daemonSessionId\(\)[\s\S]*?\n}\n/)?.[0];
+const sourceOf = (file) => readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+const fn = sourceOf("index.js").match(/function _daemonSessionId\(\)[\s\S]*?\n}\n/)?.[0];
+const plan = sourceOf("transport.js").match(/function planTransport\([\s\S]*?\n}\n/)?.[0];
 const probe = `
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 const OWNERSHIP_DIR = join(homedir(), ".safari-mcp");
+const DEFAULT_HTTP_PORT = 9225;
+${plan}
 ${fn}
 process.stdout.write(_daemonSessionId());
 `;
@@ -55,9 +58,12 @@ test("the daemon's session id survives a restart", () => {
   });
 });
 
-test("two stdio servers never share a session id", () => {
-  withHome((home) => {
-    assert.notEqual(sessionId(home, ""), sessionId(home, ""));
-    assert.ok(!existsSync(join(home, ".safari-mcp")), "a stdio server has no id to keep");
+// "0" switches the shared server off as well. Two servers that were told so took the same id, and were one agent to the extension.
+for (const off of ["", "0"]) {
+  test(`two stdio servers never share a session id: SAFARI_MCP_HTTP=${JSON.stringify(off)}`, () => {
+    withHome((home) => {
+      assert.notEqual(sessionId(home, off), sessionId(home, off));
+      assert.ok(!existsSync(join(home, ".safari-mcp")), "a stdio server has no id to keep");
+    });
   });
-});
+}

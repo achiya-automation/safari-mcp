@@ -865,8 +865,8 @@ test("a proxy new_tab also restores a closed profile window on the extension hos
     index.indexOf('if (req.method === "POST" && req.url === "/proxy-command")'),
     index.indexOf('res.writeHead(404)')
   );
-  const recoveryAt = proxyHandler.indexOf('if (_preferAppleScript) await _untilExtensionIsBack(name, call);');
-  const sendAt = proxyHandler.indexOf('await sendToExtension(type, commandPayload, timeout, call)');
+  const recoveryAt = proxyHandler.indexOf('if (_preferAppleScript) await forPeer(() => _untilExtensionIsBack(name, call));');
+  const sendAt = proxyHandler.indexOf('forPeer(() => sendToExtension(type, commandPayload, timeout, call))');
   assert.ok(recoveryAt >= 0, "proxy handler must wait for the profile worker for new_tab");
   assert.ok(sendAt > recoveryAt, "profile worker recovery must happen before proxying new_tab");
 });

@@ -90,7 +90,7 @@ safari-mcp fill "#note" - < note.txt
 | 6 | the script made an error | up to the error |
 | 7 | the site refuses scripts | no |
 | 8 | it was sent, and no answer came | maybe: look at the page first |
-| 9 | Safari is busy with other sessions | no |
+| 9 | Safari is busy with other sessions, or the page is stuck | no |
 | 10 | the person paused the agents, or keeps them out of this site or this tool: do not try again | no |
 | 11 | the tab has no page: Safari could not open the address, the site has not answered yet, or the address gave no page | the message says |
 | 124 | what it waited for did not come | only the steps before it |

@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
-  createLine, nextInLine, nextAmongLanes, inTheWay, laneOf, patience, noAnswer, emptyAnswer, pausedAnswer, lineError, withAnswer, failureLine, lineReport, hasNoPage, isFinal,
+  createLine, nextInLine, nextAmongLanes, inTheWay, laneOf, patience, noAnswer, emptyAnswer, tooLargeAnswer, pausedAnswer, lineError, withAnswer, failureLine, lineReport, hasNoPage, isFinal,
   BELL_HOLD_MS, COMPANY_MS, MAX_WAIT_MS, NO_BEAT_MS, POLL_HOLD_MS, RUN_FORGOTTEN_MS, STUCK_AFTER_MS,
 } from "../lane.js";
 
@@ -373,6 +373,16 @@ describe("what a call without an answer is told", () => {
     const action = emptyAnswer({ type: "double_click" });
     assert.deepEqual([action.code, action.ran], ["MAYBE_RAN", "maybe"]);
     assert.match(action.message, /^The page took the double click and gave no answer.* look at the page before repeating it\.$/);
+  });
+
+  test("an answer that is larger than one call brings back: it was done, the answer is lost, and how to ask for less", () => {
+    const script = tooLargeAnswer({ type: "evaluate", most: 10 });
+    assert.deepEqual([script.code, script.ran], ["MAYBE_RAN", "yes"], "nobody does it again to get the same answer");
+    assert.match(script.message, /^The script ran, but its answer is larger than 10 MB, .* so it is lost\. Let the script return less: /);
+    const read = tooLargeAnswer({ type: "get_indexed_db", reads: true, most: 10 });
+    assert.equal(read.ran, "yes");
+    assert.match(read.message, /^The page answered safari_get_indexed_db, but its answer is larger .* Ask for less: one part of the page with a selector, /);
+    assert.match(tooLargeAnswer({ type: "list_tabs", reads: true, most: 10 }).message, /^The Safari extension answered safari_list_tabs, but /);
   });
 
   test("the page took it and never answered: an action may have happened, a read changed nothing", () => {

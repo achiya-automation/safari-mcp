@@ -186,7 +186,7 @@ function world(options = {}) {
     forgetTab: (key, why) => { w.forgotten.push(key); w.why = why; w.opened.delete(key); },
     send: async (type, payload) => { w.sent.push({ type, payload }); return w.onSend(type, payload); },
     wake: (why) => { w.woken.push(why); w.onWake?.(); }, reconnect: () => { w.reconnects += 1; },
-    notices: w.notices, openApp: () => { w.appStarts += 1; },
+    notices: w.notices, openApp: () => { w.appStarts += 1; }, endIfTakenBack: w.endIfTakenBack,
   });
   // A tool as index.js registers it, and a command as every tool sends it.
   w.tool = (name, handler) => w.control.gate(name, server, handler);
@@ -403,6 +403,22 @@ test("a call that asked whether it may act, and then waited, has not started any
       return ok("clicked");
     });
     assert.equal(text(await click({}, {})), pauseText("until the user resumes", { started: acts }));
+  }
+});
+
+// With the extension: test/line.test.mjs.
+test("without the extension as well, a call that its caller took back begins nothing, nor the next step of its script", async () => {
+  let back = false;
+  const w = world({ endIfTakenBack() { if (back) throw new Error("taken back"); } });
+  let steps = 0;
+  const script = w.tool("safari_run_script", async () => {
+    for (; steps < 3; steps++) { w.control.beforeStep(); if (steps === 1) back = true; }
+    return ok("all three");
+  });
+  await assert.rejects(script({}, {}), /taken back/);
+  assert.equal(steps, 2);
+  for (const name of ["safari_click", "safari_close_tab"]) {
+    await assert.rejects(w.tool(name, async () => { await w.control.beforeAppleScript(); return ok("done"); })({}, {}), /taken back/, name);
   }
 });
 

@@ -658,8 +658,9 @@ export function createControl(deps) {
     stopWhenPaused();
   }
 
-  // Before a step of a script that works without the extension.
+  // Before a step of a script that works without the extension. One whose caller took the call back does not begin either.
   function beforeStep() {
+    deps.endIfTakenBack?.();
     stopWhenPaused();
     countStarted();
   }
@@ -667,6 +668,7 @@ export function createControl(deps) {
   // Before something is done without the extension: through AppleScript, or as real input. `acts: false` only asks,
   // for a call that waited and has not come to its act yet.
   async function beforeAppleScript({ acts = true } = {}) {
+    deps.endIfTakenBack?.();
     if (currentCall.getStore()?.exempt) return;
     const hold = pauseHold() || (extensionIsHere() ? null : await pauseHoldWithSwitch());
     if (hold) throw stopped(hold);
@@ -739,6 +741,7 @@ export function createControl(deps) {
     };
     if (!deps.peerTokenMatches(req.headers["x-local-token"])) { req.resume(); send(403); return true; }
     let body = "";
+    req.setEncoding("utf8");
     req.on("data", (chunk) => {
       body += chunk;
       if (body.length > PEER_BODY_MAX) { send(413); req.destroy(); }
@@ -755,6 +758,10 @@ export function createControl(deps) {
       }
       if (message.kind === "waits") {
         waitsElsewhere(session, message.agent);
+        return send(200);
+      }
+      if (message.kind === "take back") {
+        deps.takenBack?.(String(message.call));
         return send(200);
       }
       if (message.kind !== "ask") return send(400);
@@ -1041,6 +1048,9 @@ export function createControl(deps) {
     hasAsk: jobs.hasAsk,
     // Whether a call runs in the tab of a receipt, or ran there a moment ago.
     inUse: jobs.inUse,
+    // Tells the process that holds the extension that a command sent through it is not wanted any more. One from before
+    // this answers no, and runs it.
+    takeBack: (call) => tellHost({ kind: "take back", call }),
     extensionIsBack,
     // Whether the person was asked about a tracked tab and has not answered, and the session that works in a page now.
     asking: jobs.asking, holder: jobs.holder,

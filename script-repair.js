@@ -190,10 +190,20 @@ export function scriptThrew({ name = "", message }, source) {
 
 /** The error for a script that gave no result in the time one run has, or the error itself when it says something else. */
 export function scriptTookTooLong(error) {
-  const seconds = String(error?.message || error).match(/no result within (\d+(?:\.\d+)?)\s?s\b|did not settle within (\d+)s/);
+  const said = String(error?.message || error);
+  const seconds = said.match(/no result within (\d+(?:\.\d+)?)\s?s\b|did not settle within (\d+)s/)?.slice(1).find(Boolean);
   if (!seconds) return error;
+  // The extension says this of a page that gave no answer from before the script came, and it keeps the script from
+  // beginning when the page comes free. A Mac at its limit can also take so long to wake a page that was left alone, so
+  // nobody says that it is stuck.
+  if (/has not begun the script/.test(said)) {
+    return Object.assign(new Error(
+      `Nothing ran. The page gave no answer for ${seconds} s: it is stuck, a dialog of its own (confirm, alert, prompt) is open, or this Mac is very busy. ` +
+      "The script will not run later either, so you can send it again. If the page stays silent, close the tab with safari_close_tab and open the address again."
+    ), { ran: "no", code: "BUSY", cause: error });
+  }
   return Object.assign(new Error(
-    `The script gave no result in ${seconds[1] || seconds[2]} s. It may still be running in the page, but its result is lost, and it was not run again. ` +
+    `The script gave no result in ${seconds} s. It may still be running in the page, but its result is lost, and it was not run again. ` +
     "For longer work start it and return at once, (async () => { window.done = await work() })(); 1, and then wait with " +
     'safari_run_script {steps:[{do:"wait", js:"window.done"}]}.'
   ), { ran: "maybe", code: "SCRIPT_RUNNING", cause: error });

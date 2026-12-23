@@ -34,7 +34,10 @@ import { EXTENSION_ONLY, needsMacPermission, STARTER } from "./extension-only.js
 export { EXTENSION_ONLY, needsMacPermission };
 // Extension bridge is handled by index.js (WebSocket server on port 9223)
 
-const execFileAsync = promisify(execFile);
+const startProgram = promisify(execFile);
+// Where macOS refuses to start any program, as in a sandbox, Node throws on the spot and answers nobody. As an async
+// function this always rejects, which a chain that ends in `.catch` hears: what a timer throws would end the server.
+const execFileAsync = async (...args) => startProgram(...args);
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // ========== STRING ESCAPING (single source of truth) ==========
 // Escaping ORDER is security-relevant: the backslash MUST be escaped before the quote, or the
@@ -132,9 +135,12 @@ function startHelper() {
   const helperPath = join(__dirname, "safari-helper");
   try {
     _helperProc = spawn(helperPath, [], { stdio: ["pipe", "pipe", "ignore"] });
+    // Before its pipes are touched: with too many files open it has none, and says why a moment later. Unheard, that ends the server.
+    _helperProc.on("error", () => { _drainHelperQueue("helper process error"); _helperProc = null; _scheduleRestart(); });
     let _buf = "";
+    _helperProc.stdout.setEncoding("utf8"); // a letter of a long text can fall on the border of two chunks
     _helperProc.stdout.on("data", (chunk) => {
-      _buf += chunk.toString();
+      _buf += chunk;
       const lines = _buf.split("\n");
       _buf = lines.pop(); // Keep incomplete line
       for (const line of lines) {
@@ -164,7 +170,6 @@ function startHelper() {
     // and every agent's connection. "exit" answers whoever waits for this helper, and starts the next one.
     const helper = _helperProc;
     helper.stdin.on("error", () => helper.kill());
-    _helperProc.on("error", () => { _drainHelperQueue("helper process error"); _helperProc = null; _scheduleRestart(); });
     _helperProc.on("exit", (code) => { _drainHelperQueue("helper process exited (code " + code + ")"); _helperProc = null; _scheduleRestart(); });
   } catch {
     _helperProc = null;
@@ -5447,6 +5452,7 @@ export async function waitFor({ selector, text, timeout = 10000 }) {
     `return '';})()`;
   const deadline = Date.now() + Number(timeout);
   while (Date.now() < deadline) {
+    await _mayAct({ acts: false }); // the person may pause the agents, or the caller take the wait back
     const hit = await runJS(checkJs, { timeout: 5000 }).catch(() => "");
     if (hit) return hit;
     await new Promise(r => setTimeout(r, 100));

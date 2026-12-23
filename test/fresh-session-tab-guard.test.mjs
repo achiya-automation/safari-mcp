@@ -224,7 +224,7 @@ function loadSafari(window) {
   const safari = new Function(
     "AsyncLocalStorage", "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
     "refreshTargetWindow", "console", "SAFARI_PROFILE", "escAppleScriptString", "escJsSingleQuote", "parses",
-    "_HELPERS_ESCAPED", "fakeWindow", "setTimeout", ...tableNames,
+    "_HELPERS_ESCAPED", "fakeWindow", "setTimeout", "_mayAct", ...tableNames,
     `${safariParts.replace(/^export /gm, "")}
     // click, fill, select and native input: one page script each, through the real runJS().
     click = async () => runJS("/*page:click*/");
@@ -237,8 +237,8 @@ function loadSafari(window) {
   )(
     AsyncLocalStorage, () => sid, () => "sess0001-0000-4000-8000-000000000000", window.run, window.run,
     () => "front window", async () => {}, { error() {} }, null, escAppleScriptString, escJsSingleQuote, scriptRepair.parses,
-    // The fake page has always finished loading, so the page-load polls need not wait.
-    "/*mcp helpers*/", window, (fn) => setImmediate(fn)
+    // The fake page has always finished loading, so the page-load polls need not wait. Nobody pauses the agents.
+    "/*mcp helpers*/", window, (fn) => setImmediate(fn), async () => {}
   );
   // What else index.js calls on these paths: focus bookkeeping around each command.
   return Object.assign(safari, {
