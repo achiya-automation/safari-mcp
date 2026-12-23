@@ -321,8 +321,9 @@ test("React hears of a new value, and of a field that is emptied", async () => {
 // ---------- the server's part ----------
 
 /** fillFields over a page, with the scripts it ran there and what it handed to the tool for editors. */
-async function through(html, fields, { editor = async () => "", last, run } = {}) {
+async function through(html, fields, { editor = async () => "", last, run, prepare = () => {} } = {}) {
   const { window, document } = pageLab(html, []);
+  prepare(window);
   const scripts = [];
   const handed = [];
   const reply = await fillFields(fields, {
@@ -334,18 +335,33 @@ async function through(html, fields, { editor = async () => "", last, run } = {}
   return { ...reply, lines: reply.fields.map(({ line }) => line), scripts, handed, document };
 }
 
-test("an editor is filled by the tool that knows editors, in its turn, and so is a field that no part of the page has", async () => {
+test("an editor is filled by the tool that knows editors, in its turn", async () => {
   const page = '<input id="to"><div id="body" contenteditable></div><input id="cc">';
-  const fields = [{ selector: "#to", value: "Ann" }, { selector: "#body", value: "Hello" }, { selector: "#cc", value: "Bob" }, { selector: "#card", value: "4111" }];
-  const took = await through(page, fields, { editor: (selector) => (selector === "#body" ? "Filled the editor: 5 chars" : "Element not found: #card") });
-  assert.deepEqual(took.handed, [["#body", "Hello"], ["#card", "4111"]]);
-  assert.deepEqual(took.lines, ["Filled: #to", "Filled: #body (the editor: 5 chars)", "Filled: #cc", "Not found: #card"]);
+  const fields = [{ selector: "#to", value: "Ann" }, { selector: "#body", value: "Hello" }, { selector: "#cc", value: "Bob" }];
+  const took = await through(page, fields, { editor: () => "Filled the editor: 5 chars" });
+  assert.deepEqual(took.handed, [["#body", "Hello"]]);
+  assert.deepEqual(took.lines, ["Filled: #to", "Filled: #body (the editor: 5 chars)", "Filled: #cc"]);
   assert.deepEqual([took.document.getElementById("to").value, took.document.getElementById("cc").value], ["Ann", "Bob"]);
 
   const refused = await through(page, fields.slice(0, 2), { editor: () => 'The text was given to the editor, which now shows "Hel"', last: "return JSON.stringify({told:told,sent:{}});" });
   assert.deepEqual([refused.sent, refused.lines[1]], [null, 'Not filled: #body. The text was given to the editor, which now shows "Hel"']);
-  const other = await through(page, [{ selector: "#card", value: "4111" }], { editor: () => "Filled: #card", last: "return JSON.stringify({told:told,sent:{clicked:1}});" });
-  assert.deepEqual([other.sent, other.lines], [{ clicked: 1 }, ["Filled: #card"]]);
+});
+
+test("what was meant for this page is not handed to a frame of another site that has a field of the same name", async () => {
+  // A login that is drawn late, and beside it a newsletter's frame with fields called "email" and "password".
+  const login = [{ selector: "[name=email]", value: "ann@example.com" }, { selector: "[name=password]", value: "correct horse" }];
+  const page = '<iframe src="https://news.example/box"></iframe><iframe src="about:blank"></iframe>';
+  const other = (window) => {
+    const [frame] = window.document.querySelectorAll("iframe");
+    Object.defineProperty(frame, "contentDocument", { value: null }); // as the browser answers for another site
+    Object.defineProperty(frame, "clientWidth", { value: 300 });
+  };
+  const filled = await through(page, login, { editor: () => "Filled: it", last: "return JSON.stringify({told:told,sent:{clicked:1}});", prepare: other });
+  assert.deepEqual([filled.handed, filled.sent], [[], null]);
+  assert.equal(filled.lines[1], "Not found: [name=password] in this page. If it is in the frame of news.example, and the value is meant for that site, fill it with safari_fill");
+  // A frame that nobody sees, as of an advertisement, is not spoken of.
+  const none = await through(page, login, { prepare: (window) => { other(window); window.document.querySelector("iframe").style.display = "none"; } });
+  assert.equal(none.lines[0], "Not found: [name=email]");
 });
 
 test("fields that keep their values are looked at once, in the script that also sends them", async () => {

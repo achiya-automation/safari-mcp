@@ -4516,7 +4516,7 @@ const _FIELDS_PARAM = z.array(z.object({
   value: z.preprocess((given) => (/^(?:number|boolean)$/.test(typeof given) ? String(given) : given), z.string())
     .describe("Text; true or false for a check box; the words beside a radio button or of an option; a date as 2026-12-25"),
 })).describe("Fields to fill, in this order");
-// A rich text editor in a form is filled as safari_fill fills it, and so is a field in a frame of another site.
+// A rich text editor in a form is filled as safari_fill fills it.
 const _fillerOfEditors = (args) => async (selector, value) => {
   const said = await extensionOrFallback("fill", { selector, value, ..._explicitReceipt(args) }, () => safari.fill({ selector, value }));
   // The extension of an earlier version writes the line breaks as text, and the editor shows one line.

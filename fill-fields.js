@@ -238,12 +238,7 @@ export function fieldOf(selector) {
     return { no: `Not found: ${selector} is no CSS selector${id ? `. Such an id is written [id=${JSON.stringify(id)}]` : ""}` };
   }
   const found = bestOf(all);
-  if (!found) {
-    /* What was meant for this page is not given to another site that has a frame in it: that takes a call of its own. */
-    const sites = everyMatch("iframe,frame").filter((one) => !one.contentDocument && isShown(one)).map((one) => { try { return new URL(one.src).host; } catch { return ""; } });
-    const there = Array.from(new Set(sites.filter(Boolean))).slice(0, 3).join(", ");
-    return { no: `Not found: ${selector}${there ? ` in this page. If it stands in the frame of ${there}, fill it there with safari_fill` : ""}`, later: true, nowhere: true };
-  }
+  if (!found) return { no: `Not found: ${selector}`, later: true, nowhere: true };
   const el = fieldIn(found);
   /* A code editor catches the keys in a small field, and its text is not in there. */
   if (el && el.matches(".monaco-editor .inputarea, .CodeMirror > div > textarea, .ace_text-input")) {
@@ -255,6 +250,18 @@ export function fieldOf(selector) {
   }
   const several = all.filter((one) => one.type === found.type).length > 1 || (el !== found && everyMatch('input,[role="radio"]', found).length > 1);
   return { found, el, alone: !several, type: el.tagName === "INPUT" ? el.type : "" };
+}
+
+/**
+ * What there is to say of a field that the page does not have. It may stand in a frame of another site, as that of a card
+ * number does. What was meant for this page is not handed on to such a site, which could be anybody's and have a field of the
+ * same name: that takes a call of its own, and the site is named.
+ */
+export function inOtherSites() {
+  const hosts = everyMatch("iframe,frame").filter((frame) => !frame.contentDocument && isShown(frame) && frame.clientWidth > 20)
+    .map((frame) => { try { return new URL(frame.src).host; } catch { return ""; } });
+  const some = Array.from(new Set(hosts.filter(Boolean))).slice(0, 3).join(" or ");
+  return some && ` in this page. If it is in the frame of ${some}, and the value is meant for that site, fill it with safari_fill`;
 }
 
 /**
@@ -532,7 +539,7 @@ export function fillPass(fields) {
         state: now, emptied: now === "lost" && Boolean(plan.now) && !plan.now(),
         line: plan.nowhere ? `Filled: ${selector}, which is gone from the page now` : plan.no || plan.line(now),
       });
-    } else if (plan.no) told.push({ state: plan.later ? "later" : "no", line: plan.no, nowhere: plan.nowhere });
+    } else if (plan.no) told.push({ state: plan.later ? "later" : "no", line: plan.no + (plan.nowhere ? inOtherSites() : "") });
     else if (plan.off) told.push({ state: "later", line: `Not filled: ${selector} ${plan.off}` });
     else { plan.set(); told.push({ state: "set" }); }
   }
@@ -540,8 +547,8 @@ export function fillPass(fields) {
 }
 
 export const PAGE_FILL_JS = PAGE_FIND_JS + forPage(isSensitiveField, `const maskValue = ${maskValue};`, chooseOption, plainText, readNumbers,
-  bareNumber, readWhen, sameText, quoted, whyOff, fire, fieldIn, isBox, isOn, boxWords, boxGroup, fieldOf, fieldPlan, chosenFrom, boxPlan,
-  optionWords, listPlan, textPlan, fillPass);
+  bareNumber, readWhen, sameText, quoted, whyOff, fire, fieldIn, isBox, isOn, boxWords, boxGroup, fieldOf, inOtherSites, fieldPlan, chosenFrom,
+  boxPlan, optionWords, listPlan, textPlan, fillPass);
 export const PAGE_HOLDS_JS = PAGE_FILL_JS + PAGE_EDITOR_TEXT_JS + forPage(fieldHolds);
 
 // ---------- the server's part ----------
@@ -549,7 +556,7 @@ export const PAGE_HOLDS_JS = PAGE_FILL_JS + PAGE_EDITOR_TEXT_JS + forPage(fieldH
 /**
  * Fills the fields and answers with what became of each: { fields: [{ selector, state, line }], sent, went }.
  *   run(script)              runs a script in the page
- *   editor(selector, value)  fills a rich text editor, or a field in a frame of another site
+ *   editor(selector, value)  fills a rich text editor
  *   last                     statements for the page once every field holds its value, in one breath with the look that saw it:
  *                            they answer { told, sent }
  * `went` says how the page has gone on by itself, as one does that sends a code at its last digit. Nothing is pressed then:
@@ -585,7 +592,7 @@ export async function fillFields(fields, { run, editor, wait, last = "" }) {
       if (ready) sent = {};
       break;
     }
-    said.told.forEach((one, i) => { if (one.state !== "done") Object.assign(all[i], { nowhere: false }, one); });
+    said.told.forEach((one, i) => { if (one.state !== "done") Object.assign(all[i], one); });
     sent = said.sent || null;
     if (wrote && said.anew) anew = true;
     if (said.gone) { gone = true; if (last) break; }
@@ -596,9 +603,8 @@ export async function fillFields(fields, { run, editor, wait, last = "" }) {
       const reply = String(await editor(other.selector, other.value));
       const took = /^(?:Filled|Emptied)\b/.test(reply);
       const how = reply.replace(/^Filled:? ?/, "").replace(/^\((.*)\)$/, "$1");
-      if (took) other.line = `Filled: ${other.selector}${how && how !== other.selector ? ` (${how})` : ""}`;
-      else if (!other.nowhere) other.line = `Not filled: ${other.selector}. ${reply}`;
-      Object.assign(other, { state: took ? "done" : "no", nowhere: false });
+      other.line = took ? `Filled: ${other.selector}${how && how !== other.selector ? ` (${how})` : ""}` : `Not filled: ${other.selector}. ${reply}`;
+      other.state = took ? "done" : "no";
       continue;
     }
     /* A page that sends by itself begins to leave a moment after the writing. */
