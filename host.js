@@ -124,8 +124,8 @@ export function createBatchHost({ context, send, waitFor, evaluate, reaches, use
   return (tools, extra, list = null) => ({
     tools, extra, list, cancelled: extra?.signal, here, look, current, fresh, missed, noteTask, now: Date.now, sleep,
 
-    async open(url, task) {
-      const { content, isError } = await tools.get("safari_new_tab").handler({ url, ...(task ? { task } : {}) }, extra);
+    async open(url, task, signal) {
+      const { content, isError } = await tools.get("safari_new_tab").handler({ url, ...(task ? { task } : {}) }, { ...extra, signal });
       if (isError) throw new Error(content[0].text);
       const { receipt, note } = JSON.parse(content[0].text);
       return { receipt: receipt || "", note };

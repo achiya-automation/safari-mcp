@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { freePort } from "./free-port.mjs";
-import { fakeMac, serverCopy, startServer } from "./server-lab.mjs";
+import { fakeExtension, fakeMac, serverCopy, startServer, until } from "./server-lab.mjs";
 
 function withTimeout(promise, timeoutMs, message) {
   let timer;
@@ -83,4 +83,35 @@ test("once a day the log says in one plain line which version runs", { timeout: 
   const { greeting, tools } = await start("0");
   assert.deepEqual(greeting, [`[Safari MCP] v${version} is ready with ${tools} tools.`]);
   assert.deepEqual((await start("0")).greeting, [], "once a day");
+});
+
+// Over HTTP, through a second server, from a shell and in a script it is the same: test/line.test.mjs.
+test("a click that waits behind a script does not happen when its client takes it back", { timeout: 60_000 }, async (t) => {
+  const mac = fakeMac(t);
+  const port = await freePort();
+  const server = await startServer(t, mac, { port, cwd: serverCopy(t, mac), env: { SAFARI_MCP_EXTENSION_ONLY: "1" } });
+  const ran = [];
+  let finish = null;
+  const extension = fakeExtension({
+    port, key: mac.secret(".safari-mcp-bridge-token"),
+    run: ({ type, payload }) => {
+      ran.push(`${type} ${payload.selector || ""}`.trim());
+      if (type === "evaluate") return new Promise((resolve) => { finish = () => resolve({ result: "1" }); });
+      return { result: type === "new_tab" ? { tabIndex: 2, url: payload.url, receipt: "r_00000000000000000000000000000001" } : `${type} done` };
+    },
+  });
+  t.after(() => extension.stop());
+  await extension.connect();
+  const { receipt } = await server.ask("safari_new_tab", { url: "https://example.com/" });
+  const esc = new AbortController();
+  const call = (name, input) => server.client.callTool({ name, arguments: { receipt, ...input } }, undefined, { signal: esc.signal }).then(() => "answered", () => "taken back");
+  const calls = [call("safari_evaluate", { script: "1" })];
+  await until("the script to run", () => finish);
+  calls.push(call("safari_click", { selector: "#pay" }), call("safari_click", { selector: "#pay" }));
+  await until("both clicks to wait", async () => /line: 2 waiting/.test((await server.call("safari_doctor")).content[0].text));
+  esc.abort("Esc");
+  assert.deepEqual(await Promise.all(calls), Array(3).fill("taken back"));
+  finish();
+  await server.call("safari_click", { receipt, selector: "#ok" });
+  assert.deepEqual(ran, ["new_tab", "evaluate", "click #ok"]);
 });

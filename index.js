@@ -44,7 +44,7 @@ import { safariSessionHint } from "./safari-session-hint.js";
 import { createStaleWorkerPolicy, leaseBuildVerdict, LEASE_BUILD_PREFERENCE_MS, HOME_CONTEXT_ALIVE_MS } from "./worker-upgrade.js";
 import {
   LINE_TICK_MS, MAX_LANES, MAX_WAIT_MS, WAKE_WAIT_MS,
-  createLine, emptyAnswer, failureLine, lineError, lineReport, noAnswer, patience, pausedAnswer, withAnswer,
+  createLine, emptyAnswer, failureLine, lineError, lineReport, noAnswer, patience, pausedAnswer, takenBackAnswer, withAnswer,
 } from "./lane.js";
 import {
   createLedger as createWorkerLedger,
@@ -256,7 +256,7 @@ async function _closeTrackedTab(info) {
   if (receipt) {
     if (!_extensionConnected || (_preferAppleScript && !_profileExtensionVerified)) return "failed";
     const send = (type, token) =>
-      sendToExtension(type, { receipt: token, sessionId: info.sessionId }, _commandTimeouts.close_tab);
+      sendToExtension(type, { receipt: token, sessionId: info.sessionId }, _commandTimeouts.close_tab, { goesOn: true });
     try {
       await send("close_tab", receipt);
       return "closed";
@@ -804,11 +804,13 @@ async function _extensionBridgeReport() {
 // profile window was closed, so no AppleScript/UI-scripting recovery is needed.
 //
 // Waits for that worker: true once it is here, false when the time is over. It is woken at once, the
-// wait ends the moment it is back, and a pause ends it with the reply every call gets then.
+// wait ends the moment it is back, and a pause ends it with the reply every call gets then. So does the
+// caller, by taking its call back.
 async function _waitForVerifiedProfileExtension(timeoutMs, type = "") {
   // Someone who never connected the extension should hear the next step now, not in half a minute.
   if (safari.EXTENSION_ONLY && !_setup.known()) return false;
   const until = Date.now() + Math.min(timeoutMs, MAX_WAIT_MS);
+  const signal = sessionCtx.getStore()?.signal; // read here: whoever looks again may be another call
   return new Promise((resolve, reject) => {
     let timer = null;
     const end = (settle, value) => {
@@ -821,6 +823,7 @@ async function _waitForVerifiedProfileExtension(timeoutMs, type = "") {
       if (_extensionConnected && _profileExtensionVerified) return end(resolve, true);
       const left = until - Date.now();
       if (left <= 0) return end(resolve, false);
+      if (signal?.aborted) return end(reject, lineError(takenBackAnswer()));
       try { _endIfPaused(type); } catch (paused) { return end(reject, paused); }
       _wakeWorker("a call waits");
       timer = setTimeout(look, Math.min(left, LINE_TICK_MS));
@@ -1244,6 +1247,7 @@ function _namedInBeat(body) {
 
 function _dequeueHttpCommand(workerId) {
   _heedThePause();
+  _dropTakenBack();
   const now = Date.now();
   // A worker that answered its reload is on its way out, and what it took now would go with it.
   if (_reloadHttpWorkerHandoff?.armed && _reloadHttpWorkerHandoff.expiresAt >= now) return null;
@@ -1331,18 +1335,32 @@ function _endIfPaused(type) {
   if (!HARMLESS.has(type)) _control.whileWaiting();
 }
 
+/** For a call that is about to do something without the extension: throws when its caller took it back. */
+function _endIfTakenBack() {
+  if (sessionCtx.getStore()?.signal?.aborted) throw lineError(takenBackAnswer());
+}
+
 /** Waiting ends at once when the person pauses the agents. What runs already is not taken back. */
 function _heedThePause() {
   const hold = _commandQueue.length ? _pauseHold() : null;
   if (hold) _dropQueuedCommands((type) => !HARMLESS.has(type), () => lineError(pausedAnswer(hold)));
 }
 
-// Looks at the calls that wait: once a second, and only while any do. What ends a wait is its own
-// time, a command that holds Safari for long, or a pause, and none of them comes with an event.
+/**
+ * A call that its caller took back while it waited never begins. A person who presses Esc would otherwise see
+ * the clicks of that agent land one after the other, seconds later. What a worker has runs to its end.
+ */
+function _dropTakenBack() {
+  for (const { id } of [..._commandQueue]) if (_pendingRequests.get(id)?.signal?.aborted) _failCommand(id, lineError(takenBackAnswer()));
+}
+
+// Looks at the calls that wait: once a second, and only while any do. What ends a wait is its own time,
+// a command that holds Safari for long, a pause, or its caller, and none of them has to bring an event.
 let _lineTimer = null;
 function _lookAtTheLine() {
   clearTimeout(_lineTimer);
   _heedThePause();
+  _dropTakenBack();
   const now = Date.now();
   const atOnce = _commandsAtOnce();
   const waiting = _commandQueue.length;
@@ -1466,7 +1484,8 @@ const _control = createControl({
   dropQueued: _dropQueuedCommands,
   closeTab: (tab) => _oneCloseAtATime(() => _closeTrackedTab(tab)),
   forgetTab: _untrackTab,
-  send: (type, payload, timeoutMs) => sendToExtension(type, payload, timeoutMs),
+  send: (type, payload, timeoutMs) => sendToExtension(type, payload, timeoutMs, { goesOn: true }),
+  endIfTakenBack: _endIfTakenBack, takenBack: _peerTookBack,
   wake: (why) => _wakeWorker(why),
   reconnect: () => _wakeWorker("the person asked"),
   notices: process.env.SAFARI_MCP_NOTICES !== "off",
@@ -2149,10 +2168,16 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow", provenId)}
         if (bodyTooLarge) return;
         let call = { as: "", reads: false, waited: 0 };
         let tellWait = false; // only a server that says how long its call has waited hears how long it did in the end
+        let id = "";
         _peerCalls += 1;
         try {
-          const { type, payload, profile = "", as = type, reads, waited, agent, task, idleMin } = JSON.parse(body);
+          const { type, payload, profile = "", as = type, reads, waited, agent, task, idleMin, callId } = JSON.parse(body);
           tellWait = waited !== undefined;
+          id = String(callId || randomUUID());
+          const taken = _peersCall(id);
+          // Nobody is there any more to hear the answer. A server that ends closes its pages last, and may not wait for that.
+          res.on("close", () => { if (!res.writableEnded && !HARMLESS.has(type)) taken.abort(); });
+          const forPeer = (work) => sessionCtx.run({ signal: taken.signal }, work);
           const name = /^[a-z_]{1,40}$/.test(as) ? as : String(type);
           call = { as: name, reads: reads === true || _onlyReads(name), waited: Math.min(Math.max(Number(waited) || 0, 0), MAX_WAIT_MS) };
           const hostProfile = process.env.SAFARI_PROFILE || "";
@@ -2165,8 +2190,8 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow", provenId)}
           // not execute this host's tool bodies. Give a suspended worker time to
           // wake here, as they do: nothing was sent yet, so nothing is repeated.
           // The worker itself will create a background profile window if none exists.
-          if (_preferAppleScript) await _untilExtensionIsBack(name, call);
-          else if (type === "new_tab") await _waitForVerifiedProfileExtension(10500, type);
+          if (_preferAppleScript) await forPeer(() => _untilExtensionIsBack(name, call));
+          else if (type === "new_tab") await forPeer(() => _waitForVerifiedProfileExtension(10500, type));
           const timeout = _commandTimeouts[type] || 30000;
           const reloadHandoff = type === "reload_extension"
             ? _prepareReloadHttpWorkerHandoff()
@@ -2178,7 +2203,7 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow", provenId)}
           try {
             result = await _control.proxied(
               { type, payload, agent, task, idleMin },
-              async () => await sendToExtension(type, commandPayload, timeout, call)
+              () => forPeer(() => sendToExtension(type, commandPayload, timeout, call))
             );
           } catch (error) {
             if (reloadHandoff) _cancelReloadHttpWorkerHandoff(reloadHandoff);
@@ -2200,6 +2225,7 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow", provenId)}
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: message, dispatched, code, ran, waited: tellWait ? call.waited : undefined }));
         } finally {
+          _peersCalls.delete(id);
           _peerCalls -= 1;
           _peerHeardAt = Date.now();
         }
@@ -2302,12 +2328,30 @@ async function _checkPrimaryExtension() {
   _primaryCheckTimer = setTimeout(_checkPrimaryExtension, _extensionWaiters.size ? LINE_TICK_MS : 10000).unref();
 }
 
+// What other servers have under way here: the id each of them gave its command, and the controller that takes it back.
+const _peersCalls = new Map();
+function _peersCall(id) {
+  const call = _peersCalls.get(id) ?? new AbortController();
+  _peersCalls.set(id, call);
+  return call;
+}
+// It can be here before its command is, or after the answer, and then nothing else takes it out again.
+function _peerTookBack(id) {
+  if (!_peersCalls.has(id)) setTimeout(() => _peersCalls.delete(id), 60_000).unref?.();
+  _peersCall(id).abort();
+}
+
 // Send command to primary instance's extension via proxy
-async function _proxyToExtension(type, payload, timeoutMs = 30000, call = {}) {
+async function _proxyToExtension(type, payload, timeoutMs = 30000, call = {}, signal = undefined) {
   const { as = type, reads = _onlyReads(type), waited: before = 0 } = call;
   const from = Date.now();
+  // Its caller takes the call back: the primary hears it, and answers. The answer is awaited all the same, because what had
+  // begun over there has done something: the tab it opened, for one, is closed by whoever asked for it.
+  const callId = randomUUID();
+  const takeBack = () => void _control.takeBack(callId);
+  signal?.addEventListener("abort", takeBack, { once: true });
   try {
-    const reply = await _askPrimary({ type, payload, profile: process.env.SAFARI_PROFILE || "", as, reads, waited: before, ..._control.aboutCall() }, timeoutMs);
+    const reply = await _askPrimary({ type, payload, profile: process.env.SAFARI_PROFILE || "", as, reads, waited: before, callId, ..._control.aboutCall() }, timeoutMs);
     if (reply.waited > before) call.waited = reply.waited;
     if (!reply.error) return reply.result;
     const { error: message, dispatched, code, ran } = reply;
@@ -2317,6 +2361,8 @@ async function _proxyToExtension(type, payload, timeoutMs = 30000, call = {}) {
     const waited = error.dispatched === false ? took : (call.waited || 0) - before;
     if (type !== "pointer") console.error(`[Safari MCP] ${failureLine({ type: as, code: error.code, waitedMs: before + waited, ranMs: error.dispatched === false ? null : took - waited })}`);
     throw error;
+  } finally {
+    signal?.removeEventListener("abort", takeBack);
   }
 }
 
@@ -2672,10 +2718,12 @@ async function _thermalGate(type, call = {}) {
  * Sends a command to the extension and resolves with its result. A command that ends without one
  * rejects with { code, ran, dispatched, message } (lane.js): whether anything ran, and what to do next.
  *
- * `call` is the tool call the command belongs to: { as, reads, waited }. `as` is the name to give it
+ * `call` is the tool call the command belongs to: { as, reads, waited, goesOn }. `as` is the name to give it
  * in messages when the command's own is another one, `reads` whether it changes nothing, and `waited`
  * how long the call has waited so far. It is brought up to date here, so that a tool that sends more
- * than one command still waits no longer than one call may.
+ * than one command still waits no longer than one call may. `goesOn` says that the command is not the
+ * caller's own but the server's (a tab to close, a receipt to renew), and is sent although the caller took
+ * its call back.
  */
 function sendToExtension(type, payload = {}, timeoutMs = 30000, call = {}) {
   const reply = !_THERMAL_FILE || _THERMAL_FREE.has(type)
@@ -2689,13 +2737,15 @@ function sendToExtension(type, payload = {}, timeoutMs = 30000, call = {}) {
 }
 
 function _sendToExtension(type, payload = {}, timeoutMs = 30000, call = {}) {
+  const signal = call.goesOn ? undefined : sessionCtx.getStore()?.signal;
+  if (signal?.aborted) return Promise.reject(lineError(takenBackAnswer()));
   const refused = _control.refuseCommand(type);
   if (refused) return Promise.reject(refused);
   const keptOut = _wall.hosts();
   if (keptOut.length) payload = { ...payload, keptOut };
   // If we're a secondary instance, proxy through primary
   if (!_isExtensionHost && _primaryHasExtension) {
-    return _proxyToExtension(type, payload, timeoutMs, call);
+    return _proxyToExtension(type, payload, timeoutMs, call, signal);
   }
 
   const { as = type, reads = _onlyReads(type) } = call;
@@ -2731,7 +2781,7 @@ function _sendToExtension(type, payload = {}, timeoutMs = 30000, call = {}) {
       _wakeHttpPolls();
     };
     const pending = {
-      as, reads, session: payload.sessionId || "", call, since, timeoutMs,
+      as, reads, session: payload.sessionId || "", call, signal, since, timeoutMs,
       // A short timeout is a caller that would rather go on without the answer.
       budget: timeoutMs < 30000 ? timeoutMs : MAX_WAIT_MS,
       resolve,
@@ -3616,7 +3666,7 @@ function _renewReceipt(receipt, from, marking) {
     let reason = "the extension gave no new one";
     try {
       const target = { receipt, sessionId: `${SESSION_ID}:${currentSessionId()}` };
-      const issued = _sanitizeTabResult(await sendToExtension("get_tab_receipt", target, 30000));
+      const issued = _sanitizeTabResult(await sendToExtension("get_tab_receipt", target, 30000, { goesOn: true }));
       if (issued?.receipt) {
         _aliasReceipt(receipt, issued.receipt);
         // safari.js may hold an address of this tab that the session never registered, where a redirect took an
@@ -3678,7 +3728,9 @@ async function _runTool(name, handler, args, extra) {
     if (args?.receipt && !_receiptToken(args.receipt)) {
       throw _tabError("nothing ran. This is not a whole receipt. Pass it exactly as safari_new_tab returned it, or leave it out to use this session's current tab.");
     }
-    const reply = await sessionCtx.run({ ...sessionCtx.getStore(), call }, () => handler(args, extra));
+    // `signal` is aborted once the client takes this call back. Everything that waits on the way to Safari asks it.
+    const signal = extra?.signal ?? sessionCtx.getStore()?.signal;
+    const reply = await sessionCtx.run({ ...sessionCtx.getStore(), call, signal }, () => handler(args, extra));
     _noteWhatWasSeen(name, args, reply);
     if (!call.moved || !Array.isArray(reply?.content)) return reply;
     return { ...reply, content: [...reply.content, { type: "text", text: `${itMoved()}, so this call ran there${itsReceipt}.` }] };
@@ -3857,7 +3909,7 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
         // Without a profile AppleScript does what surely did not run, and reads again what was only
         // read. What may have run is not done a second time, and nothing goes around the person: not
         // around a pause, a site they keep agents out of, or the websites Safari asks them about.
-        if (err.ran && (_preferAppleScript || err.ran !== "no" || /^(?:PAUSED_BY_USER|SITE_ACCESS|BLOCKED)$/.test(err.code))) throw err;
+        if (err.ran && (_preferAppleScript || err.ran !== "no" || /^(?:PAUSED_BY_USER|SITE_ACCESS|BLOCKED|TAKEN_BACK)$/.test(err.code))) throw err;
         // The extension answered, and this is what it said.
         if (_preferAppleScript) throw new Error(`safari_${extensionType}: ${err.message}`, { cause: err });
         // evaluate runs arbitrary side effects. Once the extension may have started the
@@ -4214,7 +4266,7 @@ async function _runPageScript(script, viaAppleScript, route) {
       }
       if (message.includes("Tab safety:")) throw err;
       // An answer goes on as it is, as in extensionOrFallback.
-      if (err.ran && (_preferAppleScript || err.ran !== "no" || /^(?:PAUSED_BY_USER|SITE_ACCESS|BLOCKED)$/.test(err.code) || await safari.appleScriptJSAllowed() === false)) throw err;
+      if (err.ran && (_preferAppleScript || err.ran !== "no" || /^(?:PAUSED_BY_USER|SITE_ACCESS|BLOCKED|TAKEN_BACK)$/.test(err.code) || await safari.appleScriptJSAllowed() === false)) throw err;
       // Run again only what surely did not run, or only reads. A page that does not answer keeps the
       // script in line and runs it when it frees up; AppleScript would wait in that same line.
       const repeatable = err?.ran === "no" || err?.dispatched === false || /evaluate did not start/.test(message) || _noOwnershipCheck.has(op);

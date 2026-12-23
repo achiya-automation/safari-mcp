@@ -256,16 +256,25 @@ export async function startServer(t, { step = 100, mac = makeMac(t, step), port 
       return { status: code, ...body, took: clock.now() - started };
     },
 
-    /** An agent with the MCP tools: tool(name, args) resolves to { text, isError, took }. `signal` takes the call back. */
+    /** A command of a shell, the way cli.js sends it: `body` has its steps. gone() on what this returns hangs up, as Ctrl-C does. */
+    shell: (body) => call(bridge, "POST", "/cli",
+      { "Content-Type": "application/json", "x-local-token": mac.secret(".safari-mcp-proxy-token") }, { v: 1, caller: "0123456789abcdef", ...body }),
+
+    /**
+     * An agent with the MCP tools: tool(name, args) resolves to { text, isError, took }. `signal` takes the call back,
+     * and tool.leave() ends the agent's session.
+     */
     async agent(name = "test-agent") {
       const client = new Client({ name, version: "0.0.0" });
-      await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${httpPort}/mcp`)));
+      const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${httpPort}/mcp`));
+      await client.connect(transport);
       clients.push(client);
-      return async (tool, args = {}, { signal } = {}) => {
+      const use = async (tool, args = {}, { signal } = {}) => {
         const started = clock.now();
         const reply = /** @type {any} */ (await client.callTool({ name: tool, arguments: args }, undefined, { signal }));
         return { text: reply.content.map((part) => part.text).join("\n"), isError: Boolean(reply.isError), took: clock.now() - started };
       };
+      return Object.assign(use, { leave: () => transport.terminateSession() });
     },
 
     /**

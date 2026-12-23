@@ -14,7 +14,7 @@
  * @typedef {{ command: Command, as: string, at: number, over: boolean, worker?: string, lane?: string }} Run
  *   A command a worker took and has not finished. `as` is the tool's name for it, `at` when it
  *   started, `over` that its caller was answered already: the worker may never finish it.
- * @typedef {{ code: "BUSY" | "ASLEEP" | "MAYBE_RAN" | "PAUSED_BY_USER" | "SITE_ACCESS" | "BLOCKED", ran: "no" | "yes" | "maybe", message: string }} Answer
+ * @typedef {{ code: "BUSY" | "ASLEEP" | "MAYBE_RAN" | "PAUSED_BY_USER" | "SITE_ACCESS" | "BLOCKED" | "TAKEN_BACK", ran: "no" | "yes" | "maybe", message: string }} Answer
  */
 
 import { pauseText, untilWords } from "./control.js";
@@ -404,6 +404,11 @@ export function emptyAnswer({ type, reads = false }) {
 /** What every call is told while the person at the Mac has paused the agents. */
 export function pausedAnswer(hold) {
   return { code: "PAUSED_BY_USER", ran: "no", message: pauseText(untilWords(hold)) };
+}
+
+/** What ends a call that its caller took back while it waited: the client cancelled it, or the shell it came from is gone. */
+export function takenBackAnswer() {
+  return { code: "TAKEN_BACK", ran: "no", message: "Nothing ran. This call was taken back before its turn came: send it again if it is still wanted." };
 }
 
 /** The answer as the error a command ends with. `dispatched` is whether a worker took the command. */

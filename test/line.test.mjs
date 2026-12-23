@@ -236,6 +236,123 @@ describe("the line to Safari", TOGETHER, () => {
     });
   });
 
+  // Before, the clicks waited for their turn and then landed one after the other, although their caller had pressed Esc.
+  describe("a call that its caller took back never begins", TOGETHER, () => {
+    const PAY = { selector: "#pay" };
+    /** Whether the client still heard of a call. */
+    const heard = (call) => call.then(() => "answered", () => "taken back");
+    /** The next thing the worker is asked is the click of `agent` that is still wanted, and after it there is nothing. */
+    async function onlyWhatIsWanted(agent, worker) {
+      const wanted = agent("safari_click", { selector: "#ok" });
+      const command = await worker.take();
+      assert.deepEqual([command.type, command.payload.selector], ["click", "#ok"]);
+      await worker.answer(command, { ok: true });
+      assert.equal((await wanted).text, '{"ok":true}');
+      assert.equal(await worker.next(), null);
+    }
+
+    for (const [where, second] of [["through the server that has the extension", false], ["through the server of a second client", true]]) {
+      test(`four clicks behind a script, ${where}`, async (t) => {
+        const { server, worker } = await ready(t);
+        const agent = await withTab(second ? await startServer(t, { mac: server.mac, port: server.port }) : server, worker);
+        const esc = new AbortController();
+        const calls = [agent("safari_evaluate", { script: "1" }, { signal: esc.signal })];
+        const running = await worker.take();
+        for (let i = 0; i < 4; i++) calls.push(agent("safari_click", PAY, { signal: esc.signal }));
+        await server.secs(2);
+        esc.abort("Esc");
+        assert.deepEqual(await Promise.all(calls.map(heard)), Array(5).fill("taken back"));
+        await server.secs(2);
+        await worker.answer(running, "1"); // what had begun runs to its end
+        await onlyWhatIsWanted(agent, worker);
+        assert.match((await failures(server, 4)).join("\n"), /^(click failed \(TAKEN_BACK\): waited [2-4]\.\d s, never started\n?){4}$/);
+      });
+    }
+
+    test("a click of a second client whose server is gone", async (t) => {
+      const { server, worker } = await ready(t);
+      const second = await startServer(t, { mac: server.mac, port: server.port });
+      const [agent, theirs] = [await withTab(server, worker, 1), await withTab(second, worker, 2)];
+      const script = agent("safari_evaluate", { script: "1" });
+      const running = await worker.take();
+      const click = heard(theirs("safari_click", PAY));
+      await server.secs(2);
+      await second.stop();
+      await click;
+      await server.secs(2);
+      await worker.answer(running, "1");
+      assert.equal((await script).text, "1");
+      await onlyWhatIsWanted(agent, worker);
+    });
+
+    test("a call that waits for the extension to come back", async (t) => {
+      const server = await startServer(t);
+      const [gone, stays] = [await server.agent(), await server.agent()];
+      const esc = new AbortController();
+      const taken = heard(gone("safari_new_tab", { url: "https://example.com/gone" }, { signal: esc.signal }));
+      await server.secs(2);
+      const wanted = stays("safari_new_tab", { url: "https://example.com/stays" });
+      await server.secs(3);
+      esc.abort("Esc");
+      assert.equal(await taken, "taken back");
+      await server.secs(3);
+      const worker = server.worker();
+      await worker.connect();
+      const command = await worker.take();
+      assert.equal(command.payload.url, "https://example.com/stays");
+      await worker.answer(command, opened(command));
+      assert.equal((await wanted).isError, false);
+      assert.equal(await worker.next(), null);
+    });
+
+    for (const [why, take] of [
+      ["when its client takes the script back", async (server, esc) => { await server.secs(3); esc.abort("Esc"); }],
+      ["when the time of the script is over", async () => {}],
+    ]) {
+      test(`a step of a script that waits for its turn, ${why}`, async (t) => {
+        const { server, worker } = await ready(t);
+        const [other, agent] = [await withTab(server, worker, 1), await withTab(server, worker, 2)];
+        const slow = other("safari_evaluate", { script: "1" });
+        const running = await worker.take();
+        const esc = new AbortController();
+        const script = heard(agent("safari_run_script", { steps: [{ do: "click", ...PAY }, { do: "click", ...PAY }], timeout: 6000 }, { signal: esc.signal }));
+        await take(server, esc);
+        await script;
+        await server.secs(2);
+        await worker.answer(running, "1");
+        assert.equal((await slow).text, "1");
+        await onlyWhatIsWanted(agent, worker);
+      });
+    }
+
+    test("a command of a shell that was ended with Ctrl-C", async (t) => {
+      const { server, worker } = await ready(t);
+      const agent = await withTab(server, worker);
+      const slow = agent("safari_evaluate", { script: "1" });
+      const running = await worker.take();
+      const click = server.shell({ steps: [{ do: "click", ...PAY, receipt: opened(running, 2).receipt }] });
+      await server.secs(3);
+      click.gone();
+      await assert.rejects(click);
+      await server.secs(2);
+      await worker.answer(running, "1");
+      assert.equal((await slow).text, "1");
+      await onlyWhatIsWanted(agent, worker);
+    });
+
+    test("but the tabs of a session that ends are closed all the same", async (t) => {
+      const { server, worker } = await ready(t);
+      const agent = await withTab(server, worker);
+      void heard(agent("safari_click", PAY));
+      const running = await worker.take();
+      await agent.leave();
+      await worker.answer(running, { ok: true });
+      const close = await worker.take();
+      assert.deepEqual([close.type, close.payload.receipt], ["close_tab", opened(running).receipt]);
+      await worker.answer(close, "Tab closed");
+    });
+  });
+
   describe("a tool call while the extension is away, in a named profile", TOGETHER, () => {
     test("it waits, and the calls run in the order they came once the extension is back", async (t) => {
       const server = await startServer(t);

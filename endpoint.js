@@ -161,7 +161,7 @@ export function createCommandLine({ authorized, maxBody, context, wall, hostFor,
   }
 
   /** Runs `work` in the session of a caller, which counts as silent from its end. */
-  async function asCaller(session, { agent, task }, work) {
+  async function asCaller(session, { agent, task, signal }, work) {
     const caller = callers.get(session) || { running: 0, due: 0, ending: null };
     callers.set(session, caller);
     caller.running++;
@@ -171,7 +171,7 @@ export function createCommandLine({ authorized, maxBody, context, wall, hostFor,
     }
     try {
       await caller.ending;
-      return await context.run({ sessionId: session, agent, task, wall }, work);
+      return await context.run({ sessionId: session, agent, task, wall, signal }, work);
     } finally {
       caller.running--;
       caller.due = Date.now() + SILENT_MS;
@@ -182,7 +182,7 @@ export function createCommandLine({ authorized, maxBody, context, wall, hostFor,
   async function run({ caller, agent, known, v: _v, ...call }, signal) {
     const session = `cli:${caller}`;
     const lost = []; // tabs that turned out to be closed
-    const reply = await asCaller(session, { agent, task: call.task }, async () => {
+    const reply = await asCaller(session, { agent, task: call.task, signal }, async () => {
       if (!call.url && !call.steps.length) return { ok: true, answer: [], notes: [] }; // it only brings its names in step
       let outcome;
       try {

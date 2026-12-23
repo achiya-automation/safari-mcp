@@ -300,7 +300,8 @@ async function perform({ plan, actions, url, receipt, keepOpen, tell, task, asks
     }
     // A switch names the tab to go to, and not the one to work in.
     const pinned = tab && takesReceipt && !params.receipt && name !== "safari_switch_tab";
-    const { content, isError } = await host.tools.get(name).handler({ ...params, ...(pinned ? { receipt: tab } : {}) }, host.extra);
+    // A step that still waits for its turn when the time of the call is over never begins: nobody would hear how it ended.
+    const { content, isError } = await host.tools.get(name).handler({ ...params, ...(pinned ? { receipt: tab } : {}) }, { ...host.extra, signal: time.signal });
     if (time.signal.aborted) return undefined; // the reply says already that nobody knows how this step ended
     const text = textOf(content);
     if (missed(name, { isError }, text, host)) {
@@ -316,7 +317,7 @@ async function perform({ plan, actions, url, receipt, keepOpen, tell, task, asks
   try {
     if (task && !url) host.noteTask(task);
     if (url) {
-      const answer = await inTime(host.open(url, task));
+      const answer = await inTime(host.open(url, task, time.signal));
       if (answer === OVER) throw coded(`The page did not open within ${seconds(time.limit)}. safari_doctor says what is wrong.`, "TIMEOUT", "no");
       opened = tab = answer.receipt;
       if (keepOpen && answer.note) notes.push(answer.note);
