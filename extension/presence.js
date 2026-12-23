@@ -32,6 +32,7 @@
 @media print{:host{display:none!important}}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
+.all{width:100px}
 .away{opacity:0!important}
 .x,.y,.me{position:absolute;left:0;top:0}
 .x,.y{will-change:transform}
@@ -127,8 +128,8 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
       addEventListener("pagehide", remove);
     }
     ui.saved = false;
-    place(true);
     ui.all.hidden = false;
+    place(true);
     return ui;
   }
 
@@ -139,10 +140,20 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     const { host, line, root } = ui;
     const home = (!line.hidden && modal()) || document.documentElement;
     if (host.parentNode !== home) home.append(host);
+    unzoom();
     if (!host.showPopover) return;
     const open = () => host.matches(":popover-open");
     if (raise && open() && !root.activeElement) host.hidePopover(); // not from under the person's keyboard
     if (!open()) host.showPopover();
+  }
+
+  // A page can enlarge itself, and what is drawn in it too, while every place here is one in the window: so a hundred has to
+  // measure a hundred. Measured and not asked for, because not every Safari counts boxes on such a page the same way.
+  function unzoom() {
+    const { all } = ui;
+    all.style.zoom = "";
+    const { width } = all.getBoundingClientRect();
+    if (width) all.style.zoom = 100 / width;
   }
 
   // The dialog that was opened last. Its backdrop covers the page, so it is what lies in the corner.
@@ -354,6 +365,7 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
 
   function settle() {
     if (!ui || !at) return;
+    unzoom();
     const { width, height } = room();
     put({ x: clamp(at.x, 3, width - 6), y: clamp(at.y, 3, height - 6) });
     measure();

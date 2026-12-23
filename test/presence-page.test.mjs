@@ -536,6 +536,33 @@ test("the name hangs on the side that has room for it", async () => {
   assert.deepEqual([...page.find(".tag").classList].sort(), ["left", "tag", "up"]);
 });
 
+test("on a page that enlarges itself the drawing keeps its size, so every place in it is one in the window", async () => {
+  const page = open({ html: `<button id="buy" data-box="100,200,80,40">Buy</button><dialog id="in"></dialog>` });
+  // jsdom knows nothing of `zoom`: here a box counts it as Safari does, its own and that of everything around it.
+  let larger = 1.5;
+  const drawnAt = () => {
+    const { host, root } = page.roots[0];
+    return larger * (host.closest("dialog") ? 1.3 : 1) * (root.querySelector(".all").style.zoom || 1);
+  };
+  const { prototype } = page.window.Element;
+  const box = prototype.getBoundingClientRect;
+  prototype.getBoundingClientRect = function () {
+    const width = this.className === "all" && Number(/\.all\{width:(\d+)px\}/.exec(page.roots[0].root.adoptedStyleSheets[0].text)?.[1]);
+    return width ? { ...box.call(this), width: width * drawnAt() } : box.call(this);
+  };
+  const same = (what) => assert.ok(Math.abs(drawnAt() - 1) < 0.001, `${what}: ${drawnAt()}`);
+
+  await page.tell({ do: "point", how: "press", target: { selector: "#buy" } });
+  same("a page one and a half times as large");
+  assert.deepEqual(page.tip(), { x: 140, y: 220 });
+  larger = 0.8;
+  page.window.dispatchEvent(new page.window.Event("resize"));
+  same("another size in another window");
+  page.document.getElementById("in").showModal();
+  await page.tell({ do: "here", state: "waiting", says: SAYS });
+  same("inside a dialog that is larger once more");
+});
+
 test("a page that throws the pointer out, or opens a dialog over it, has it back on top with the next order", async () => {
   const page = open();
   await page.tell({ do: "point", how: "press", target: { selector: "#buy" } });
