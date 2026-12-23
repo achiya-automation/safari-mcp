@@ -25,6 +25,7 @@
   // The agent's name in a sentence comes between these two, and is drawn as its tag: the same one as in the popover.
   const NAME = /\uE000([^\uE001]*)\uE001/;
   const TOUCHES = ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "dblclick"];
+  const KEYS = ["keydown", "keypress", "keyup"];
 
   // The page's own rules reach an element of the page, and `!important` inside the shadow tree is what outranks them.
   const CSS = `
@@ -122,6 +123,7 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
       line.hidden = true;
       ui = { host, root, all, rings, x, y, me, wave, arrow: arrow(me, "arrow"), tag: make("b", "tag", me), line, said: "", boxes: {} };
       for (const type of TOUCHES) addEventListener(type, touched, { capture: true });
+      for (const type of KEYS) addEventListener(type, keyed, { capture: true });
       addEventListener("mousemove", stepAside, { capture: true, passive: true });
       addEventListener("keydown", stepAsideForWords, { capture: true, passive: true });
       addEventListener("resize", settle, { passive: true });
@@ -180,6 +182,7 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     clearTimeout(timer);
     watch.disconnect();
     for (const type of TOUCHES) removeEventListener(type, touched, { capture: true });
+    for (const type of KEYS) removeEventListener(type, keyed, { capture: true });
     removeEventListener("mousemove", stepAside, { capture: true });
     removeEventListener("keydown", stepAsideForWords, { capture: true });
     removeEventListener("resize", settle);
@@ -345,6 +348,16 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     if (!ui || !event.composedPath().includes(ui.host)) return;
     event.stopImmediatePropagation();
     if (event.type === "click" && event.isTrusted) ui.go?.();
+  }
+
+  // Return and the space bar press the word too, and a page may have a use of its own for them. By the time the key comes
+  // up the word can be gone, so that is known by the key that went down on it.
+  let held = "";
+  function keyed(event) {
+    const up = event.type === "keyup";
+    const ours = up ? event.key === held : ["Enter", " "].includes(event.key) && event.composedPath().includes(ui?.host);
+    held = ours && !up ? event.key : "";
+    if (ours) event.stopImmediatePropagation();
   }
 
   // The pointer and the sentence never hide what the person's own mouse goes to. Events an agent makes are not trusted ones.

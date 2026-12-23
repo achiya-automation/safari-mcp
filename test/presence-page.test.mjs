@@ -637,6 +637,23 @@ test("a page does not hear of a press on the word, so it can neither close its w
   assert.equal(heard.length, 6, "of its own things it hears as before");
 });
 
+test("nor of the key that presses the word, whose end comes when the word is gone, and of every other key as before", async () => {
+  const page = open();
+  const heard = [];
+  for (const type of ["keydown", "keypress", "keyup"]) page.document.addEventListener(type, (event) => heard.push(`${type} ${event.key}`));
+  const key = (element, type, name) => element.dispatchEvent(new page.window.KeyboardEvent(type, { key: name, bubbles: true, composed: true }));
+  await page.tell({ do: "here", state: "waiting", says: SAYS });
+  for (const name of ["Enter", " "]) {
+    key(page.find("button"), "keydown", name);
+    key(page.find("button"), "keypress", name);
+    key(page.document.body, "keyup", name);
+  }
+  assert.deepEqual(heard, []);
+  for (const name of ["Tab", "Escape"]) key(page.find("button"), "keydown", name); // the way out of the sentence, and out of a window of the page's
+  for (const type of ["keydown", "keyup"]) key(page.document.getElementById("mail"), type, "Enter");
+  assert.deepEqual(heard, ["keydown Tab", "keydown Escape", "keydown Enter", "keyup Enter"]);
+});
+
 test("put into the same page twice, there is still one pointer", async () => {
   const page = open();
   const first = page.window.__mcpPresence;
