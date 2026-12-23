@@ -525,7 +525,7 @@ async function _newTabForSession(sessionId, payload) {
     // lands cross-origin can re-mint through get_tab_receipt on the still-owned tab.
     const liveNavigatedTab = await _waitForNavigatedTab(newTab.id);
     receiptTab = liveNavigatedTab || { ...newTab, url: rawNavigationUrl };
-    note = await _whatANewTabShows(newTab.id, liveNavigatedTab);
+    note = await _whatANewTabShows(newTab.id, liveNavigatedTab, _receiptOrigin(rawNavigationUrl));
   }
   const receiptIdentity = receiptTab.url || rawNavigationUrl || "about:blank";
   const receipt = await _issueTabReceipt(receiptTab, {
@@ -1014,37 +1014,28 @@ browser.permissions?.onAdded?.addListener(() => {
 
 // The person can also take it back in other words than they gave it: for one website, or for every one of them in
 // Safari's settings. `contains` goes on saying yes then, and no event comes. Safari only shows nothing of those pages
-// any more: the tab has no address, and no script gets in. That was read as another address, and the agent heard that
-// its tab had moved to another site. An empty tab looks the same, so what the agent hears now names both.
-const _shutTabs = new Set(); // where a command has met such a page
-const _LEAVES_ITS_PAGE = new Set(["navigate", "navigate_and_read", "go_back", "go_forward", "reload", "switch_tab"]);
+// any more: the tab has no address, and no script gets in. An empty tab looks the same, and so does a new one whose
+// address gave a file. A tab that had a page before keeps it when it is sent to a file, so there it is the website.
+const _hadPage = new Set(); // the tabs that have shown an address
+const _shutTabs = new Map(); // where a command has met no page: tab id -> "", or in a tab that never had one the website
+const _SHUT = "Safari shows Safari MCP nothing of the page in this tab: the person at this Mac does not allow it on that website, or the tab is empty. " +
+  "Do not look for another way in. If you need the page, ask them to allow it in Safari's settings, under Extensions, Safari MCP. " +
+  "Otherwise go on elsewhere with safari_navigate.";
 
-async function _errorFor(error, type, payload) {
-  const text = error?.message || String(error);
-  const moved = /not valid for this origin/.test(text);
-  if (moved ? _LEAVES_ITS_PAGE.has(type) : !/does not have access to this tab/.test(text)) return text;
-  try {
-    const tabId = await _tabOfCommand(type, payload);
-    for (const pause of [250, 0]) { // right after a tab has moved, Safari can take a moment to let the extension in
-      const tab = await _ask(() => browser.tabs.get(tabId));
-      if (tab.url || tab.status === "loading") return text;
-      await sleep(pause);
-    }
-    _shutTabs.add(tabId);
-  } catch {
-    return text;
-  }
-  const why = "Safari shows Safari MCP nothing of the page in this tab: the person at this Mac does not allow it on that website, or the tab is empty. " +
-    "Do not look for another way in. If you need the page, ask them to allow it in Safari's settings, under Extensions, Safari MCP. " +
-    "Otherwise go on elsewhere with safari_navigate.";
-  return moved || _readOnlyCommands.has(type) ? `BLOCKED: nothing ran. ${why}` : `${text} ${why}`;
+/** Why a tab that was sent to `site` shows no page and loads none: [whether that is the website, the words for the agent]. */
+function _whyNoPage(tabId, site = _receiptByToken.get(_tokenByTabId.get(tabId))?.receiptOrigin) {
+  const shut = _hadPage.has(tabId);
+  _shutTabs.set(tabId, shut ? "" : String(site));
+  return [shut, shut ? _SHUT : "This tab shows no page. " + _WHY_NO_PAGE];
 }
 
-/** Whether every website is shut, as far as a command has met one and no tab shows an address. */
+/** Whether every website is shut: no tab shows an address, and a command has met one that is, or two that show nothing. */
 async function _allShut() {
   if (!_shutTabs.size) return false;
   const tabs = await _ask(() => browser.tabs.query({}));
-  return tabs.some((tab) => _shutTabs.has(tab.id)) && !tabs.some((tab) => /^https?:/.test(tab.url || ""));
+  if (tabs.some((tab) => /^https?:/.test(tab.url || ""))) return false;
+  const met = new Set(tabs.filter((tab) => _shutTabs.has(tab.id)).map((tab) => _shutTabs.get(tab.id)));
+  return met.has("") || met.size > 1;
 }
 
 // ========== WHO WAKES THIS SCRIPT ==========
@@ -2004,7 +1995,7 @@ async function executeAndReply(msg, bridgeUrl = HTTP_URL, run = _inItsPage) {
     const result = await run(msg.type, msg.payload || {});
     response = { type: "response", id: msg.id, result, error: null };
   } catch (err) {
-    response = { type: "response", id: msg.id, result: null, error: await _errorFor(err, msg.type, msg.payload || {}) };
+    response = { type: "response", id: msg.id, result: null, error: err?.message || String(err) };
   }
 
   try {
@@ -2155,6 +2146,7 @@ async function handleCommand(type, payload) {
   if (type !== "list_tabs" && type !== "switch_tab" && _isHome(targetTab)) {
     throw new Error(`${type} did not start: this session has no tab yet, and the window shows no website. Use safari_new_tab first.`);
   }
+  if (_hasPage(targetTab)) _hadPage.add(targetTab.id);
   if (tabId !== null && !_NEEDS_NO_PAGE.has(type)) {
     if (!targetTab.url) throw new Error(_NO_PAGE_YET);
     // A reload may bring the page after all, and a picture shows what is there.
@@ -5101,6 +5093,8 @@ function _watchTabs() {
 }
 
 function _onTabRemoved(tabId) {
+  _hadPage.delete(tabId);
+  _shutTabs.delete(tabId);
   _statusSeen.delete(tabId);
   _ownPages.delete(tabId);
   _helpersInjected.delete(tabId);
@@ -5135,6 +5129,7 @@ const _statusSeen = new Map(); // tab id -> time
 // busy Mac every question to it then takes seconds. What is known of it holds until Safari loads something there.
 const _ownPages = new Map();
 function _onTabUpdated(tabId, changeInfo, tab) {
+  if (_hasPage(tab)) _hadPage.add(tabId);
   if (changeInfo.status) {
     _statusSeen.set(tabId, Date.now());
     _ownPages.delete(tabId);
@@ -6938,7 +6933,7 @@ async function _untilItMayRun(type, payload, refusal, { began, last }) {
     // What may have been done in part is not done again.
     throw new Error("NO_PAGE: " + (shows
       ? "the tab was going from one page to another while this was at work, so it may have been done in part. Look at the page before you repeat it."
-      : "the tab left its page while this was at work, and shows none now. " + _WHY_NO_PAGE));
+      : "the tab left its page while this was at work. " + _whyNoPage(tabId)[1]));
   }
   if (shows && tab.status !== "loading") return;
 
@@ -6955,13 +6950,16 @@ async function _untilItMayRun(type, payload, refusal, { began, last }) {
     return;
   }
   const now = shows ? tab : await _ask(() => browser.tabs.get(tabId)).catch(() => null);
-  if (now?.status !== "loading") throw new Error("NO_PAGE: nothing ran. This tab shows no page. " + _WHY_NO_PAGE);
+  if (now?.status !== "loading") {
+    const [shut, why] = _whyNoPage(tabId);
+    throw new Error(`${shut ? "BLOCKED" : "NO_PAGE"}: nothing ran. ${why}`);
+  }
   throw new Error(`NO_ANSWER_YET: nothing ran. No page has come from ${site} yet. ` +
     "Safari waits about a minute for one: repeat the call to wait longer, or close the tab with safari_close_tab.");
 }
 
 /** What an agent should know about the tab it has just opened: nothing, once its page has come. */
-async function _whatANewTabShows(tabId, arrived) {
+async function _whatANewTabShows(tabId, arrived, site) {
   const look = () => _ask(() => browser.tabs.get(tabId)).catch(() => null);
   let tab = arrived || await look();
   if (!tab) return "";
@@ -6973,7 +6971,7 @@ async function _whatANewTabShows(tabId, arrived) {
     }
     return tab?.status === "complete" && await _isSafarisOwn(tab) ? _notOpened(tab) : "";
   }
-  if (tab.status !== "loading") return "This tab shows no page. " + _WHY_NO_PAGE;
+  if (tab.status !== "loading") return _whyNoPage(tabId, site)[1];
   return "The site has not answered yet. The next call on this tab waits for it.";
 }
 
@@ -7002,6 +7000,7 @@ async function _pageArrives(tabId, { from, since, to = "", timeout = 30000 }) {
       const isNew = page ? page.born >= since - 2 : !loading && (_statusSeen.get(tabId) || 0) >= since;
       if (tab.url !== from.url || isNew) return { tab, page, ...(loading ? { more: _NOT_COMPLETE } : {}) };
     } else if (to === "about:blank") {
+      _hadPage.delete(tabId);
       return { tab };
     }
     if (loading && !late) continue;

@@ -175,7 +175,7 @@ test("a site that the person does not allow the extension on is named, and the t
   const { says } = await open(HOME);
   assert.match(await says("navigate", { url: "https://private.test/?denied" }),
     /^NO_PAGE: Safari does not let Safari MCP see the page at https:\/\/private\.test\/\. The person at this Mac can allow that site in Safari's settings, under Extensions\./);
-  assert.match(await says("read_page"), /^NO_PAGE: nothing ran\. This tab shows no page\./);
+  assert.match(await says("read_page"), /^BLOCKED: nothing ran\. Safari shows Safari MCP nothing of the page in this tab: the person at this Mac does not allow it on that website, or the tab is empty\./);
   assert.equal((await says("navigate", { url: HOME })).url, HOME);
   assert.match((await open("https://private.test/?denied")).note, /does not allow Safari MCP on that site/);
 });

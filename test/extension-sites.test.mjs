@@ -133,9 +133,9 @@ test("a page that the person has closed to it is not taken for a tab that has mo
   assert.equal(safari.pages.get(id).clicks, 0);
   assert.match((await news.send("read_page")).result, /text of https:\/\/news\.example/);
   assert.equal((await bridge.send("list_tabs")).error, null, "one website is not all of them");
-  assert.match((await shop.send("navigate", { url: "https://shop.example/next" })).error, /not valid for this origin/, "it may leave that page, and the server sees to it");
+  assert.match((await shop.send("navigate", { url: "https://shop.example/next" })).error, /^NO_PAGE: this tab shows no page\./, "it may leave that page");
   safari.takeBack();
-  assert.match((await shop.send("read_page")).result, /text of https:\/\/shop\.example/);
+  assert.match((await shop.send("read_page")).result, /text of https:\/\/shop\.example\/next/);
   safari.moveQuietly(id, "https://login.example/");
   assert.match((await shop.send("read_page")).error, /not valid for this origin/, "this one has moved");
 });
@@ -152,6 +152,31 @@ test("once a command has met it, setup and the panel hear that every website is 
   assert.equal((await bridge.send("list_tabs")).error, null);
   assert.equal((await safari.deliver({ action: "getStatus" }, POPUP)).shut, false);
   assert.deepEqual(safari.seen.asked, []);
+});
+
+test("a tab that never had a page can hold a file: only a second website without one says that all are closed", async (t) => {
+  const { bridge, safari, connected } = await lab(t);
+  await connected();
+  safari.takeBack(() => true);
+  const first = await bridge.open("A", "https://a.example/report");
+  assert.match((await first.send("read_page")).error, /^NO_PAGE: nothing ran\. This tab shows no page\. Its address gave a file/);
+  assert.equal((await bridge.send("list_tabs")).error, null);
+  await bridge.open("A", "https://a.example/other");
+  assert.equal((await bridge.send("list_tabs")).error, null, "the same website once more says nothing new");
+  await bridge.open("A", "https://b.example/");
+  assert.match((await bridge.send("list_tabs")).error, /^SITE_ACCESS_NEEDED/);
+  safari.takeBack();
+  assert.equal((await bridge.send("list_tabs")).error, null);
+});
+
+test("a tab that the agent empties by itself is not at a closed website", async (t) => {
+  const { bridge, connected } = await lab(t);
+  await connected();
+  const tab = await bridge.open("A", "https://a.example/");
+  await tab.send("read_page");
+  assert.equal((await tab.send("navigate", { url: "about:blank" })).error, null);
+  assert.doesNotMatch((await tab.send("read_page")).error, /does not allow it/);
+  assert.equal((await bridge.send("list_tabs")).error, null);
 });
 
 test("the server can take the look away", async (t) => {
