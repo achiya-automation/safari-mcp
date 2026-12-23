@@ -312,7 +312,7 @@ function serverOver(window) {
   const sent = [];
   const safari = wholeSafari({
     replaced: "", give: `withPageRoute, ${names.join(", ")}`,
-    readFile: async () => Buffer.from("a picture"), promisify: () => async () => ({ stdout: "" }),
+    readFile: async () => Buffer.from("a picture"), statSync: () => ({ isFile: () => true, size: 9, mtimeMs: 0 }), promisify: () => async () => ({ stdout: "" }),
   });
   const run = async (script) => {
     sent.push(script);

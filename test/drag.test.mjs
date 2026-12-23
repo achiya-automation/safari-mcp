@@ -7,73 +7,25 @@
  * read `buttons` did not move, by x and y nothing was ever dragged in the browser's own way, a card
  * was dropped on places that never said they take one, and the answer was always "Dragged".
  *
- * The page here is jsdom with a small layout: boxes are where their style says, and rows of a list
- * lie under each other, 40 pixels each. What the real engine does was measured with the same pages.
+ * The page here is jsdom with a small layout (hands-lab.mjs). What the real engine does was measured
+ * with the same pages.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { JSDOM } from "jsdom";
-import { MessageChannel } from "node:worker_threads";
 import { toldDrag } from "../drag.js";
-import { wholeSafari } from "./whole-safari.mjs";
-
-const FASTER = 10; // every clock of the page and of the drag
-
-function stage(html, script = "", { awaits = true } = {}) {
-  const { window } = new JSDOM(`<!doctype html><body>${html}</body>`, { url: "https://example.com/", runScripts: "outside-only", pretendToBeVisual: true });
-  const { document } = window;
-  const { Element, MouseEvent } = window;
-  const later = window.setTimeout.bind(window);
-  window.setTimeout = (work, ms = 0) => later(work, ms / FASTER);
-  window.MessageChannel = MessageChannel;
-  const boxOf = (el) => {
-    if (!el || /^(HTML|BODY)$/.test(el.tagName)) return { x: 0, y: 0, w: 1024, h: 768 };
-    const outer = boxOf(el.parentElement);
-    if (el.localName === "li") return { x: outer.x, y: outer.y + 40 * [...el.parentElement.children].indexOf(el), w: 200, h: 40 };
-    const [left, top, w, h] = ["left", "top", "width", "height"].map((key) => (el.style[key] ? parseFloat(el.style[key]) : null));
-    return { x: outer.x + (left ?? 0), y: outer.y + (top ?? 0), w: w ?? outer.w, h: h ?? outer.h };
-  };
-  Element.prototype.getBoundingClientRect = function () { const { x, y, w, h } = boxOf(this); return { left: x, top: y, width: w, height: h, right: x + w, bottom: y + h, x, y }; };
-  document.elementFromPoint = (x, y) => [...document.querySelectorAll("*")].reverse().find((el) => {
-    const box = boxOf(el);
-    return el.style.pointerEvents !== "none" && !el.closest("head") && x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h;
-  }) ?? null;
-  Element.prototype.scrollIntoView = () => {};
-  Element.prototype.setPointerCapture = () => { throw new Error("no such pointer"); };
-  Element.prototype.releasePointerCapture = () => { throw new Error("no such pointer"); };
-  Element.prototype.hasPointerCapture = () => false;
-  document.getAnimations = () => window.animations ?? [];
-  /* As in Safari: what is set on the two effects of an object that a script made is not kept. */
-  window.DataTransfer = class { #data = {}; get dropEffect() { return "none"; } set dropEffect(_) {} get effectAllowed() { return "none"; } set effectAllowed(_) {} setData(type, text) { this.#data[type] = text; } getData(type) { return this.#data[type] ?? ""; } };
-  window.DragEvent = class extends MouseEvent { constructor(type, init) { super(type, init); this.dataTransfer = init.dataTransfer; } };
-  const heard = window.heard = [];
-  for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "mousedown", "mousemove", "mouseup", "click", "dragstart", "drag", "dragenter", "dragover", "dragleave", "drop", "dragend", "input", "change"]) {
-    window.addEventListener(type, (e) => heard.push({ type, on: e.target.id || e.target.localName, buttons: e.buttons, cargo: e.dataTransfer, pointer: e.pointerId, first: e.isPrimary }), true);
-  }
-  window.eval(script);
-  const safari = wholeSafari({ replaced: "", give: "withPageRoute, drag", setTimeout });
-  const run = async (code) => {
-    const said = window.eval(code.replace(/^\s*\/\/[^\n]*$/gm, "").replace(/[\n\t]/g, " "));
-    return awaits || typeof said?.then !== "function" ? said : "";
-  };
-  return {
-    window, document, heard, types: () => heard.map(({ type }) => type).filter((type, i, all) => type !== all[i - 1]).join(" "),
-    drag: (args) => safari.withPageRoute({ run }, () => safari.drag(args)),
-  };
-}
+import { stage } from "./hands-lab.mjs";
 
 const BOX = "position:absolute;width:100px;height:40px";
 const BOARD = `<div id="card" style="${BOX};left:20px;top:20px">Card</div><div id="done" style="${BOX};left:300px;top:200px">Done</div>`;
 const NATIVE = BOARD.replace('id="card"', 'id="card" draggable="true"');
 // jsdom knows no -webkit-user-drag, and no `draggable` property.
 const DRAGGABLE = "Object.defineProperty(HTMLElement.prototype,'draggable',{get(){return this.getAttribute('draggable')==='true'},set(on){this.setAttribute('draggable',String(on))}});";
-const $ = (page, id) => page.document.getElementById(id);
 
 test("a board that listens to pointer events moves its card, and the answer says where it is", async () => {
   const page = stage(BOARD, `let held=false;card.addEventListener("pointerdown",(e)=>{held=e.isPrimary&&e.button===0});
     document.addEventListener("pointermove",(e)=>{if(held&&e.buttons===1){card.style.left=e.clientX-50+"px";card.style.top=e.clientY-20+"px"}});document.addEventListener("pointerup",()=>{held=false})`);
   assert.equal(await page.drag({ sourceSelector: "#card", targetSelector: "#done" }), 'Dragged DIV#card "Card" to #done: it moved by (280, 180) and is at (300, 200) now.');
-  assert.equal($(page, "card").style.left, "300px");
+  assert.equal(page.$("card").style.left, "300px");
   const moves = page.heard.filter(({ type, buttons }) => type === "pointermove" && buttons === 1);
   assert.ok(moves.length >= 6, `a hand passes places on its way: ${moves.length}`);
   assert.ok(page.heard.every(({ type, pointer, first }) => !type.startsWith("pointer") || (pointer === 1 && first)), "one pointer, the mouse");
@@ -130,7 +82,7 @@ test("nothing is dropped where the page takes nothing, and that is an error", as
 });
 
 const ROWS = `<ul id="list" style="position:absolute;left:0;top:0;width:200px;height:200px">${["Alpha", "Beta", "Gamma", "Delta"].map((name) => `<li id="${name}">${name}</li>`).join("")}</ul>`;
-const order = (page) => [...$(page, "list").children].map((row) => row.id).join(" ");
+const order = (page) => [...page.$("list").children].map((row) => row.id).join(" ");
 
 test("a list that makes its row draggable at the press and swaps on the way is told by places", async () => {
   // SortableJS in Safari: active two timers after dragstart, and the direction comes from where the two stand now.
@@ -164,7 +116,7 @@ test("a slider of the browser's own gets its value, one change, and no press tha
   const page = stage(`<input id="loud" type="range" min="0" max="100" value="10" style="position:absolute;left:0;top:0;width:216px;height:20px">`, `loud.addEventListener("mousedown",(e)=>{window.held=!e.defaultPrevented});`);
   assert.equal(await page.drag({ sourceSelector: "#loud", targetX: 148, targetY: 10 }), "Dragged INPUT#loud to (148, 10): its value was 10 and is 70 now (safari_fill sets an exact one).");
   assert.equal(page.heard.filter(({ type }) => type === "change").length, 1);
-  assert.equal($(page, "loud").value, "70");
+  assert.equal(page.$("loud").value, "70");
   const off = stage(`<input id="loud" type="range" disabled style="position:absolute;left:0;top:0;width:216px;height:20px">`);
   await assert.rejects(off.drag({ sourceSelector: "#loud", targetX: 148, targetY: 10 }), /nothing was dragged, because the slider is disabled/);
   assert.equal(off.heard.length, 0);

@@ -9,35 +9,21 @@
 // The browser drops something only where the page says that it takes it, so nothing is dropped anywhere else. And the reply
 // is made of what stands in the page afterwards: that events were sent does not mean that anything moved.
 
+import { find, nameOf, rest, roots, waitingScript } from "./in-page.js";
+
 /**
  * Runs in the page, as one line, so it has no comment that ends with its line. `from` and `to` are each a `selector` or a
  * point `x`, `y` in the window. Returns what is known, as JSON.
  */
 /* global window, requestAnimationFrame, browser -- the page's own, and beside it the extension's. */
 export async function dragInPage(from, to) {
-  /* Each wait begins from a message: in a page that is not in front, a chain of timers soon ticks only once a second. */
-  const rest = (ms) => new Promise((done) => {
-    const { port1, port2 } = new MessageChannel();
-    port1.onmessage = () => { port1.close(); setTimeout(done, ms); };
-    port2.postMessage(0);
-  });
   /* Until the page has drawn itself, which one that nobody sees may never do. */
   const drawn = () => Promise.race([new Promise((done) => { requestAnimationFrame(done); }), rest(60)]);
   const up = (node) => node.parentElement || node.getRootNode().host || null;
   const around = (node) => { const all = []; for (let at = node; at; at = up(at)) all.push(at); return all; };
   const inside = (node, outer) => Boolean(outer) && around(node).includes(outer);
-  /* In web components and frames of the same site as well. */
-  const find = (selector, root) => {
-    let found = root.querySelector(selector);
-    for (const el of found ? [] : root.querySelectorAll("*")) {
-      const inner = el.shadowRoot || (el.localName === "iframe" && el.contentDocument);
-      found = inner && find(selector, inner);
-      if (found) break;
-    }
-    return found || null;
-  };
-  const source = from.selector ? find(from.selector, window.document) : null;
-  const target = to.selector ? find(to.selector, window.document) : null;
+  const source = from.selector ? find(from.selector) : null;
+  const target = to.selector ? find(to.selector) : null;
   if (from.selector && !source) return JSON.stringify({ missing: "Source" });
   if (to.selector && !target) return JSON.stringify({ missing: "Target" });
 
@@ -133,13 +119,6 @@ export async function dragInPage(from, to) {
 
   /* ---------- what stood where ---------- */
   const words = (el) => (/^(HTML|BODY)$/.test(el.tagName) ? "" : (el.getAttribute("aria-label") || el.textContent || "").replace(/\s+/g, " ").trim());
-  const name = (el, said = words(el)) => {
-    /* Much text is told by its beginning, which is mostly a title. */
-    const texts = said.length > 40 && !el.getAttribute("aria-label") ? el.ownerDocument.createTreeWalker(el, 4) : null;
-    let text = texts ? "" : said;
-    while (!text && texts?.nextNode()) text = texts.currentNode.data.replace(/\s+/g, " ").trim();
-    return el.tagName + (el.id ? `#${el.id}` : "") + (text ? ` "${text.length > 40 ? `${text.slice(0, 40)}\u2026` : text}"` : "");
-  };
   /* The first words of a list are those of a row. It is told by its heading, in it or before it. */
   const listName = (list, row) => {
     const head = list.firstElementChild;
@@ -149,7 +128,7 @@ export async function dragInPage(from, to) {
       said = at.getAttribute("aria-label") || (before && (before.localName !== at.localName || !before.children.length) ? words(before) : "");
       if (said.length > 40) said = "";
     }
-    return name(list, said);
+    return nameOf(list, said);
   };
   const way = (node) => around(node.host || node).map((one) => (one.parentNode ? Array.from(one.parentNode.children).indexOf(one) : 0)).join("/");
   const place = (el) => {
@@ -170,7 +149,7 @@ export async function dragInPage(from, to) {
     return meter?.isConnected ? (meter.localName === "input" ? meter.value : meter.getAttribute("aria-valuenow")) : null;
   };
   const amountBefore = amount();
-  const names = { from: name(thing), over: source && !inside(hit, source) && hit ? name(hit) : null };
+  const names = { from: nameOf(thing), over: source && !inside(hit, source) && hit ? nameOf(hit) : null };
   const changes = [];
   const watch = new view.MutationObserver((records) => { if (changes.length < 5000) changes.push(...records); });
   for (const root of new Set([view.document, pressed.getRootNode(), (target || pressed).getRootNode()])) {
@@ -379,7 +358,7 @@ export async function dragInPage(from, to) {
       const begin = last;
       end = goal();
       const top = under(end);
-      if (!tries && target && top && !inside(top, target) && !inside(top, thing)) onTop = name(top);
+      if (!tries && target && top && !inside(top, target) && !inside(top, thing)) onTop = nameOf(top);
       const steps = Math.min(12, Math.max(5, Math.ceil(away(begin, end) / 40)));
       for (let i = 1; i <= steps; i++) {
         go(toward(begin, end, i / steps));
@@ -427,7 +406,7 @@ export async function dragInPage(from, to) {
     const agrees = ({ x, y }) => x * (end.x - start.x) + y * (end.y - start.y) > 0;
     const connected = places.filter(({ el }) => el.isConnected).map(({ el, was }) => ({ el, was, is: place(el) }));
     for (const [i, { el, was, is }] of connected.entries()) {
-      const what = el === thing ? {} : { what: name(el), within: inside(el, thing) };
+      const what = el === thing ? {} : { what: nameOf(el), within: inside(el, thing) };
       const moved = told(el, was, is);
       if (moved) return { ...what, ...moved };
       const by = { x: Math.round(is.left - was.left), y: Math.round(is.top - was.top) };
@@ -440,14 +419,14 @@ export async function dragInPage(from, to) {
         const frame = [{ el, was, is }, connected[i + 1]].find((one) => one && grew(one));
         return {
           ...what, ...(shifted ? { by, at: { x: Math.round(box.left + corner.x), y: Math.round(box.top + corner.y) } } : {}),
-          ...(frame && !item ? { size: size(frame), ...(frame.el === el ? {} : { frame: name(frame.el) }) } : {}),
+          ...(frame && !item ? { size: size(frame), ...(frame.el === el ? {} : { frame: nameOf(frame.el) }) } : {}),
         };
       }
     }
     if (!thing.isConnected) return anew ? { anew: anew > 1 } : { gone: true };
     for (const [i, el] of boxes.entries()) {
       const [x, y] = [Math.round(el.scrollLeft - scrolls[i][0]), Math.round(el.scrollTop - scrolls[i][1])];
-      if (Math.abs(x) > 2 || Math.abs(y) > 2) return { scrolled: { x, y }, ...(el === thing ? {} : { what: i ? name(el) : "the page" }) };
+      if (Math.abs(x) > 2 || Math.abs(y) > 2) return { scrolled: { x, y }, ...(el === thing ? {} : { what: i ? nameOf(el) : "the page" }) };
     }
     return null;
   };
@@ -482,16 +461,13 @@ export async function dragInPage(from, to) {
   const changed = [...came].some((one) => one.isConnected) || [...left].some((one) => !one.isConnected) || [...values].some(differs);
   const amounts = [amountBefore, amount()];
   return JSON.stringify({
-    ...names, to: item && !target ? name(over) : null, own: Boolean(item), taken, onTop, moved, reacted, changed, slider: Boolean(slider),
+    ...names, to: item && !target ? nameOf(over) : null, own: Boolean(item), taken, onTop, moved, reacted, changed, slider: Boolean(slider),
     ...(amounts[0] !== amounts[1] && !amounts.includes(null) ? { amounts } : {}),
     drawing: Boolean(pressed.closest("canvas") || thing.querySelector("canvas")), bare: /^(HTML|BODY)$/.test(pressed.tagName),
   });
 }
 
-/** AppleScript cannot wait for the page, so the page keeps its answer until it is asked for it. */
-export const dragJS = (from, to) => `(function(){var said=window.__mcpDragged={};var run=(${dragInPage})(${JSON.stringify(from)},${JSON.stringify(to)});` +
-  "run.then(function(facts){said.facts=facts},function(e){said.failed=String(e&&e.message||e)});return run})()";
-export const DRAGGED_JS = "JSON.stringify(window.__mcpDragged||{gone:true})";
+export const dragJS = (from, to) => waitingScript(dragInPage, [rest, roots, find, nameOf], [from, to]);
 
 // ---------- in words ----------
 

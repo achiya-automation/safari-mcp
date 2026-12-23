@@ -124,6 +124,9 @@ for (const [op, call] of Object.entries(CALLS)) {
   });
 }
 
+/** What the page of the next two tests answers to the look for a place, which give-file.test.mjs runs in a real one. */
+const FIELD = JSON.stringify({ how: "itself", on: "INPUT", field: "INPUT", accept: "", off: false, had: [] });
+
 // One script of several MB took the extension seconds, and at 10 MB the bridge refused it.
 test("a large file goes to the page in parts, and the page puts the same file together", async () => {
   const large = join(dir, "large.bin");
@@ -135,12 +138,14 @@ test("a large file goes to the page in parts, and the page puts the same file to
   const sizes = [];
   const run = async (script) => {
     sizes.push(script.length);
-    const file = /var b64 = (\(function\(\)\{var all=window\.__mcpFileParts.*?\}\)\(\));/.exec(script);
+    if (script.includes("placeForFile")) return FIELD;
+    const file = /,(\(function\(\)\{var all=window\.__mcpFileParts.*?\}\)\(\))\);/.exec(script);
     if (!file) return String(vm.runInContext(script, page));
     whole = vm.runInContext(file[1], page);
-    return "Uploaded: large.bin (2539 KB, verified 1 file(s)) [previews=0]";
+    return JSON.stringify({ holds: 1, before: { pictures: 0, names: 0 }, shown: null });
   };
-  await safari.withPageRoute({ run }, () => safari.uploadFile({ selector: "input", filePath: large }));
+  assert.equal(await safari.withPageRoute({ run }, () => safari.uploadFile({ selector: "input", filePath: large })),
+    "Uploaded: large.bin (2.5 MB) is in INPUT (verified 1 file(s)).");
   assert.ok(sizes.length > 3 && Math.max(...sizes) < 1_100_000, `scripts of ${sizes.join(", ")} characters`);
   assert.ok(Buffer.from(whole, "base64").equals(bytes), "the page got another file");
   assert.deepEqual(vm.runInContext("Object.keys(window.__mcpFileParts)", page).length, 0, "the parts stayed in the page");
@@ -149,9 +154,9 @@ test("a large file goes to the page in parts, and the page puts the same file to
 test("a page replaced while a large file is on its way gets no half of it", async () => {
   const large = join(dir, "large.bin");
   let calls = 0;
-  const run = async () => { calls++; return "1"; }; // the second part finds no first one
+  const run = async (script) => { calls++; return script.includes("placeForFile") ? FIELD : "1"; }; // the second part finds no first one
   await assert.rejects(safari.withPageRoute({ run }, () => safari.uploadFile({ selector: "input", filePath: large })), /page was replaced .* nothing was uploaded/);
-  assert.equal(calls, 2);
+  assert.equal(calls, 3);
 });
 
 test("AppleScript itself runs outside the route, and so does a call beside the routed one", async () => {

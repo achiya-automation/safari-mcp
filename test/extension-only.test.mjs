@@ -32,7 +32,9 @@ function extensionWithPage(port, key) {
       if (type !== "evaluate") return { result: `${type} done` };
       if (/\.take\(\)/.test(payload.script)) return { result: JSON.stringify({ state: "done", data: PICTURE }) };
       if (/^(\/\*window\*\/)?\(function\(\)\{return !!window\[/.test(payload.script)) return { result: "true" };
-      return { result: /el\.files/.test(payload.script) ? "Upload attempted: note.txt (1 KB)" : "{}" };
+      if (/placeForFile/.test(payload.script)) return { result: JSON.stringify({ how: "itself", on: "INPUT#f", field: "INPUT#f", accept: "", off: false, had: [] }) };
+      if (/giveFile/.test(payload.script)) return { result: JSON.stringify({ holds: 0, before: { pictures: 0, names: 0 }, shown: null }) };
+      return { result: "{}" };
     },
   });
   return Object.assign(extension, { commands, types: () => commands.map(({ type }) => type) });
@@ -115,9 +117,10 @@ test("with the extension and nothing else the tools work, and nothing starts tha
     assert.equal(forced.failed, true);
     assert.match(forced.text, /^EXTENSION_ONLY: Choosing the file in the Mac's own window \(forceNative\) needs a permission from macOS/);
     assert.deepEqual(forced.asked, []);
-    // The page did not say that it took the file. Elsewhere the Mac's own window would open now.
-    const { text } = await tool("safari_upload_file", { selector: "input", filePath });
-    assert.match(text, /^Upload attempted: note\.txt .*EXTENSION_ONLY: Choosing the file in the Mac's own window needs a permission/);
+    // The page emptied its field again. Safari MCP used to open the Mac's own window then, also after an upload that had worked.
+    const { text, failed } = await tool("safari_upload_file", { selector: "input", filePath });
+    assert.equal(failed, false, text);
+    assert.match(text, /^Uploaded: note\.txt \(5 bytes\) went into INPUT#f, and the page has emptied the field again\./);
   });
 
   await t.test("setup and doctor look without asking", async () => {

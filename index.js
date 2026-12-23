@@ -5755,21 +5755,21 @@ server.tool(
 
 server.tool(
   "safari_upload_file",
-  "Give a file of this Mac to an <input type='file'>, without a file dialog. Do not click the input first; a dialog that is open already is closed. 'verified 0 files' can also mean that the site took the file with a handler of its own: look at the page. For an image in a composer pass verifyPreview:true, since some sites say 'attached' and publish without it.",
+  "Give a page a file of this Mac, without a file window. ref or selector names the file field, the button or label that opens it, or the place where files are dropped: do not click it first. The reply says what holds the file now, or what the page shows of it. For an image in a composer pass verifyPreview:true, since some sites say 'attached' and publish without it.",
   {
     receipt: _RECEIPT_PARAM,
-    ref: z.string().optional().describe("Ref of the file input from safari_snapshot, which lists a hidden one too"),
-    selector: z.string().optional().describe("CSS selector of the file input"),
+    ref: z.string().optional().describe("Ref from safari_snapshot: the file field (a hidden one is listed too), what opens it, or the drop zone"),
+    selector: z.string().optional().describe("CSS selector of the same"),
     filePath: z.string().describe("Absolute path to the file to upload"),
-    verifyPreview: z.boolean().optional().describe("Expect the page to show a preview of the image; without one, use the real file dialog. For images in a composer."),
-    forceNative: z.boolean().optional().describe("Use the real file dialog at once, for a site that refuses other uploads. Needs an unlocked screen and brings Safari forward for a moment."),
+    verifyPreview: z.boolean().optional().describe("Wait for the page to show a picture of the file, and fail with NO PREVIEW when none comes. The Mac's own file window is tried before that, where it can be used."),
+    forceNative: z.boolean().optional().describe("Use the Mac's own file window at once, for a site that refuses other uploads. Needs an unlocked screen and Safari in front."),
   },
   async (args) => {
     // The receipt first: for a caller with no state of its own it is what names the tab, and the
     // guard has to see it. The upload bypasses extensionOrFallback, so assert ownership here.
     _assertTabOwnership("upload_file", _explicitReceipt(args));
     if (!args.ref && !args.selector) {
-      throw new Error("Nothing was uploaded: say which file input is meant, with `ref` or `selector`. safari_snapshot lists it, also one that the page hides.");
+      throw new Error("Nothing was uploaded: say where the file goes, with `ref` or `selector`: the file field, the button that opens it, or the place for dropped files. safari_snapshot lists a field that the page hides, too.");
     }
     const selector = args.ref ? safari.refSelector(args.ref) : args.selector;
     if (args.forceNative) safari.needsMacPermission("Choosing the file in the Mac's own window (forceNative)");
@@ -5784,7 +5784,7 @@ server.tool(
 
 server.tool(
   "safari_paste_image",
-  "Paste an image file of this Mac into the focused editor (Medium, dev.to and the like). The clipboard stays as it is.",
+  "Paste an image file of this Mac into the editor that has the focus (Medium, dev.to and the like): click into it first. One that takes no pasted file gets it as a drop. The clipboard stays as it is.",
   {
     receipt: _RECEIPT_PARAM,
     filePath: z.string().describe("Absolute path to the image file (PNG, JPG, WebP)"),
