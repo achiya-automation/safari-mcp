@@ -7,7 +7,7 @@
 //
 // order.do      "click" or "fill". "find" and "reach" are for the agent's pointer (presence.js), which arrives where the
 //               click will: they give the element, or bring one into the window. "focus" is for the click by AppleScript:
-//               it takes the focus where a press takes it.
+//               it takes the focus where a press takes it. order.lands is what the press lands on.
 // order.probe   only says whether this frame has the thing: true, "MAIN" when it stands in a closed shadow root, which
 //               opens in the page's own world alone, "WITHIN" when it stands in a frame of this one, or false
 // order.near    for words: not the thing with exactly these, but the nearest with these among others
@@ -400,7 +400,7 @@ function mcpHand(order) {
 
   if (order.do === "find") return { el: find() };
   if (order.do === "reach") return { rect: reach(order.el) };
-  if (order.do === "focus") return void (feel(order.el), takeFocus(order.el));
+  if (order.do === "focus") return void (feel(order.el), takeFocus(order.el, order.lands));
   if (order.probe) {
     const el = find();
     if (!el) return false;

@@ -141,7 +141,7 @@ test("a press on words lands on the editor over them or behind them, and gives i
   async (lab, way) => {
     lab.behind();
     lab.hears("#mail, #city, #go, #corner", "blur", "focus");
-    for (const words of ["#over", "#under"]) {
+    for (const words of way === "AppleScript" ? ["#under"] : ["#over", "#under"]) { // it presses nothing that lets a press through
       await enter(lab, way);
       lab.seen.length = 0;
       for (const again of [1, 2]) {
@@ -149,6 +149,7 @@ test("a press on words lands on the editor over them or behind them, and gives i
         assert.deepEqual(lab.seen, ["blur #mail", "focus #city"], `${words}, press ${again}`);
       }
     }
+    if (way === "AppleScript") return;
     // A button under a banner has the focus after the agent's press, as before, and keeps it at the next.
     lab.seen.length = 0;
     for (const _again of [1, 2]) await lab.run("click", { selector: "#go" });
@@ -157,7 +158,7 @@ test("a press on words lands on the editor over them or behind them, and gives i
     await lab.run("fill", { selector: "#hidden", value: "true" });
     assert.equal(lab.$("#hidden").checked, true);
     assert.deepEqual(lab.seen, ["blur #city", "focus #go", "blur #go"]);
-  }, WAYS.filter((way) => way !== "AppleScript"))); // which looks for the thing on top before it presses
+  }));
 
 test("a closed web component hears of the focus once, and so does the page around it", async () => {
   const lab = handLab("a closed shadow root", '<input id="mail"><input id="city">');
