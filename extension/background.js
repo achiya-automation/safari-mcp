@@ -2297,8 +2297,8 @@ async function handleCommand(type, payload) {
         const _fid = await resolveFrameId(evalTabId, payload.frame);
         return await evaluateInFrame(evalTabId, _fid, payload.script);
       }
-      if (payload.readOnly === true) return await _evaluateReading(evalTabId, targetTab?.url, payload.script);
-      return await _evaluateOnce(evalTabId, targetTab?.url, payload.script);
+      const evaluate = payload.readOnly === true ? _evaluateReading : _evaluateOnce;
+      return await _saysIfNotBegun(evalTabId, () => evaluate(evalTabId, targetTab?.url, payload.script));
     }
 
     // --- Screenshot ---
@@ -6038,6 +6038,21 @@ async function _evaluateReading(tabId, pageUrl, script) {
     return answer.value;
   });
   return Promise.any([inPage, beside]).catch(() => inPage);
+}
+
+// A page takes one thing after the other. One that never answered what it was asked just before a script has not come
+// to the script either: it is stuck, or a dialog of it is open. (Where nothing can be asked, nothing is said about it.)
+async function _saysIfNotBegun(tabId, start) {
+  let silent = true;
+  const heard = () => { silent = false; };
+  browser.tabs.sendMessage(tabId, { type: "mcp-content-ping" }, { frameId: 0 }).then(heard, heard);
+  try {
+    return await start();
+  } catch (err) {
+    if (!silent || !/gave no result within/.test(err.message)) throw err;
+    throw new Error("evaluate: the page gave no result within " + EVAL_BUDGET_MS / 1000 + "s and has not begun the script " +
+      "(the page is not answering). It waits there and may still run; it was not sent again - check the page before retrying.");
+  }
 }
 
 async function _evaluateOnce(tabId, pageUrl, script) {

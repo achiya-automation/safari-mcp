@@ -78,6 +78,7 @@ function extensionEvaluate(browser, budgetMs) {
  *   redirect          the page sends the tab on to this address
  *   loadMs            the page takes this long to arrive
  *   refuses           "scripts": a policy with no eval and no inline script (github.com); "eval": inline scripts still run
+ *   stuck             true: the page answers nothing; "by the script": it answered until the script came
  *   vars              variables of the page's own JavaScript
  */
 const DEFAULT_PAGE = {};
@@ -98,13 +99,20 @@ export class FakeSafari {
     this._evaluate = extensionEvaluate({
       scripting: {
         executeScript: async ({ target, world = "ISOLATED", func, args = [] }) => {
-          const context = this._worlds(this.tabs.find((tab) => tab.id === target.tabId))[world];
+          const on = this.tabs.find((tab) => tab.id === target.tabId);
+          if (this.site(on.url).stuck) await new Promise(() => {});
+          const context = this._worlds(on)[world];
           const result = await vm.runInContext(`(${func})`, context)(...args);
           return [{ frameId: 0, result: structuredClone(result) }];
         },
       },
       tabs: {
-        sendMessage: async () => { throw new Error("Could not establish connection. Receiving end does not exist."); },
+        sendMessage: async (tabId, message) => {
+          const { stuck } = this.site(this.tabs.find((tab) => tab.id === tabId).url);
+          if (!stuck) throw new Error("Could not establish connection. Receiving end does not exist.");
+          if (stuck === "by the script" && message.type === "mcp-content-ping") return true;
+          return new Promise(() => {});
+        },
         query: async () => this.tabs,
       },
     }, budgetMs);

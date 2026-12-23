@@ -272,7 +272,7 @@ describe("an evaluate starts its script at most once", { concurrency: true }, ()
     const page = fakePage();
     assert.equal(await page.evaluate('__post("read"); 6 * 7'), "42");
     assert.deepEqual(page.effects, ["MAIN:read"]);
-    assert.deepEqual(page.bridgeMessages, [], "no bridge traffic for a script that answers in time");
+    assert.deepEqual(page.bridgeMessages, ["mcp-content-ping"], "the bridge gets no script that answers in time");
   });
 
   test("a script that throws after its side effect is reported, not started again by another strategy", async () => {

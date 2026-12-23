@@ -190,10 +190,19 @@ export function scriptThrew({ name = "", message }, source) {
 
 /** The error for a script that gave no result in the time one run has, or the error itself when it says something else. */
 export function scriptTookTooLong(error) {
-  const seconds = String(error?.message || error).match(/no result within (\d+(?:\.\d+)?)\s?s\b|did not settle within (\d+)s/);
+  const said = String(error?.message || error);
+  const seconds = said.match(/no result within (\d+(?:\.\d+)?)\s?s\b|did not settle within (\d+)s/)?.slice(1).find(Boolean);
   if (!seconds) return error;
+  // The extension says this of a page that had stopped answering before the script came.
+  if (/has not begun the script/.test(said)) {
+    return Object.assign(new Error(
+      `The script has not begun: the page is stuck and did not get to it in ${seconds} s. It waits there and still runs if the page comes free. ` +
+      "Close the tab with safari_close_tab, then it never runs, and open the address again. " +
+      "A dialog of the page (confirm, alert, prompt) may be open."
+    ), { ran: "maybe", code: "MAYBE_RAN", cause: error });
+  }
   return Object.assign(new Error(
-    `The script gave no result in ${seconds[1] || seconds[2]} s. It may still be running in the page, but its result is lost, and it was not run again. ` +
+    `The script gave no result in ${seconds} s. It may still be running in the page, but its result is lost, and it was not run again. ` +
     "For longer work start it and return at once, (async () => { window.done = await work() })(); 1, and then wait with " +
     'safari_run_script {steps:[{do:"wait", js:"window.done"}]}.'
   ), { ran: "maybe", code: "SCRIPT_RUNNING", cause: error });
