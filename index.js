@@ -1491,8 +1491,8 @@ const _control = createControl({
   reconnect: () => _wakeWorker("the person asked"),
   notices: process.env.SAFARI_MCP_NOTICES !== "off",
   // In the background, without a window. An app from before the notices does not know the address: `open` then
-  // fails, and nothing happens.
-  openApp: () => execFile("/usr/bin/open", ["-g", "safari-mcp-app:notices"], { timeout: 10_000 }, () => {}),
+  // fails, and nothing happens. Where macOS starts no program at all, Node throws, and from a timer that would end the server.
+  openApp: () => { try { execFile("/usr/bin/open", ["-g", "safari-mcp-app:notices"], { timeout: 10_000 }, () => {}); } catch {} },
 });
 // Null, or { by, until } while the person has paused the agents. A wait for the extension ends early then.
 function _pauseHold() {
