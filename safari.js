@@ -7134,7 +7134,29 @@ export async function extractTables({ selector, limit = 10 }) {
       });
       // What a cell shows: a <br> parts two words, and a style sheet or a hidden key to sort by is none. The cell itself may
       // be hidden, as a column that a narrow window leaves out.
-      function cells(tr) { return [...tr.cells].map(function(cell){ return [...cell.childNodes].map(shownText).join('').replace(/\\s+/g, ' ').trim(); }); }
+      function words(cell) { return [...cell.childNodes].map(shownText).join('').replace(/\\s+/g, ' ').trim(); }
+      // The rows as they are read, so that a value is told in the column it stands in: a cell that reaches down belongs to
+      // each row it reaches, and one that reaches over several columns leaves the others empty.
+      function lines(rows) {
+        var above = [], part = null;
+        return rows.map(function(tr) {
+          var line = [], at = 0;
+          if (tr.parentNode !== part) above = [];
+          part = tr.parentNode;
+          above.forEach(function(cell, column) { if (cell.left-- > 0) line[column] = cell.text; });
+          [...tr.cells].forEach(function(cell) {
+            while (at in line) at++;
+            var left = (cell.rowSpan || Infinity) - 1;
+            for (var column = 0; column < cell.colSpan; column++, at++) {
+              var text = column ? undefined : words(cell).substring(0, 200);
+              if (text !== undefined) line[at] = text;
+              if (left) above[at] = { text: text, left: left };
+            }
+          });
+          while (line.length && line[line.length - 1] === undefined) line.pop();
+          return Array.from(line, function(text) { return text === undefined ? '' : text; });
+        });
+      }
       return JSON.stringify([...tables].slice(0, ${Number(limit)}).map(function(table, ti) {
         // The table's own rows, those of its head first, and not those of a table inside one of its cells.
         var rows = [...table.rows];
@@ -7143,8 +7165,8 @@ export async function extractTables({ selector, limit = 10 }) {
         var head = table.tHead ? table.tHead.rows.length : 0;
         if (!head && rows[0] && rows[0].cells.length && [...rows[0].cells].every(function(cell){ return cell.tagName === 'TH'; })) head = 1;
         return {
-          index: ti, headers: rows.slice(0, head).flatMap(cells),
-          rows: rows.slice(head, head + 100).map(function(tr){ return cells(tr).map(function(text){ return text.substring(0, 200); }); }),
+          index: ti, headers: rows.slice(0, head).flatMap(function(tr) { return [...tr.cells].map(words); }),
+          rows: lines(rows.slice(0, head + 100)).slice(head),
           rowCount: rows.length - head
         };
       }));

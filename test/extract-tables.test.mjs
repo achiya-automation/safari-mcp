@@ -1,7 +1,8 @@
 /**
  * safari_extract_tables lost the first row of a table without header cells, and gave the header row twice where there was
  * one: in `headers` and as the first of the `rows`, counted with them. The rows of a table inside a cell stood among the
- * rows of the table around it.
+ * rows of the table around it. A row under a cell that reaches down over it had one cell less, so that each of its values
+ * stood one column off, and so did what comes after a cell that reaches over several columns.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -57,6 +58,26 @@ test("a cell reads as it is seen: two lines of it are not one word, and no style
   // A column or a row that a narrow window leaves out is still in the table.
   assert.deepEqual(await tablesOf('<table><tr><td>Dana</td><td style="display: none">31</td></tr><tr style="display: none"><td>Uri</td><td>40</td></tr></table>'),
     [{ headers: [], rows: [["Dana", "31"], ["Uri", "40"]], rowCount: 2 }]);
+});
+
+test("a value stands in its own column, also under a cell that reaches over several rows or columns", async () => {
+  const hours = `<tr><td rowspan="2">Haifa</td><td>Mon</td><td>9-17</td><td rowspan="3">Closed on holidays</td></tr>${row("Tue", "9-12")}${row("Eilat", "Mon", "8-20")}`;
+  assert.deepEqual((await tablesOf(`<table>${heads("City", "Day", "Open", "Note")}${hours}</table>`))[0].rows,
+    [["Haifa", "Mon", "9-17", "Closed on holidays"], ["Haifa", "Tue", "9-12", "Closed on holidays"], ["Eilat", "Mon", "8-20", "Closed on holidays"]]);
+  // A title over the whole table is one value, and a sum stands under the price.
+  const sums = `<tr><td colspan="4">January</td></tr>${row("Lamp", "Red", "2", "40")}<tr><td colspan="2">Lamp, any colour</td><td>5</td><td>90</td></tr><tr><td colspan="3">Total</td><td>130</td></tr>${row("Desk", "", "1", "")}`;
+  assert.deepEqual((await tablesOf(`<table>${heads("Item", "Colour", "Pieces", "Price")}${sums}</table>`))[0].rows,
+    [["January"], ["Lamp", "Red", "2", "40"], ["Lamp, any colour", "", "5", "90"], ["Total", "", "", "130"], ["Desk", "", "1", ""]]);
+  // Over rows and columns at once, over all rows of its part of the table and no further, and past a row that has too few cells.
+  assert.deepEqual((await tablesOf(`<table>${row("a", "b", "c")}<tr><td rowspan="2" colspan="2">four</td><td>d</td></tr>${row("e")}${row("f", "g", "h")}</table>`))[0].rows,
+    [["a", "b", "c"], ["four", "", "d"], ["four", "", "e"], ["f", "g", "h"]]);
+  assert.deepEqual((await tablesOf(`<table><tbody><tr><td rowspan="0">North</td><td>1</td></tr>${row("2")}</tbody><tbody>${row("South", "3")}</tbody></table>`))[0].rows,
+    [["North", "1"], ["North", "2"], ["South", "3"]]);
+  assert.deepEqual((await tablesOf(`<table><tr><td>1</td><td>2</td><td>3</td><td rowspan="2">all</td></tr>${row("only one")}</table>`))[0].rows,
+    [["1", "2", "3", "all"], ["only one", "", "", "all"]]);
+  // The second row of a head that is written without <thead>.
+  assert.deepEqual((await tablesOf(`<table><tr><th rowspan="2">City</th><th colspan="2">Sales</th></tr>${heads("2025", "2026")}${row("Haifa", "5", "7")}</table>`))[0],
+    { headers: ["City", "Sales"], rows: [["City", "2025", "2026"], ["Haifa", "5", "7"]], rowCount: 2 });
 });
 
 test("the count is of all data rows, also where fewer are returned", async () => {
