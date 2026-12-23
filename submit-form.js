@@ -1,26 +1,27 @@
 // Which button sends the fields that safari_fill_and_submit has filled, when the call does not name one.
 //
-// The first submit button of a page is often the search box in its header. So the field that was filled last is asked, as
-// a press of Enter in it asks: its form's first submit button, or the form itself where it has one text field and no
-// button. Fields that no form holds are sent by the nearest button, if there is exactly one that could mean it. Where two
-// could, nothing is pressed and the reply names them: the wrong one may cancel, delete or pay.
+// Only a button that surely sends them is pressed. A wrong one may log out, delete or pay, and the person bears that; a
+// question costs one more call. So in doubt nothing is pressed, and the reply names what it could have been.
 //
-// It runs in the page, as one line, so it has no comment that ends with its line.
-/* global window, document, getComputedStyle, Node -- the page's own. */
+// The field that was filled last is asked, as a press of Enter in it asks: its form's submit button, or the form itself
+// where it has one text field and no button. That is not enough where one form is wrapped around the whole page, as
+// ASP.NET does it, with the search of its header first: a button in one box with other fields belongs to those, and one
+// above the fields is the page's. Fields that no form holds are sent by the nearest button below them that says so, by its
+// type or by its words (button-words.js).
+//
+// It runs in the page, as one line, so it has no comment that ends with its line. page-find.js and button-words.js go with it.
+/* global Node -- the page's own. */
+import { PAGE_FIND_JS, isShown, oneMatch, outOf, selectorOf, styleOf } from "./page-find.js";
+import { PAGE_WORDS_JS, buttonMeans } from "./button-words.js";
+
 export function submitFields(selectors, named) {
-  const roots = window.mcpCollectRoots ? window.mcpCollectRoots() : [];
-  const find = (selector) => {
-    let el = document.querySelector(selector);
-    for (let i = 0; i < roots.length && !el; i++) {
-      try { el = roots[i].querySelector(selector); } catch { continue; }
-    }
-    return el;
-  };
   const submits = (el) => (/^(BUTTON|INPUT)$/.test(el.tagName) ? /^(submit|image)$/.test(el.type) : el.getAttribute("type") === "submit");
   const words = (el) => String(el.ariaLabel || (el.tagName === "INPUT" ? el.value || el.alt : el.textContent) || el.title || "")
     .replace(/\s+/g, " ").trim().slice(0, 50);
   const told = (el) => `${el.tagName} "${words(el)}"`;
   const no = (why) => JSON.stringify({ no: why });
+  const list = (group) => group.slice(0, 6).map((el) => told(el) + ((way) => (way ? ` (${way})` : ""))(selectorOf(el))).join(", ") +
+    (group.length > 6 ? ` and ${group.length - 6} more` : "");
   const press = (el, form) => {
     if (el && (el.matches(":disabled") || el.disabled === true || el.getAttribute("aria-disabled") === "true")) {
       return JSON.stringify({ no: `${told(el)} is disabled`, off: true });
@@ -36,85 +37,157 @@ export function submitFields(selectors, named) {
     for (const type of root ? ["invalid", "submit"] : []) root.removeEventListener(type, heard, true);
     return JSON.stringify({ clicked, ...(field && !went ? { held: `${field.name || field.id || field.type} (${field.validationMessage})` } : {}) });
   };
-
-  if (named) {
-    const el = find(named);
-    return el ? press(el, el.form && submits(el) ? el.form : null) : no(`nothing on the page matches the submitSelector ${named}`);
-  }
-  const fields = selectors.map(find).filter(Boolean);
-  const last = fields[fields.length - 1];
-  if (!last) return no(selectors.length ? "the filled fields are gone. The page may have moved on by itself: look at it first" : "no field was given");
-
   /* Out of a web component too: its fields are sent by the form around it. */
-  const around = (node) => node.parentNode || node.host || null;
-  const up = (el) => el.parentElement || el.getRootNode().host || null;
   const formOf = (el) => {
-    for (let at = el; at; at = up(at)) {
+    for (let at = el; at; at = outOf(at)) {
       if (at.tagName === "FORM") return at;
       if (at.form && at.form.tagName === "FORM") return at.form;
     }
     return null;
   };
-  const shown = (el) => {
-    for (let at = el; at; at = up(at)) if (getComputedStyle(at).display === "none") return false;
-    return getComputedStyle(el).visibility !== "hidden";
-  };
-  /* What could send the fields: every button on show but those that open, switch, clear or leave something. */
-  const mayMean = (scope) => {
-    const group = Array.from(scope.querySelectorAll("*")).filter((el) =>
-      (el.tagName === "BUTTON" || submits(el) || (el.tagName === "INPUT" && el.type === "button") ||
-        el.getAttribute("role") === "button" || /-(button|btn)$/.test(el.localName)) &&
-      !el.matches('[type="reset"],[aria-expanded],[aria-haspopup],[aria-pressed],[aria-checked],[aria-selected]') &&
-      !/^((cancel|close|clear|reset(?!.*password)|back|previous|delete|remove|dismiss|skip|undo|show|hide|toggle|menu|help|forgot|lost|browse|attach|resend)\b|[x\u00D7\u2715\u2716]$)/i.test(words(el)) &&
-      shown(el));
-    /* A button in a wrapper that calls itself one is one button. */
-    return group.filter((el) => !group.some((inner) => inner !== el && el.contains(inner)));
-  };
+
+  if (named) {
+    let el;
+    try { el = oneMatch(named); } catch { return no(`the submitSelector ${named} is no CSS selector`); }
+    return el ? press(el, submits(el) ? formOf(el) : null) : no(`nothing on the page matches the submitSelector ${named}`);
+  }
+  const fields = selectors.map(oneMatch).filter(Boolean);
+  const last = fields[fields.length - 1];
+  if (!last) return no(selectors.length ? "the filled fields are gone. The page may have moved on by itself: look at it first" : "no field was given");
+
   /* The words that stand on it. A picture is none, drawn or as a letter of an icon font, nor is what only a screen reader
      gets. Of the fonts only the first counts: "Segoe UI Symbol" stands at the end of many lists. */
   const written = (node) => {
     if (node.nodeType === 3) return node.nodeValue;
     if (node.nodeType !== 1 || node.localName === "svg") return "";
-    const { display, width, fontFamily } = getComputedStyle(node);
+    const { display, width, fontFamily } = styleOf(node);
     return display === "none" || width === "1px" || /icon|symbol/i.test(fontFamily.split(",")[0]) ? "" : Array.from(node.childNodes, written).join("");
   };
-  /* A button that shows no word may as well show the password, take a file or delete the line. Its name helps only in English. */
-  const known = (el) => /^(submit|image)$/.test(el.getAttribute("type")) || /\p{L}/u.test(el.tagName === "INPUT" ? el.value : written(el)) ||
-    [words(el), el.textContent.trim()].some((name) =>
-      /^(send|submit|search|go|post|reply|comment|save|next|continue|done|enter|log ?in|sign ?(in|up))( (a |the )?(message|prompt|question|reply|comment|form|query|button|now))?$/i.test(name));
-  const take = (el, where) => (known(el) ? press(el) : no(`${where}, and the one button near the fields is a picture whose name does not say that it sends them: ${told(el)}`));
-  const list = (group) => group.slice(0, 6).map(told).join(", ") + (group.length > 6 ? ` and ${group.length - 6} more` : "");
+  const meant = new Map();
+  const means = (el) => {
+    if (!meant.has(el)) {
+      const text = el.tagName === "INPUT" ? el.value : written(el);
+      const all = (/\p{L}/u.test(text) ? [text] : [words(el), el.textContent]).map(buttonMeans);
+      meant.set(el, ["leaves", "sends", "agrees"].find((one) => all.includes(one)) || "");
+    }
+    return meant.get(el);
+  };
+  const sends = (el) => means(el) === "sends";
+  /* A button in a wrapper that calls itself one is one button. */
+  const inmost = (group) => group.filter((el) => !group.some((other) => other !== el && el.contains(other)));
+  /* The box around a node. The root of a web component is one too: a field and its button may stand in it side by side. */
+  const up = (node) => { const box = node.parentNode || node.host; return box && box.nodeType !== Node.DOCUMENT_NODE ? box : null; };
+  /* Every box with a filled field in it. */
+  const around = new Set();
+  for (const field of fields) for (let at = field; at; at = up(at)) around.add(at);
+  const types = /^(text|search|tel|url|email|password|number|date|month|week|time|datetime-local)$/;
+  const typed = (el) => el.tagName === "TEXTAREA" || el.isContentEditable || (el.tagName === "INPUT" && types.test(el.type));
+  /* The search box of the header, the newsletter in the footer, another row of a table: such a button is in one box with a
+     field that was not filled, and with none that was. */
+  const others = new Map();
+  const foreign = (button) => {
+    for (let box = up(button); box && !around.has(box); box = up(box)) {
+      if (!others.has(box)) others.set(box, Array.from(box.querySelectorAll("input,textarea,[contenteditable]")).some((el) => typed(el) && isShown(el)));
+      if (others.get(box)) return true;
+    }
+    return false;
+  };
+  /* Whether it stands below the last field, seen from outside the web components that hold only one of the two. */
+  const below = (el) => {
+    const hosts = (node) => { const way = []; for (let at = node; at; at = at.getRootNode().host) way.unshift(at); return way; };
+    const [mine, its] = [hosts(last), hosts(el)];
+    let i = 0;
+    while (i + 1 < mine.length && i + 1 < its.length && mine[i] === its[i]) i++;
+    return Boolean(mine[i].compareDocumentPosition(its[i]) & Node.DOCUMENT_POSITION_FOLLOWING);
+  };
 
   const form = formOf(last);
-  if (form) {
-    const own = Array.from(form.getRootNode().querySelectorAll('button,input,[type="submit"]')).find((el) => submits(el) && formOf(el) === form);
-    if (own) return press(own, form);
-    /* Enter sends a form without a button only from its one text field. */
-    const typed = Array.from(form.elements).filter((el) => el.tagName === "INPUT" &&
-      /^(text|search|tel|url|email|password|number|date|month|week|time|datetime-local)$/.test(el.type));
-    const enter = typed.length === 1 && typed[0] === last;
-    const others = mayMean(form);
-    if (enter && !others.length) return press(null, form);
-    if (!enter && others.length === 1) return take(others[0], "the form has no submit button");
-    return no(`the form has no submit button${others.length ? `, and ${enter ? "Enter would send it as well as" : "it could be"} ${list(others)}` : ""}`);
-  }
+  const sent = fields.filter((field) => formOf(field) === form);
+  const holds = (box, node) => { while (node && node !== box) node = up(node); return Boolean(node); };
+  /* The boxes around all of these fields, from the nearest one up to the form. Without a form a dialog ends them, also one
+     that only its class calls so, and else a part of the page. */
+  const boxes = [];
+  for (let at = up(last); at; at = up(at)) if (boxes.length || sent.every((field) => holds(at, field))) boxes.push(at);
+  const are = (selector) => boxes.map((box) => Boolean(box.matches && box.matches(selector)));
+  const ends = form ? [boxes.indexOf(form)] : [
+    are('dialog,[role="dialog"],[role="alertdialog"]').indexOf(true),
+    are(["modal", "dialog", "popup", "drawer"].map((name) => `[class*="${name}" i]:not(body,html)`).join()).lastIndexOf(true),
+    are('main,section,article,aside,header,footer,nav,[role="main"],[role="region"],[role="group"]').indexOf(true),
+  ];
+  const end = ends.find((at) => at >= 0);
+  if (end !== undefined) boxes.length = end + 1;
+    /* A button beside only one of the fields may do something with that one: "Apply" beside a coupon. */
+  const forAll = (el) => {
+    let box = el;
+    while (box && !around.has(box)) box = up(box);
+    return !box || sent.every((field) => holds(box, field));
+  };
 
-  /* No form: from the nearest element around all the fields up, and never out of a dialog or the page's main part. */
-  const holds = (box, node) => { while (node && node !== box) node = around(node); return Boolean(node); };
-  let scope = around(last);
-  while (around(scope) && !fields.every((el) => holds(scope, el) || formOf(el))) scope = around(scope);
-  for (; scope; scope = scope.matches?.('dialog,main,[role="dialog"],[role="alertdialog"],[role="main"]') ? null : around(scope)) {
-    const near = mayMean(scope).filter((el) => !formOf(el));
-    if (!near.length) continue;
-    const sure = near.filter(submits);
-    const one = near.length === 1 ? near[0] : sure.length === 1 && known(sure[0]) ? sure[0] : null;
-    /* A button above the fields belongs to something else: the page's menu, its search. */
-    let field = last;
-    while (field.getRootNode() !== scope.getRootNode()) field = field.getRootNode().host;
-    if (one && field.compareDocumentPosition(one) & Node.DOCUMENT_POSITION_FOLLOWING) return take(one, "the fields are in no form");
-    return no(`the fields are in no form, and ${one ? "the only button near them stands above them" : "more than one button near them could send them"}: ${list(near)}`);
+  /* What could send the fields: every button on show but those that open, switch, clear or leave something. */
+  const pools = new Map();
+  const could = (box) => {
+    const root = box.getRootNode();
+    if (!pools.has(root)) {
+      pools.set(root, inmost(Array.from(root.querySelectorAll("*")).filter((el) =>
+        (el.tagName === "BUTTON" || submits(el) || (el.tagName === "INPUT" && el.type === "button") || el.getAttribute("role") === "button" ||
+          /-(button|btn)$/.test(el.localName) || (el.tagName === "A" && /^javascript:/i.test(el.getAttribute("href")))) &&
+        !el.matches('[type="reset"],[aria-expanded],[aria-haspopup],[aria-pressed],[aria-checked],[aria-selected]') &&
+        formOf(el) === form && means(el) !== "leaves" && isShown(el))));
+    }
+    return pools.get(root).filter((el) => box.contains(el));
+  };
+  const nearest = (where) => {
+    let met = [];
+    for (const box of boxes) {
+      const near = could(box);
+      if (!met.length || (!met.some(below) && near.some(below))) met = near;
+      const named = near.filter((el) => /^(submit|image)$/.test(el.getAttribute("type")) && !foreign(el));
+      /* A box with the page's menu or its main part in it is the page. There "Send" may open a letter to the site, and "OK"
+         is the answer to its cookies. */
+      const page = Boolean(box.querySelector('main,nav,[role="main"],[role="navigation"]'));
+      const agrees = (el) => means(el) === "agrees" && !page && box.tagName !== "BODY";
+      const sure = (named.length === 1 ? named : near.filter((el) => !foreign(el) && (sends(el) || agrees(el)))).filter(below);
+      if (sure.length === 1 && (!page || near.length === 1)) return press(sure[0], form);
+      if (sure.length > 1) return no(`${where}, and more than one button near them could send them: ${list(sure)}`);
+    }
+    if (!met.length) return no(`${where}, and no button near them looks like the one that sends them`);
+    return no(`${where}, and ${met.some(below) ? "it is not certain that a button near them sends them" : `the only button${met.length > 1 ? "s" : ""} near them stand${met.length > 1 ? "" : "s"} above them`}: ${list(met)}`);
+  };
+
+  if (!form) return nearest("the fields are in no form");
+
+  /* ASP.NET says itself which button Enter presses in a part of the page. */
+  for (let at = last; at; at = outOf(at)) {
+    const id = /FireDefaultButton\(event, ?['"]([^'"]+)/.exec(at.getAttribute("onkeypress") || "");
+    const button = id && at.ownerDocument.getElementById(id[1]);
+    if (button) return press(button, form);
   }
-  return no("the fields are in no form, and no button near them looks like the one that sends them");
+  const all = inmost(Array.from(form.getRootNode().querySelectorAll('button,input,[type="submit"]')).filter((el) => submits(el) && formOf(el) === form));
+  const own = all.filter(isShown);
+  const wide = Boolean(form.querySelector('main,nav,header,footer,[role="main"],[role="navigation"],[role="banner"],[name="__VIEWSTATE"],[name="__EVENTTARGET"]'));
+  /* Enter presses a hidden one as well. */
+  if (all.length && !own.length && !wide) return press(all[0], form);
+  const stay = own.filter((el) => means(el) !== "leaves");
+  if (own.length && !stay.length) return no(`the form has no other button to send it than ${list(own)}`);
+  if (own.length === 1 && !wide) return press(own[0], form);
+  const free = stay.filter((el) => !foreign(el) && (!wide || below(el) || sends(el)));
+  const pool = free.some(below) ? free.filter(below) : free;
+  if (pool.length === 1) return press(pool[0], form);
+  if (pool.length) {
+    const near = boxes.map((box) => pool.filter((el) => holds(box, el))).find((group) => group.length) || pool;
+    const sure = near.filter((el) => sends(el) && forAll(el));
+    /* The first one is what Enter presses. */
+    if (near.length === 1 || sure[0] === near[0] || sure.length === 1) return press(near.length === 1 ? near[0] : sure[0], form);
+    return no(`the form has more than one button that sends it: ${list(near)}`);
+  }
+  if (all.length) return nearest("no submit button of the form stands with the fields");
+  /* Enter sends a form without a button only from its one text field. */
+  const texts = Array.from(form.elements).filter((el) => el.tagName === "INPUT" && types.test(el.type));
+  if (texts.length === 1 && texts[0] === last) {
+    const rest = could(form);
+    return rest.length ? no(`the form has no submit button, and Enter would send it as well as ${list(rest)}`) : press(null, form);
+  }
+  return could(form).length ? nearest("the form has no submit button") : no("the form has no submit button");
 }
 
-export const PAGE_SUBMIT_JS = `var __mcpSubmitFields=${submitFields};`;
+export const PAGE_SUBMIT_JS = `${PAGE_FIND_JS}${PAGE_WORDS_JS}var __mcpSubmitFields=${submitFields};`;

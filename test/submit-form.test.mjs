@@ -62,7 +62,7 @@ test("a form without a submit button goes as Enter sends it, or by its one butto
 
   const both = await submit(`${HEADER}<form id="f"><input id="a"><button type="button" id="join">Subscribe</button></form>`, ["#a"]);
   assert.deepEqual([both.pressed, both.sent], [[], []]);
-  assert.match(both.said, /^Nothing was submitted: the form has no submit button, and Enter would send it as well as BUTTON "Subscribe"\.\nFilled: #a\nSay which button sends them with submitSelector, or click it with safari_click\.$/);
+  assert.match(both.said, /^Nothing was submitted: the form has no submit button, and Enter would send it as well as BUTTON "Subscribe" \(#join\)\.\nFilled: #a\nSay which button sends them with submitSelector, or click it with safari_click\.$/);
 
   const none = await submit(`${HEADER}<form id="f"><input id="a"><input id="b"></form>`, ["#a", "#b"]);
   assert.deepEqual([none.pressed, none.sent], [[], []]);
@@ -89,9 +89,9 @@ test("fields that no form holds are sent by the nearest button", async () => {
 });
 
 test("where more than one button could send the fields, nothing is pressed and the reply names them", async () => {
-  const { pressed, sent, said } = await submit(`${HEADER}<div><input id="a"><button type="button">Save</button><button type="button">Publish</button></div>`, ["#a"]);
+  const { pressed, sent, said } = await submit(`${HEADER}<div><input id="a"><button type="button" id="save">Save</button><button type="button" name="how">Publish</button></div>`, ["#a"]);
   assert.deepEqual([pressed, sent], [[], []]);
-  assert.match(said, /^Nothing was submitted: the fields are in no form, and more than one button near them could send them: BUTTON "Save", BUTTON "Publish"\.\nFilled: #a\nSay which button/);
+  assert.match(said, /^Nothing was submitted: the fields are in no form, and more than one button near them could send them: BUTTON "Save" \(#save\), BUTTON "Publish" \(\[name="how"\]\)\.\nFilled: #a\nSay which button/);
 });
 
 test("a button elsewhere on the page is not taken for the one that sends the fields", async () => {
@@ -113,13 +113,14 @@ test("a button elsewhere on the page is not taken for the one that sends the fie
 test("a button that shows no word is pressed only when its type or its name says that it sends", async () => {
   // An eye, a clip, a microphone, a bin: on a page in another language the name does not tell this script what it does.
   const icon = (name, type = "button") => `<button type="${type}"${name && ` aria-label="${name}"`} id="icon"><svg></svg></button>`;
-  const beside = (button) => submit(`${HEADER}<div><div><input id="pass" type="password">${button}</div><button id="in">Anmelden</button></div>`, ["#pass"]);
+  const beside = (button, label = "Kirjaudu") => submit(`${HEADER}<div><div><input id="pass" type="password">${button}</div><button type="button" id="in">${label}</button></div>`, ["#pass"]);
   for (const button of [icon("Passwort anzeigen"), icon(""), icon("Search by voice"), icon("Send later"), icon("").replace("<svg></svg>", "\u{1F441}"),
     icon("").replace("<svg></svg>", '<i style="font-family: Material Icons">visibility</i>'),
     icon("").replace("<svg></svg>", '<svg></svg><span style="position: absolute; width: 1px">Passwort anzeigen</span>')]) {
     const { pressed, said } = await beside(button);
     assert.deepEqual(pressed, [], button);
-    assert.match(said, /^Nothing was submitted: the fields are in no form, and the one button near the fields is a picture whose name does not say that it sends them: BUTTON ".*"\.\nFilled: #pass\n/u);
+    assert.match(said, /^Nothing was submitted: the fields are in no form, and /, button);
+    assert.deepEqual((await beside(button, "Anmelden")).pressed, ["in"], `the other button says that it logs in: ${button}`);
   }
   for (const button of [icon("Send"), icon("Send message"), icon("Log in"), icon("Senden", "submit"), icon("").replace("<svg></svg>", '<i style="font-family: Material Icons">send</i>'),
     icon("").replace("<svg></svg>", '<svg></svg> <span style="font-family: system-ui, Arial, Segoe UI Symbol">Senden</span>')]) {
@@ -128,12 +129,11 @@ test("a button that shows no word is pressed only when its type or its name says
   // In a form that has no submit button, and where Enter does not send, it is the same.
   const form = await submit(`<form><input id="a"><input id="b">${icon("Datei anh\u00E4ngen")}</form>`, ["#a", "#b"]);
   assert.deepEqual(form.pressed, []);
-  assert.match(form.said, /^Nothing was submitted: the form has no submit button, and the one button near the fields is a picture/);
+  assert.match(form.said, /^Nothing was submitted: the form has no submit button\./);
 
   // Nor does a clip become the one that sends because its page left out the type and the other button has one.
-  const two = await submit(`<div><input id="a"><button id="clip"><svg></svg></button><button type="button">Senden</button></div>`, ["#a"]);
-  assert.deepEqual(two.pressed, []);
-  assert.match(two.said, /more than one button near them could send them: BUTTON "", BUTTON "Senden"\./);
+  const two = await submit(`<div><input id="a"><button id="clip"><svg></svg></button><button type="button" id="send">Senden</button></div>`, ["#a"]);
+  assert.deepEqual(two.pressed, ["send"]);
 });
 
 test("a button that asks about a forgotten password is not the one that logs in", async () => {

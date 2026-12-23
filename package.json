@@ -93,6 +93,8 @@
     "sensitive-fields.js",
     "choose-option.js",
     "submit-form.js",
+    "page-find.js",
+    "button-words.js",
     "editor-text.js",
     "clipboard.js",
     "agent-guide.js",
