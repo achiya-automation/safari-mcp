@@ -7010,9 +7010,18 @@ export async function extractTables({ selector, limit = 10 }) {
         // names the row, and stays in it.
         var head = table.tHead ? table.tHead.rows.length : 0;
         if (!head && rows[0] && rows[0].cells.length && [...rows[0].cells].every(function(cell){ return cell.tagName === 'TH'; })) head = 1;
+        var read = lines(rows.slice(0, head + 100));
+        // The words of the head stand over the columns they are about: "Price" over "Net" is "Price Net" there.
+        var headers = [];
+        read.slice(0, head).forEach(function(line) {
+          line.forEach(function(text, column) {
+            var above = headers[column] || '';
+            headers[column] = above.endsWith(text) ? above : (above + ' ' + text).trim();
+          });
+        });
         return {
-          index: ti, headers: head ? lines(rows.slice(0, head)).reduce(function(all, line) { line.forEach(function(text, at) { if (!(at in all)) all[at] = ''; if (text && !all[at].endsWith(text)) all[at] = (all[at] + ' ' + text).trim(); }); return all; }, []) : rows.slice(0, head).flatMap(function(tr) { return [...tr.cells].map(words); }),
-          rows: lines(rows.slice(0, head + 100)).slice(head),
+          index: ti, headers: headers,
+          rows: read.slice(head),
           rowCount: rows.length - head
         };
       }));

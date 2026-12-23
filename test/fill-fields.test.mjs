@@ -31,6 +31,11 @@ test("a number is read as people write it, and only a number is", () => {
   reads("1.200", "1.200", "1200");
   for (const none of ["", "five", "12 items", "1/2", "1-2", "14:30", "192.168.1.1", "1,2,3", "1,200.50.3"]) reads(none);
   for (const [one, other] of [["01200.50", "1200.5"], ["1200.00", "1200"], ["-0", "0"], ["1e3", "1000"]]) assert.equal(bareNumber(one), bareNumber(other));
+  reads("R$ 1.200,50", "1200.50");
+  for (const none of ["18+", "<5", "5K", "30 days", "1200 kr"]) reads(none);
+  // What a page writes beside a number is a unit. A street, or a thousand, is not.
+  for (const shown of ["1200 kr", "Rs 1200", "1200 K\u010D", "1200 \u05E9\u05F4\u05D7", "$ 1200", "1200 km"]) assert.deepEqual(readNumbers(shown, true), ["1200"], shown);
+  for (const none of ["1200 Main Street", "1200 Oxford", "1200K", "\u22651200", "1200 days of rain"]) assert.deepEqual(readNumbers(none, true), [], none);
 });
 
 test("a day and a time are read in the forms people write them in", () => {
@@ -50,6 +55,9 @@ test("a day and a time are read in the forms people write them in", () => {
   reads("3/4/2026", ["2026-04-03", "2026-03-04"]);
   reads("3.4.2026", ["2026-04-03"]);
   for (const none of ["", "tomorrow", "31/2/2026", "25/12/26", "25:00", "9"]) reads(none, []);
+  // Of a day that was asked for the year is known, and a page may leave it out, or half of it.
+  for (const shown of ["Fri, Dec 25", "12/25/26", "25.12.26", "25 \u05D1\u05D3\u05E6\u05DE\u05D1\u05E8"]) assert.deepEqual(readWhen(shown, ["he-IL", "en"], "2026").days, ["2026-12-25"], shown);
+  assert.equal(readWhen("2026-12-25T14:30+02:00", ["en"]).zone, "+02:00");
 });
 
 test("a value that the page writes in its own way is told from one that was lost", () => {
@@ -58,22 +66,26 @@ test("a value that the page writes in its own way is told from one that was lost
   };
   says("kept", [["Ann", "Ann"], ["", ""], ["one\r\ntwo", "one\ntwo"]]);
   says("shown", [
-    ["1200.50", "1,200.50"], ["1200.50", "\u20AA1,200.50"], ["1200.50", "1.200,50"], ["1200", "1,200.00"], ["5", "05"], ["30", "30 days"], ["1200", "1,200 km"],
-    ["0501234567", "050-1234567"], ["+972501234567", "050-123-4567"], ["4155550123", "(415) 555-0123"],
-    ["4111111111111111", "4111 1111 1111 1111"], ["12/2027", "12/27"], ["AB123CD", "AB-123-CD"],
-    ["2026-12-25", "25/12/2026"], ["2026-12-25", "Dec 25, 2026"], ["14:30", "2:30 PM"], ["3/4/2026", "03/04/2026"],
-    ["Ann Lee", " ann  lee"], ["ann", "@ann"], ["example.com", "https://example.com/"], ["Ann@Example.com", "ann@example.com"],
+    ["1200.50", "1,200.50"], ["1200.50", "\u20AA1,200.50"], ["1200.50", "1.200,50"], ["1200.50", "R$ 1.200,50"], ["1200", "1,200.00"], ["5", "05"], ["30", "30 days"], ["1200", "1,200 km"], ["25", "25%"],
+    ["0501234567", "050-1234567"], ["050-123-4567", "0501234567"], ["+972501234567", "050-123-4567"], ["0501234567", "+972 50-123-4567"], ["4155550123", "(415) 555-0123"], ["4155550123", "+14155550123"],
+    ["4111111111111111", "4111 1111 1111 1111"], ["4111-1111-1111-1111", "4111111111111111"], ["12/2027", "12/27"], ["1227", "12 / 27"], ["AB123CD", "AB-123-CD"], ["SW1A1AA", "SW1A 1AA"],
+    ["2026-12-25", "25/12/2026"], ["2026-12-25", "Dec 25, 2026"], ["2026-12-25", "Fri, Dec 25"], ["2026-12-25", "12/25/26"], ["14:30", "2:30 PM"], ["3/4/2026", "03/04/2026"],
+    ["Ann Lee", " ann  lee"], ["It's", "It\u2019s"], ["Tel Aviv", "Tel Aviv, Israel"], ["London", "London (LHR)"], ["Ann@Example.com", "ann@example.com"],
+    ["ann", "@ann"], ["@ann", "ann"], ["#ff8800", "ff8800"], ["example.com", "https://example.com/"], ["https://example.com", "example.com"],
   ]);
   says("lost", [
     ["1200.50", "12"], ["1200.50", "120050"], ["1200.50", "1,200"], ["1.200", "1,200"], ["-5", "5"], ["5", "-5"], ["1234", "12345"],
-    ["0501234567", "050123456"], ["4111111111111111", "4111 1111 1111 111"], ["012345678", "12345678"],
-    ["2026-12-25", "2026-12-26"], ["3/4/2026", "4/3/2026"], ["2:30 PM", "2:30"], ["2026-12-25 14:30", "25/12/2026"],
-    ["Ann Lee", "Ann"], ["Ann", "Ann Smith"], ["12", "12 Main Street"], ["Ann", ""], ["O'Brien", "OBrien"], ["C++", "C"], ["ann@example.com", "annexamplecom"], ["@ann", "ann"],
+    ["1/2", "12"], ["1-2", "12"], ["1.0.3", "103"], ["10:30", "1030"], ["v2.0", "v20"], ["<5", "5"], ["5", "5K"], ["10 USD", "10 EUR"], ["10%", "$10.00"], ["$10", "\u00A310"], ["10 USD", "10 \u20AC"],
+    ["0501234567", "050123456"], ["4111111111111111", "4111 1111 1111 111"], ["012345678", "12345678"], ["0012345678", "12345678"], ["+15551234567", "+445551234567"],
+    ["2026-12-25", "2026-12-26"], ["2026-12-25", "Dec 26"], ["3/4/2026", "4/3/2026"], ["2:30 PM", "2:30"], ["2026-12-25 14:30", "25/12/2026"], ["2026-12-25T14:30Z", "25/12/2026 14:30"],
+    ["Ann Lee", "Ann"], ["Ann", "Ann Smith"], ["12", "12 Main Street"], ["Ann", ""], ["O'Brien", "OBrien"], ["C++", "C"], ["ann@example.com", "annexamplecom"],
   ]);
   says("lost", [["pass Word", "pass word"]], { password: true });
+  says("shown", [["0501234567", "501234567"]], { phone: true });
   // Asked whether a text is there, words are the same letter by letter, and only numbers and dates may look different.
-  says("lost", [["Ann Lee", "Ann\u00A0Lee"], ["Ann Lee", "ann lee"], ["ann", "@ann"], ["example.com", "https://example.com"], ["AB123CD", "AB-123-CD"]], { letters: true });
-  says("shown", [["12 345", "12\u00A0345"], ["1200.50 USD", "$1,200.50"], ["25 December 2026", "25/12/2026"], ["4111111111111111", "4111 1111 1111 1111"], ["+972501234567", "050-123-4567"]], { letters: true });
+  says("lost", [["Ann Lee", "Ann\u00A0Lee"], ["Ann Lee", "ann lee"], ["ann", "@ann"], ["example.com", "https://example.com"], ["AB123CD", "AB-123-CD"], ["Tel Aviv", "Tel Aviv, Israel"],
+    ["5", "5 million"], ["5", "5K"], ["20", "20 Oxford"], ["30", "30 days"], ["10 USD", "10 EUR"], ["1/2", "12"], ["1-2", "12"], ["0012345678", "12345678"], ["2026-12-25", "Fri, Dec 25"]], { letters: true });
+  says("shown", [["12 345", "12\u00A0345"], ["1200.50", "$1,200.50"], ["25 December 2026", "25/12/2026"], ["4111111111111111", "4111 1111 1111 1111"], ["+972501234567", "050-123-4567"]], { letters: true });
 });
 
 // ---------- a form ----------
@@ -207,6 +219,17 @@ test("a check box is ticked by true or false, or by the words beside the boxes o
   assert.deepEqual(stuck.said, ["Not filled: #own was to be checked, and is not"]);
 });
 
+test("the hidden box that a page keeps behind the one it has drawn stands for that one", async () => {
+  const twin = (type, value) => `<input type="${type}" name="${type}" value="${value}" aria-hidden="true" tabindex="-1" style="opacity:0">`;
+  const page = `<button type="button" role="checkbox" aria-checked="false" id="terms"></button>${twin("checkbox", "on")}
+    <div role="radiogroup">${["Monthly", "Yearly"].map((name) => `<button type="button" role="radio" aria-checked="false" aria-label="${name}"></button>${twin("radio", name)}`).join("")}</div>`;
+  const { said, document } = await fill(page, [["[name=checkbox]", "true"], ["[name=radio]", "Yearly"]], { prepare: ({ document }) => document.addEventListener("click", ({ target }) => {
+    if (target.getAttribute("role")) target.setAttribute("aria-checked", "true");
+  }) });
+  assert.deepEqual(Array.from(document.querySelectorAll("[aria-checked]"), (box) => box.getAttribute("aria-checked")), ["true", "false", "true"]);
+  assert.deepEqual(said, ["Checked: [name=checkbox]", 'Checked: [name=radio] "Yearly"']);
+});
+
 test("a radio button is chosen by its own selector, or by the value or the words of its question", async () => {
   const sizes = '<label><input type="radio" name="size" value="s" checked> Small</label><label><input type="radio" name="size" value="l"> Large</label><label><input type="radio" name="size" value="xl" disabled> Huge</label>';
   const chosen = async (...field) => { const { document, said } = await fill(sizes, [field]); return [document.querySelector("input:checked").value, ...said]; };
@@ -275,6 +298,26 @@ test("a code goes into its row of boxes for one character each", async () => {
   assert.deepEqual([Array.from(document.querySelectorAll("input"), (box) => box.value).join(""), said], ["123456", ['Filled: #c0, which shows "123456"']]);
 });
 
+test("a page that spreads a code over its boxes by itself has taken it", async () => {
+  const row = [1, 2, 3, 4].map((i) => `<input id="c${i}" name="c${i}">`).join("");
+  const spread = (kept) => ({ document }) => {
+    const boxes = Array.from(document.querySelectorAll("input"));
+    boxes[0].addEventListener("input", () => { const typed = boxes[0].value; if (typed.length > 1) boxes.forEach((box, i) => { box.value = i < kept ? typed[i] : ""; }); });
+  };
+  const all = await submit(row, [["#c1", "12 34"]], { prepare: spread(4) });
+  assert.equal(all.sent, null, "the page took the space for a digit");
+  assert.deepEqual((await submit(row, [["#c1", "1234"]], { prepare: spread(4) })).sent, { c1: "1", c2: "2", c3: "3", c4: "4" });
+  // Of one that lost a digit on the way the reply says what the first box holds.
+  const less = await submit(row, [["#c1", "1234"]], { prepare: spread(3) });
+  assert.equal(less.sent, null);
+  assert.match(less.said, /\nNot filled: #c1 was given "1234" and holds "1"\n/);
+});
+
+test("maxlength -1, as React writes that there is no limit, is no limit", async () => {
+  const { said, value } = await fill('<input id="name" maxlength="-1"><input id="note" maxlength="-1" value="old text">', [["#name", "Dana Levi"], ["#note", ""]]);
+  assert.deepEqual([value("#name"), value("#note"), said], ["Dana Levi", "", ["Filled: #name", "Filled: #note"]]);
+});
+
 test("a hidden copy of a field is not the one that is filled", async () => {
   const { sent } = await submit('<div style="display:none"><input class="mail" name="phone-mail"></div><input class="mail" name="mail"><input type="hidden" name="agree" value="0"><input type="checkbox" name="agree" value="1">',
     [[".mail", "a@example.com"], ["[name=agree]", "true"]]);
@@ -304,25 +347,26 @@ test("a field in a web component or in a frame of the page is filled and sent", 
   assert.equal(frame.getElementById("deep").value, "x");
 });
 
-test("React hears of a new value, and of a field that is emptied", async () => {
+test("React hears of a new value, of a field that is emptied, and of one that was filled before it had woken up", async () => {
   // It keeps the value that it saw last beside the field, and an event with that same value says nothing to it.
-  const state = { name: "old", note: "old" };
-  const { said } = await fill('<input id="name" value="old"><textarea id="note">old</textarea>', [["#name", "new"], ["#note", ""]], { prepare: ({ document }) => {
-    for (const id of ["name", "note"]) {
+  const state = { name: "old", note: "old", early: "" };
+  const { said } = await fill('<input id="name" value="old"><textarea id="note">old</textarea><input id="early" value="Dana">', [["#name", "new"], ["#note", ""], ["#early", "Dana"]], { prepare: ({ document }) => {
+    for (const id of Object.keys(state)) {
       const field = document.getElementById(id);
-      let last = "old";
+      let last = field.value;
       field._valueTracker = { getValue: () => last, setValue: (value) => { last = value; } };
       field.addEventListener("input", () => { if (field.value !== last) { last = field.value; state[id] = last; } });
     }
   } });
-  assert.deepEqual([state, said], [{ name: "new", note: "" }, ["Filled: #name", "Filled: #note"]]);
+  assert.deepEqual([state, said], [{ name: "new", note: "", early: "Dana" }, ["Filled: #name", "Filled: #note", "Filled: #early"]]);
 });
 
 // ---------- the server's part ----------
 
 /** fillFields over a page, with the scripts it ran there and what it handed to the tool for editors. */
-async function through(html, fields, { editor = async () => "", last, run } = {}) {
+async function through(html, fields, { editor = async () => "", last, run, prepare = () => {} } = {}) {
   const { window, document } = pageLab(html, []);
+  prepare(window);
   const scripts = [];
   const handed = [];
   const reply = await fillFields(fields, {
@@ -334,18 +378,33 @@ async function through(html, fields, { editor = async () => "", last, run } = {}
   return { ...reply, lines: reply.fields.map(({ line }) => line), scripts, handed, document };
 }
 
-test("an editor is filled by the tool that knows editors, in its turn, and so is a field that no part of the page has", async () => {
+test("an editor is filled by the tool that knows editors, in its turn", async () => {
   const page = '<input id="to"><div id="body" contenteditable></div><input id="cc">';
-  const fields = [{ selector: "#to", value: "Ann" }, { selector: "#body", value: "Hello" }, { selector: "#cc", value: "Bob" }, { selector: "#card", value: "4111" }];
-  const took = await through(page, fields, { editor: (selector) => (selector === "#body" ? "Filled the editor: 5 chars" : "Element not found: #card") });
-  assert.deepEqual(took.handed, [["#body", "Hello"], ["#card", "4111"]]);
-  assert.deepEqual(took.lines, ["Filled: #to", "Filled: #body (the editor: 5 chars)", "Filled: #cc", "Not found: #card"]);
+  const fields = [{ selector: "#to", value: "Ann" }, { selector: "#body", value: "Hello" }, { selector: "#cc", value: "Bob" }];
+  const took = await through(page, fields, { editor: () => "Filled the editor: 5 chars" });
+  assert.deepEqual(took.handed, [["#body", "Hello"]]);
+  assert.deepEqual(took.lines, ["Filled: #to", "Filled: #body (the editor: 5 chars)", "Filled: #cc"]);
   assert.deepEqual([took.document.getElementById("to").value, took.document.getElementById("cc").value], ["Ann", "Bob"]);
 
   const refused = await through(page, fields.slice(0, 2), { editor: () => 'The text was given to the editor, which now shows "Hel"', last: "return JSON.stringify({told:told,sent:{}});" });
   assert.deepEqual([refused.sent, refused.lines[1]], [null, 'Not filled: #body. The text was given to the editor, which now shows "Hel"']);
-  const other = await through(page, [{ selector: "#card", value: "4111" }], { editor: () => "Filled: #card", last: "return JSON.stringify({told:told,sent:{clicked:1}});" });
-  assert.deepEqual([other.sent, other.lines], [{ clicked: 1 }, ["Filled: #card"]]);
+});
+
+test("what was meant for this page is not handed to a frame of another site that has a field of the same name", async () => {
+  // A login that is drawn late, and beside it a newsletter's frame with fields called "email" and "password".
+  const login = [{ selector: "[name=email]", value: "ann@example.com" }, { selector: "[name=password]", value: "correct horse" }];
+  const page = '<iframe src="https://news.example/box"></iframe><iframe src="about:blank"></iframe>';
+  const other = (window) => {
+    const [frame] = window.document.querySelectorAll("iframe");
+    Object.defineProperty(frame, "contentDocument", { value: null }); // as the browser answers for another site
+    Object.defineProperty(frame, "clientWidth", { value: 300 });
+  };
+  const filled = await through(page, login, { editor: () => "Filled: it", last: "return JSON.stringify({told:told,sent:{clicked:1}});", prepare: other });
+  assert.deepEqual([filled.handed, filled.sent], [[], null]);
+  assert.equal(filled.lines[1], "Not found: [name=password] in this page. If it is in the frame of news.example, and the value is meant for that site, fill it with safari_fill");
+  // A frame that nobody sees, as of an advertisement, is not spoken of.
+  const none = await through(page, login, { prepare: (window) => { other(window); window.document.querySelector("iframe").style.display = "none"; } });
+  assert.equal(none.lines[0], "Not found: [name=email]");
 });
 
 test("fields that keep their values are looked at once, in the script that also sends them", async () => {
@@ -362,6 +421,21 @@ test("a page that is gone before it answers is not reported as filled", async ()
   const sent = await through("<input id=a>", [{ selector: "#a", value: "1" }], { run: async () => (asked++ ? "" : '{"told":[{"state":"set"}]}'), last: "return JSON.stringify({told:told,sent:{}});" });
   assert.deepEqual(sent.sent, {});
   assert.deepEqual((await through("<input id=a>", [{ selector: "#a" }])).lines, ["Not filled: #a was given no value"]);
+});
+
+test("a page hears that a field was left, but not in a dialog, which may close on that", async () => {
+  const left = async (html) => {
+    const heard = [];
+    await fill(html, [["#who", "Dana"]], { prepare: ({ document }) => { for (const name of ["blur", "focusout"]) document.getElementById("who").addEventListener(name, (event) => { if (!event.isTrusted) heard.push(name); }); } });
+    return heard;
+  };
+  assert.deepEqual(await left('<input id="who">'), ["blur", "focusout"]);
+  assert.deepEqual(await left('<div role="dialog"><input id="who"></div>'), []);
+});
+
+test("a time that names its zone is no time for a field that knows none", async () => {
+  const { said } = await fill('<input id="when" type="datetime-local"><input id="day" type="date">', [["#when", "2026-12-25T14:30Z"], ["#day", "2026-12-25T14:30Z"]]);
+  assert.deepEqual(said, ['Not filled: #when takes a time without its zone, and "2026-12-25T14:30Z" has one. Write it as 2026-12-25T14:30', 'Filled: #day, which shows "2026-12-25"']);
 });
 
 test("a page that has loaded anew has the fields of another page, and nothing is pressed there", async () => {
@@ -423,4 +497,26 @@ test("the whole server: true and 5 need no quotes, and an editor in the form is 
   // Every client is told the same as before: a text.
   const { fields: param } = (await safari.tools()).find(({ name }) => name === "safari_fill_form").inputSchema.properties;
   assert.deepEqual([param.items.properties.value.type, param.items.required], ["string", ["selector", "value"]]);
+});
+
+test("the whole server: a text in lines keeps them, also with an extension that writes them as one", async (t) => {
+  const { window } = new JSDOM('<form><div id="note" contenteditable></div></form>');
+  const { document, Event, InputEvent, Node, navigator } = window;
+  const editor = { tag: "editor" };
+  const note = document.getElementById("note");
+  let shows = () => editor.value.replace(/\n+/g, " "); // as that extension leaves it
+  const own = [];
+  Object.defineProperties(note, { isContentEditable: { value: true }, innerText: { get: () => shows() } });
+  document.execCommand = (name, _, text) => { if (name === "insertText") own.push(text); };
+  const safari = await startSafari({ sites: { "https://mail.test/new": { vars: { document, window, Event, InputEvent, Node, navigator, location: { hostname: "mail.test" } }, elements: { "#note": editor } } } });
+  t.after(() => safari.close());
+  const { receipt } = JSON.parse((await safari.call("safari_new_tab", { url: "https://mail.test/new" })).text);
+  const fill = async (value) => (await safari.call("safari_fill_form", { receipt, fields: [{ selector: "#note", value }] })).text;
+  assert.match(await fill("Dear Ann,\n\nuntil Monday."), /^Filled: #note/);
+  assert.deepEqual(own, ["Dear Ann,\n\nuntil Monday."]);
+  // One line needs no second look, and an editor that shows the lines has them.
+  await fill("Dear Ann");
+  shows = () => editor.value;
+  await fill("Dear Ann,\nuntil Monday.");
+  assert.equal(own.length, 1);
 });
