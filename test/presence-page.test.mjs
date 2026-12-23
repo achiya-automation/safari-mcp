@@ -611,12 +611,57 @@ test("a dialog that goes away with the sentence inside does not take the questio
   await sleep(0);
   assert.equal(host.parentNode, page.document.documentElement);
   assert.equal(host.matches(":popover-open"), true);
-  // A page that throws out what is not its own does not get into a fight.
-  host.remove();
-  await sleep(0);
-  assert.equal(host.isConnected, false);
+});
+
+test("the word stays within reach through every step of a sign-in, whatever the page does with its dialog", async () => {
+  const steps = [1, 2, 3].map((n) => `<p>Step ${n}</p><input>`);
+  const kinds = {
+    "written anew for each step": { step: (dialog, n) => { dialog.innerHTML = steps[n]; } },
+    "emptied first, and filled a moment later": { step: async (dialog, n) => { dialog.innerHTML = ""; await sleep(0); dialog.innerHTML = steps[n]; } },
+    // As pages do that a server renders: what it did not send is taken out, and nothing else.
+    "patched in place": { step: (dialog, n) => { dialog.querySelector("p").textContent = `Step ${n + 1}`; for (const other of [...dialog.children].slice(2)) other.remove(); } },
+    "another one for each step": { step: (dialog, n) => { const next = dialog.cloneNode(); next.innerHTML = steps[n]; dialog.replaceWith(next); next.showModal(); return next; } },
+    "in a component": { trees: 1 },
+    "in a component of a component, that is thrown out at the end": { trees: 2, end: (dialog) => dialog.getRootNode().host.remove() },
+  };
+  for (const [kind, { step, trees = 0, end = (dialog) => dialog.close() }] of Object.entries(kinds)) {
+    const page = open({ html: "<p>The shop</p>", times: { STEADY_MS: 0 } });
+    let tree = page.document.body;
+    for (let n = 0; n < trees; n++) tree = tree.appendChild(page.document.createElement("x-window")).attachShadow({ mode: "open" });
+    let dialog = tree.appendChild(page.document.createElement("dialog"));
+    dialog.innerHTML = steps[0];
+    dialog.showModal();
+    await page.tell({ do: "here", state: "waiting", says: SAYS });
+    const { host } = page.roots.at(-1);
+    assert.equal(host.parentNode, dialog, kind);
+    for (const n of step ? [1, 2] : []) {
+      dialog = await step(dialog, n) || dialog;
+      await sleep(0);
+      assert.equal(host.parentNode, dialog, `${kind}: step ${n + 1}`);
+    }
+    end(dialog);
+    await sleep(0);
+    assert.equal(host.parentNode, page.document.documentElement, `${kind}: signed in`);
+    assert.equal(host.matches(":popover-open"), true, kind);
+    page.press();
+    await until(() => page.sent.length, `${kind}: the answer`);
+    assert.deepEqual(page.sent.map((one) => one.ask), ["a1b2c"], kind);
+  }
+});
+
+test("a page that throws it out every time gets its way, and is not fought for ever", async () => {
+  const page = open({ times: { PUT_BACK: 4 } });
+  let thrown = 0;
+  new page.window.MutationObserver((changes) => {
+    for (const { addedNodes } of changes) for (const node of addedNodes) if (node.localName === "safari-mcp-pointer") { thrown++; node.remove(); }
+  }).observe(page.document, { subtree: true, childList: true });
   await page.tell({ do: "here", state: "waiting", says: SAYS });
-  assert.equal(host.isConnected, true, "with the next order it is back");
+  await sleep(20);
+  assert.equal(page.roots[0].host.isConnected, false);
+  assert.equal(thrown, 5, "once when it came, and then as often as it was put back");
+  await page.tell({ do: "here", state: "waiting", says: SAYS });
+  await sleep(20);
+  assert.equal(thrown, 10, "each order tries again");
 });
 
 test("a page does not hear of a press on the word, so it can neither close its window nor swallow the press", async () => {

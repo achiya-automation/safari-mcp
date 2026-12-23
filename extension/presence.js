@@ -20,6 +20,7 @@
   const ASKED_MS = 1860000; // the server gives a question up a minute earlier; nobody says so once the extension is switched off
   const AWAY_MS = 20000; // no picture takes so long: whoever takes it is gone
   const STEADY_MS = 500; // nobody has read a question yet that is on the page for less
+  const PUT_BACK = 60; // for each order: a dialog that counts down is written anew every second, and the agent asks again after a minute
   const UNDER = 72; // what the pointer and its name need under a field
   const ARROW = "M0 0v16.4l3.8-3.6 2.6 6.1 3-1.3-2.6-5.9h5.6z";
   // The agent's name in a sentence comes between these two, and is drawn as its tag: the same one as in the popover.
@@ -129,7 +130,7 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
       addEventListener("resize", settle, { passive: true });
       addEventListener("pagehide", remove);
     }
-    ui.saved = false;
+    ui.saved = 0;
     ui.all.hidden = false;
     place(true);
     return ui;
@@ -142,6 +143,8 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     const { host, line, root } = ui;
     const home = (!line.hidden && modal()) || document.documentElement;
     if (host.parentNode !== home) home.append(host);
+    // Many such dialogs live in a component, and from the document nobody sees what happens in there.
+    for (let tree = home.getRootNode(); tree.host; tree = tree.host.getRootNode()) watch.observe(tree, DIALOGS);
     unzoom();
     if (!host.showPopover) return;
     const open = () => host.matches(":popover-open");
@@ -167,13 +170,13 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     return [...document.querySelectorAll("dialog[open]")].filter(is).pop();
   }
 
-  // Such a dialog opens, closes or is thrown out while the question stands. A page that will not have the drawing in it
-  // wins: it is put back once for each order.
+  // Such a dialog opens, closes, is written anew for the next step of a sign-in or thrown out while the question stands.
+  // None of that is meant for the drawing, so it is put back. A page that throws it out every time wins in the end.
+  const DIALOGS = { subtree: true, childList: true, attributeFilter: ["open"] };
   const watch = new MutationObserver((changes) => {
     if (!ui || ui.line.hidden) return;
     if (!ui.host.isConnected) {
-      if (ui.saved) return;
-      ui.saved = true;
+      if (++ui.saved > PUT_BACK) return;
     } else if (!changes.some((change) => change.type === "attributes")) return;
     place();
   });
@@ -450,7 +453,7 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     line.replaceChildren(...parts);
     line.hidden = false;
     place();
-    watch.observe(document, { subtree: true, childList: true, attributeFilter: ["open"] });
+    watch.observe(document, DIALOGS);
     measure();
     if (arriving && !calm()) {
       line.animate([{ opacity: 0, transform: "translateY(-10px)" }, { opacity: 1, transform: "none" }],
