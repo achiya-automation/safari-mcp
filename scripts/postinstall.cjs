@@ -59,9 +59,9 @@ function ensureCodesign() {
       process.stderr.write(
         `\n${c.yellow}⚠ Safari MCP: could not re-sign safari-helper with the stable identifier.${c.reset}\n` +
         `  Now: ${after || "(unknown)"}\n` +
-        `  Native clicks may silently fail. Fix:\n` +
-        `  ${c.dim}codesign -s - -f --identifier ${STABLE_ID} --entitlements safari-helper.entitlements "${helper}"${c.reset}\n` +
-        `  then re-grant Accessibility, and run safari_doctor to verify.\n`
+        `  A permission that macOS gave to safari-helper itself can be lost. To sign it again:\n` +
+        `  ${c.dim}codesign -s - -f --identifier ${STABLE_ID} --entitlements "${entitlements}" "${helper}"${c.reset}\n` +
+        `  then run safari_doctor: it says whether macOS allows real clicks, and which program to allow.\n`
       );
     }
   } catch (e) {

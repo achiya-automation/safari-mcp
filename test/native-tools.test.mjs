@@ -225,7 +225,7 @@ test("what is wrong with the call itself is said while the user's tab is still i
 test("without the permission for real input it says who can give it, and gives the tab back", async () => {
   const app = mac();
   app.denied = "accessibility-not-granted";
-  assert.match(await refusal(app.call(TOOLS.native_click.call)), /^Nothing was clicked: macOS does not let safari-helper act in Safari yet\. .*Accessibility > safari-helper/);
+  assert.match(await refusal(app.call(TOOLS.native_click.call)), /^Nothing was clicked: macOS does not allow real clicks and key presses yet\. .*turn on the program that started Safari MCP \(the AI app, the terminal, or node\), .* and turn on safari-helper too if it is in the list\./);
   assert.deepEqual(switches(app), ["select 2 in 11", "give back 1 in 11"]);
   assert.deepEqual(app.shows(), app.shownBefore);
 });

@@ -5,7 +5,7 @@
 // nothing else has to read that all is well, so only what every tool needs is a check that can fail.
 // What macOS has to allow for a few tools stands below the checks, with the tools it is for: off is
 // how it starts on every Mac, and nobody has to change it before one of those tools is wanted.
-import { EXTENSION_ONLY, NEEDS_MORE_THAN_THE_EXTENSION } from "./extension-only.js";
+import { EXTENSION_ONLY, NEEDS_MORE_THAN_THE_EXTENSION, STARTER } from "./extension-only.js";
 
 const PRIVACY = "System Settings > Privacy & Security";
 
@@ -35,12 +35,12 @@ const usedBy = (permission) => NEEDS_MORE_THAN_THE_EXTENSION.filter(({ needs }) 
  */
 export function doctorReport({
   extension = null, safariOpen, profile = "", provesProfile = false, automation = null, helper = null, pageScripts = null,
-  launcher = "the app that started Safari MCP (your terminal, your editor or Claude)", macos = "", staleNode = "",
+  launcher = STARTER, macos = "", staleNode = "",
   locked = false, resting = false, userTabs = false, pause = [], extensionOnly = EXTENSION_ONLY,
 }) {
   const checks = [];
   const check = (ok, name, says, todo = "") => checks.push({ ok, lines: [`${ok ? "✅" : "❌"} ${name}: ${says}`, ...(!ok && todo ? [`   → ${todo}`] : [])] });
-  const allowAutomation = `${PRIVACY} > Automation: turn on Safari under ${launcher}.`;
+  const allowAutomation = `${PRIVACY} > Automation: turn on Safari under ${launcher}, or under safari-helper if that is in the list.`;
   const offUntil = (place) => `. To turn it on: ${place}`;
 
   if (extension?.connected) {
@@ -87,16 +87,17 @@ export function doctorReport({
       }[automation.state]}`);
     }
     if (helper) {
-      // Accessibility goes to the helper, which does the clicks. A capture is counted against whoever
-      // started this server.
+      // Both are counted against whoever started this server, also what safari-helper does. A click
+      // only looks whether it is allowed and makes macOS ask nobody, so that program can be missing
+      // from the list of Accessibility.
       const permission = (name, allowed, tools, place) => lines.push(
         `• ${name}: ${helper.error ? "unknown, because safari-helper does not answer" : allowed ? "allowed" : "off"}, for ${tools}${helper.error || allowed ? "." : offUntil(place)}`);
       permission("Accessibility", helper.accessibility, usedBy("accessibility"),
-        `${PRIVACY} > Accessibility (macOS 27 calls it "Device Control and Data Access"): turn on safari-helper.`);
+        `${PRIVACY} > Accessibility (macOS 27 calls it "Device Control and Data Access"): turn on ${launcher}, or add it with + if it is missing, and turn on safari-helper too if it is in the list.`);
       permission("Screen Recording", helper.screenRecording, "screenshots while the extension is not connected; without it the page draws itself",
         `${PRIVACY} > Screen & System Audio Recording: turn on ${launcher}.`);
       if (helper.error) lines.push(`• safari-helper, which does the real clicks and key presses, does not answer (${helper.error}). It starts again by itself; if this stays, reinstall Safari MCP.`);
-      if (helper.signedAs) lines.push(`• safari-helper is signed as "${helper.signedAs}", so macOS forgets its Accessibility permission with every install. To sign it again: ${helper.sign}`);
+      if (helper.signedAs) lines.push(`• safari-helper is signed as "${helper.signedAs}", not as the package signs it, so a permission given to safari-helper itself can be lost. To sign it again: ${helper.sign}`);
     }
     if (!profile) {
       const seen = pageScripts === null ? "" : pageScripts ? " It is on." : " It is off.";

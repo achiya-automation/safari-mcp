@@ -6529,7 +6529,7 @@ try {
     execFile("codesign", ["-d", "--verbose=2", helper], { timeout: 4000 }, (_err, stdout, stderr) => {
       const text = (stdout || "") + (stderr || "");
       if (text && !/Identifier=com\.achiya-automation\.safari-mcp/.test(text)) {
-        console.error("[Safari MCP] ⚠ safari-helper codesign identity is not the stable id — native clicks may silently fail. Run the safari_doctor tool to diagnose.");
+        console.error("[Safari MCP] ⚠ safari-helper is not signed as the package signs it, so a permission given to it can be lost. safari_doctor says how to sign it again.");
       }
     });
   } catch { /* best-effort, never block startup */ }

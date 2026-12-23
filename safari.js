@@ -7402,7 +7402,7 @@ async function _helperState() {
   for (const patience of [3000, 8000]) {
     try { state = await _helperPreflight(patience); break; } catch (err) { error = err.message || String(err); }
   }
-  // A stale or ad-hoc identity breaks the Accessibility grant on reinstall.
+  // A helper that somebody built and did not sign as the package does is another program to macOS.
   const wanted = "com.achiya-automation.safari-mcp";
   const helperPath = join(__dirname, "safari-helper");
   const { stdout = "", stderr = "" } = await execFileAsync("codesign", ["-d", "--verbose=2", helperPath], { timeout: 4000 }).catch((err) => err);
@@ -7410,7 +7410,8 @@ async function _helperState() {
   return {
     ...(state ? { accessibility: state.accessibility === true, screenRecording: state.screenRecording === true } : { error: error || "no answer" }),
     ...(signedAs && signedAs !== wanted && {
-      signedAs, sign: `codesign -s - -f --identifier ${wanted} --entitlements safari-helper.entitlements "${helperPath}"`,
+      // Whole paths: the person who types this is not in the folder of the server.
+      signedAs, sign: `codesign -s - -f --identifier ${wanted} --entitlements "${helperPath}.entitlements" "${helperPath}"`,
     }),
   };
 }
