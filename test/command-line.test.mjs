@@ -81,6 +81,16 @@ for (const [kind, options] of SERVERS) {
   }));
 }
 
+test("the page a shell left open closes with the app whose server it came through, and stays when the shared daemon ends", async () => {
+  for (const [http, open] of [[false, 0], [true, 1]]) {
+    await withSafari({ http }, async (s, run) => {
+      assert.equal((await run(["open", SHOP])).code, 0);
+      await s.quit();
+      assert.equal(s.safari.opened.length, open, `http: ${http}`);
+    });
+  }
+});
+
 test("a tab that goes on to another site and a window that a click opens keep their names", () => withSafari({ profile: "Automation" }, async (s, run) => {
   await run(["open", SHOP]);
   const popup = await run(["call", "click_and_open_popup", '{"selector":"#sign-in"}']);

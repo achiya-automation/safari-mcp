@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { test } from "node:test";
+import { fakeMac, serverCopy, startServer } from "./server-lab.mjs";
 
 async function freePort() {
   const server = createServer();
@@ -72,4 +74,23 @@ test("stdio server exits when the client closes stdin", { timeout: 15_000 }, asy
       });
     }
   }
+});
+
+// A log is read by somebody who looks for a fault. The greeting took four lines of it, two of them
+// empty, with a lion, a boast and a request for a star.
+test("once a day the log says in one plain line which version runs", { timeout: 60_000 }, async (t) => {
+  const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const mac = fakeMac(t);
+  const cwd = serverCopy(t, mac);
+  const start = async (SAFARI_MCP_QUIET) => {
+    const server = await startServer(t, mac, { port: await freePort(), cwd, env: { SAFARI_MCP_QUIET } });
+    const { tools } = await server.client.listTools();
+    await server.stop();
+    const greeting = server.stderr().split("\n").slice(0, -1).filter((line) => !line || line.includes(version) || /ready|star:|https:/i.test(line));
+    return { greeting, tools: tools.length };
+  };
+  assert.deepEqual((await start("1")).greeting, [], "SAFARI_MCP_QUIET=1 leaves it out");
+  const { greeting, tools } = await start("0");
+  assert.deepEqual(greeting, [`[Safari MCP] v${version} is ready with ${tools} tools.`]);
+  assert.deepEqual((await start("0")).greeting, [], "once a day");
 });

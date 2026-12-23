@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
+import { openRefBook } from "../snapshot-refs.js";
 
 const read = (name) => readFileSync(new URL(`../extension/${name}`, import.meta.url), "utf8");
 const PRESENCE = read("presence.js");
@@ -164,6 +165,21 @@ test("it aims with the search of the click itself: by ref, by words, by place", 
   await page.tell({ do: "point", how: "press", target: { ref: "4_7" } });
   assert.deepEqual(page.tip(), { x: 140, y: 350 }, "scrolled into view first");
   assert.deepEqual(page.scrolled.map((one) => [one.id, one.options.behavior]), [["far", "instant"]], "and only that one was scrolled to");
+});
+
+test("a ref leads the pointer to the element that has it, and not to a copy that took its mark", async () => {
+  for (const [order, target] of [["press", (ref) => ({ ref })], ["write", (ref) => ({ fields: [`[data-mcp-ref="${ref}"]`] })]]) {
+    const page = open();
+    const mine = page.document.getElementById("buy");
+    const ref = page.window.eval(`(${openRefBook})(3, "")`)(mine);
+    const copy = mine.cloneNode(true);
+    copy.setAttribute("data-box", "100,400,80,40"); // and its own is 100,200,80,40
+    mine.before(copy);
+    mine.removeAttribute("data-mcp-ref");
+    await page.tell({ do: "point", how: order, target: target(ref) });
+    const { y } = page.tip();
+    assert.ok(y > 200 && y < 240, `${order}: ${y}`);
+  }
 });
 
 test("a thing that cannot be seen or found leaves the pointer where it was", async () => {

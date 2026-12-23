@@ -23,13 +23,14 @@ import ApplicationServices
 // an actionable error instead of a phantom success.
 func ensurePostEventAccess() -> [String: Any]? {
   if CGPreflightPostEventAccess() { return nil }
-  // Triggers the one-time system Accessibility prompt for this binary; returns immediately
-  // (does not block for the user's decision) and is a no-op once the choice is remembered.
+  // Triggers the one-time system Accessibility prompt, for the program that started the server
+  // (macOS counts this helper against it); returns immediately (does not block for the user's
+  // decision) and is a no-op once the choice is remembered.
   CGRequestPostEventAccess()
   return [
     "error": "accessibility-not-granted",
     "needsApproval": true,
-    "hint": "Grant Accessibility to safari-helper: System Settings > Privacy & Security > Accessibility, then retry."
+    "hint": "Grant Accessibility to the program that started Safari MCP (the AI app, the terminal, or node): System Settings > Privacy & Security > Accessibility, then retry."
   ]
 }
 
@@ -133,7 +134,7 @@ func axPressAtPoint(x: Double, y: Double) -> Bool {
 func axDomAct(domId: String, action: String, value: String?) -> [String: Any] {
   if !AXIsProcessTrusted() {
     return ["error": "accessibility-not-granted", "needsApproval": true,
-            "hint": "Grant Accessibility to safari-helper: System Settings > Privacy & Security > Accessibility, then retry."]
+            "hint": "Grant Accessibility to the program that started Safari MCP (the AI app, the terminal, or node): System Settings > Privacy & Security > Accessibility, then retry."]
   }
   guard let safari = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Safari").first else {
     return ["error": "Safari process not found"]

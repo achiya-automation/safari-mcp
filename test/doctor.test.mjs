@@ -10,7 +10,8 @@
  * Run:  node --test test/doctor.test.mjs
  */
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { doctorReport } from "../doctor.js";
@@ -61,7 +62,7 @@ test("with a profile, Automation is what every tool needs, so it is a check", ()
   assert.deepEqual(profile({ state: "allowed" }), ['✅ Automation: allowed, so Safari says which window belongs to the profile "Work".']);
   const [denied, where] = profile({ state: "denied" });
   assert.match(denied, /^❌ Automation: macOS does not let Safari MCP ask Safari which window belongs to the profile "Work"\.$/);
-  assert.match(where, /System Settings > Privacy & Security > Automation: turn on Safari under the app that started Safari MCP/);
+  assert.match(where, /System Settings > Privacy & Security > Automation: turn on Safari under the program that started Safari MCP \(the AI app, the terminal, or node\), or under safari-helper if that is in the list\.$/);
   assert.match(profile({ state: "unasked" }).join("\n"), /^❌ Automation: macOS has not asked yet .*\n {3}→ It asks as soon as the extension connects\. The answer is Allow\.$/);
   assert.match(profile({ state: "allowed", why: "AppleEvent timed out" }).join("\n"), /did not answer \(AppleEvent timed out\)/);
   assert.deepEqual(profile({ state: "closed" }), []);
@@ -70,6 +71,19 @@ test("with a profile, Automation is what every tool needs, so it is a check", ()
   assert.match(second, /^Safari MCP doctor — 2\/2 checks passed/);
   assert.match(second, /^• Automation: off, for .*\. To turn it on: /m);
   assert.doesNotMatch(second, new RegExp(HIDDEN_SETTING), "with a profile nothing goes through that setting");
+});
+
+// macOS counts what safari-helper does against the program that started the server. Somebody who was
+// told to turn on safari-helper looked for a name that is not in the list.
+test("a permission is asked for the program that macOS counts it against", () => {
+  const place = (facts, name) => report(facts).split("\n").find((line) => line.startsWith(`• ${name}: off, for `))?.split(". To turn it on: ")[1];
+  const starter = "the program that started Safari MCP (the AI app, the terminal, or node)";
+  assert.equal(place({}, "Accessibility"), 'System Settings > Privacy & Security > Accessibility (macOS 27 calls it "Device Control and Data Access"): ' +
+    `turn on ${starter}, or add it with + if it is missing, and turn on safari-helper too if it is in the list.`);
+  assert.equal(place({}, "Screen Recording"), `System Settings > Privacy & Security > Screen & System Audio Recording: turn on ${starter}.`);
+  // A server that starts at login knows its program by name.
+  const launcher = "node at /opt/node (this server runs under launchd)";
+  for (const name of ["Accessibility", "Screen Recording"]) assert.match(place({ launcher }, name), /: turn on node at \/opt\/node \(this server runs under launchd\)[.,]/, name);
 });
 
 test("extension-only mode: no permission is spoken of, only the tools that would need one", () => {
@@ -88,7 +102,7 @@ test("a helper that does not answer, or is signed as another program, is said wh
   assert.match(silent, /^• safari-helper, .* does not answer \(preflight timeout\)\. It starts again by itself; if this stays, reinstall Safari MCP\.$/m);
   const signed = report({ helper: { accessibility: true, screenRecording: true, signedAs: "a.out", sign: "codesign -s - x" } });
   assert.match(signed, /^• Accessibility: allowed, for safari_native_\*, .*\.$/m);
-  assert.match(signed, /signed as "a\.out", so macOS forgets its Accessibility permission with every install\. To sign it again: codesign -s - x$/m);
+  assert.match(signed, /signed as "a\.out", not as the package signs it, so a permission given to safari-helper itself can be lost\. To sign it again: codesign -s - x$/m);
 });
 
 test("without the extension the hidden setting matters, so its state is told", () => {
@@ -104,8 +118,26 @@ test("a pause stands right under the checks, because it stops every tool", () =>
 test("whether the Mac is locked, and whether a tab of the person's may be used", () => {
   assert.match(report({ locked: true }), /^🔒 Screen: locked — page tools keep working, .*safari_native_\* fall back to page events/m);
   assert.match(report({ locked: false }), /^🔓 Screen: unlocked/m);
-  assert.match(report({ userTabs: true }), /^ℹ️ Tab adoption \(SAFARI_MCP_ALLOW_USER_TABS\): ON/m);
-  assert.match(report({ userTabs: false }), /^ℹ️ Tab adoption \(SAFARI_MCP_ALLOW_USER_TABS\): off \(default\)/m);
+  // The setting acts only where AppleScript switches. The line promised a tab that the extension never gives.
+  const adoption = (facts) => report(facts).split("\n").find((line) => line.startsWith("ℹ️ Tab adoption (SAFARI_MCP_ALLOW_USER_TABS): "));
+  assert.match(adoption({ userTabs: true, extension: missing }), /: ON — while the extension is not connected, safari_switch_tab may take over a tab you already had open\./);
+  for (const facts of [{}, { extension: missing, profile: "Work" }, { extension: missing, extensionOnly: true }]) {
+    assert.match(adoption({ userTabs: true, ...facts }), /: ON, but it changes nothing here — /, JSON.stringify(facts));
+  }
+  assert.match(adoption({ userTabs: false }), /: off \(default\) — the session acts only on tabs it opened itself\.$/);
+});
+
+// SAFARI_MCP_RAISE_ON_NAVIGATE=1 is for agents that show a page to somebody. With the extension nothing came
+// to the front, and nothing said why.
+test("a setting that brings Safari to the front says where it acts, and only when it is on", () => {
+  const front = (facts) => report(facts).split("\n").filter((line) => line.includes("SAFARI_MCP_RAISE_ON_NAVIGATE"));
+  assert.deepEqual(front({}), []);
+  const [acts, ...more] = front({ raises: true, extension: missing });
+  assert.match(acts, /: ON \u2014 while the extension is not connected, safari_navigate and safari_navigate_and_read bring Safari to the front\.$/);
+  assert.deepEqual(more, []);
+  for (const facts of [{}, { extension: missing, profile: "Work" }, { extension: missing, extensionOnly: true }]) {
+    assert.match(front({ raises: true, ...facts }).join("\n"), /: ON, but nothing comes to the front here \u2014 .* `npx safari-mcp show-tabs` /, JSON.stringify(facts));
+  }
 });
 
 test("a Safari that macOS slows down is told apart from one that does not work", () => {
@@ -138,6 +170,35 @@ test("the server's own report: all is well with the extension alone, and the loo
   const asked = mac.started().filter((line) => line.startsWith("osascript"));
   assert.ok(asked.length > 0, "macOS was not asked");
   assert.deepEqual(asked.filter((line) => !line.startsWith("osascript -l JavaScript -e ObjC.import")), []);
+});
+
+test("the server's own report: with the extension a page opens in the background, also where SAFARI_MCP_RAISE_ON_NAVIGATE is on", { timeout: 60_000 }, async (t) => {
+  const mac = fakeMac(t);
+  mac.installApp();
+  mac.allows({ automation: 0 });
+  // What this Mac is asked, in full: the log of the stand-ins keeps only the first line of a script.
+  const asked = join(mac.home, "asked");
+  writeFileSync(asked, "");
+  writeFileSync(join(mac.bin, "osascript"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${asked}"\n`);
+  const port = await freePort();
+  const server = await startServer(t, mac, { port, cwd: serverCopy(t, mac), env: { SAFARI_MCP_RAISE_ON_NAVIGATE: "1" } });
+  const navigate = async () => {
+    writeFileSync(asked, "");
+    await server.call("safari_navigate", { url: "https://shop.example/cart" });
+    return /^\s*activate$/m.test(readFileSync(asked, "utf8"));
+  };
+  await server.call("safari_new_tab", { url: "https://shop.example/" }); // a session without a page navigates nowhere
+  assert.equal(await navigate(), true, "without the extension Safari comes to the front");
+  assert.match(await doctor(server), /SAFARI_MCP_RAISE_ON_NAVIGATE\): ON \u2014 /);
+
+  const sent = [];
+  const run = ({ type }) => { sent.push(type); return { result: { title: "Cart", url: "https://shop.example/cart" } }; };
+  const extension = fakeExtension({ port, key: mac.secret(".safari-mcp-bridge-token"), run });
+  t.after(() => extension.stop());
+  assert.equal(await extension.connect(), 200);
+  assert.equal(await navigate(), false, "with it nothing does");
+  assert.ok(sent.includes("navigate"), "the page went through the extension");
+  assert.match(await doctor(server), /SAFARI_MCP_RAISE_ON_NAVIGATE\): ON, but nothing comes to the front here \u2014 /);
 });
 
 test("the server's own report: a profile needs Automation, and an extension that sleeps is waited for", { timeout: 60_000 }, async (t) => {
@@ -178,4 +239,46 @@ test("the server's own report: a Safari that is closed stays closed", { timeout:
 
   assert.match(await doctor(server), /^❌ Safari: closed\.\n {3}→ Open Safari\./m);
   assert.deepEqual(mac.started().filter((line) => line.startsWith("osascript")), []);
+});
+
+// The command named one of its two files without a folder. Typed anywhere else it ended with "cannot
+// read entitlement data" and signed nothing.
+const darwin = process.platform === "darwin";
+/** Types a printed command in another folder, and says how the file it names is signed afterwards. */
+const typed = (command) => {
+  const { status, stderr } = spawnSync("/bin/sh", ["-c", command], { cwd: "/", encoding: "utf8" });
+  assert.equal(status, 0, stderr);
+  return /Identifier=(.+)/.exec(spawnSync("codesign", ["-d", "--verbose=2", /"([^"]+)"$/.exec(command)[1]], { encoding: "utf8" }).stderr)[1];
+};
+
+test("the command that signs the helper again works in any folder", { timeout: 60_000, skip: !darwin && "codesign is a program of macOS" }, async (t) => {
+  const mac = fakeMac(t);
+  mac.installApp();
+  mac.allows({ automation: 0, accessibility: true });
+  const folder = `${serverCopy(t, mac)} of mine`; // like "Application Support", a name with a space
+  renameSync(folder.replace(/ of mine$/, ""), folder);
+  copyFileSync(new URL("../safari-helper.entitlements", import.meta.url), join(folder, "safari-helper.entitlements"));
+  execFileSync("codesign", ["-s", "-", "--identifier", "a.out", join(folder, "safari-helper")], { stdio: "ignore" });
+  const server = await startServer(t, mac, { port: await freePort(), cwd: folder });
+
+  const command = /^• safari-helper is signed as "a\.out".* To sign it again: (.+)$/m.exec(await doctor(server))?.[1];
+  assert.ok(command, "the doctor did not say how to sign it again");
+  assert.equal(typed(command), "com.achiya-automation.safari-mcp");
+  assert.doesNotMatch(await doctor(server), /To sign it again/);
+});
+
+test("the installation prints the same command, when signing did not work there", { skip: !darwin && "codesign is a program of macOS" }, (t) => {
+  const mac = fakeMac(t);
+  const folder = join(mac.home, "a package");
+  mkdirSync(join(folder, "scripts"), { recursive: true });
+  for (const name of ["scripts/postinstall.cjs", "safari-helper.entitlements"]) copyFileSync(new URL(`../${name}`, import.meta.url), join(folder, name));
+  writeFileSync(join(folder, "safari-helper"), "#!/bin/sh\n");
+  // Signs nothing and says that all went well, which is the case the message is for.
+  writeFileSync(join(mac.bin, "codesign"), '#!/bin/sh\n[ "$1" = -d ] && echo "Identifier=a.out" >&2\nexit 0\n');
+  chmodSync(join(mac.bin, "codesign"), 0o755);
+  const { stderr } = spawnSync(process.execPath, [join(folder, "scripts", "postinstall.cjs")], { cwd: "/", encoding: "utf8", env: { ...mac.env, CI: "1" } });
+  // eslint-disable-next-line no-control-regex -- the colors of a terminal
+  const command = /(codesign -s .+"[^"]+safari-helper")/.exec(stderr.replace(/\x1b\[\d+m/g, ""))?.[1];
+  assert.ok(command, stderr);
+  assert.equal(typed(command), "com.achiya-automation.safari-mcp");
 });

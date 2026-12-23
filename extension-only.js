@@ -30,6 +30,14 @@ export function needsMacPermission(what) {
   );
 }
 
+// Whom the person turns on in the lists of System Settings. macOS counts what safari-helper and
+// osascript do against the program that started this server, and that is the name in the list: the
+// privacy log of macOS 27.3 has Claude Code for a server that Claude Code started, and node for one
+// that starts at login or for a chat in the Claude app. Other versions of macOS were not looked at,
+// and safari-helper may have a line of its own there, so a sentence that sends somebody to a list
+// names that one too.
+export const STARTER = "the program that started Safari MCP (the AI app, the terminal, or node)";
+
 // The few tools that need more than the extension, for safari_doctor. Everything else works without
 // any permission. `needs` names what macOS has to allow, `here` is what the tool does instead while
 // this mode is on. A tool without `here` does the same thing in another way.

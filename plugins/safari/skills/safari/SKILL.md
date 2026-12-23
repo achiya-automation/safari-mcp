@@ -33,7 +33,7 @@ Where tools load on demand, load these in one ToolSearch `select:` call, spelled
 
 1. **Open** with `safari_new_tab {url, task}`, at the final address. `task` says in a few words what this is for, in the person's own language: they see it on their Mac. Keep the `receipt` and pass it on **every** call, to a subagent too: it proves that the tab is yours.
 2. **Look** with `safari_snapshot {find:"Save|Price"}` (a few hundred characters) or `{interactiveOnly:true}`. The whole page only when you don't know what is there.
-3. **Act** with `safari_click {ref}` or `{text}`, `safari_fill {ref, value}`. What is not on the page yet is waited for, 3 seconds. Refs end with the next snapshot.
+3. **Act** with `safari_click {ref}` or `{text}`, `safari_fill {ref, value}`. What is not on the page yet is waited for, 3 seconds. An element keeps its ref while it is on the page.
 4. **Check** with `safari_snapshot {diff:true}`: only what changed.
 5. **Close** with `safari_close_tab {receipt}`, also after a failure. A session has 6 tabs; the seventh closes the oldest.
 

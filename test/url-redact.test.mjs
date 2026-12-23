@@ -206,7 +206,7 @@ test("every route that returns a snapshot masks its links before anything else s
   const snapshot = src.slice(at, src.indexOf("\n);\n", at));
   // Masked before it is remembered: a diff or a find never shows the address whole.
   assert.match(snapshot, /const result = redactLinks\(await extensionOrFallback\([\s\S]*?_lastSnapshots\.swap\(/);
-  assert.match(src, /case "snapshot": \{[\s\S]{0,120}return redactLinks\(await extensionOrFallback\(/, "run_script's snapshot step");
+  assert.match(src, /case "snapshot": \{[\s\S]{0,120}const result = redactLinks\(await extensionOrFallback\(/, "run_script's snapshot step");
   const a11y = src.indexOf('  "safari_accessibility_snapshot",');
   assert.match(src.slice(a11y, src.indexOf("\n);\n", a11y)), /redactLinks\(await safari\.getAccessibilityTree\(args\)\)/);
 });

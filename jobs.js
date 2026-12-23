@@ -361,7 +361,8 @@ export function createJobs({
   const sameTarget = (ask, page) => (ask.receipt ? newest(ask.receipt) === newest(page.receipt) : false);
 
   // One question per page (per session for a call without a receipt). Asked again, it is the same question.
-  function ask({ session, receipt = "", what, ref = "", agent = agentOf(session) }) {
+  // `elsewhere`: another process shows it and hears the answer, so this one only knows that it is open.
+  function ask({ session, receipt = "", what, ref = "", agent = agentOf(session), elsewhere = false }) {
     prune();
     const token = newest(receipt);
     let entry = [...asks.values()].find((one) => (token ? newest(one.receipt) === token : !one.receipt && one.session === session));
@@ -374,6 +375,7 @@ export function createJobs({
       asks.set(entry.id, entry);
     }
     entry.at = now();
+    entry.elsewhere = elsewhere;
     entry.what = askWords(what) || entry.what || "Something only you can do";
     entry.ref = ref || entry.ref;
     entry.host = page?.host || hostOf(addressOf(token)) || entry.host;
@@ -396,7 +398,7 @@ export function createJobs({
 
   function dropAsk(entry) {
     asks.delete(entry.id);
-    if (!entry.answer) askOver({ receipt: entry.receipt, sessionId: entry.session });
+    if (!entry.answer && !entry.elsewhere) askOver({ receipt: entry.receipt, sessionId: entry.session });
   }
 
   function answer(id) {
@@ -437,8 +439,8 @@ export function createJobs({
     return sessions.get(session)?.agent ?? null;
   }
 
-  // The questions nobody answered yet, oldest first.
-  const openAsks = () => [...asks.values()].filter((entry) => !entry.answer).sort((a, b) => a.since - b.since);
+  // The questions of this process that nobody answered yet, oldest first.
+  const openAsks = () => [...asks.values()].filter((entry) => !entry.answer && !entry.elsewhere).sort((a, b) => a.since - b.since);
 
   // When the first question runs out that no call waits for right now, or Infinity.
   const asksEndAt = () => Math.min(Infinity, ...[...asks.values()].filter((entry) => !entry.waiting).map((entry) => entry.at + ASK_MS));
@@ -515,6 +517,20 @@ export function createJobs({
     hasAsk: (key) => [...asks.values()].some((entry) => entry.session === key),
     // The question nobody answered yet about one page, or null.
     askAbout: (receipt) => openAsks().find((entry) => sameTarget(entry, { receipt })) || null,
+    // Whether a question is open about a tab the server tracks, by its key in openedTabs(), wherever it is shown. One
+    // that was asked without a receipt is about the page its session opened last.
+    asking(key) {
+      sync();
+      prune();
+      return [...asks.values()].some((entry) => !entry.answer && pageFor(entry.session, entry.receipt)?.opened === key);
+    },
+    // The session that works in a page now, which need not be the one that opened it. "" once that session has ended.
+    holder(receipt) {
+      sync();
+      const page = pageByReceipt(receipt);
+      const session = page && sessions.get(page.session);
+      return session && !session.ended ? page.session : "";
+    },
     // Whether an agent works in that page: a call runs there, or one did in the last minute.
     inUse(receipt) {
       const page = pageByReceipt(receipt);

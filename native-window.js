@@ -17,6 +17,7 @@
 // go out.
 
 import { randomUUID } from "node:crypto";
+import { STARTER } from "./extension-only.js";
 import { profileWindowTest } from "./injected-escape.js";
 
 // Until the window is known nothing has changed on the screen, so the extension gets time to come
@@ -51,7 +52,7 @@ const WHY = {
   old: "the Safari extension on this Mac is too old to say where its tab is. Update the Safari MCP app (safari_doctor shows the versions) and call again.",
   hidden: `Safari was asked to show this session's tab, and the extension does not see it on show. The tab that was selected before is selected again. ${RETRY}.`,
   away: "the Safari extension is not connected, and only it can say where this session's tab is. safari_setup says the next step.",
-  denied: "macOS does not let Safari MCP ask Safari about its windows. The person at the Mac can allow it in System Settings > Privacy & Security > Automation: Safari, under the app that runs Safari MCP or under safari-helper.",
+  denied: `macOS does not let Safari MCP ask Safari about its windows. The person at the Mac can allow it in System Settings > Privacy & Security > Automation: Safari, under ${STARTER}, or under safari-helper if that is in the list.`,
 };
 
 // ---------- what AppleScript sees ----------
@@ -399,7 +400,7 @@ export function sayWhatHappened(nothing, err) {
   }
   let why = message;
   if (/^accessibility-not-granted/.test(message)) {
-    why = "macOS does not let safari-helper act in Safari yet. The person at the Mac can allow it in System Settings > Privacy & Security > Accessibility > safari-helper (macOS 27 calls that list Device Control and Data Access). Until then safari_click, safari_fill and safari_press_key work through page events.";
+    why = `macOS does not allow real clicks and key presses yet. The person at the Mac can allow them in System Settings > Privacy & Security > Accessibility (macOS 27 calls that list Device Control and Data Access): turn on ${STARTER}, or add it with + if it is missing, and turn on safari-helper too if it is in the list. Until then safari_click, safari_fill and safari_press_key work through page events.`;
   } else if (/^ax-dom-not-found/.test(message)) {
     why = `Safari's accessibility tree does not hold this element (${message}). It may be covered, hidden from assistive technology, or inside another site's frame. Try safari_click, or take a fresh safari_snapshot and name another element.`;
   } else if (/^ax-no-windows/.test(message)) {

@@ -74,8 +74,8 @@ const plain = (address) => {
 const sameAddress = (one, other) => { try { return plain(one) === plain(other); } catch { return true; } };
 
 /**
- * What the server lends to safari_run_script. The function it returns takes the tools of one MCP session and what the SDK
- * gave this call.
+ * What the server lends to safari_run_script. The function it returns takes the tools of one MCP session, what the SDK
+ * gave this call, and the names its steps have to hold to, if there are any.
  *   context         the AsyncLocalStorage that says which session a call belongs to
  *   send, waitFor   a command to the extension, and AppleScript's wait, which stands in for the extension's
  *   evaluate        a page script, as safari_evaluate runs it; one that only `reads` is asked again when its answer got lost
@@ -121,8 +121,8 @@ export function createBatchHost({ context, send, waitFor, evaluate, reaches, use
     },
   };
 
-  return (tools, extra) => ({
-    tools, extra, cancelled: extra?.signal, here, look, current, fresh, missed, noteTask, now: Date.now, sleep,
+  return (tools, extra, list = null) => ({
+    tools, extra, list, cancelled: extra?.signal, here, look, current, fresh, missed, noteTask, now: Date.now, sleep,
 
     async open(url, task) {
       const { content, isError } = await tools.get("safari_new_tab").handler({ url, ...(task ? { task } : {}) }, extra);

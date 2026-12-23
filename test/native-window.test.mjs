@@ -310,7 +310,7 @@ test("calls that show a tab wait for each other, and one that gives up does not 
 test("a refusal says that nothing happened, and an answer that got lost says it is not certain", () => {
   const say = (message) => sayWhatHappened("Nothing was clicked", new Error(message));
   assert.equal(say("Element not found: #go").message, "Nothing was clicked: Element not found: #go");
-  assert.match(say("accessibility-not-granted").message, /^Nothing was clicked: macOS does not let safari-helper .* Accessibility > safari-helper/);
+  assert.match(say("accessibility-not-granted").message, /^Nothing was clicked: macOS does not allow real clicks .*turn on the program that started Safari MCP .* and turn on safari-helper too if it is in the list\./);
   assert.match(say("ax-dom-not-found (visited 90 nodes)").message, /^Nothing was clicked: .*Try safari_click/);
   assert.match(say("safari-helper not available for accessibility input").message, /^Nothing was clicked: the helper .* did not start/);
   for (const lost of ["ax-press-failed (-25204) on AXButton", "ax-value-failed (-25204) on AXTextField", "accessibility input timeout", "native keyboard timeout"]) {

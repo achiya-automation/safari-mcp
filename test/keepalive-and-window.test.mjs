@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { JSDOM } from "jsdom";
+import { fakeMac, freePort, serverCopy, startServer } from "./server-lab.mjs";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const safari = readFileSync(new URL("../safari.js", import.meta.url), "utf8");
@@ -14,6 +16,36 @@ test("keepalive tab is opt-in, served by the bridge, and never created without a
   assert.match(body, /startsWith\(KEEPALIVE_URL\)\)\) return;/, "an existing keepalive tab is reused");
   // Scheduled from both handshake completions.
   assert.equal((index.match(/_scheduleKeepaliveTab\(\);/g) || []).length, 2);
+});
+
+// The page was in Hebrew for everybody.
+test("the page behind the keepalive tab is in English, and in Hebrew where Safari is", { timeout: 60_000 }, async (t) => {
+  const mac = fakeMac(t);
+  const port = await freePort();
+  await startServer(t, mac, { port, cwd: serverCopy(t, mac), env: { SAFARI_MCP_KEEPALIVE_TAB: "1" } });
+  const html = await (await fetch(`http://127.0.0.1:${port}/keepalive`)).text();
+  const HEBREW = /[\u0590-\u05FF]/;
+  const shown = (language) => {
+    const { window } = new JSDOM(html, { runScripts: "dangerously", beforeParse: ({ navigator }) => Object.defineProperty(navigator, "language", { value: language }) });
+    const { documentElement: { lang, dir }, title } = window.document;
+    const words = [...window.document.querySelectorAll("h1, p")].map((element) => element.textContent);
+    // The setting that turns the tab off reads the same in every language.
+    assert.equal(window.document.querySelector("p code")?.textContent, "SAFARI_MCP_KEEPALIVE_TAB=0", language);
+    assert.deepEqual([title, words[0], words.length], ["Safari MCP \u00b7 keepalive", "Safari MCP", 3], language);
+    return { lang, dir, words: words.slice(1) };
+  };
+  for (const language of ["en-US", "de", "hr-HR", ""]) {
+    const { lang, dir, words } = shown(language);
+    assert.deepEqual([lang, dir], ["en", ""], language);
+    assert.match(words[0], /^This tab keeps the extension awake .* it opens again by itself\.$/, language);
+    for (const line of words) assert.doesNotMatch(line, HEBREW, language);
+  }
+  for (const language of ["he", "he-IL"]) {
+    const { lang, dir, words } = shown(language);
+    assert.deepEqual([lang, dir], ["he", "rtl"], language);
+    for (const line of words) assert.match(line, HEBREW, language);
+  }
+  assert.doesNotMatch(index, HEBREW, "Hebrew stands in the source as escapes");
 });
 
 test("a parked profile worker gets one alarm cycle before it counts as disconnected", () => {

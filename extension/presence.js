@@ -162,7 +162,10 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
   // The same search the click itself makes (command-content.js), so the pointer arrives where the click will land.
   function find(target) {
     if (!target) return [];
-    const deep = (selector) => (typeof deepQuery === "function" ? deepQuery(selector) : document.querySelector(selector));
+    const deep = (selector) => {
+      document.dispatchEvent(new InputEvent("__mcp_ref", { data: selector, cancelable: true })); // askForRef there
+      return typeof deepQuery === "function" ? deepQuery(selector) : document.querySelector(selector);
+    };
     const byRef = (ref) => deep(`[data-mcp-ref="${String(ref).replace(/["\\]/g, "\\$&")}"]`);
     try {
       if (target.fields) return target.fields.map((selector) => deep(selector)).filter(shown);

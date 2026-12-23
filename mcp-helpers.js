@@ -3,9 +3,8 @@
 // It is also used by the extension's execInTab for the AppleScript fallback path.
 // IMPORTANT: Keep compatible with all browsers — no ES6+ modules, use var where possible.
 
-if (window.__mcpVersion !== 8) {
-  window.__mcpVersion = 8;
-  window.__mcpRefs = window.__mcpRefs || {};
+if (window.__mcpVersion !== 9) {
+  window.__mcpVersion = 9;
   window.__mcpCachedRoots = null;
   window.__mcpRootsDirty = true;
   if (!window.__mcpRootsObserver) {
@@ -16,7 +15,7 @@ if (window.__mcpVersion !== 8) {
     if (!window.__mcpRootsDirty && window.__mcpCachedRoots) return window.__mcpCachedRoots;
     var roots = [];
     // Closed roots come from the getter the extension's content.js installs at
-    // document_start; without it mcpFindRef fell back to coordinates and returned the host.
+    // document_start; without it a ref inside one is not found.
     var getShadowRoot = window.__mcpGetShadowRoot || function(el) { return el.shadowRoot; };
     function collect(root) {
       roots.push(root);
@@ -90,19 +89,6 @@ if (window.__mcpVersion !== 8) {
       node = node.parentElement;
     }
     return el && el.nodeType === 1 ? el : null;
-  };
-  window.mcpFindByAttr = function(attr, value, selector) {
-    if (!value) return null;
-    var roots = window.mcpCollectRoots();
-    var sel = selector || ('[' + attr + ']');
-    for (var i = 0; i < roots.length; i++) {
-      var els = roots[i].querySelectorAll(sel);
-      for (var j = 0; j < els.length; j++) {
-        var current = attr === 'href' ? els[j].href : els[j].getAttribute(attr);
-        if (current === value && window.mcpIsVisible(els[j])) return els[j];
-      }
-    }
-    return null;
   };
   window.mcpNormalizeText = function(value) {
     return String(value || '').replace(/\s+/g, ' ').trim();
@@ -338,29 +324,11 @@ if (window.__mcpVersion !== 8) {
     if (!reactFired || anchor) window.mcpClick(target);
     return target;
   };
+  // By its mark alone, which the page's book of refs has set right before this runs (_askingForRefs
+  // in safari.js; snapshot-refs.js says why). An element that looks like the one that is gone, by its id,
+  // its words or its place, can be another one: the next "Delete" on the page.
   window.mcpFindRef = function(ref) {
-    var el = window.mcpQuerySelectorDeep('[data-mcp-ref="' + ref + '"]');
-    if (el) return el;
-    if (!window.__mcpRefs || !window.__mcpRefs[ref]) return null;
-    var m = window.__mcpRefs[ref];
-    if (m.id) { el = window.mcpFindByAttr('id', m.id); if (el) return el; }
-    if (m.testid) { el = window.mcpFindByAttr('data-testid', m.testid); if (el) return el; }
-    if (m.nameAttr) { el = window.mcpFindByAttr('name', m.nameAttr); if (el) return el; }
-    if (m.href) { el = window.mcpFindByAttr('href', m.href, 'a[href]'); if (el) return el; }
-    if (m.al) { el = window.mcpFindByAttr('aria-label', m.al); if (el) return el; }
-    if (m.ph) { el = window.mcpFindByAttr('placeholder', m.ph); if (el) return el; }
-    if (m.text) {
-      el = window.mcpFindText(m.text, true) || window.mcpFindText(m.text, false);
-      if (el) return el;
-    }
-    if (m.cx !== undefined && m.cy !== undefined) {
-      try {
-        window.scrollTo(window.scrollX, Math.max(0, m.cy - window.innerHeight / 2));
-      } catch (e) {}
-      el = window.mcpElementFromPoint(m.cx - window.scrollX, m.cy - window.scrollY);
-      if (el) return window.mcpPickActionable(el) || el;
-    }
-    return null;
+    return window.mcpQuerySelectorDeep('[data-mcp-ref="' + ref + '"]');
   };
   window.mcpFindText = function(text, exact) {
     var needle = window.mcpNormalizeText(text);

@@ -329,6 +329,42 @@ test("a server that lists only the everyday tools runs every other one as a step
   }
 });
 
+test("a list of names holds for the steps as well: one that goes past it is refused, and nothing runs", async () => {
+  const s = await startSafari({ profile: "Automation", sites: sites(), env: { SAFARI_MCP_TOOLS: "safari_run_script, safari_new_tab, safari_read_page" } });
+  try {
+    const { receipt } = page(await s.call("safari_new_tab", { url: SHOP }));
+    s.safari.commands.length = 0;
+    for (const [step, tool, args] of [
+      ["Step 2 (click)", "safari_click", { receipt, steps: [{ do: "read" }, { do: "click", selector: "#buy" }] }],
+      ["Step 1 (safari_click)", "safari_click", { receipt, steps: [{ args: { action: "safari_click", selector: "#buy" } }] }],
+      ["Step 1 (wait)", "safari_evaluate", { receipt, steps: [{ do: "wait", js: "document.querySelector('#buy').click()" }] }],
+      ["Step 1 (shot)", "safari_screenshot", { url: NEWS, steps: [{ do: "shot" }] }],
+      ["Step 2 (click)", "safari_click", { steps: [{ action: "readPage" }, { action: "click", args: { selector: "#buy" } }] }], // as the first version wrote them
+      ["Step 1 (getPageSource)", "safari_get_source", { steps: [{ action: "getPageSource" }] }],
+    ]) {
+      const reply = await run(s, args);
+      assert.deepEqual([reply.isError, reply.text], [true, `Nothing ran. ${step} needs ${tool}, which the person at this Mac did not give you (SAFARI_MCP_TOOLS): do without it, or ask them to add it.`]);
+    }
+    assert.deepEqual([s.safari.commands, s.safari.effects], [[], []]);
+    assert.equal(page(await run(s, { url: NEWS })).text, "Today");
+    assert.deepEqual((await run(s, { receipt, steps: [{ do: "wait", text: "basket" }, { do: "help" }] })).text.match(/^\w+(?=:)/gm).sort(), ["help", "new_tab", "read_page", "wait"]);
+    assert.equal(JSON.parse((await run(s, { steps: [{ action: "getReceipt", args: { receipt } }, { action: "readPage" }] })).text)[1].result.text, "Your basket");
+  } finally {
+    await s.close();
+  }
+});
+
+test("safari_run_script as the only tool still runs every other one as a step", async () => {
+  const s = await startSafari({ profile: "Automation", sites: sites(), env: { SAFARI_MCP_TOOLS: "safari_run_script" } });
+  try {
+    assert.deepEqual((await s.tools()).map((tool) => tool.name), ["safari_run_script"]);
+    assert.equal((await run(s, { url: SHOP, steps: [{ do: "click", selector: "#buy" }, { do: "eval", js: "document.title" }] })).text, "Shop");
+    assert.deepEqual(s.safari.effects, [`Buy on ${SHOP}`]);
+  } finally {
+    await s.close();
+  }
+});
+
 test("an older extension and a locked screen: the tab of a look that moved on still closes", async () => {
   const s = await startSafari({ profile: "Automation", sites: sites(), oldClose: true });
   try {

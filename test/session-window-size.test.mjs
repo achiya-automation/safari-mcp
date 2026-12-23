@@ -10,6 +10,7 @@
  * Run:  node --test --test-force-exit test/session-window-size.test.mjs
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { calls, mac, OURS, PAUSED, SHOP, tab } from "./fake-mac.mjs";
 
@@ -44,6 +45,14 @@ for (const profile of ["", "Work"]) {
     assert.equal(app.front, 22, "the user's window stays in front");
   });
 }
+
+test("safari_resize says which window it changes, and where that window goes", async () => {
+  const app = mac({ front: 22 });
+  await app.call((s) => s.resizeWindow({ width: 900, height: 700 }));
+  assert.deepEqual(sizes(app), [[0, 0, 900, 700], THEIRS]);
+  const [, words] = readFileSync(new URL("../index.js", import.meta.url), "utf8").match(/"safari_resize",\n {2}"([^"\n]*)",/);
+  assert.match(words, /the Safari window that holds this tab, and moves that window to the top left corner of the screen\./);
+});
 
 test("the size from before the first device comes back, to the window it belongs to", async () => {
   const app = mac();

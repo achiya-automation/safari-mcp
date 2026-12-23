@@ -44,8 +44,22 @@ const coded = (text, code, ran) => Object.assign(new Error(text), { code, ran })
 const unusable = (text) => coded(`Nothing ran. ${text}`, "USAGE", "no");
 const sentence = (text) => (/[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`);
 
+// `list` holds the names the person gave with SAFARI_MCP_TOOLS. Without one a step can be any tool.
+const onList = (list, name) => !list || list.has(name) || OWN.has(name);
+/** Refuses a step whose tool is not on the person's list. */
+function holdTo(list, step, name) {
+  if (!onList(list, name)) throw unusable(`${step} needs ${name}, which the person at this Mac did not give you (SAFARI_MCP_TOOLS): do without it, or ask them to add it.`);
+}
+/** The same for a call in the form this tool had first: its steps, {action, args}, do not go through planOf. */
+export function holdFormer(list, steps, tools) {
+  steps?.forEach(({ do: named, action }, at) => {
+    const name = toolName(String(action));
+    if (named === undefined && tools.has(name)) holdTo(list, `Step ${at + 1} (${action})`, name);
+  });
+}
+
 /** The steps as calls of tools, or an error that says which of them cannot be run, and why. */
-function planOf(steps, actions) {
+function planOf(steps, actions, list) {
   const plan = steps.map(({ do: named, args, ...rest }, at) => {
     const given = { ...args, ...rest };
     const verb = String(named ?? given.action ?? "");
@@ -55,6 +69,7 @@ function planOf(steps, actions) {
     const action = actions.get(name);
     if (name === "safari_run_script") throw unusable(`${step} cannot be run_script itself. Put its steps in this list.`);
     if (!action) throw unusable(`${step} names no action there is. {do:"help"} lists them all.`);
+    holdTo(list, step, name === "safari_wait" && given.js !== undefined ? "safari_evaluate" : name); // a wait for a script runs one
     if (name === "safari_evaluate" && given.script === undefined && given.js !== undefined) {
       given.script = given.js;
       delete given.js;
@@ -193,7 +208,8 @@ export async function runSteps({ url, receipt, steps, keepOpen, return: tell, ti
   if (!url && !steps.length) throw unusable("Give `url` to look at a page, or `steps` to work in your tab.");
   const actions = new Map([...host.tools, ...OWN]);
   actions.delete("safari_run_script"); // it runs the steps, and cannot be one
-  const plan = planOf(steps, actions);
+  const plan = planOf(steps, actions, host.list);
+  for (const name of actions.keys()) if (!onList(host.list, name)) actions.delete(name); // {do:"help"} does not offer them
   const time = timeFor(Math.min(Math.max(Number(timeout) || 45_000, 1000), 110_000), host.cancelled);
   try {
     const place = url && !keepOpen ? await host.look(time.signal) : host.here;

@@ -315,9 +315,9 @@ The recommended pattern for AI agents using Safari MCP:
 
 > **Tip:** Start with `safari_snapshot` to get element refs, then use refs for precise targeting. This is faster and more reliable than CSS selectors.
 
-After a click or a fill, `safari_snapshot` with `diff: true` returns only the lines that changed since that tab's previous snapshot: `+` lines are new and carry fresh refs, `-` lines are gone. The first call for a tab returns the full snapshot.
+After a click or a fill, `safari_snapshot` with `diff: true` returns only the lines that changed since that tab's previous snapshot: `+` lines are new, `-` lines are gone, and `~` is an element with the same words and another ref. The first call for a tab returns the full snapshot. An element keeps its ref while it is on the page, so a ref from an earlier snapshot still leads to it, or says that it is gone.
 
-`safari_click`, `safari_fill` and `safari_type_text` wait up to 3 seconds for a `selector` or `text` that is not on the page yet, as a single-page app draws a form a moment after its URL changes; `timeout` changes the wait and `0` fails at once. A `ref` is not waited for: it names an element of one snapshot.
+`safari_click`, `safari_fill` and `safari_type_text` wait up to 3 seconds for a `selector` or `text` that is not on the page yet, as a single-page app draws a form a moment after its URL changes; `timeout` changes the wait and `0` fails at once. A `ref` is not waited for: it names an element that was on the page already.
 
 **Keeping replies small.** Every reply an agent reads is paid for in tokens, and Claude Code moves a reply over 50,000 characters out of the conversation into a file. So:
 
@@ -439,8 +439,8 @@ What the flag deliberately does *not* do:
 | `SAFARI_MCP_ALLOW_USER_TABS` | off | Let `safari_switch_tab` adopt a tab **you** already had open, instead of refusing it (see below). |
 | `MCP_MAX_TABS` | `6` | Tabs one session may keep open. Opening one more closes that session's oldest tab, and `safari_new_tab` or a run_script `newTab` step names it in `evictedTab` (its `receipt` when the Safari extension opened it, and the `safeUrl` it was opened on). |
 | `SAFARI_MCP_LANES` | `3` | Commands the Safari extension may be given at once, each in another tab, from `1` to `3`. Commands of one tab always run in the order they were sent. `1` = one at a time, which is also what an extension gets that cannot do more. |
-| `SAFARI_MCP_RAISE_ON_NAVIGATE` | off | Let navigation bring Safari to the front, and stop the focus guard from putting your previous app back. |
-| `SAFARI_MCP_TOOLS` | all | `core` registers only the everyday tools (tabs, navigation, snapshot, reading, clicks, forms, evaluate, console, network, doctor), or give a comma list of tool names. For clients that load every tool definition up front. The steps of `safari_run_script` reach the other tools all the same. |
+| `SAFARI_MCP_RAISE_ON_NAVIGATE` | off | Without the extension: let navigation bring Safari to the front, and stop the focus guard from putting your previous app back. With the extension, or in a profile, a page opens in the background all the same. |
+| `SAFARI_MCP_TOOLS` | all | `core` registers only the everyday tools (tabs, navigation, snapshot, reading, clicks, forms, evaluate, console, network, doctor), or give a comma list of tool names. For clients that load every tool definition up front. A list of names holds for the steps of `safari_run_script` as well; with `core`, or with `safari_run_script` alone, they reach every tool. |
 | `SAFARI_MCP_SCREENSHOT_MAX_WIDTH` | unset | Downscale every `safari_screenshot` to this pixel width (Retina captures are 2× the viewport). Per-call `maxWidth` overrides it. |
 | `SAFARI_MCP_TAB_IDLE_MIN` | `120` | Close a page no agent has used for this many minutes. `0` = never. A page stays while you have paused the agents, and while one of them waits for you there. |
 | `SAFARI_MCP_NOTICES` | on | `off` = the Mac app sends no notifications: not when an agent needs you, not when it cannot reach Safari, not when a job you helped with is done. |
@@ -448,7 +448,7 @@ What the flag deliberately does *not* do:
 | `SAFARI_MCP_KEEPALIVE_TAB` | off | Keep one daemon-served page open in the profile window so Safari never parks the extension worker between commands. |
 | `SAFARI_MCP_OPEN_WINDOW_CMD` | unset | Command run with the profile name when the profile window is absent (e.g. after a reboot). Must open the window without focusing Safari. |
 
-`SAFARI_MCP_RAISE_ON_NAVIGATE=1` is for agents whose whole point is *showing* you a page — a voice assistant answering "open YouTube", a demo driver. Everything else should leave it off: by default Safari MCP works in the background and hands focus back to whatever app you were using, so an agent can drive a page while you keep typing somewhere else.
+`SAFARI_MCP_RAISE_ON_NAVIGATE=1` is for agents whose whole point is *showing* you a page — a voice assistant answering "open YouTube", a demo driver. It acts only while the extension is not connected; with it, `npx safari-mcp show-tabs` brings the page an agent works in to the front. Everything else should leave it off: by default Safari MCP works in the background and hands focus back to whatever app you were using, so an agent can drive a page while you keep typing somewhere else.
 
 ---
 

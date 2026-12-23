@@ -56,7 +56,7 @@ With every command: `--tab <name>` or `-t`, `--quiet` or `-q` for the answer alo
 | You write | It is |
 |---|---|
 | `click "Sign in"` | the text that a person reads |
-| `click 5_12` | a ref from `see`, good until the next `see` |
+| `click 5_12` | a ref from `see`, good while that element is on the page |
 | `click "#buy"`, `click "form > button"` | a CSS selector |
 | `click "text=#1"`, `click css=button` | what it says, where there is a doubt |
 

@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
+import { openRefBook } from "../snapshot-refs.js";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const BACKGROUND = read("../extension/background.js");
@@ -178,6 +179,23 @@ test("an editor in a frame is filled there", async () => {
   const editor = editorOn(inner.document.querySelector("#box"), { text: "old" });
   assert.equal(await run("fill", { selector: "#box", value: "in the frame" }), "Filled the editor: 12 chars");
   assert.equal(editor.text, "in the frame");
+});
+
+test("a ref leads to the editor that has it, and not to a copy that took its mark", async () => {
+  const { run, $, top } = extension(`<div>${BOX}</div>`);
+  const editor = editorOn($("#box"), { text: "old" });
+  const ref = top.eval(`(${openRefBook})(3, "")`)($("#box"));
+  const copy = $("#box").cloneNode(true);
+  copy.id = "copy";
+  $("#box").before(copy);
+  const beside = editorOn(copy, { text: "old" });
+  for (const [command, more, text] of [["clear_field", {}, ""], ["type_text", { text: "one\ntwo" }, "one\ntwo"], ["fill", { value: "new" }, "new"]]) {
+    copy.setAttribute("data-mcp-ref", ref);
+    $("#box").removeAttribute("data-mcp-ref");
+    await run(command, { selector: `[data-mcp-ref="${ref}"]`, ...more });
+    await soon();
+    assert.deepEqual([editor.text, beside.text], [text, "old"], command);
+  }
 });
 
 test("safari_fill_form fills an editor among the other fields, in their order", async () => {
