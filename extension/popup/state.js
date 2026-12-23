@@ -95,7 +95,8 @@
    * @param {string} [options.locale]    how the person writes a time, for example "en-GB"
    * @param {number} [options.now]       the time now
    * @param {number} [options.seenAt]    when the status was true, for one drawn from memory
-   * @param {{host: string, owned: boolean}|null} [options.page]  the page in front, when it is known
+   * @param {{host: string, owned: boolean, asks?: Record<string, boolean>}|null} [options.page]  the page in front, when
+   *   it is known. asks: of each question that the extension has put on a page, whether it is this one
    * @param {object} [options.connection]
    *   link     "live" | "old" | "none" | "code" | "connecting" | "moment"
    *   enabled  false when the switch of an earlier version is still off
@@ -181,9 +182,11 @@
     if (status.state === "paused") return stopped(kit, status, status.paused?.by === "focus" ? "focus" : "you");
 
     if (status.state === "waiting" && asks.length) {
-      const [ask] = asks;
+      // A question belongs to one tab. Another one can show the same site, also one of the person's own.
+      const isHere = (one) => page?.asks?.[one.id] ?? (Boolean(page?.owned && host(one.host)) && host(page.host) === host(one.host));
+      const ask = asks.find(isHere) || asks[0];
       const where = site(ask.host);
-      const near = Boolean(where) && host(page?.host) === host(ask.host);
+      const near = isHere(ask);
       tell("waiting", near ? say("ask_here", tagged) : where ? say("ask_on", tagged, apart(where)) : say("ask", tagged),
         apart(plain(ask.what, 160)));
       // On the page itself the next thing to press is that it is done; from anywhere else it is the way there.

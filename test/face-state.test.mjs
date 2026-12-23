@@ -299,6 +299,23 @@ test("two long site names that end alike are still two sites", () => {
   assert.equal(see(status, { page: { host: mine, owned: true } }).primary.act, "done");
 });
 
+test("a question belongs to one page, and on every other one the panel shows the way to it", () => {
+  const ask = (id, host, what = "Sign in") => ({ id, what, host, since: NOW });
+  const status = (...asks) => ({ ...sample("waiting for the person").status, asks });
+  const shown = (view) => [bare(view.sentence), view.primary.act, view.primary.id];
+  const shop = status(ask("a1", "shop.example"));
+  const there = ["Claude needs you on shop.example.", "show", "a1"], here = ["Claude is waiting for you here.", "done", "a1"];
+  assert.deepEqual(shown(see(shop, { page: { host: "shop.example", owned: false } })), there, "the person's own page of the same site");
+  assert.deepEqual(shown(see(shop, { page: { host: "shop.example", owned: true, asks: { a1: false } } })), there, "another page of an agent");
+  assert.deepEqual(shown(see(shop, { page: { host: "accounts.example", owned: true, asks: { a1: true } } })), here, "its page, which went to another site");
+  assert.deepEqual(shown(see(shop, { page: { host: "shop.example", owned: true, asks: {} } })), here, "with the pointer switched off nobody knows better");
+  // Two questions: the one of the page in front comes first.
+  const two = status(ask("a1", "shop.example"), ask("a2", "bank.example", "Confirm it"));
+  const view = see(two, { page: { host: "bank.example", owned: true, asks: { a1: false, a2: true } } });
+  assert.deepEqual([...shown(view), bare(view.detail)], ["Claude is waiting for you here.", "done", "a2", "Confirm it."]);
+  assert.equal(see(two, { page: null }).primary.id, "a1");
+});
+
 test("a status with parts missing or of the wrong kind still makes a calm view", () => {
   for (const status of [{}, { state: "working" }, { state: "waiting", asks: [] }, { state: "waiting", asks: [null, {}] }, { state: "trouble" }, { state: "paused" }, { state: "left", left: { tabs: "2" } }, { state: "something new", jobs: "no" }]) {
     const view = see(status);

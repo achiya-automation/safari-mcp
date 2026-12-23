@@ -145,6 +145,8 @@ function open({ html = PAGE, visible = true, still = false, times = {}, backgrou
       page.trusted(window, "click", { target: host, composedPath: () => [host, document.documentElement, document, window], stopImmediatePropagation() {} });
     },
     look: (visible) => { page.visible = visible; document.dispatchEvent(new window.Event("visibilitychange")); },
+    /** The person's own scrolling, to so many pixels from the top. */
+    scroll: (y) => { shift = y; },
     untouched: () => document.body.outerHTML,
   });
 }
@@ -355,6 +357,41 @@ test("the agent asks again about once a minute, and nothing on the page moves; a
   await until(() => text(line) === "Claude goes on.", "the answer");
   await ask({ ...SAYS, ask: "d3e4f" });
   assert.match(text(line), /^Claude is waiting for you\./);
+});
+
+test("a question that is asked again leaves the page where the person has scrolled it, also in other words or after a look elsewhere", async () => {
+  const page = open();
+  const ask = (more, selector = "#far") => page.tell({ do: "point", how: "write", target: { selector }, state: "waiting", says: { ...SAYS, ...more } });
+  await ask();
+  assert.deepEqual(page.scrolled.map((one) => one.id), ["far"], "the first time it shows the place");
+  const [tip, moves] = [page.tip(), page.moves.length];
+  page.scroll(0); // up again, to read
+  await ask();
+  await ask({ what: "Only the code" });
+  assert.match(text(page.find(".line")), /Only the code\./);
+  page.look(false);
+  await ask({ what: "Only the code" });
+  await page.tell({ do: "point", how: "press", target: { selector: "#buy" } }); // the agent looks around meanwhile
+  page.look(true);
+  await sleep(20);
+  assert.equal(page.scrolled.length, 1, "nothing scrolls the page of a person who reads");
+  assert.deepEqual([page.tip(), page.moves.length], [tip, moves], "and nothing moves on it");
+  page.scroll(1900); // the thing is in the window again, a little lower
+  await ask({ what: "Only the code" });
+  assert.deepEqual([page.scrolled.length, page.tip().y > tip.y - 300 && page.tip().y !== tip.y], [1, true], "the pointer goes back to it");
+  await ask({}, "#city");
+  assert.deepEqual(page.scrolled.map((one) => one.id), ["far", "city"], "another field is another place");
+});
+
+test("whoever comes to a question is led to its place, whatever the agent did in the page since", async () => {
+  const page = open({ visible: false });
+  await page.tell({ do: "point", how: "write", target: { selector: "#far" }, state: "waiting", says: SAYS });
+  await page.tell({ do: "here" });
+  await page.tell({ do: "point", how: "press", target: { selector: "#buy" } });
+  page.look(true);
+  await until(() => page.scrolled.length, "the way there");
+  assert.equal(page.scrolled[0].id, "far");
+  assert.equal(page.find(".line").hidden, false);
 });
 
 test("words of an agent are words: no markup of theirs becomes part of the sentence", async () => {

@@ -252,10 +252,16 @@
   browser.runtime.onMessage.addListener((note, sender) => {
     if (sender?.tab) return undefined; // pages have no say here
     if (note?.type === "mcpRing") soon();
-    // The popover asks whether the page in front is one an agent opened. A Promise: Safari drops a late sendResponse.
-    if (note?.type === "mcpFacePage") return ownsTab(note.tabId).then((owned) => ({ owned }), () => ({ owned: false }));
+    // The popover asks about the page in front. A Promise: Safari drops a late sendResponse.
+    if (note?.type === "mcpFacePage") return pageOf(note.tabId).catch(() => ({ owned: false }));
     return undefined;
   });
+  /** Whether an agent opened the page, and of each question that stands on a page, whether it stands on this one. */
+  async function pageOf(tabId) {
+    const owned = await ownsTab(tabId);
+    const asks = typeof _asksOnPages === "function" ? [...await _asksOnPages()] : []; // in background.js
+    return { owned, asks: Object.fromEntries(asks.map(([on, { ask }]) => [ask, on === tabId])) };
+  }
   async function ownsTab(tabId) {
     if (!Number.isInteger(tabId)) return false;
     await _hydrateOwnedTabs();

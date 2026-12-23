@@ -582,6 +582,27 @@ test("the page in front is named only when the background says that an agent hol
   }
 });
 
+test("on the person's own page of the site the popover shows the way to the question, and it looks again when one arrives", async () => {
+  const status = at("waiting for the person");
+  const [ask] = status.asks;
+  const asks = {}; // what the background knows of the question's page
+  const browser = fakeBrowser({
+    local: { ...LOCAL }, tabs: [{ id: 7, url: `https://${ask.host}/feed` }],
+    background: background({ connected: true, enabled: true, auth: "" }, (message) => (message.type === "mcpFacePage" ? { owned: false, asks } : undefined)),
+  });
+  asks[ask.id] = false;
+  const own = await popover({ browser, server: fakeServer({ status }) });
+  assert.equal(own.sentence(), `Claude needs you on ${ask.host}.`);
+  assert.equal(own.buttons()[0], "Take me there");
+
+  asks[ask.id] = true;
+  const page = await popover({ browser, server: fakeServer() });
+  page.server.change({ state: status.state, asks: status.asks });
+  await settle();
+  assert.equal(page.sentence(), "Claude is waiting for you here.");
+  assert.equal(page.buttons()[0], "let Claude go on");
+});
+
 // ---------- the look ----------
 
 test("nothing in the popover moves by itself", () => {

@@ -537,9 +537,14 @@ test("the popover learns whether the page in front is one an agent holds, and no
   const ask = (tabId, sender) => page.message({ type: "mcpFacePage", tabId }, sender);
   await ask(7); // the first question reads back what the background owned before it slept
   runCode(page.window, "_tokenByTabId.set(7, 'receipt'); _sessionOwnedTabs.set('session', new Set([8]));");
-  assert.deepEqual({ ...await ask(7) }, { owned: true });
-  assert.deepEqual({ ...await ask(8) }, { owned: true });
-  assert.deepEqual({ ...await ask(9) }, { owned: false });
-  assert.deepEqual({ ...await ask("7") }, { owned: false });
+  const plain = (answer) => JSON.parse(JSON.stringify(answer));
+  assert.deepEqual(plain(await ask(7)), { owned: true, asks: {} });
+  assert.deepEqual(plain(await ask(8)), { owned: true, asks: {} });
+  assert.deepEqual(plain(await ask(9)), { owned: false, asks: {} });
+  assert.deepEqual(plain(await ask("7")), { owned: false, asks: {} });
+  // And of the questions that stand on a page, whether they stand on this one.
+  await runCode(page.window, "_noteAsk(7, 'a1b2c3d4')");
+  await runCode(page.window, "_noteAsk(8, 'a5e6f7a8')");
+  assert.deepEqual(plain(await ask(7)), { owned: true, asks: { a1b2c3d4: true, a5e6f7a8: false } });
   assert.equal(await ask(7, { tab: { id: 7 } }), undefined, "a page gets no answer");
 });

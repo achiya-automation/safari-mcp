@@ -224,7 +224,10 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     return width > 0 && height > 0 && getComputedStyle(element).visibility !== "hidden";
   }
 
-  function aim(element, how) {
+  const inside = ({ left, top, right, bottom }) => top >= 0 && left >= 0 && bottom <= room().height && right <= room().width;
+
+  // `still`: the page stays as the person has it.
+  function aim(element, how, still) {
     const { width, height } = room();
     let box = element.getBoundingClientRect();
     const writing = how === "write";
@@ -232,7 +235,7 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     const cramped = writing && state === "waiting" && box.height < 64 && height - box.bottom < UNDER;
     // As the click will do it, and at once: the pointer must not chase a page that glides.
     if (!writing && typeof bringIntoReach === "function") box = bringIntoReach(element);
-    else if (cramped || box.top < 0 || box.left < 0 || box.bottom > height || box.right > width) {
+    else if (!still && (cramped || !inside(box))) {
       element.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
       box = element.getBoundingClientRect();
     }
@@ -496,11 +499,18 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     if (order.state) state = order.state;
     if (order.state && state !== "waiting") dim();
     stay();
-    if (order.says && state === "waiting") say(order.says);
-    else if (order.state && !ui.line.hidden) hush();
+    // An agent that waits asks again about once a minute, perhaps in better words. The person may have scrolled on to read
+    // by then, so the page stays where it is.
+    let again = false;
+    if (order.says && state === "waiting") {
+      const about = JSON.stringify([order.says.ask || order.says, order.target]);
+      again = !ui.line.hidden && ui.about === about;
+      ui.about = about;
+      say(order.says);
+    } else if (order.state && !ui.line.hidden) hush();
 
     const things = order.do === "point" || arriving ? find(order.target) : [];
-    if (!things.length) {
+    if (!things.length || (again && !inside(things[0].getBoundingClientRect()))) {
       if (at) hang(at); // the name may be another one now
       else {
         put(restingPlace(order.from || before));
@@ -508,10 +518,10 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
       }
       return answer();
     }
-    if (arriving) at = before = null; // it was here all along, and comes in beside the thing it works on
-    await travel(aim(things[0], order.how), at || arriving ? null : order.from);
+    if (arriving && !again) at = before = null; // it was here all along, and comes in beside the thing it works on
+    await travel(aim(things[0], order.how, again), at || arriving ? null : order.from);
     if (!ui) return { drawn: false, seen: false };
-    if (arriving) return answer();
+    if (arriving || again) return answer();
     if (order.how === "write") outline(things);
     if (order.how === "press" || order.how === "twice") {
       press(order.how === "twice" ? 2 : 1);
@@ -576,9 +586,8 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     if (!(document.documentElement instanceof HTMLElement)) return nothing; // an SVG or XML file
     if (document.visibilityState !== "visible" || away) {
       if (!kept) document.addEventListener("visibilitychange", whenLookedAt);
-      // A question stays open while the agent looks at the page again and again.
-      const open = kept?.order.state === "waiting" && !order.state ? { state: "waiting", says: kept.order.says } : {};
-      kept = { order: { ...order, ...open }, since: Date.now() };
+      // A question stays open, and at its place, while the agent looks at the page again and again.
+      kept = { order: kept?.order.state === "waiting" && !order.state ? kept.order : order, since: Date.now() };
       if (ui) ui.all.hidden = true;
       return nothing;
     }
