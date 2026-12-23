@@ -338,13 +338,13 @@ function mcpHand(order) {
     };
     const moved = [page, ...boxes].some(moves);
     const down = asked >= from, at = Math.round(box.scrollTop), short = Math.abs(box.scrollTop - asked) > 1;
-    const name = box === page ? "the page" : box.localName + (box.id ? "#" + box.id : box.classList[0] ? "." + box.classList[0] : "");
+    const name = box === page || box === document.body ? "the page" : box.ownerDocument !== document ? "the frame in the middle" : box.localName + (box.id ? "#" + box.id : box.classList[0] ? "." + box.classList[0] : "");
     if (!moved && short) {
       return "Nothing scrolled: " + (boxes.length || longer(page) ? name + " is at its " + (down ? "end" : "top")
         : /^I?FRAME$/.test(middle?.tagName) ? "the page is as high as the window, and in its middle is a frame of another site" : "all of the page is in the window already");
     }
     const words = order.to ? "Scrolled to (" + Math.round(box.scrollLeft) + ", " + at + ")" : "Scrolled " + (down ? "down " : "up ") + Math.round(Math.abs(box.scrollTop - from)) + "px";
-    return words + (box === page ? "" : " inside " + name) + (short ? ", " + name + " is at its " + (down ? "end" : "top") : "");
+    return words + (name === "the page" ? "" : " inside " + name) + (short ? ", " + name + " is at its " + (down ? "end" : "top") : "");
   }
 
   // ---------- the order ----------

@@ -3579,7 +3579,12 @@ export async function verifyState({ selector, expected, ref }) {
 export async function clearField({ selector }) {
   const sel = escJsSingleQuote(selector);
   return runJS(
-    `(function(){var el=document.querySelector('${sel}');if(!el)return 'Element not found: ${sel}';if(el.isContentEditable){el.focus();document.execCommand('selectAll');document.execCommand('delete');el.dispatchEvent(new Event('input',{bubbles:true}));return 'Cleared (contenteditable)';}var t=el._valueTracker;if(t)t.setValue('x');var p=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;var d=Object.getOwnPropertyDescriptor(p,'value');if(d&&d.set)d.set.call(el,'');else el.value='';el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));el.dispatchEvent(new Event('blur',{bubbles:true}));return 'Cleared';})()`
+    `(function(){var el=document.querySelector('${sel}');if(!el)return 'Element not found: ${sel}';` +
+    `if(el.readOnly)return 'Nothing was cleared: ${sel} is read-only: nobody can type into it. If it opens a calendar or a list, press it with safari_click and choose there';` +
+    `if(el.matches(':disabled'))return 'Nothing was cleared: ${sel} is switched off now (disabled)';` +
+    `if(el.isContentEditable){el.focus();document.execCommand('selectAll');document.execCommand('delete');el.dispatchEvent(new Event('input',{bubbles:true}));return 'Cleared (contenteditable)';}` +
+    `if(!/^(INPUT|TEXTAREA)$/.test(el.tagName)||/^(button|submit|reset|image|checkbox|radio|file|hidden)$/.test(el.type))return 'Nothing was cleared: ${sel} is not a field with a text';` +
+    `var t=el._valueTracker;if(t)t.setValue('x');var p=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;var d=Object.getOwnPropertyDescriptor(p,'value');if(d&&d.set)d.set.call(el,'');else el.value='';el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));el.dispatchEvent(new Event('blur',{bubbles:true}));return 'Cleared';})()`
   );
 }
 
@@ -4019,13 +4024,21 @@ export async function typeText({ text, selector, ref }) {
     // a chat box or another form. The extension's type_text refuses the same way.
     // The caret goes behind the text, and one that is there stays: takeFocus in extension/hand.js.
     const focused = await runJS(`(function(){var el=document.querySelector('${sel}');if(!el)return 'missing';` +
+      `if(el.readOnly)return 'read-only';if(el.matches(':disabled'))return 'disabled';` +
       `var f=el;while(f.isContentEditable&&f.parentElement&&f.parentElement.isContentEditable)f=f.parentElement;` +
       `var c=getSelection(),ed=f.isContentEditable,was=document.activeElement;` +
       `if(was!==f){var fresh=ed?!f.contains(c.focusNode):f.selectionEnd===0;if(fresh&&!ed)f.setSelectionRange(f.value.length,f.value.length);` +
       `f.focus();if(ed?fresh:/^(email|number)$/.test(f.type))c.modify('move','forward','documentboundary');}` +
       `if(f!==el&&!el.contains(c.focusNode)){c.selectAllChildren(el);c.collapseToEnd();}` +
-      `var now=document.activeElement;return now===was&&now!==f&&!el.contains(now)?'elsewhere':'ok';})()`);
+      // A frame is pasted into (below); anything else that takes no text gets none
+      `var now=document.activeElement,takes=now.isContentEditable||/^(TEXTAREA|IFRAME)$/.test(now.tagName)||(now.tagName==='INPUT'&&!/^(button|submit|reset|image|checkbox|radio|file|range|color|hidden)$/.test(now.type));` +
+      `return takes&&(now!==was||now===f||el.contains(now))?'ok':el.tagName==='SELECT'?'list':'elsewhere';})()`);
     if (focused === 'missing') return `Element not found: ${selector}`;
+    if (focused === 'read-only') {
+      return `Nothing was typed: ${selector} is read-only: nobody can type into it. If it opens a calendar or a list, press it with safari_click and choose there`;
+    }
+    if (focused === 'list') return `Nothing was typed: ${selector} is a list: choose from it with safari_select_option`;
+    if (focused === 'disabled') return `Nothing was typed: ${selector} is switched off now (disabled)`;
     if (focused === 'elsewhere') {
       return `Nothing was typed: ${selector} is not a field and has none that got the caret. Name the field itself, or press what opens it with safari_click`;
     }
@@ -4063,8 +4076,8 @@ export async function typeText({ text, selector, ref }) {
     `if(isCombo){var tc='${safeText}';for(var j=0;j<tc.length;j++){var cc=tc[j];var kk=cc.charCodeAt(0);el.dispatchEvent(new KeyboardEvent('keydown',{key:cc,keyCode:kk,bubbles:true}));put(cc);el.dispatchEvent(new InputEvent('input',{data:cc,inputType:'insertText',bubbles:true}));el.dispatchEvent(new KeyboardEvent('keyup',{key:cc,keyCode:kk,bubbles:true}));}return 'Typed '+${text.length}+' chars (combobox char-by-char)';}` +
     // Default: execCommand
     `var ok=put('${safeText}');if(ok)return 'Typed '+${text.length}+' chars';` +
-    // Fallback for inputs where execCommand failed
-    `if('value' in el){var start=el.selectionStart||0;el.value=el.value.substring(0,start)+'${safeText}'+el.value.substring(el.selectionEnd||start);el.selectionStart=el.selectionEnd=start+${text.length};el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return 'Typed '+${text.length}+' chars via value set';}return 'Could not type';})()`
+    // A field that is locked or full takes none of it, as on a keyboard
+    `if(/^(INPUT|TEXTAREA)$/.test(el.tagName))return 'The field took nothing of the text. Look at the page before you go on';return 'Could not type';})()`
   );
 
   // If JS typing failed and we're somehow in an iframe context, try native fallback

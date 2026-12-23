@@ -57,7 +57,7 @@ test("a search box hears every key, and a key that it keeps for itself writes no
   // "." is 46, which as a key is Delete: such a key has no number here rather than a wrong one.
   assert.deepEqual(heard, ["keydown a 65 KeyA", "keyup a 65 KeyA", "keydown 1 49 Digit1", "keyup 1 49 Digit1", "keydown . 0 ", "keyup . 0 "]);
   field.addEventListener("keydown", (e) => { if (!/\d/.test(e.key)) e.preventDefault(); });
-  assert.equal(window.eval(`(${TYPE})("b2", "#q")`), "Typed 2 chars");
+  assert.equal(window.eval(`(${TYPE})("b2", "#q")`), 'Typed 2 chars. The field now holds "a1.2"');
   assert.equal(field.value, "a1.2");
   assert.match(window.eval(`(${TYPE})("bc", "#q")`), /^The field took nothing of the text/);
 });

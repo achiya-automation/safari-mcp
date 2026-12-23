@@ -3387,6 +3387,9 @@ async function handleCommand(type, payload) {
       const clear = (selector, typed) => {
         const el = (window.__mcpDeepQuery || document.querySelector.bind(document))(selector);
         if (!el) return "Element not found: " + selector;
+        // Nobody can delete what stands in these.
+        if (el.readOnly) return "Nothing was cleared: " + selector + " is read-only: nobody can type into it. If it opens a calendar or a list, press it with safari_click and choose there";
+        if (el.matches(":disabled")) return "Nothing was cleared: " + selector + " is switched off now (disabled)";
         if (el.isContentEditable) {
           if (!typed) return "__MCP_EDITOR__";
           // Contenteditable: use selectAll+delete to let editor handle clearing properly
@@ -3395,6 +3398,9 @@ async function handleCommand(type, payload) {
           document.execCommand("delete", false, null);
           el.dispatchEvent(new Event("input", { bubbles: true }));
           return "Cleared (contenteditable)";
+        }
+        if (!/^(?:INPUT|TEXTAREA)$/.test(el.tagName) || /^(?:button|submit|reset|image|checkbox|radio|file|hidden)$/.test(el.type)) {
+          return "Nothing was cleared: " + selector + " is not a field with a text";
         }
         // Standard input/textarea: use native setter for React compatibility
         const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -5632,9 +5638,9 @@ function _pressKey(key, modifiers, probe) {
       const next = at < 0 ? stops.at(opts.shiftKey ? -1 : 0) : stops[(at + step + stops.length) % stops.length];
       if (next && next !== el) { next.focus(); effect = "moved focus to " + next.tagName.toLowerCase(); }
     } else if ((opts.key === "Backspace" || opts.key === "Delete") && editable) {
-      effect = edits(opts.key === "Backspace" ? "delete" : "forwardDelete") ? "deleted" : "there was nothing it could delete";
+      effect = edits(opts.key === "Backspace" ? "delete" : "forwardDelete") ? "deleted" : el.readOnly ? "the field is read-only" : "there was nothing it could delete";
     } else if (printable && editable) {
-      effect = edits("insertText", opts.key) ? "typed" : "the field did not take it";
+      effect = edits("insertText", opts.key) ? "typed" : el.readOnly ? "the field is read-only" : "the field did not take it";
     } else if (opts.key === " " && (buttonLike || checkable)) {
       onRelease = () => {
         el.click();
@@ -5713,6 +5719,11 @@ function _typeText(text, selector, probe) {
     return true;
   }
   if (!at) return "Element not found: " + selector;
+  // Nobody can type into these.
+  const locked = at.readOnly ? "is read-only: nobody can type into it. If it opens a calendar or a list, press it with safari_click and choose there"
+    : at.matches(":disabled") ? "is switched off now (disabled)" : "";
+  if (locked) return `Nothing was typed: ${selector || "the field that has the caret"} ${locked}`;
+  const isField = () => at.tagName === "TEXTAREA" || (at.tagName === "INPUT" && !/^(?:button|submit|reset|image|checkbox|radio|file|range|color|hidden)$/.test(at.type));
   if (selector) {
     const named = at, was = held();
     takeFocus(named);
@@ -5721,9 +5732,12 @@ function _typeText(text, selector, probe) {
       for (; part; part = part.parentElement || part.getRootNode().host) if (part === whole) return true;
       return false;
     };
-    // The focus stayed where it was: what is typed would go into a field that nobody named.
-    if (at === was && !has(named, at) && !(at.isContentEditable && has(at, named))) {
-      return `Nothing was typed: ${selector} is not a field and has none that got the caret. Name the field itself, or press what opens it with safari_click`;
+    // The focus stayed where it was, or went to what takes no text: what is typed would go nowhere, or into a field that
+    // nobody named.
+    const meant = at !== was || has(named, at) || (at.isContentEditable && has(at, named));
+    if (!meant || !(isField() || at.isContentEditable)) {
+      return `Nothing was typed: ${selector} ` + (named.tagName === "SELECT" ? "is a list: choose from it with safari_select_option"
+        : "is not a field and has none that got the caret. Name the field itself, or press what opens it with safari_click");
     }
   } else if (/^I?FRAME$/.test(at.tagName)) return "__MCP_FOCUS_IN_FRAME__"; // nothing that is typed here goes in there
 
@@ -5822,29 +5836,35 @@ function _typeText(text, selector, probe) {
   if (at.isContentEditable && text.includes("\n")) return "__MCP_EDITOR__";
 
   // === Strategy 3: execCommand (works for simple contenteditable + some frameworks) ===
-  const before = at.isContentEditable ? at.textContent.length : -1;
-  const field = /^(INPUT|TEXTAREA)$/.test(at.tagName) && !at.readOnly && !at.disabled;
-  // A search box can fetch its suggestions on a key and not on the input event, so a short text
-  // goes in key by key. A key that the page keeps for itself writes nothing, as on a keyboard.
-  if (field && text.length <= 200 && !text.includes("\n")) {
+  if (isField()) {
     const first = at, was = at.value;
-    for (const ch of text) {
-      at = held(); // a field for each digit passes the focus on
-      const plain = /^[a-z0-9 ]$/i.test(ch), kc = plain ? ch.toUpperCase().charCodeAt(0) : 0;
-      const key = {
-        key: ch, keyCode: kc, which: kc, bubbles: true, cancelable: true, composed: true,
-        code: !plain ? "" : ch === " " ? "Space" : (/[0-9]/.test(ch) ? "Digit" : "Key") + ch.toUpperCase(),
-      };
-      if (at.dispatchEvent(new KeyboardEvent("keydown", key))) put(ch);
-      at.dispatchEvent(new KeyboardEvent("keyup", key));
-    }
-    if (at !== first || at.value !== was || !text) return "Typed " + text.length + " chars";
-    return "The field took nothing of the text. Look at the page before you go on";
+    // A search box can fetch its suggestions on a key and not on the input event, so a short text
+    // goes in key by key. A key that the page keeps for itself writes nothing, as on a keyboard.
+    if (text.length <= 200 && !text.includes("\n")) {
+      for (const ch of text) {
+        at = held(); // a field for each digit passes the focus on
+        const plain = /^[a-z0-9 ]$/i.test(ch), kc = plain ? ch.toUpperCase().charCodeAt(0) : 0;
+        const key = {
+          key: ch, keyCode: kc, which: kc, bubbles: true, cancelable: true, composed: true,
+          code: !plain ? "" : ch === " " ? "Space" : (/[0-9]/.test(ch) ? "Digit" : "Key") + ch.toUpperCase(),
+        };
+        if (at.dispatchEvent(new KeyboardEvent("keydown", key))) put(ch);
+        at.dispatchEvent(new KeyboardEvent("keyup", key));
+      }
+    } else put(text);
+    const typed = "Typed " + text.length + " chars", now = first.value;
+    if (at !== first || !text || now === text) return typed;
+    if (now === was) return "The field took nothing of the text. Look at the page before you go on";
+    // There was some text before, the field has room for less, or the page writes it in its own way. A password, a code
+    // and a card's number are not told (sensitive-fields.js).
+    const secret = first.type === "password" || /(?:^|\s)(?:current-password|new-password|one-time-code|cc-\S*)(?:\s|$)/i.test(first.getAttribute("autocomplete") || "");
+    return typed + ". The field now holds " + (secret ? now.length + " characters" : JSON.stringify(now.length > 80 ? now.slice(0, 40) + " ... " + now.slice(-40) : now));
   }
+  const before = at.isContentEditable ? at.textContent.length : -1;
   const inserted = put(text);
   // Nothing focused that takes text: say so (and let the frame fallback look) instead of
   // claiming the characters went somewhere.
-  if (!inserted && !at.isContentEditable && !field) return "Typed 0 chars";
+  if (!inserted && !at.isContentEditable) return "Typed 0 chars";
   // Deduplication check: if text was added twice (editor + execCommand), undo one copy
   if (before >= 0 && at.textContent.length > before + text.length * 1.5) {
     document.execCommand("undo", false, null);
