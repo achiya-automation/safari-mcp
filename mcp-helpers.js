@@ -152,12 +152,12 @@ if (window.__mcpVersion !== 12) {
     from.dispatchEvent(new MouseEvent('mouseenter', { ...s, buttons: 0 }));
     from.dispatchEvent(new PointerEvent('pointermove', { ...p, buttons: 0 }));
     from.dispatchEvent(new MouseEvent('mousemove', { ...s, buttons: 0 }));
-    from.dispatchEvent(new PointerEvent('pointerdown', { ...p, buttons: 1 }));
-    from.dispatchEvent(new MouseEvent('mousedown', { ...s, buttons: 1 }));
-    // To the nearest thing around the leaf that can have it, as in extension/hand.js: a <span> inside a button cannot.
-    mcpHand({ do: 'focus', el: from });
+    // As in extension/hand.js: the focus goes to the nearest thing around the leaf that can have it, unless the page
+    // has cancelled the press, and after a cancelled 'pointerdown' the mouse is not heard before the click.
+    var pressed = from.dispatchEvent(new PointerEvent('pointerdown', { ...p, buttons: 1 }));
+    if (pressed && from.dispatchEvent(new MouseEvent('mousedown', { ...s, buttons: 1 }))) mcpHand({ do: 'focus', el: from });
     from.dispatchEvent(new PointerEvent('pointerup', { ...p, buttons: 0, pressure: 0 }));
-    from.dispatchEvent(new MouseEvent('mouseup', { ...s, buttons: 0 }));
+    if (pressed) from.dispatchEvent(new MouseEvent('mouseup', { ...s, buttons: 0 }));
     // Exactly one click (#208), and nothing by hand after it. A dispatched click runs the element's
     // own activation behaviour, as a real click does: it follows a link, toggles a checkbox with one
     // `input` and one `change`, and submits the form of a submit button; preventDefault cancels all

@@ -306,11 +306,12 @@ function mcpHand(order) {
     mouse("mouseenter");
     pointer("pointermove");
     mouse("mousemove");
-    pointer("pointerdown", 1, 0.5);
-    mouse("mousedown", 1);
-    takeFocus(from);
+    // A page that cancels the press keeps the focus where it is: the "Bold" of an editor does, and a menu that opens when
+    // its button goes down. After a cancelled "pointerdown" Safari sends the click, but nothing else of the mouse.
+    const pressed = pointer("pointerdown", 1, 0.5);
+    if (pressed && mouse("mousedown", 1)) takeFocus(from);
     pointer("pointerup");
-    mouse("mouseup");
+    if (pressed) mouse("mouseup");
 
     // One click, and nothing after it. By the time it returns, a submit button has sent its form (or the page has stopped
     // it), as after a person's press. The form was once sent by hand as well when no submit event was seen. But a form in

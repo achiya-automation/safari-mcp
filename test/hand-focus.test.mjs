@@ -81,6 +81,29 @@ test("what another tool has told of a field is not told again, until the field c
   } finally { lab.close(); }
 });
 
+// The "Bold" of an editor cancels "mousedown", so that the text stays selected, and the menus of many sites open at
+// "pointerdown" and cancel it, so that the focus stays in the menu. A click took the focus all the same: the text lost its
+// selection, and the menu closed again. Measured in WebKit: after a cancelled "pointerdown" a person's press sends
+// "pointerup" and "click", and neither "mousedown" nor "mouseup".
+test("a press that the page has cancelled leaves the focus where it is", () => inEveryWay(
+  '<input id="mail"><button id="bold"><b id="icon">B</b></button><button id="menu">Edit</button><div id="item" tabindex="-1">Copy</div>',
+  async (lab, way) => {
+    lab.behind();
+    const { $ } = lab;
+    lab.hears("#mail", "blur", "focusout");
+    lab.hears("#bold, #menu", "pointerdown", "mousedown", "focus", "focusin", "pointerup", "mouseup", "click");
+    $("#bold").addEventListener("mousedown", (event) => event.preventDefault());
+    $("#menu").addEventListener("pointerdown", (event) => { event.preventDefault(); $("#item").focus(); });
+    await enter(lab, way);
+    await lab.run("click", { selector: "#bold" });
+    const focused = () => $("#mail").getRootNode().activeElement.id;
+    assert.equal(focused(), "mail");
+    assert.deepEqual(lab.seen.splice(0), ["pointerdown #bold", "mousedown #bold", "pointerup #bold", "mouseup #bold", "click #bold"]);
+    await lab.run("click", { selector: "#menu" });
+    assert.equal(focused(), "item");
+    assert.deepEqual(lab.seen, ["pointerdown #menu", ...LEFT, "pointerup #menu", "click #menu"]);
+  }));
+
 // After a script has moved the focus, Safari has let go of what was selected in the editor, and after a press it has not.
 test("what is selected in an editor stays so when a button beside it is pressed", async () => {
   for (const way of ["the bridge", "AppleScript"]) {
