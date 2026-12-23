@@ -40,7 +40,7 @@ Each selector leads to that field and to no other. Where none does, as in two we
 { "tool": "safari_fill", "arguments": { "selector": "#email", "value": "user@example.com" } }
 ```
 
-**Expected output:** `"Filled #email with value (length: 16)"`. The field's value is set and input/change events are dispatched, so React/Vue state updates correctly.
+**Expected output:** `Filled INPUT: 16 chars`. The field's value is set and input/change events are dispatched, so React/Vue state updates correctly.
 
 ## 3. Fill multiple fields at once
 
@@ -68,13 +68,15 @@ A check box takes `true` or `false`, a radio button or a list the words you see 
 { "tool": "safari_select_option", "arguments": { "selector": "#subject", "value": "Support" } }
 ```
 
-**Expected output:** `"Selected: Support"`. For custom dropdowns (React Select, Material UI), use click-based interaction instead:
+**Expected output:** `Selected: "Support" (index 1)`. For custom dropdowns (React Select, Material UI), use click-based interaction instead:
 
 ```json
 // Custom dropdown: click to open, then click the option
 { "tool": "safari_click", "arguments": { "selector": ".dropdown-trigger" } }
 { "tool": "safari_click", "arguments": { "text": "Support" } }
 ```
+
+Where a react-select list does not answer clicks, `safari_react_select_set` chooses an option without opening the menu. In a list for several choices each call adds one, and the reply names all that are chosen.
 
 ## 5. Fill and submit in one call
 
@@ -105,17 +107,17 @@ On React/Angular apps, CSS selectors can be fragile. Use `safari_snapshot` to ge
 // Step 1: Get the accessibility tree with ref IDs
 { "tool": "safari_snapshot", "arguments": {} }
 
-// Output shows:
-// [textbox ref=0_8] "Full Name" value=""
-// [textbox ref=0_9] "Email" value=""
-// [combobox ref=0_10] "Subject"
-// [textbox ref=0_11] "Message" value=""
-// [button ref=0_15] "Submit"
+// Output shows (shortened):
+// <input ref="0_1" id="name" label="Full Name" type="text" required/>
+// <input ref="0_2" id="email" label="Email" type="email" required/>
+// <select ref="0_3" id="subject" label="Subject" value="General" options="General | Support | Sales">General</select>
+// <textarea ref="0_4" id="message" label="Message"></textarea>
+// <button ref="0_5">Send</button>
 
 // Step 2: Fill using refs (more reliable than CSS selectors)
-{ "tool": "safari_fill", "arguments": { "ref": "0_8", "value": "Jane Smith" } }
-{ "tool": "safari_fill", "arguments": { "ref": "0_9", "value": "jane@example.com" } }
-{ "tool": "safari_click", "arguments": { "ref": "0_15" } }
+{ "tool": "safari_fill", "arguments": { "ref": "0_1", "value": "Jane Smith" } }
+{ "tool": "safari_fill", "arguments": { "ref": "0_2", "value": "jane@example.com" } }
+{ "tool": "safari_click", "arguments": { "ref": "0_5" } }
 ```
 
 ## 7. Type real keystrokes
