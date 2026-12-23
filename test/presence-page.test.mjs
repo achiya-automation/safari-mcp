@@ -654,6 +654,24 @@ test("nor of the key that presses the word, whose end comes when the word is gon
   assert.deepEqual(heard, ["keydown Tab", "keydown Escape", "keydown Enter", "keyup Enter"]);
 });
 
+test("a search field that a script wakes with a key that has no name hears it, while the pointer is drawn and after the word was pressed", async () => {
+  const page = open();
+  const heard = [];
+  const mail = page.document.getElementById("mail");
+  for (const type of ["keydown", "keyup"]) mail.addEventListener(type, () => heard.push(type));
+  const { Event, KeyboardEvent } = page.window;
+  const wake = () => {
+    heard.length = 0;
+    for (const event of [new KeyboardEvent("keydown", { bubbles: true }), new KeyboardEvent("keyup", { bubbles: true }), new Event("keyup", { bubbles: true })]) mail.dispatchEvent(event);
+    return heard;
+  };
+  await page.tell({ do: "point", how: "write", target: { selector: "#mail" } });
+  assert.deepEqual(wake(), ["keydown", "keyup", "keyup"]);
+  await page.tell({ do: "here", state: "waiting", says: SAYS });
+  for (const type of ["keydown", "keyup"]) page.find("button").dispatchEvent(new KeyboardEvent(type, { key: "Enter", bubbles: true, composed: true }));
+  assert.deepEqual(wake(), ["keydown", "keyup", "keyup"]);
+});
+
 test("put into the same page twice, there is still one pointer", async () => {
   const page = open();
   const first = page.window.__mcpPresence;

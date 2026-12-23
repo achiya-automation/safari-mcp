@@ -352,11 +352,11 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
 
   // Return and the space bar press the word too, and a page may have a use of its own for them. By the time the key comes
   // up the word can be gone, so that is known by the key that went down on it.
-  let held = "";
+  let held = null; // and not "": a script that wakes a search field with a key names none, and that is the page's own
   function keyed(event) {
     const up = event.type === "keyup";
     const ours = up ? event.key === held : ["Enter", " "].includes(event.key) && event.composedPath().includes(ui?.host);
-    held = ours && !up ? event.key : "";
+    held = ours && !up ? event.key : null;
     if (ours) event.stopImmediatePropagation();
   }
 
