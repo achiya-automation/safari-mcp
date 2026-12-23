@@ -407,3 +407,29 @@ test("two clients of one server at once: each look is its own, and neither moves
     await s.close();
   }
 });
+
+// Scripts from before v2 name their steps so, and give no receipt. In a named profile each of these goes its own way
+// through index.js, outside buildServer(): a step whose function lived in there ended in "... is not defined".
+test("every step of the former form, {action, args}, still finds its way to the extension", async () => {
+  const s = await startSafari({ profile: "Automation", sites: sites() });
+  const answers = { clear_field: "Cleared", type_text: "Typed 1 chars", scroll_to: "Scrolled to (0, 10)", scroll_to_element: 'Found and scrolled to: "basket"', hover: "Hovered", go_forward: "{}" };
+  for (const [command, answer] of Object.entries(answers)) s.safari[`_${command}`] = () => answer;
+  const asks = [
+    ["newTab", { url: SHOP }, "new_tab"], ["listTabs", {}, "list_tabs"], ["readPage", {}, "read_page"], ["snapshot", {}, "snapshot"], ["getElementInfo", { selector: "#buy" }, "get_element"],
+    ["querySelectorAll", { selector: "#buy" }, "query_all"], ["waitFor", { selector: "#buy" }, "wait_for"], ["click", { selector: "#buy" }, "click"], ["fill", { selector: "#mail", value: "a@b.c" }, "fill"],
+    ["clearField", { selector: "#mail" }, "clear_field"], ["typeText", { selector: "#mail", text: "x" }, "type_text"], ["selectOption", { selector: "#size", value: "Large" }, "select_option"],
+    ["pressKey", { key: "Enter" }, "press_key"], ["scroll", { direction: "down" }, "scroll"], ["scrollTo", { x: 0, y: 10 }, "scroll_to"], ["scrollToElement", { text: "basket" }, "scroll_to_element"],
+    ["hover", { selector: "#buy" }, "hover"], ["evaluate", { script: "total" }, "evaluate"], ["getReceipt", {}, "get_tab_receipt"], ["navigate", { url: NEWS }, "navigate"],
+    ["navigateAndRead", { url: SHOP }, "navigate_and_read"], ["reload", {}, "reload"], ["goBack", {}, "go_back"], ["goForward", {}, "go_forward"], ["closeTab", {}, "close_tab"],
+  ];
+  try {
+    for (const [action, args, command] of asks) {
+      s.safari.commands.length = 0;
+      const [step] = page(await run(s, { steps: [{ action, args }] }));
+      assert.equal(step.error, undefined, action);
+      assert.ok(s.safari.commands.some(({ type }) => type === command), `${action}: ${s.safari.commands.map(({ type }) => type).join(", ") || "nothing"} was sent`);
+    }
+  } finally {
+    await s.close();
+  }
+});

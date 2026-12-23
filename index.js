@@ -3327,6 +3327,25 @@ async function _withPdfText(result, receipt, most = READ_FETCH_CHARS) {
   return { ...page, title: page.title || title || "", text };
 }
 
+/**
+ * One command of the extension has half a minute, so a longer search is made of several. Up to this long it is one, and
+ * what was sent together with it comes after its end.
+ */
+const _SEARCH_PIECE_MS = 10000;
+
+async function _scrollToElement({ selector, text, block, timeout }, receipt = {}) {
+  if (!selector && !String(text ?? "").trim()) throw new Error("Nothing was scrolled: say what to scroll to, with `selector` or `text`.");
+  // The time is named also when the call names none: an older extension says it in its answer without knowing it.
+  const whole = timeout || 10000;
+  const notYet = /^Timeout: text not found within \d+ms/;
+  for (let left = whole, further = false; ; further = true) {
+    const piece = { selector, text, block, timeout: Math.min(left, _SEARCH_PIECE_MS), ...(further && { further }) };
+    const said = await extensionOrFallback("scroll_to_element", { ...piece, ...receipt }, () => safari.scrollToElement(piece));
+    left -= piece.timeout;
+    if (left <= 0 || !notYet.test(said)) return String(said).replace(notYet, `Timeout: text not found within ${whole}ms`);
+  }
+}
+
 async function _runExtensionBatchAction(action, args = {}) {
   const mySession = `${SESSION_ID}:${currentSessionId()}`;
   const normalize = (value) => {
@@ -6777,25 +6796,6 @@ server.tool(
   },
   async (args) => textResult(await _scrollToElement(args, _explicitReceipt(args)))
 );
-
-/**
- * One command of the extension has half a minute, so a longer search is made of several. Up to this long it is one, and
- * what was sent together with it comes after its end.
- */
-const _SEARCH_PIECE_MS = 10000;
-
-async function _scrollToElement({ selector, text, block, timeout }, receipt = {}) {
-  if (!selector && !String(text ?? "").trim()) throw new Error("Nothing was scrolled: say what to scroll to, with `selector` or `text`.");
-  // The time is named also when the call names none: an older extension says it in its answer without knowing it.
-  const whole = timeout || 10000;
-  const notYet = /^Timeout: text not found within \d+ms/;
-  for (let left = whole, further = false; ; further = true) {
-    const piece = { selector, text, block, timeout: Math.min(left, _SEARCH_PIECE_MS), ...(further && { further }) };
-    const said = await extensionOrFallback("scroll_to_element", { ...piece, ...receipt }, () => safari.scrollToElement(piece));
-    left -= piece.timeout;
-    if (left <= 0 || !notYet.test(said)) return String(said).replace(notYet, `Timeout: text not found within ${whole}ms`);
-  }
-}
 
 // ========== COMBO TOOLS (fast multi-step operations) ==========
 
