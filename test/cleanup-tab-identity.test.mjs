@@ -63,7 +63,7 @@ function makeCleanup({ opened, tabs, env = {}, session = "501:now" }) {
   const said = [];
   const deps = {
     safari, _openedTabs, console: { error: (line) => said.push(line) }, _preferAppleScript: !!env.SAFARI_PROFILE,
-    _receiptToken: (receipt) => receipt || "", _extensionConnected: false, _safariSessionHint: () => session,
+    _receiptToken: (receipt) => receipt || "", _extensionConnected: false, _safariSessionHint: Object.assign(() => session, { closed: () => session === "" }),
   };
   const fn = new Function(...Object.keys(deps), `${cleanupSource}; return { _cleanupTabs };`)(...Object.values(deps));
   return { ...fn, closed, tabs, said, _openedTabs };

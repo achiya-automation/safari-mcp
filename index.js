@@ -459,7 +459,7 @@ function _receiptNeedsExtension(tool) {
 async function _cleanupTabs() {
   if (_openedTabs.size === 0) return;
   // Safari is closed, and its tabs with it. Either way of closing them would start it again.
-  if (_safariSessionHint() === "") {
+  if (_safariSessionHint.closed()) {
     _openedTabs.clear();
     return;
   }
@@ -2406,7 +2406,7 @@ const _waker = createWaker({
     met: _extensionConnectionGeneration > 0 || _setup.known(),
   }),
   bells: _bells,
-  safariRunning: () => _safariSessionHint() !== "",
+  safariRunning: () => !_safariSessionHint.closed(),
   // A server that ends opens nothing any more: nobody would close it again. The bell still wakes an extension that sleeps.
   openSafari: async () => { if (!_cleaningUp) await safari.openSafariInBackground(); },
   safariGone: () => _forgetSafari(),

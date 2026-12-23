@@ -233,13 +233,14 @@ test("callers do not see each other's tabs, and what they keep is private", asyn
   assert.ok(!existsSync(join(kept, old)));
 });
 
-test("a script is one caller, also in $(…), in a pipe and in a loop, where the shell makes a copy of itself", async () => {
+test("a script is one caller, also in $(…), in a pipe, in a loop and in another language, where the shell makes a copy of itself", async () => {
   const script = join(home, "basket.sh");
   writeFileSync(script, `mcp() { "${process.execPath}" "${CLI}" "$@"; }
 tab=$(mcp open ${SHOP} -q)
 mcp read -t "$tab" -q | cat
 printf 'Pay\\nPrint\\n' | while read -r word; do mcp click "$word" -q < /dev/null; done
 (mcp tabs -q)
+LC_ALL=he_IL.UTF-8 mcp tabs -q
 echo "$(mcp close | tr a-z A-Z)"
 mcp read || echo "ended with $?"
 `);
@@ -255,7 +256,7 @@ mcp read || echo "ended with $?"
   });
   // Two at once, which do not see each other's tabs. The bash of macOS copies itself more often than zsh does.
   for (const { out, err } of await Promise.all([ends("/bin/bash"), ends("/bin/zsh")])) {
-    assert.equal(out, `[read]\n[click]\n[click]\nt1 ${SHOP}\nCLOSED T1\nended with ${EXIT.TAB}\n`);
+    assert.equal(out, `[read]\n[click]\n[click]\nt1 ${SHOP}\nt1 ${SHOP}\nCLOSED T1\nended with ${EXIT.TAB}\n`);
     assert.match(err, /^safari-mcp: Nothing ran\. No tab is open\.\nnext: safari-mcp open <url>\. A tab that another shell opened needs the same --as <name> in both commands\n$/);
   }
 });
