@@ -56,8 +56,15 @@ const sentence = (text) => (/[.!?]$/.test(text.trim()) ? text.trim() : `${text.t
 // `list` holds the names the person gave with SAFARI_MCP_TOOLS. Without one a step can be any tool.
 const onList = (list, name) => !list || list.has(name) || OWN.has(name);
 /** Refuses a step whose tool is not on the person's list. */
-export function holdTo(list, step, name) {
+function holdTo(list, step, name) {
   if (!onList(list, name)) throw unusable(`${step} needs ${name}, which the person at this Mac did not give you (SAFARI_MCP_TOOLS): do without it, or ask them to add it.`);
+}
+/** The same for a call in the form this tool had first: its steps, {action, args}, do not go through planOf. */
+export function holdFormer(list, steps, tools) {
+  steps?.forEach(({ do: named, action }, at) => {
+    const name = toolName(String(action));
+    if (named === undefined && tools.has(name)) holdTo(list, `Step ${at + 1} (${action})`, name);
+  });
 }
 
 /** The steps as calls of tools, or an error that says which of them cannot be run, and why. */

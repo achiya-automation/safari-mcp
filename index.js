@@ -32,7 +32,7 @@ import { diffSnapshots, findInSnapshot, interactiveOnly, capSnapshot, SNAPSHOT_D
 import { saveOutput, pageAsText } from "./output-file.js";
 import { SERVER_INSTRUCTIONS, annotationsFor } from "./agent-guide.js";
 import { ACTS_ON_NO_TAB, withReceipt } from "./registry.js";
-import { holdTo, runBatch, toolName } from "./batch.js";
+import { holdFormer, runBatch } from "./batch.js";
 import { createBatchHost } from "./host.js";
 import { runnableScript, stayInPage, markedScript, newMark, thrownBy, wasItAValue, scriptThrew, scriptTookTooLong } from "./script-repair.js";
 import { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } from "./text-window.js";
@@ -4305,6 +4305,7 @@ const finish = (name, definition) => {
     if (_registeredTools && !_registeredTools.has(name)) return undefined;
     const tool = register(name, description, shape, (...call) => {
       _noteWork();
+      if (name === "safari_run_script") holdFormer(_stepsHoldTo, call[0].steps, tools);
       return handler(...call);
     });
     const annotations = annotationsFor(name);
@@ -5746,10 +5747,6 @@ server.tool(
     if (!former || Object.values(rest).some((value) => value !== undefined)) {
       return runBatch({ ...rest, steps, task }, _batchHost(tools, extra, _stepsHoldTo));
     }
-    steps.forEach(({ action }, at) => {
-      const name = toolName(String(action));
-      if (tools.has(name)) holdTo(_stepsHoldTo, `Step ${at + 1} (${action})`, name);
-    });
     // Preserve the full historical action surface for non-profile installations.
     // Named-profile sessions cannot use it because safari.runScript drives Safari via
     // AppleScript and loses the verified profile/tab-id boundary; they use the
