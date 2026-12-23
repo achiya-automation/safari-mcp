@@ -275,22 +275,26 @@ test("a field that is laid over the page goes back with the click, after a while
     const page = stage(html, script);
     await page.run(placeJS(selector, { name: "a.png", type: "image/png" }));
     const before = page.window.f.getAttribute("style");
+    // The page's clock stands still, and goes on only when it is told to.
+    const waits = new Map();
+    page.window.setTimeout = (work, ms = 0) => { waits.set(waits.size + 1, { work, ms }); return waits.size; };
+    page.window.clearTimeout = (id) => { waits.get(id).ms = Infinity; };
+    const pass = (ms) => { for (const wait of waits.values()) if ((wait.ms -= ms) <= 0) { wait.ms = Infinity; wait.work(); } };
     const at = JSON.parse(await page.run(LAY_JS));
-    return { page, at, before, over: () => page.window.f.style.position === "fixed", field: page.window.f };
+    return { page, at, before, pass, over: () => page.window.f.style.position === "fixed", field: page.window.f };
   };
-  const rest = (ms) => new Promise((done) => { setTimeout(done, ms); });
 
   const clicked = await laid();
   assert.ok(clicked.over() && clicked.page.document.elementFromPoint(clicked.at.x, clicked.at.y) === clicked.field, "the click would miss it");
   clicked.field.click();
-  await rest(30);
+  clicked.pass(0);
   assert.equal(clicked.field.getAttribute("style"), clicked.before, "it lies over the page after the click");
 
   // Nobody can ask the page during a pause: it gives the field back by itself.
   const left = await laid('<input type="file" id="f">');
-  await rest(300);
+  left.pass(5000);
   assert.equal(left.over(), true, "too early for a click");
-  await rest(500);
+  left.pass(1000);
   assert.deepEqual([left.over(), left.field.hasAttribute("style")], [false, false]);
 
   const lifted = await laid();
