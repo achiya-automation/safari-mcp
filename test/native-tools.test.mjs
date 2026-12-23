@@ -12,6 +12,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { shownInside } from "../blocked-hosts.js";
 import { lineError, noAnswer } from "../lane.js";
 import { calls, COPIED, mac, OURS, PAUSED, SHOP, tab } from "./fake-mac.mjs";
 import { wholeSafari } from "./whole-safari.mjs";
@@ -271,6 +272,29 @@ test("an extension that is asleep is told in the words every other tool has for 
   }
 });
 
+// The window hands real input to whatever lies there, a frame of that site among it.
+test("in a page that shows a site agents are kept out of, nothing real is sent, and no other proof is looked for", async () => {
+  const blocked = shownInside("bank.test");
+  assert.match(blocked.message, /^BLOCKED: nothing ran\. This page shows bank\.test inside itself, .* Use safari_click, safari_fill or safari_press_key/);
+  for (const [name, tool] of EACH) {
+    const app = mac({ extension: blocked, setting: true });
+    assert.equal(await refusal(app.call(tool.call)), blocked.message, name);
+    untouched(app, name);
+    assert.deepEqual([switches(app), app.log.filter((line) => /AppleScript|scan/.test(line))], [[], []], name);
+  }
+  // Without the extension the page says which sites it shows.
+  const app = mac({ extension: "off", setting: true });
+  app.safari.setKeptOut(() => ["bank.test"]);
+  const { document } = app.window(11).tabs[1].page;
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  frame.src = "https://pay.bank.test/form";
+  for (const side of ["offsetWidth", "offsetHeight"]) Object.defineProperty(frame, side, { value: 300 });
+  for (const [name, tool] of EACH) {
+    assert.equal(await refusal(app.call(tool.call)), blocked.message, name);
+    untouched(app, name);
+  }
+});
+
 test("a receipt whose tab is closed keeps its own words", async () => {
   const app = mac({ extension: new Error("Tab safety: this receipt's tab is closed."), setting: true });
   assert.equal(await refusal(app.call(TOOLS.native_keyboard.call)), "Tab safety: this receipt's tab is closed.");
@@ -314,6 +338,22 @@ test("the native tools take a receipt, and the extension is asked where that rec
     const [{ ms, ...question }] = app.sent;
     assert.deepEqual(question, { type: "get_tab_locus", receipt: "token of R9", sessionId: "S:c" }, name);
     assert.ok(ms > 4000 && ms <= 5000, `the question may take what the caller gives it, not ${ms} ms`);
+  }
+});
+
+test("a page that shows a site agents are kept out of ends the call, but for what only needs the window's size", async () => {
+  const ends = async (name, inside) => {
+    const app = calls({ reply: { index: 2, inside } });
+    await app.asTool(name)[2]({});
+    return app.route().locate(5000).then(() => "goes on", ({ code, ran, message }) => (code ? `${code}, ran: ${ran}` : message));
+  };
+  for (const name of ["native_click", "native_hover", "native_keyboard", "native_type", "screenshot", "screenshot_element", "save_pdf", "upload_file"]) {
+    assert.equal(await ends(`safari_${name}`, "bank.test"), "BLOCKED, ran: no", name);
+    // Not a refusal: the next try may hear what the page shows.
+    assert.match(await ends(`safari_${name}`, null), /^the page let nobody ask which sites it shows inside itself/, name);
+  }
+  for (const name of ["resize", "emulate", "reset_emulation"]) {
+    for (const inside of ["bank.test", null]) assert.equal(await ends(`safari_${name}`, inside), "goes on", name);
   }
 });
 

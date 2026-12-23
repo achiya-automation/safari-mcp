@@ -134,7 +134,7 @@ function harness({ bridge = "live", frameOf = ["about:blank", "http://127.0.0.1:
           ? frames
           : frames.filter(({ frameId }) => (target.frameIds || [0]).includes(frameId));
         return Promise.all(targets.map(async ({ frameId, win }) => {
-          if (func.name === "_whoseFrame") return { frameId, result: frameId ? frameOf : ["http://127.0.0.1:8765/"] };
+          if (func.name === "_whoseFrame") return { frameId, result: { addresses: frameId ? frameOf : ["http://127.0.0.1:8765/"], shown: true } };
           const view = world === "ISOLATED"
             ? new Proxy(win, { get: (real, key) => (String(key).startsWith("__mcp") ? undefined : Reflect.get(real, key)) })
             : win;
@@ -151,7 +151,7 @@ function harness({ bridge = "live", frameOf = ["about:blank", "http://127.0.0.1:
 
   const helpers = [
     "_scriptArgs", "_withInjectionDeadline", "sendContentCommand", "execInTab", "execInTabIsolated",
-    "_keptOutOf", "_executeInFrames", "_executeAllFrames", "execInFirstMatchingFrameMutating", "_clickFrameAction",
+    "_listedSite", "_askWhoseFrames", "_runInFrames", "_executeInFrames", "_executeAllFrames", "execInFirstMatchingFrameMutating", "_clickFrameAction",
     "_isFrameMiss", "execInAllFrames", "_deepQueryScript",
   ].map(fnSource).join("\n");
   const cases = [
