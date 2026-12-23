@@ -7,6 +7,8 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { createServer } from "node:http";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { sessionCtx } from "./session-context.js";
 import { _dropSession } from "./safari.js";
 
@@ -26,6 +28,9 @@ export function planTransport(env = {}) {
   return { kind: "stdio" };
 }
 
+/** The file that a setting names. A settings file has no shell that would put the home folder in place of `~`. */
+export const settingPath = (path = "") => (path.startsWith("~/") ? join(homedir(), path.slice(2)) : path);
+
 // Optional bearer token for HTTP mode. The loopback bind and the Host/Origin check keep other
 // machines and web pages out, but any local process can still open the port, and every tool here
 // runs in the user's logged-in Safari under this daemon's Automation grant. A token closes the
@@ -39,7 +44,7 @@ export function planTransport(env = {}) {
 // both are refused rather than trusted.
 export const MIN_HTTP_TOKEN_CHARS = 32;
 export function resolveHttpToken(env = {}) {
-  const file = env.SAFARI_MCP_HTTP_TOKEN_FILE;
+  const file = settingPath(env.SAFARI_MCP_HTTP_TOKEN_FILE);
   if (file && (statSync(file).mode & 0o077) !== 0) {
     throw new Error(`SAFARI_MCP_HTTP_TOKEN_FILE can be read by other accounts; run: chmod 600 ${file}`);
   }

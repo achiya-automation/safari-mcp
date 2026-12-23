@@ -53,9 +53,10 @@ export function statusLine(status, now = Date.now()) {
   if (status.state === "paused") return pausedLine(status.paused, status.held);
   if (status.state === "working") {
     const busy = status.jobs.filter((job) => now - job.at < WORKING_MS);
-    const names = [...new Set(busy.map((job) => job.agent || "An agent"))];
+    const names = [...new Set(busy.map((job) => job.agent || "an agent"))];
     const hosts = [...new Set(busy.map((job) => job.host).filter(Boolean))];
-    return `${list(names) || who} ${names.length > 1 ? "are" : "is"} working in ${sites(hosts) || "Safari"}.`;
+    const working = (list(names) || who).replace(/^an agent\b/, "An agent");
+    return `${working} ${names.length > 1 ? "are" : "is"} working in ${sites(hosts) || "Safari"}.`;
   }
   if (status.state === "left") {
     const [were, them] = status.left.tabs === 1 ? ["One page was", "it"] : [`${pages(status.left.tabs)} were`, "them"];

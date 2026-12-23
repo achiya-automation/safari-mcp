@@ -125,11 +125,15 @@ export function nextStep(facts, told = new Set()) {
   }
 
   if (facts.refused) {
+    const others = [9224, 9228, 9232, 9236].filter((port) => port !== facts.port); // the extension looks at these
+    const beside = `Safari MCP can also work beside it: set SAFARI_MCP_BRIDGE_PORT to ${others.slice(0, -1).join(", ")} or ${others.at(-1)} ` +
+      "in the settings of the app that starts it.";
     return {
       id: "in-the-way", step: "turn_on",
       say: "Another program on this Mac is in the way of Safari MCP. If someone else is logged in on this Mac too, log them out, and if not, restart the Mac.",
-      detail: `Port 9224 is taken by something that is not this person's Safari MCP (it answered ${facts.refused}): the Safari MCP of ` +
-        "another account on this Mac, or another program. The extension looks for Safari MCP only there.",
+      detail: `Port ${facts.port} is taken by something that is not this person's Safari MCP (it answered ${facts.refused}): the Safari MCP ` +
+        `of another account on this Mac, or another program. ${beside}`,
+      hint: beside,
     };
   }
 
@@ -433,7 +437,7 @@ export function createSetup({
       Object.assign(facts, await connection());
     } catch (error) {
       // No answer at all: the other copy just quit, and this server takes over in a moment.
-      if (error?.status) facts.refused = error.status;
+      if (error?.status) Object.assign(facts, { refused: error.status, port: error.port });
     }
     facts.code = () => {
       const lockedUntil = pairingLockedUntil({ file: pairingFile, now: now() });
@@ -566,7 +570,7 @@ export async function askHost({ port, token, profile = "" }) {
     headers: { "x-local-token": token },
     signal: AbortSignal.timeout(2000),
   });
-  if (!response.ok) throw Object.assign(new Error(`Port ${port} answered ${response.status}`), { status: response.status });
+  if (!response.ok) throw Object.assign(new Error(`Port ${port} answered ${response.status}`), { status: response.status, port });
   const { extensionConnected, profileMatch, profile: hostProfile, version = "", signs } = await response.json();
   return { connected: extensionConnected === true, profileMatch, hostProfile, hostVersion: String(version), signs };
 }

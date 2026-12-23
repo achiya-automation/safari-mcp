@@ -14,9 +14,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { request } from "node:http";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { startTransport, isLoopbackRequest, resolveHttpToken, isAuthorized, MAX_HTTP_BODY_BYTES } from "../transport.js";
+import { startTransport, isLoopbackRequest, resolveHttpToken, isAuthorized, settingPath, MAX_HTTP_BODY_BYTES } from "../transport.js";
 
 function makeStubServer() {
   const server = new McpServer({ name: "safari-mcp-test", version: "0.0.0" });
@@ -236,6 +236,15 @@ test("resolveHttpToken: unset means no auth, and a token file wins over the vari
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("the file of a setting may lie in the home folder, written with ~/", () => {
+  assert.equal(settingPath("~/.config/token"), join(homedir(), ".config/token"));
+  for (const path of ["/etc/token", "token", "~other/token", "/a/~/token", ""]) assert.equal(settingPath(path), path);
+  assert.equal(settingPath(undefined), "");
+  const missing = `~/.safari-mcp-test-${process.pid}/token`;
+  assert.throws(() => resolveHttpToken({ SAFARI_MCP_HTTP_TOKEN_FILE: missing }),
+    (error) => /** @type {any} */ (error).path === join(homedir(), missing.slice(2)));
 });
 
 test("resolveHttpToken refuses a token other accounts can read, and one short enough to guess", () => {

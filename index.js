@@ -7,7 +7,7 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { startTransport } from "./transport.js";
+import { settingPath, startTransport } from "./transport.js";
 import { currentSessionId, sessionCtx } from "./session-context.js";
 import { z } from "zod";
 import * as safari from "./safari.js";
@@ -234,7 +234,7 @@ if (process.env.SAFARI_MCP_HTTP && process.env.SAFARI_MCP_HTTP !== "0") {
   console.error = (...args) => _rawErr(new Date().toISOString().slice(11, 19), ...args);
 }
 const MAX_TABS = parseInt(process.env.MCP_MAX_TABS || "6", 10);
-const MEMORY_CHECK_INTERVAL_MS = parseInt(process.env.MCP_MEMORY_CHECK_MS || "60000", 10);
+const MEMORY_CHECK_INTERVAL_MS = Math.max(Number.parseInt(process.env.MCP_MEMORY_CHECK_MS || "", 10) || 30_000, 5000);
 const WEBKIT_MEMORY_LIMIT_MB = parseInt(process.env.MCP_WEBKIT_LIMIT_MB || "3000", 10);
 
 // Tab-ownership state (_openedTabs / _ownedTabURLs / _ownedTabTimestamps), the on-disk
@@ -543,7 +543,7 @@ function _startMemoryMonitor() {
   // page needs none until the next tool call (_noteWork), and several are looked at now and then.
   const working = Date.now() - _lastWorkAt < WORK_WINDOW_MS;
   if (!working && _openedTabs.size < 2) return;
-  const checkInterval = working ? Math.min(MEMORY_CHECK_INTERVAL_MS, 30000) : WORK_WINDOW_MS; // Max 30s between checks
+  const checkInterval = working ? MEMORY_CHECK_INTERVAL_MS : Math.max(MEMORY_CHECK_INTERVAL_MS, WORK_WINDOW_MS);
   if (_memoryCheckTimer && _memoryCheckDueAt <= Date.now() + checkInterval) return;
   clearTimeout(_memoryCheckTimer);
   _memoryCheckDueAt = Date.now() + checkInterval;
@@ -2562,7 +2562,7 @@ function _handleExtensionResponse(msg, respondingWorkerId = "") {
 // while the chip is at or above SAFARI_MCP_THERMAL_MAX (default 80) — until it is 2° cooler, at most
 // SAFARI_MCP_THERMAL_WAIT_MS (default 20000) — so many agents in many tabs slow down instead of heating the
 // Mac. Closing and listing tabs never wait; a stale or missing reading holds nothing.
-const _THERMAL_FILE = process.env.SAFARI_MCP_THERMAL_FILE || "";
+const _THERMAL_FILE = settingPath(process.env.SAFARI_MCP_THERMAL_FILE);
 const _THERMAL_MAX = parseFloat(process.env.SAFARI_MCP_THERMAL_MAX || "80");
 const _THERMAL_WAIT_MS = parseInt(process.env.SAFARI_MCP_THERMAL_WAIT_MS || "20000", 10);
 const _THERMAL_FREE = new Set(["close_tab", "list_tabs", "get_tab_receipt", "get_tab_locus", "mark_tab", "switch_tab", "reload_extension", "pointer"]);
