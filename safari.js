@@ -2740,7 +2740,7 @@ export async function getPageSource({ maxLength = 200000 } = {}) {
 // ========== CLICK ==========
 
 // Inject click helpers ONCE per page (cached on window.__mcp)
-// Includes: mcpClick (full event sequence), mcpReactClick (React Fiber), mcpFindText (fast TreeWalker)
+// Includes: mcpClick (full event sequence), mcpFindText (fast TreeWalker)
 // Loaded from mcp-helpers.js at startup — enables syntax highlighting, linting, and easier maintenance
 const INJECT_MCP_HELPERS = readFileSync(join(__dirname, 'mcp-helpers.js'), 'utf8');
 // The version the file sets on window.__mcpVersion. ensureHelpers compares it, so a tab
@@ -2810,7 +2810,7 @@ async function ensureHelpers() {
   };
   // Check that helpers are present and current: functions alone would keep an older copy
   // (for example the one that clicked twice, #208) alive in a tab opened before an upgrade.
-  const check = await runJS(`(window.__mcpVersion===${MCP_HELPERS_VERSION}&&typeof mcpClickWithReact==='function'&&typeof mcpFindText==='function'&&typeof mcpReactSelectSet==='function')?'ok':'missing'`).catch(orElse(() => 'missing'));
+  const check = await runJS(`(window.__mcpVersion===${MCP_HELPERS_VERSION}&&typeof mcpClick==='function'&&typeof mcpFindText==='function'&&typeof mcpReactSelectSet==='function')?'ok':'missing'`).catch(orElse(() => 'missing'));
   if (check === 'ok') {
     if (!routed) { _helpersInjectedForUrl = _st().activeTabURL; _helpersInjectedAt = now; }
     return;
@@ -2855,16 +2855,11 @@ export async function click({ selector, text, x, y, ref }) {
   // the click's own handlers — there is no window for ambient ad/lazy-load noise. Catches
   // DOM add/remove, class/attribute/text mutations, navigation, and focus changes.
   const FP = `(location.href+'|'+document.querySelectorAll('*').length+'|'+document.documentElement.innerHTML.length+'|'+(document.activeElement?(document.activeElement.tagName+'#'+(document.activeElement.id||'')):''))`;
-  // Mirrors mcpClickWithReact (resolve → React-fiber click → synthetic fallback) but also
-  // reports reactFired and whether the page observably changed — so click() can detect a
-  // synthetic click that was silently ignored (isTrusted-gated handlers) and escalate.
   const coreJS = (finderExpr, notFound) =>
     `(function(){var el=${finderExpr};if(!el)return JSON.stringify({err:${JSON.stringify(notFound)}});${selectGuard}` +
     `var target=mcpResolveTarget(el)||el;var before=${FP};` +
-    `var reactFired=false;try{reactFired=mcpReactClick(target);}catch(e){}` +
-    `var anchor=target&&target.closest?target.closest('a[href]'):null;` +
-    `if(!reactFired||anchor)mcpClick(target);` +
-    `return JSON.stringify({tag:target.tagName,text:((target.innerText||target.textContent)||'').trim().substring(0,50),reactFired:!!reactFired,changed:before!==(${FP}),fp:before});})()`;
+    `if(!mcpClick(target))return JSON.stringify({err:target.disabled||target.getAttribute('aria-disabled')==='true'?'Element is DISABLED \u2014 cannot click':'Element not visible, or it lets no press reach it'});` +
+    `return JSON.stringify({tag:target.tagName,text:mcpNormalizeText(target.innerText||target.textContent).substring(0,50),changed:before!==(${FP}),fp:before});})()`;
 
   let result;
   if (ref) {
@@ -2892,25 +2887,18 @@ export async function click({ selector, text, x, y, ref }) {
   if (info.err) return info.err;
   const label = info.tag + (info.text ? ` "${info.text}"` : '');
 
-  // A React handler fired, or the page observably changed → the click landed.
-  if (info.reactFired || info.changed) return 'Clicked: ' + label;
+  if (info.changed) return 'Clicked: ' + label;
 
-  // No React handler and no synchronous effect. Give an async handler a brief moment,
-  // then re-check before deciding the click was truly ignored.
+  // Nothing yet. An async handler gets a brief moment before the answer says so.
   await new Promise(r => setTimeout(r, 320));
   const afterFp = await runJS(FP).catch(() => null);
   if (afterFp != null && afterFp !== info.fp) return 'Clicked: ' + label;
 
-  // Synthetic events were ignored — the handler gates on event.isTrusted (Clutch, G2,
-  // Cloudflare-class sites). Escalate to a real OS-level CGEvent click (isTrusted:true).
-  // If a handler genuinely has no observable effect (pure analytics, slow >320ms async),
-  // this re-fires it once via the native click — an accepted, low-cost trade-off.
-  try {
-    await nativeClick({ selector, text, x, y, ref });
-    return 'Clicked (native fallback — synthetic click had no effect): ' + label;
-  } catch (e) {
-    return 'Clicked: ' + label + ' — ⚠️ synthetic click produced no detectable effect and the native fallback is unavailable (' + ((e && e.message) || e) + '). Retry with safari_native_click.';
-  }
+  // Some sites take nothing but a person's press (Clutch, G2, Cloudflare-class ones), and this went on to
+  // press once more, with the mouse, when nothing had changed by now. An order that is a second on its way
+  // to the shop looks the same, and it was sent twice. Which of the two it is, the caller can see.
+  return 'Clicked: ' + label + '\nNothing on the page has changed so far. The page may still be at work: look at it before you click again. ' +
+    'A site that takes only a real press needs safari_native_click';
 }
 
 export async function doubleClick({ selector, x, y, ref }) {

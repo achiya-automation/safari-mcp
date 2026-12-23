@@ -4673,8 +4673,8 @@ server.tool(
             await new Promise(r => setTimeout(r, 100)); // SPA settle time
           }
         }
-        const clicked = /^Clicked(?: \([^)]*\))?: ([^]+)/.exec(said)?.[1];
-        return { ..._asPage(await safari.readPage({ maxLength: READ_FETCH_CHARS })), clicked };
+        const [, clicked, note] = /^Clicked: (.+)(?:\n([^]+))?/.exec(said) || [];
+        return { ..._asPage(await safari.readPage({ maxLength: READ_FETCH_CHARS })), clicked, note };
       }
     );
     if (typeof page === "string") return textResult(page);

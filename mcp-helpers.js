@@ -3,8 +3,8 @@
 // It is also used by the extension's execInTab for the AppleScript fallback path.
 // IMPORTANT: Keep compatible with all browsers — no ES6+ modules, use var where possible.
 
-if (window.__mcpVersion !== 9) {
-  window.__mcpVersion = 9;
+if (window.__mcpVersion !== 10) {
+  window.__mcpVersion = 10;
   window.__mcpCachedRoots = null;
   window.__mcpRootsDirty = true;
   if (!window.__mcpRootsObserver) {
@@ -144,7 +144,7 @@ if (window.__mcpVersion !== 9) {
     var x = r.left + r.width / 2, y = r.top + r.height / 2;
     var beforeUrl = location.href;
     var anchor = target.closest ? target.closest('a[href]') : null;
-    var href = anchor && anchor.href && !anchor.href.startsWith('javascript:') ? anchor.href : '';
+    var href = anchor && typeof anchor.href === 'string' && !/^javascript:/i.test(anchor.href) ? anchor.href : '';
     // Dispatch from the LEAF under the click point, not from the actionable ancestor.
     // A real click's `event.target` is the topmost node at that pixel — the inner label —
     // while `currentTarget` is the <a>/<button>. Handlers that gate on e.target (Facebook's
@@ -171,158 +171,28 @@ if (window.__mcpVersion !== 9) {
     if (target.focus) { try { target.focus({ preventScroll: true }); } catch (e) { try { target.focus(); } catch (_) {} } }
     from.dispatchEvent(new PointerEvent('pointerup', { ...p, buttons: 0, pressure: 0 }));
     from.dispatchEvent(new MouseEvent('mouseup', { ...s, buttons: 0 }));
-    // Exactly one click (#208). A dispatched click runs the element's own activation
-    // behaviour, as a real click does: it follows a link, toggles a checkbox with one
-    // `input` and one `change`, and submits the form of a submit button; preventDefault
-    // cancels all of it. A `.click()` used to run before it, so every click handler ran
-    // twice: a counter went up by two and a toggle switched on and straight back off.
-    // Watch what the click itself did, so the fallbacks below never repeat it.
-    var form = window.mcpSubmitsForm(target);
-    var seen = window.mcpWatchActivation(target, form);
-    var notPrevented;
-    try {
-      notPrevented = from.dispatchEvent(new MouseEvent('click', { ...s, buttons: 0 }));
-    } finally {
-      seen.stop();
-    }
-    // Navigate only if nothing claimed the click. A handler that called preventDefault owns
-    // it — it just opened a dialog or pushed an SPA route, and forcing location.href here
-    // would tear that down. (dispatchEvent returns false iff preventDefault was called.)
-    if (href && notPrevented && location.href === beforeUrl) {
+    // Exactly one click (#208), and nothing by hand after it. A dispatched click runs the element's
+    // own activation behaviour, as a real click does: it follows a link, toggles a checkbox with one
+    // `input` and one `change`, and submits the form of a submit button; preventDefault cancels all
+    // of it. A `.click()` before it ran every handler twice, and a form that was submitted here as
+    // well went out twice when it stood in a shadow root, which keeps its submit event to itself, or
+    // when its button switched itself off in its own click, which sends nothing on purpose.
+    var notPrevented = from.dispatchEvent(new MouseEvent('click', { ...s, buttons: 0 }));
+    // Safari follows a link by itself. Sent to its address as well, the tab asked the site twice, and a link
+    // that works once (to sign in, to confirm an address) was used up by the first of the two. Only a link that
+    // opens another tab is followed here, in this one: Safari opens none without a person's hand. Not if a
+    // handler called preventDefault: it owns the click, it just opened a dialog or pushed a route.
+    if (href && notPrevented && location.href === beforeUrl && window.mcpOpensTab(anchor)) {
       location.href = href;
-    }
-    // Checkbox/radio sync for Vue v-model and Lit @change. The click above already fired
-    // `input` and `change` once; these were added when the old sequence toggled the box
-    // twice and left it unchanged. Fire them only if the click did not, so a change
-    // handler never runs twice. Resetting React's _valueTracker lets a later submit see
-    // the new value.
-    if (target.tagName === 'INPUT' && (target.type === 'checkbox' || target.type === 'radio')) {
-      try { if (target._valueTracker && typeof target._valueTracker.setValue === 'function') target._valueTracker.setValue(''); } catch (_e) {}
-      if (notPrevented && !seen.change) {
-        var toggleOpts = { bubbles: true, cancelable: true, composed: true };
-        target.dispatchEvent(new Event('input', toggleOpts));
-        target.dispatchEvent(new Event('change', toggleOpts));
-      }
-    }
-    // (Navigation is handled above, gated on notPrevented. A second unconditional
-    // `location.href = href` used to live here and fired even when a handler had called
-    // preventDefault — tearing down the dialog/route it had just opened.)
-    // Submit only if the click did not already (or validated the form and stopped), and
-    // only if no handler cancelled it: a handler that called preventDefault owns it.
-    if (form && notPrevented && !seen.submit) {
-      var nativeSubmitter = (target.tagName === 'BUTTON' || target.tagName === 'INPUT') ? target : undefined;
-      try { form.requestSubmit ? form.requestSubmit(nativeSubmitter) : form.submit(); } catch (e) {}
     }
     return true;
   };
-  // The form a click on `el` submits, or null. `el.form` follows a form= attribute;
-  // closest('form') covers custom elements that act as submit buttons.
-  window.mcpSubmitsForm = function(el) {
-    if (!el || el.disabled) return null;
-    if ((el.tagName === 'BUTTON' || el.tagName === 'INPUT') && (el.type === 'submit' || el.type === 'image')) return el.form || null;
-    if (el.type === 'submit' && el.closest) return el.closest('form');
-    return null;
-  };
-  // Records, while a click is dispatched, whether it submitted `form` (or ran its
-  // validation, which stops a submit with an `invalid` event) and whether `target` fired
-  // `change`. Capture listeners on window see these first, non-bubbling `invalid` included.
-  window.mcpWatchActivation = function(target, form) {
-    var seen = { submit: false, change: false };
-    var onSubmit = function(e) { if (form && e.target === form) seen.submit = true; };
-    var onInvalid = function(e) { if (form && e.target && (e.target.form === form || form.contains(e.target))) seen.submit = true; };
-    var onChange = function(e) { if (e.target === target) seen.change = true; };
-    window.addEventListener('submit', onSubmit, true);
-    window.addEventListener('invalid', onInvalid, true);
-    window.addEventListener('change', onChange, true);
-    seen.stop = function() {
-      window.removeEventListener('submit', onSubmit, true);
-      window.removeEventListener('invalid', onInvalid, true);
-      window.removeEventListener('change', onChange, true);
-    };
-    return seen;
-  };
-  window.mcpReactClick = function(el) {
-    var startNode = window.mcpResolveTarget(el) || el;
-    if (!startNode) return false;
-    // React 18-compatible SyntheticEvent — includes isDefaultPrevented/isPropagationStopped
-    // methods that React internally checks. Without them, some portal-rendered components
-    // (HackerNoon modal Submit, Radix dropdowns) silently no-op.
-    function makeSynth(targetNode, type) {
-      var r = targetNode.getBoundingClientRect();
-      var native = type === 'click' || type === 'mousedown' || type === 'mouseup' || type === 'mousemove'
-        ? new MouseEvent(type, { bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 })
-        : type === 'pointerdown' || type === 'pointerup'
-        ? new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse' })
-        : new Event(type || 'click', { bubbles: true, cancelable: true });
-      var defaultPrevented = false, propagationStopped = false;
-      return {
-        type: type || 'click', target: targetNode, currentTarget: targetNode,
-        clientX: r.left + r.width / 2, clientY: r.top + r.height / 2,
-        pageX: r.left + r.width / 2 + window.scrollX, pageY: r.top + r.height / 2 + window.scrollY,
-        screenX: r.left + r.width / 2, screenY: r.top + r.height / 2,
-        button: 0, buttons: 0, detail: 1,
-        altKey: false, ctrlKey: false, metaKey: false, shiftKey: false,
-        preventDefault: function() { defaultPrevented = true; if (native.preventDefault) native.preventDefault(); },
-        stopPropagation: function() { propagationStopped = true; if (native.stopPropagation) native.stopPropagation(); },
-        stopImmediatePropagation: function() { propagationStopped = true; },
-        isDefaultPrevented: function() { return defaultPrevented; },
-        isPropagationStopped: function() { return propagationStopped; },
-        defaultPrevented: false, cancelBubble: false,
-        nativeEvent: native, persist: function() {},
-        bubbles: true, cancelable: true, eventPhase: 2, isTrusted: false,
-        timeStamp: Date.now(), composed: true, view: window
-      };
-    }
-    // For React radio/checkbox inputs, onChange is the primary handler (not onClick)
-    var isToggle = startNode.tagName === 'INPUT' && (startNode.type === 'radio' || startNode.type === 'checkbox');
-    function tryOnChange(propsObj, targetNode) {
-      if (!isToggle || !propsObj.onChange) return false;
-      var newChecked = startNode.type === 'radio' ? true : !startNode.checked;
-      var ev = makeSynth(targetNode, 'change');
-      ev.target = { value: startNode.value, checked: newChecked, type: startNode.type, name: startNode.name, id: startNode.id, tagName: 'INPUT' };
-      propsObj.onClick && propsObj.onClick(ev);
-      propsObj.onChange(ev);
-      return true;
-    }
-    // Try a single React props bag: returns true if ANY handler fired.
-    // Order matters — onPointerDown/onMouseDown sometimes opens modals, then onClick commits.
-    function tryProps(propsObj, targetNode) {
-      if (!propsObj) return false;
-      if (tryOnChange(propsObj, targetNode)) return true;
-      var fired = false;
-      if (typeof propsObj.onPointerDown === 'function') { try { propsObj.onPointerDown(makeSynth(targetNode, 'pointerdown')); fired = true; } catch (_e) {} }
-      if (typeof propsObj.onMouseDown === 'function') { try { propsObj.onMouseDown(makeSynth(targetNode, 'mousedown')); fired = true; } catch (_e) {} }
-      if (typeof propsObj.onMouseUp === 'function') { try { propsObj.onMouseUp(makeSynth(targetNode, 'mouseup')); fired = true; } catch (_e) {} }
-      if (typeof propsObj.onPointerUp === 'function') { try { propsObj.onPointerUp(makeSynth(targetNode, 'pointerup')); fired = true; } catch (_e) {} }
-      if (typeof propsObj.onClick === 'function') { try { propsObj.onClick(makeSynth(targetNode, 'click')); fired = true; } catch (_e) {} }
-      return fired;
-    }
-    var node = startNode;
-    for (var depth = 0; depth < 15 && node; depth++) {
-      var pk = Object.keys(node).find(function(k) { return k.startsWith('__reactProps$'); });
-      if (pk && node[pk] && tryProps(node[pk], node)) return true;
-      var fk = Object.keys(node).find(function(k) { return k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'); });
-      if (fk) {
-        // Walk fiber chain UP via .return (covers portals — Fiber tree is logical, not DOM-shaped).
-        var f = node[fk], hops = 0;
-        while (f && hops < 30) {
-          if (tryProps(f.memoizedProps, node)) return true;
-          // Components written as forwardRef put the click handler on stateNode.props
-          if (f.stateNode && f.stateNode.props && tryProps(f.stateNode.props, node)) return true;
-          f = f.return; hops++;
-        }
-      }
-      node = node.parentElement;
-    }
-    return false;
-  };
-  window.mcpClickWithReact = function(el) {
-    var target = window.mcpResolveTarget(el) || el;
-    var reactFired = false;
-    try { reactFired = window.mcpReactClick(target); } catch (e) {}
-    var anchor = target && target.closest ? target.closest('a[href]') : null;
-    if (!reactFired || anchor) window.mcpClick(target);
-    return target;
+  // Whether a link opens its page in another tab: _blank, or a name that no frame of this page has.
+  window.mcpOpensTab = function(link) {
+    var base = document.querySelector('base[target]');
+    var name = link.getAttribute('target') || (base && base.getAttribute('target')) || '';
+    if (!name || /^_(?:self|top|parent)$/i.test(name)) return false;
+    try { return /^_blank$/i.test(name) || !window.frames[name]; } catch (e) { return false; }
   };
   // By its mark alone, which the page's book of refs has set right before this runs (_askingForRefs
   // in safari.js; snapshot-refs.js says why). An element that looks like the one that is gone, by its id,
