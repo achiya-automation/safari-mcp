@@ -408,7 +408,9 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
             const run = vm.runInContext(`(${String(func)})`, world === "MAIN" ? shown.world : shown.beside);
             const running = run(...structuredClone(args));
             const result = await running;
-            // What a page still works on when it goes away is gone with it, and Safari says nothing about it.
+            // What a page still works on when it goes away is gone with it, and Safari says nothing about it. When the whole
+            // tab is closed it says this (measured in the WebKit of macOS 27.3).
+            if (typeof running?.then === "function" && !tabs.has(target.tabId)) throw new Error("JavaScript execution returned a result of an unsupported type");
             if (typeof running?.then === "function" && pages.get(target.tabId) !== page) return new Promise(() => {});
             answers.push({ frameId, result: result === undefined ? null : structuredClone(result) });
           }
