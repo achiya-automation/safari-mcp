@@ -479,7 +479,7 @@ describe("errors that come without a code", () => {
       const quoted = new Error(`the page says "${words}"`);
       assert.equal(withAnswer(quoted, { type: "read_page" }), quoted);
     }
-    for (const code of ["PAUSED_BY_USER", "SITE_ACCESS", "BLOCKED"]) assert.deepEqual([isFinal({ code }), hasNoPage({ code })], [true, false], code);
+    for (const code of ["PAUSED_BY_USER", "SITE_ACCESS", "BLOCKED", "TAKEN_BACK"]) assert.deepEqual([isFinal({ code }), hasNoPage({ code })], [true, false], code);
     for (const error of [{ code: "BUSY" }, { code: "ASLEEP" }, {}, undefined]) assert.deepEqual([isFinal(error), hasNoPage(error)], [false, false]);
   });
 

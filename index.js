@@ -2871,7 +2871,7 @@ const _commandTimeouts = {
   hover: 30000, list_tabs: 30000, new_tab: 30000, close_tab: 30000, switch_tab: 30000,
   wait_for: 30000, navigate: 45000, navigate_and_read: 45000, go_back: 30000, go_forward: 30000,
   reload: 30000, screenshot: 30000, snapshot: 30000, click_and_read: 30000,
-  double_click: 30000, right_click: 30000, clear_field: 30000, select_option: 30000, fill_form: 30000,
+  double_click: 30000, right_click: 30000, clear_field: 30000, select_option: 30000,
   replace_editor: 30000, get_url: 30000, get_title: 30000,
 };
 // These count from the moment the worker takes the command. The wait before that, for an extension
@@ -2935,7 +2935,7 @@ if (KEEPALIVE_TAB_ENABLED) setInterval(() => void _ensureKeepaliveTab(), 10 * 60
 // Commands where null result means failure (should fall back to AppleScript)
 const _nullMeansFailure = new Set([
   "click", "double_click", "right_click", "fill",
-  "press_key", "hover", "clear_field", "select_option", "fill_form",
+  "press_key", "hover", "clear_field", "select_option",
   // NOTE: "type_text" intentionally NOT here — execCommand always returns a string,
   // and double execution would duplicate text in contenteditable editors.
   "read_page", "read_file", "get_source", "snapshot", "get_element", "query_all",
@@ -3241,14 +3241,30 @@ async function _historyNavigation(extensionType, payload, receipt, fallbackFn) {
   return _rotateReceiptAfterNavigate(result, usedReceipt, oldUrl);
 }
 
-function _isBatchSemanticFailure(result) {
-  if (Array.isArray(result)) return result.some(_isBatchSemanticFailure);
+/**
+ * Whether the answer of `tool` says that it did nothing, or not all that it was asked. No step after that may run: it was
+ * meant for a page on which this one was done. The words are those of the extension and of the page scripts.
+ */
+function _isBatchSemanticFailure(result, tool) {
+  if (Array.isArray(result)) return result.some((part) => _isBatchSemanticFailure(part, tool));
   if (result && typeof result === "object") return result.ok === false;
   if (typeof result !== "string") return false;
-  // What is not there, what does not take it, and an editor that does not show what it was given.
-  return /(?:^|\n)\s*(?:\{"error":")?(?:(?:Element|Tab|Text|Source|Target) not found|Not found|No click target|TIMEOUT)\b/i.test(result) ||
-    /(?:^|\n)\s*(?:Typed 0 chars|Nothing was chosen|Element is DISABLED|The field took nothing|The text was given to the editor|ERROR: Closure)\b/i.test(result) ||
-    /(?:^|\n)\s*Selected:\s*(?:\(index -1\))?\s*$/im.test(result);
+  // A form answers with a line for each of its fields. In any other answer a later line is the page's own, such as the text
+  // of the button that was pressed. A tool that answers in JSON says it as the error with which that begins.
+  const lines = /^(?:safari_fill_form|fillForm)$/.test(tool) ? result.split("\n") : [result.trimStart().split("\n")[0].replace(/^\{"error":"/, "")];
+  const words = [
+    // What it was to work on is not there.
+    /^\s*(?:(?:Element|Tab|Text|Source|Target) not found|Not found|No click target|No (?:focused )?element|No code editor found|TIMEOUT)\b/i,
+    // It is there, and cannot be used.
+    /^\s*(?:Element (?:not visible|is DISABLED|is not fillable)|ERROR: Closure)\b/i,
+    // It took nothing, or shows something else than it was given.
+    /^\s*(?:Not filled|Typed 0 chars|The field took nothing|The text was given to the editor|NO PREVIEW|Deleted \d+ of \d+)\b/i,
+    /^\s*Selected:\s*(?:\(index -1\))?\s*$/i,
+    /^\s*(?:(?:Content|rel=dialog) click failed|rel=dialog handler did not claim)\b/i,
+    // Where there is no record and no cookie yet, a call that clears all of them has what it wants.
+    /^\s*Nothing was (?!recorded\b|deleted: the page's scripts see no cookie\.)/i,
+  ];
+  return lines.some((line) => words.some((word) => word.test(line)));
 }
 
 function _asPage(result) {
@@ -3520,10 +3536,7 @@ async function _runExtensionBatchAction(action, args = {}) {
       );
 
     case "fillForm":
-      return await extensionOrFallback(
-        "fill_form", { fields: args.fields },
-        () => safari.fillForm(args)
-      );
+      return await _pageTool("fill_form", args, () => safari.fillForm(args, _fillerOfEditors(args)), _PAGE_TOOLS.get("fill_form"));
 
     case "clearField":
       return await extensionOrFallback(
@@ -3598,19 +3611,10 @@ const _PAGE_URL_STEPS = new Set([
   "clickAndWait", "fillAndSubmit", "analyzePage", "querySelectorAll",
 ]);
 function _redactStepResult(action, result) {
-  if (action === "getAccessibilityTree") return redactLinks(result);
+  if (action === "getAccessibilityTree" || action === "detectForms") return redactLinks(result);
   // A click that followed a link, as safari_click has it.
   if (action === "click" && typeof result === "string") return result.replace(/^(Navigated to: )(\S+)/, (_, lead, url) => lead + redactUrl(url));
   return _PAGE_URL_STEPS.has(action) ? redactUrlFields(result) : result;
-}
-// The legacy runScript answers with JSON text: [{action, result}…].
-function _redactScriptSteps(text) {
-  let steps;
-  try { steps = JSON.parse(text); } catch { return text; }
-  if (!Array.isArray(steps)) return text;
-  return JSON.stringify(steps.map((step) => step && step.result !== undefined
-    ? { ...step, result: _redactStepResult(step.action, step.result) }
-    : step));
 }
 
 // Tab-ownership assertion — shared by extensionOrFallback AND the tools that bypass it
@@ -3970,7 +3974,7 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
         // in line and runs it when it frees up. AppleScript waits in that same line, so it would
         // act a second time.
         if (/\(the page is not answering\)|refusing automatic retry/.test(err.message) &&
-            /^(?:(?:double_|right_)?click|fill|fill_form|press_key|type_text|clear_field|select_option|replace_editor)$/.test(extensionType)) {
+            /^(?:(?:double_|right_)?click|fill|press_key|type_text|clear_field|select_option|replace_editor)$/.test(extensionType)) {
           throw err;
         }
         // The page could not draw itself. The extension did answer, so its reason is the one to
@@ -4192,6 +4196,7 @@ const _PAGE_TOOLS = new Map(Object.entries({
   accessibility_snapshot: {}, analyze_page: {}, detect_forms: {}, get_computed_style: {},
   extract_tables: {}, extract_meta: {}, extract_images: {},
   list_indexed_dbs: {}, get_indexed_db: {},
+  fill_form: { point: "write" },
   drag: { point: "press" }, select_option: {}, upload_file: { point: "write" }, paste_image: { point: "write" },
   fill_and_submit: { moves: true, point: "write" },
   get_cookies: { raw: true }, local_storage: { raw: true }, session_storage: { raw: true }, export_storage: { raw: true },
@@ -4452,6 +4457,16 @@ async function _autoWait(args, attempt, clock = { now: Date.now, sleep: _sleep }
 const _TO_FILE_PARAM = z.boolean().optional().describe("Save the whole reply to a private file on this Mac and return only its path, to search with your own tools (deleted after an hour)");
 const _AUTO_WAIT_PARAM = z.coerce.number().optional().describe(`Ms to wait for a selector or text that is not on the page yet (default: ${AUTO_WAIT_DEFAULT_MS}; 0 = fail at once)`);
 const _RECEIPT_PARAM = z.string().optional().describe("Receipt of the tab to act on");
+// A number or a true without quotes is taken as its text.
+const _FIELDS_PARAM = z.array(z.object({
+  selector: z.string().describe("CSS selector"),
+  value: z.preprocess((given) => (/^(?:number|boolean)$/.test(typeof given) ? String(given) : given), z.string())
+    .describe("Text; true or false for a check box; the words beside a radio button or of an option; a date as 2026-12-25"),
+})).describe("Fields to fill, in this order");
+// A rich text editor in a form is filled as safari_fill fills it, and so is a field in a frame of another site.
+const _fillerOfEditors = (args) => (selector, value) => extensionOrFallback(
+  "fill", { selector, value, ..._explicitReceipt(args) }, () => safari.fill({ selector, value })
+);
 // The gate around every tool keeps it (control.js).
 const _TASK_PARAM = z.string().optional().describe("What this is for, in a few plain words (at most 80 characters, no addresses or secrets): the person at the Mac sees it");
 
@@ -5015,11 +5030,11 @@ server.tool(
 
 server.tool(
   "safari_verify_state",
-  "Whether an editor or an input really holds a text, all of it. Frameworks keep a state of their own: the field can show new text while a submit still sends the old. Call it after safari_fill, before a submit that matters. Returns {match, mode, actual, expected, hint?}; the hint says where the two first part.",
+  "Whether a field or an editor really holds what it should, all of it. Frameworks keep a state of their own: the field can show new text while a submit still sends the old. Call it after safari_fill, before a submit that matters. A box answers by being checked, a list by everything that is chosen in it. Returns {match, mode, actual, expected, hint?}; the hint says where the two first part.",
   {
     receipt: _RECEIPT_PARAM,
-    selector: z.string().describe("CSS selector of the editor/input to verify"),
-    expected: z.string().describe("The whole text that should be there. In an editor any white space counts as one space"),
+    selector: z.string().describe("CSS selector of the field or editor to verify"),
+    expected: z.string().describe("The whole text that should be there. In an editor any white space counts as one space, and in a field an amount or a date may be written in the page's own way. For a check box or a radio button true or false, for a list with several choices all of them, with commas between"),
   },
   async (args) => {
     const result = await safari.verifyState(args);
@@ -5047,7 +5062,7 @@ server.tool(
 
 server.tool(
   "safari_react_select_set",
-  "Choose an option of a react-select v5 dropdown through its component, without opening the menu: for a dropdown where clicking fails. Needs `ref` or `selector`. Returns {ok, selected}, or {ok:false, error, available} with up to 30 of the labels there are.",
+  "Choose an option of a react-select v5 dropdown through its component, without opening the menu: for a dropdown where clicking fails. In a list for several choices each call adds one. Needs `ref` or `selector`. Returns {ok, selected}, with all that is `chosen` in a list for several, or {ok:false, error, available} with up to 30 of the labels that can be chosen.",
   {
     selector: z.string().optional().describe("CSS selector, such as input[name=…] or the .react-select__control container"),
     ref: z.string().optional().describe("Ref from safari_snapshot"),
@@ -5061,7 +5076,7 @@ server.tool(
 
 server.tool(
   "safari_react_select_list_options",
-  "The options of a react-select v5 dropdown, without opening its menu: {ok, total, options:[{label, value}]}. Needs `ref` or `selector`.",
+  "The options of a react-select v5 dropdown, without opening its menu: {ok, total, options:[{label, value}]}, with `chosen` or `disabled` on an option that is. Needs `ref` or `selector`.",
   {
     selector: z.string().optional().describe("CSS selector"),
     ref: z.string().optional().describe("Ref from safari_snapshot"),
@@ -5074,21 +5089,9 @@ server.tool(
 
 server.tool(
   "safari_fill_form",
-  "Fill several fields in one call",
-  {
-    receipt: _RECEIPT_PARAM,
-    fields: z.array(z.object({
-      selector: z.string().describe("CSS selector"),
-      value: z.string().describe("Value to fill"),
-    })).describe("Array of {selector, value} pairs"),
-  },
-  async (args) => {
-    const result = await extensionOrFallback(
-      "fill_form", { fields: args.fields, ..._explicitReceipt(args) },
-      () => safari.fillForm(args)
-    );
-    return textResult(result);
-  }
+  "Fill several fields in one call: texts, lists, check boxes, dates. The reply has a line for each, with what a field shows when that is not what it was given",
+  { fields: _FIELDS_PARAM },
+  async (args) => textResult(await safari.fillForm(args, _fillerOfEditors(args)))
 );
 
 // ========== KEYBOARD ==========
@@ -6126,7 +6129,7 @@ server.tool(
       // No receipt names the tab that these steps work in, so its page is asked where it is.
       const atTheWall = (action, stepArgs) => extra?.wall?.tool(action, stepArgs, () => safari.runJSQuick("location.href"));
       const beforeStep = (action, stepArgs) => { onStep(action, stepArgs); return atTheWall(action, stepArgs); };
-      return textResult(_redactScriptSteps(await safari.runScript({ steps, onStep: beforeStep, actions })));
+      return textResult(await safari.runScript({ steps, onStep: beforeStep, actions, redact: _redactStepResult }));
     }
 
     // Keep every step in one MCP request/session and route it through
@@ -6145,12 +6148,13 @@ server.tool(
         const asked = extra?.wall?.tool(step.action, step.args);
         if (asked) await asked;
         const result = await _runExtensionBatchAction(step.action, step.args || {});
-        const semanticFailure = _isBatchSemanticFailure(result);
+        const semanticFailure = _isBatchSemanticFailure(result, step.action);
+        const told = _redactStepResult(step.action, result);
         if (semanticFailure && stopOnSemanticMiss.has(step.action)) {
-          results.push({ action: step.action, error: result });
+          results.push({ action: step.action, error: told });
           break;
         }
-        results.push({ action: step.action, result: _redactStepResult(step.action, result) });
+        results.push({ action: step.action, result: told });
       } catch (err) {
         results.push({ action: step.action, error: err?.message || String(err) });
         break;
@@ -6707,7 +6711,7 @@ server.tool(
   {},
   async () => {
     const result = await safari.detectForms();
-    return textResult(result);
+    return textResult(redactLinks(result));
   }
 );
 
@@ -6779,16 +6783,13 @@ server.tool(
 
 server.tool(
   "safari_fill_and_submit",
-  "Fill a form and submit it. Without `submitSelector` it presses the form's own submit button, as Enter would. When it cannot tell which button that is, nothing is submitted and the reply says so.",
+  "Fill a form and submit it. Without `submitSelector` it presses the button that surely sends these fields: their form's own, or one near them that says so. In doubt nothing is submitted, and the reply names the buttons with their selectors.",
   {
-    fields: z.array(z.object({
-      selector: z.string().describe("CSS selector"),
-      value: z.string().describe("Value to fill"),
-    })).describe("Fields to fill"),
+    fields: _FIELDS_PARAM,
     submitSelector: z.string().optional().describe("CSS selector of the submit button"),
   },
   async (args) => {
-    const result = await safari.fillAndSubmit(args);
+    const result = await safari.fillAndSubmit(args, _fillerOfEditors(args));
     return textResult(redactUrlFields(result));
   }
 );

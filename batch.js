@@ -97,14 +97,25 @@ function planOf(steps, actions, list) {
   return plan;
 }
 
+// These answer in JSON, and one field of it says whether it went as it was asked.
+const TELLS = {
+  safari_verify_state: ({ match }) => match === false,
+  safari_react_select_set: ({ ok }) => ok === false,
+  safari_react_select_list_options: ({ ok }) => ok === false,
+  safari_get_indexed_db: ({ error }) => Boolean(error),
+  safari_list_indexed_dbs: ({ error }) => Boolean(error),
+};
+const NOT_THERE = /^(?:\{"error":")?(?:Element (?:not found|not visible|is DISABLED|has no visible area)|No click target|Tab not found|TIMEOUT)\b/;
+
 /** Whether a tool's reply says that it did not do its work. What a page or a script says is never taken for that. */
-function missed(name, reply, text, host) {
-  if (reply.isError) return true;
+function missed(name, { content, isError }, host) {
+  if (isError) return true;
   if (name === "safari_evaluate" || name === "safari_eval_file") return false;
-  if (name === "safari_verify_state") {
-    try { return JSON.parse(text).match === false; } catch { return false; }
+  const answer = textOf(content.slice(0, 1)); // what follows is about it: where the tab is now, for one
+  if (TELLS[name]) {
+    try { return TELLS[name](JSON.parse(answer)); } catch { return false; }
   }
-  return asks(name) ? /^(?:\{"error":")?(?:Element not found|Tab not found|TIMEOUT)\b/.test(text) : host.missed(text);
+  return asks(name) ? NOT_THERE.test(answer) : host.missed(answer, name);
 }
 
 // ---------- time ----------
@@ -304,7 +315,7 @@ async function perform({ plan, actions, url, receipt, keepOpen, tell, task, asks
     const { content, isError } = await host.tools.get(name).handler({ ...params, ...(pinned ? { receipt: tab } : {}) }, { ...host.extra, signal: time.signal });
     if (time.signal.aborted) return undefined; // the reply says already that nobody knows how this step ended
     const text = textOf(content);
-    if (missed(name, { isError }, text, host)) {
+    if (missed(name, { content, isError }, host)) {
       throw isError ? new Error(text) : coded(text, text.startsWith("TIMEOUT") ? "TIMEOUT" : "MISS", "no");
     }
     if (TURNS.has(name) || (name === "safari_close_tab" && !params.receipt)) tab = host.current();

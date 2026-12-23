@@ -17,9 +17,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
-import { PAGE_CHOOSE_JS } from "../choose-option.js";
 import { escJsSingleQuote } from "../injected-escape.js";
 import { PAGE_EDITOR_TEXT_JS } from "../editor-text.js";
+import { PAGE_HOLDS_JS } from "../fill-fields.js";
+import { PAGE_FORMS_JS } from "../list-forms.js";
 import { openRefBook } from "../snapshot-refs.js";
 
 // Missing before the fix: every test below that needs it fails on its own.
@@ -165,13 +166,13 @@ test("safari_accessibility_snapshot and safari_detect_forms mask sensitive field
   const tree = await runSafari("getAccessibilityTree", { selector: "#signup", maxDepth: 5 });
   assertMasked(tree, "getAccessibilityTree");
   assert.match(tree, /visible@example\.com/);
-  const forms = await runSafari("detectForms");
+  const forms = await runSafari("detectForms", {}, { PAGE_FORMS_JS });
   assertMasked(forms, "detectForms");
   assert.match(forms, /visible@example\.com/);
 });
 
 test("safari_verify_state does not echo what a sensitive field holds", async () => {
-  const out = JSON.parse(await runSafari("verifyState", { selector: "#pw", expected: "a-guess" }, { PAGE_CHOOSE_JS }));
+  const out = JSON.parse(await runSafari("verifyState", { selector: "#pw", expected: "a-guess" }, { PAGE_HOLDS_JS }));
   assert.equal(out.match, false);
   assert.equal(out.actual, "[redacted 12 chars]");
 });

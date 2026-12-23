@@ -42,6 +42,7 @@ import vm from "node:vm";
 import * as extensionOnly from "../extension-only.js";
 import { escAppleScriptString } from "../injected-escape.js";
 import { PAGE_SUBMIT_JS } from "../submit-form.js";
+import { fillFields } from "../fill-fields.js";
 import {
   answerCreationScript, answerMarkerScan, answerTabScript, isMarkerScan, isTabScript, scriptWindowRef,
 } from "./fake-safari-scripts.mjs";
@@ -126,9 +127,9 @@ function safari(windows, front) {
     if (t.noScript) return null;
     t.ran.push(js);
     if (clock && t.next && --t.loads <= 0) arrive(t);
-    const page = { name: t.name, __mcpTabMarker: t.marker, __mcpVisSpoof: t.spoof ? 1 : undefined, __mcpHelpers: t.helpers, __written: t.written };
+    const page = { name: t.name, __mcpTabMarker: t.marker, __mcpVisSpoof: t.spoof ? 1 : undefined, __mcpHelpers: t.helpers, __written: t.written, getComputedStyle: () => ({}) };
     let move = null;
-    const link = { tagName: "A", textContent: "go", matches: () => false, getAttribute: () => null, scrollIntoView() {}, click() { move = "click"; } };
+    const link = { tagName: "A", textContent: "go", matches: () => false, getAttribute: () => null, scrollIntoView() {}, click() { move = "click"; }, ownerDocument: {}, getRootNode: () => ({}) };
     const document = {
       title: app.blockedOnce.includes(t.url) ? "Safari cannot open the page" : `title of ${t.url}`,
       readyState: "complete", body: { innerText: `text of ${t.url}` }, addEventListener() {},
@@ -136,6 +137,7 @@ function safari(windows, front) {
         if (sel === ":boom(") throw new Error("SyntaxError: ':boom(' is not a valid selector");
         return sel === "#go" ? link : null;
       },
+      querySelectorAll: (sel) => (sel === "#go" ? [link] : []),
       scrollingElement: { scrollTop: 0, scrollBy() {} }, createTreeWalker: () => ({ nextNode: () => false }),
     };
     const location = { href: t.url, reload() { move = "reload"; } };
@@ -259,17 +261,17 @@ function loadSafari(app, { fast = app.run } = {}) {
     execFileAsync: async (_cmd, [path]) => ({ stdout: await app.run(files.get(path)) }),
     tmpdir: () => "/tmp", join: (...parts) => parts.join("/"),
     _focusGuardActive: true, _helperGetFrontApp: async () => null, restoreFocusIfStolen: async () => {},
-    _mayAct: async () => {}, ...extensionOnly, PAGE_SUBMIT_JS,
+    _mayAct: async () => {}, ...extensionOnly, PAGE_SUBMIT_JS, fillFields, _editorOfOurs: null,
   };
   return new Function(
     "AsyncLocalStorage", "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
     "refreshTargetWindow", "console", "SAFARI_PROFILE", "escAppleScriptString", "escJsSingleQuote",
-    "_HELPERS_ESCAPED", "setTimeout", "fillForm", ...Object.keys(io),
+    "_HELPERS_ESCAPED", "setTimeout", ...Object.keys(io),
     `${safariParts.replace(/^export /gm, "")}\nreturn { _st, runJS, runJSLarge, _stampTab, _injectHelpersfast, _provenTabJS, _inTab, ${safariExports.join(", ")} };`
   )(
     AsyncLocalStorage, () => "s1", () => "sess0001-0000-4000-8000-000000000000", app.run, fast, () => "front window",
     async () => {}, { error() {} }, null, escAppleScriptString, (s) => String(s).replace(/'/g, "\\'"),
-    "window.__mcpHelpers=1", setTimeout, async () => "filled", ...Object.values(io)
+    "window.__mcpHelpers=1", setTimeout, ...Object.values(io)
   );
 }
 

@@ -35,7 +35,7 @@ return { taken, shows: box.innerText.slice(0, 200) };
 
 ## After it is filled in
 
-- `safari_verify_state {selector, expected}` asks an input or ProseMirror what it holds. Of the other editors it sees only the page, so go by the counter or the button.
+- `safari_verify_state {selector, expected}` asks an input, ProseMirror, Lexical or CodeMirror 6 what it holds. Of the other editors it sees only the page, so go by the counter or the button.
 - A click that seems to do nothing often landed on a wrapper. Click by `ref` or by the visible text. For a plain form there is also `document.querySelector("form").requestSubmit()`.
 - To know that a site accepted a post, call `safari_start_network_capture` before the click and `safari_network_details {filter:"/api/"}` after it. Publishing can take a minute and say nothing, so look for the post in its list before you click again.
 - An editor in a frame of another site: `safari_list_frames`, then the paste as `safari_evaluate {script, frame}`.

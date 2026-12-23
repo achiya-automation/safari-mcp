@@ -153,7 +153,7 @@ for (const mode of MODES) {
     // The page keeps the key in line and runs it when it frees up; AppleScript would add another.
     for (const outcome of ["the page is not answering", "refusing automatic retry"]) {
       assert.ok(background.includes(outcome), `the extension should still say "${outcome}"`);
-      for (const type of ["click", "double_click", "right_click", "fill", "fill_form", "press_key", "type_text",
+      for (const type of ["click", "double_click", "right_click", "fill", "press_key", "type_text",
         "clear_field", "select_option", "replace_editor"]) {
         const { call, appleScript } = route({ profile: mode.profile, reply: new Error(`execInTab failed: (${outcome})`) });
         await assert.rejects(call(type), { message: `execInTab failed: (${outcome})` });

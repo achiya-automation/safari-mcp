@@ -83,6 +83,7 @@ const CALLS = {
   upload_file: () => safari.uploadFile({ selector: "input[type=file]", filePath: picture }),
   paste_image: () => safari.pasteImageFromFile({ filePath: picture }),
   fill_and_submit: () => safari.fillAndSubmit({ fields: [{ selector: "#q", value: "it's \"x\"" }], submitSelector: "#go" }),
+  fill_form: () => safari.fillForm({ fields: [{ selector: "#q", value: "it's \"x\"" }] }),
   get_cookies: () => safari.getCookies(),
   local_storage: () => safari.getLocalStorage({ key: "k'1" }),
   session_storage: () => safari.getSessionStorage({}),
@@ -264,6 +265,7 @@ test("the agent's pointer hears once what a tool acts on, and never what it writ
     ["drag", { sourceSelector: "#card", targetSelector: "#done" }, { how: "press", selector: "#card" }],
     ["drag", { sourceX: 10, sourceY: 20, targetX: 30, targetY: 40 }, { how: "press", x: 10, y: 20 }],
     ["fill_and_submit", { fields, submitSelector: "#go" }, { how: "write", fields: ["#a", "#b"] }],
+    ["fill_form", { fields }, { how: "write", fields: ["#a", "#b"] }],
     ["upload_file", { ref: "4_7", filePath: "/tmp/SECRET.png" }, { how: "write", ref: "4_7" }],
     ["react_select_set", { selector: "#size", value: "SECRET" }, { how: "write", selector: "#size" }],
     ["paste_image", { filePath: "/tmp/SECRET.png" }, { how: "write", focused: true }],
@@ -301,6 +303,11 @@ test("a script that may have run is never run again; one that only reads may be"
   const lost = () => Object.assign(new Error("Extension timeout"), { dispatched: true });
   await assert.rejects(routing({ replies: [lost()], allowed: true }).call("set_cookie"), /safari_set_cookie: Extension timeout/);
   assert.equal((await routing({ replies: [lost()], allowed: true }).call("extract_meta")).content[0].text, "AppleScript ran document.title");
+  // The page keeps the script in line and runs it when it frees up; AppleScript would fill, and send, a second time.
+  for (const op of ["fill_form", "fill_and_submit"]) for (const profile of [true, false]) {
+    const busy = new Error("execInTab failed: (the page is not answering)");
+    await assert.rejects(routing({ profile, replies: [busy], allowed: true }).call(op), { message: `safari_${op}: ${busy.message}` });
+  }
 });
 
 test("what the person does not allow or has stopped, and a tab without a page, are not tried another way", async () => {

@@ -19,7 +19,9 @@ import { safariSessionHint } from "./safari-session-hint.js";
 import { openWakePageScript, closeWakePageScript } from "./wake-page.js";
 import { PAGE_FIELD_JS, redactMarkupFieldValues } from "./sensitive-fields.js";
 import { PAGE_CHOOSE_JS } from "./choose-option.js";
+import { PAGE_HOLDS_JS, fillFields } from "./fill-fields.js";
 import { PAGE_SUBMIT_JS } from "./submit-form.js";
+import { PAGE_FORMS_JS } from "./list-forms.js";
 import { PAGE_EDITOR_TEXT_JS } from "./editor-text.js";
 import { holdClipboard } from "./clipboard.js";
 import { openRefBook } from "./snapshot-refs.js";
@@ -3477,33 +3479,53 @@ function _lockedPasteResult(out, failure, why = "screen locked") {
 //
 // It is the last look before something is sent, so the whole text is compared: a letter that says the opposite after a
 // friendly first line is no match, and neither is one that stands there twice or under an old draft. `hint` says where the
-// two first part.
+// two first part. A box answers by being checked and a list by all that is chosen in it, and an amount or a date may stand
+// there in the page's own way (fieldHolds in fill-fields.js).
 //
 // Returns JSON: { match: boolean, mode: 'input'|'prosemirror'|'lexical'|'codemirror'|'closure'|'contenteditable'|'not-found'|'no-field',
 //                 actual: string, expected: string, hint?: string }
 export async function verifyState({ selector, expected, ref }) {
   if (ref) selector = refSelector(ref);
   if (!selector) throw new Error("verifyState requires selector or ref");
-  const sel = escJsSingleQuote(selector);
-  const exp = String(expected || '').replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n").replace(/\r/g, "");
+  // JSON writes a tab as \t. A real one would arrive as a space where AppleScript sends the script, as one line.
+  const wanted = JSON.stringify(String(expected ?? "").replace(/\r\n?/g, "\n"));
   return runJS(
     `(function(){
-      ${PAGE_FIELD_JS}
-      ${PAGE_EDITOR_TEXT_JS}
-      ${PAGE_CHOOSE_JS}
-      var el = document.querySelector('${sel}');
-      if (!el && window.mcpQuerySelectorDeep) el = window.mcpQuerySelectorDeep('${sel}');
-      if (!el) return JSON.stringify({ match: false, mode: 'not-found', actual: '', expected: '${exp}' });
+      ${PAGE_HOLDS_JS}
+      var expected = ${wanted};
+      var asked = fieldOf(${JSON.stringify(String(selector))});
+      function answer(mode, match, actual, hint) {
+        return JSON.stringify({ match: match, mode: mode, actual: actual.substring(0, 200), expected: expected.substring(0, 200), hint: hint });
+      }
+      if (!asked.found) return answer('not-found', false, '', asked.no);
+      if (asked.code) return answer('no-field', false, '', 'This is a code editor, which keeps its text outside the page. Ask it with safari_evaluate.');
 
-      var expected = '${exp}';
+      // The field that the element stands for: a label's, or the only one in a component. A component with a value of its own
+      // is asked for that, unless a box is in it: its value does not say whether it is checked. A button and a list item have
+      // a value too, which nobody types
+      var el = asked.found;
+      var value = /^(BUTTON|LI)$/.test(el.tagName) ? undefined : el.value;
+      if (asked.el && (value === undefined || isBox(asked.el))) { el = asked.el; value = el.value; }
+      function fieldHeld() {
+        var it = fieldHolds({ el: el, alone: asked.alone, type: el.tagName === 'INPUT' ? el.type : '' }, expected);
+        // Detect React store/_valueTracker mismatch — common Featured.com / Next.js RSC bug
+        if (!it.match && !isBox(el) && el._valueTracker && typeof el._valueTracker.getValue === 'function') {
+          var tracked = String(el._valueTracker.getValue());
+          if (tracked !== el.value) it.hint += (it.hint ? ' ' : '') + 'React _valueTracker out of sync (tracked=' +
+            (isSensitiveField(el.type, el.getAttribute('autocomplete')) ? maskValue(tracked) : quoted(tracked)) + ')';
+        }
+        return answer('input', it.match, it.actual, it.hint);
+      }
+      // A search box in an editor, or a check box in its task list, is asked for itself
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || isBox(el)) return fieldHeld();
+
       function editorHolds(mode, text, exact) {
         var hint = textDiff(expected, text, exact);
-        var actual = exact ? text : text.replace(/[^\\S\\n]*\\n\\s*/g, '\\n').trim();
-        return JSON.stringify({ match: !hint, mode: mode, actual: actual.substring(0, 200), expected: expected.substring(0, 200), hint: hint || undefined });
+        return answer(mode, !hint, exact ? text : text.replace(/[^\\S\\n]*\\n\\s*/g, '\\n').trim(), hint || undefined);
       }
 
       // ProseMirror — check view state, not DOM
-      var pm = el.closest && el.closest('.ProseMirror') || el.querySelector && el.querySelector('.ProseMirror');
+      var pm = el.closest('.ProseMirror') || el.querySelector('.ProseMirror');
       if (pm) {
         var v = (pm.pmViewDesc && pm.pmViewDesc.view) || (pm.cmView && pm.cmView.view) || null;
         if (!v) {
@@ -3520,7 +3542,7 @@ export async function verifyState({ selector, expected, ref }) {
       }
 
       // Lexical — read editor state
-      var lexEl = el.closest && el.closest('[data-lexical-editor="true"]');
+      var lexEl = el.closest('[data-lexical-editor="true"]');
       var lex = lexEl && lexEl.__lexicalEditor;
       if (!lex) {
         var lc = el; for (var li = 0; li < 15 && lc; li++) { if (lc.__lexicalEditor) { lex = lc.__lexicalEditor; break; } lc = lc.parentElement; }
@@ -3538,7 +3560,7 @@ export async function verifyState({ selector, expected, ref }) {
       }
 
       // CodeMirror 6 — the page holds only the lines on show, the state all of them. White space is part of the code
-      var cm = el.closest && el.closest('.cm-editor');
+      var cm = el.closest('.cm-editor');
       var cmContent = cm && cm.querySelector('.cm-content');
       var cmView = cmContent && (cmContent.cmView || cmContent.cmTile);
       cmView = cmView && cmView.view;
@@ -3546,8 +3568,7 @@ export async function verifyState({ selector, expected, ref }) {
 
       // Closure (Medium and similar) — check what the element shows (Closure mutates DOM directly)
       var isClosure = Object.keys(el).some(function(k){return k.indexOf('closure_uid_')===0;}) || location.hostname.indexOf('medium.com') >= 0;
-      // An input of such a page is an input: its text is no part of the page's
-      if (isClosure && el.value === undefined) {
+      if (isClosure && value === undefined) {
         return editorHolds('closure', shownText(el));
       }
 
@@ -3555,35 +3576,8 @@ export async function verifyState({ selector, expected, ref }) {
       if (el.isContentEditable) {
         return editorHolds('contenteditable', el.querySelector('[data-slate-placeholder]') ? '' : shownText(el));
       }
-      if (el.value === undefined) {
-        return JSON.stringify({ match: false, mode: 'no-field', actual: '', expected: expected.substring(0, 200), hint: 'This ' + el.tagName +
-          ' is no field, and no editor that can be asked for its text. Name the element that takes the typing.' });
-      }
-
-      // Standard input/textarea/select
-      var actualVal = String(el.value);
-      var match = actualVal === expected;
-      // Of a field that holds a secret, not even the place where a guess goes wrong
-      var open = __mcpValue(el, 'x') === 'x';
-      var hint = open ? textDiff(expected, actualVal, true) : '';
-      // A list is chosen from by the words it shows. A stand-in with its options is asked in the same way, so nothing moves
-      // on the page: the words hold when the option they name says and sends what the chosen one does
-      var chosen = el.tagName === 'SELECT' && el.options[el.selectedIndex];
-      if (chosen && expected && !match) {
-        var none = function(){};
-        var asked = { tagName: 'SELECT', options: el.options, selectedIndex: -1, matches: none, focus: none, closest: none, dispatchEvent: none };
-        __mcpChooseOption(asked, expected);
-        var meant = el.options[asked.selectedIndex];
-        var says = function(o){ return (o.label || o.text || '').replace(/\\s+/g, ' ').trim(); };
-        match = !!meant && meant.value === actualVal && says(meant) === says(chosen);
-        hint = match || !open ? '' : 'The list shows ' + JSON.stringify(says(chosen).substring(0, 60)) + ', which sends ' + JSON.stringify(actualVal.substring(0, 60)) + '.';
-      }
-      // Detect React store/_valueTracker mismatch — common Featured.com / Next.js RSC bug
-      if (!match && el._valueTracker && typeof el._valueTracker.getValue === 'function') {
-        var tracked = el._valueTracker.getValue();
-        if (tracked !== actualVal) hint += (hint ? ' ' : '') + 'React _valueTracker out of sync (tracked=' + JSON.stringify(__mcpValue(el, tracked).substring(0, 60)) + ')';
-      }
-      return JSON.stringify({ match: match, mode: 'input', actual: __mcpValue(el, actualVal).substring(0, 200), expected: expected.substring(0, 200), hint: hint });
+      if (value !== undefined) return fieldHeld();
+      return answer('no-field', false, '', 'This ' + el.tagName + ' is no field, and no editor that can be asked for its text. Name the element that takes the typing.');
     })()`
   );
 }
@@ -3622,88 +3616,45 @@ export async function selectOption({ selector, value, ref }) {
 export async function reactSelectSet({ selector, ref, value }) {
   await ensureHelpers();
   if (value === undefined || value === null) throw new Error("reactSelectSet requires 'value' (option label)");
-  let finder;
-  if (ref) {
-    const safeRef = escJsSingleQuote(ref);
-    finder = `mcpFindRef('${safeRef}')`;
-  } else if (selector) {
-    const sel = escJsSingleQuote(selector);
-    finder = `mcpQuerySelectorDeep('${sel}')`;
-  } else {
-    throw new Error("reactSelectSet requires 'ref' or 'selector'");
+  const at = _atList("reactSelectSet", { selector, ref });
+  const said = await runJS(`${at}return window.mcpReactSelectSet(el,'${escJsSingleQuote(value)}');})()`);
+  let answer = null;
+  try { answer = JSON.parse(said); } catch {}
+  if (!answer?.ok) return said;
+  // The page may refuse a choice, and React draws the list anew only a moment after it was handed one. So the list is asked
+  // what it shows before anybody is told what is selected.
+  let shows = {};
+  for (const wait of [20, 80, 200, 300]) {
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    shows = await runJS(`${at}return window.mcpReactSelectShows(el,'${escJsSingleQuote(answer.selected)}');})()`).then(JSON.parse).catch(() => ({}));
+    if (shows.it !== false) break;
   }
-  const safeValue = String(value).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
-  const js = `(function(){var el=${finder};if(!el)return JSON.stringify({ok:false,error:'element not found'});return window.mcpReactSelectSet(el,'${safeValue}');})()`;
-  return runJS(js);
+  if (shows.it === false && shows.chosen.length) {
+    return JSON.stringify({ ok: false, error: `The list was handed "${answer.selected}" and shows "${shows.chosen.join(", ")}": the page has not taken the choice.` });
+  }
+  if (shows.it === false) answer.note = "The list shows no choice now. Some pages take a choice and empty the list, others refuse it: look at the page.";
+  if (shows.several) answer.chosen = shows.chosen;
+  return JSON.stringify(answer);
 }
 
 export async function reactSelectListOptions({ selector, ref }) {
   await ensureHelpers();
-  let finder;
-  if (ref) {
-    const safeRef = escJsSingleQuote(ref);
-    finder = `mcpFindRef('${safeRef}')`;
-  } else if (selector) {
-    const sel = escJsSingleQuote(selector);
-    finder = `mcpQuerySelectorDeep('${sel}')`;
-  } else {
-    throw new Error("reactSelectListOptions requires 'ref' or 'selector'");
-  }
-  const js = `(function(){var el=${finder};if(!el)return JSON.stringify({ok:false,error:'element not found'});return window.mcpReactSelectListOptions(el);})()`;
-  return runJS(js);
+  return runJS(`${_atList("reactSelectListOptions", { selector, ref })}return window.mcpReactSelectListOptions(el);})()`);
 }
 
-export async function fillForm({ fields }) {
-  // Single JS call for ALL fields (instead of N separate osascript calls).
-  // Same React-state-sync logic as `fill`: _valueTracker reset, prototype-correct setter,
-  // InputEvent with inputType, composed events for shadow DOM, dialog-aware blur.
-  const fieldsJSON = JSON.stringify(fields.map(f => ({ s: f.selector, v: f.value })));
-  return runJS(
-    `(function(){
-      ${PAGE_CHOOSE_JS}
-      var fields = ${fieldsJSON};
-      var results = [];
-      fields.forEach(function(f) {
-        var el = document.querySelector(f.s);
-        if (!el) {
-          var roots = window.mcpCollectRoots ? window.mcpCollectRoots() : [document];
-          for (var ri = 0; ri < roots.length && !el; ri++) {
-            try { el = roots[ri].querySelector(f.s); } catch (_e) {}
-          }
-        }
-        if (!el) { results.push('Not found: ' + f.s); return; }
-        if (el.tagName === 'SELECT') { results.push(__mcpChooseOption(el, f.v)); return; }
-        el.focus();
-        var inDlg = !!(el.closest && el.closest('[role="dialog"]'));
-        if (el.isContentEditable) {
-          try {
-            var sel = window.getSelection();
-            if (sel) { var rng = document.createRange(); rng.selectNodeContents(el); sel.removeAllRanges(); sel.addRange(rng); }
-            document.execCommand('delete');
-          } catch (_seE) {}
-          document.execCommand('insertText', false, f.v);
-          el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-        } else {
-          var t = el._valueTracker; if (t) t.setValue('');
-          var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
-          var setter = Object.getOwnPropertyDescriptor(proto, 'value');
-          if (setter && setter.set) setter.set.call(el, f.v);
-          else el.value = f.v;
-          try { el.dispatchEvent(new InputEvent('input', { inputType: 'insertReplacementText', data: f.v, bubbles: true, composed: true, cancelable: true })); }
-          catch (_iE) { el.dispatchEvent(new Event('input', { bubbles: true, composed: true })); }
-          el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-          if (!inDlg) {
-            el.dispatchEvent(new Event('blur', { bubbles: true, composed: true }));
-            el.dispatchEvent(new Event('focusout', { bubbles: true, composed: true }));
-          }
-        }
-        var actual = el.value !== undefined ? String(el.value) : (el.textContent || '');
-        var match = actual === f.v || actual.indexOf(f.v.substring(0, 20)) >= 0;
-        results.push((match ? 'Filled' : 'PARTIAL') + ': ' + el.tagName + ' with "' + f.v.substring(0, 30) + '"');
-      });
-      return results.join('\\n');
-    })()`
-  );
+/** How a page script about a react-select list begins: with the element that is named, or the answer that there is none. */
+function _atList(tool, { selector, ref }) {
+  if (!ref && !selector) throw new Error(`${tool} requires 'ref' or 'selector'`);
+  const finder = ref ? `mcpFindRef('${escJsSingleQuote(ref)}')` : `mcpQuerySelectorDeep('${escJsSingleQuote(selector)}')`;
+  return `(function(){var el=${finder};if(!el)return JSON.stringify({ok:false,error:'element not found'});`;
+}
+
+// Every field in one script, instead of one call for each, and a second one that sees what they hold
+// (fill-fields.js). `editor` fills a rich text editor: the extension knows more of them than fill().
+const _editorOfOurs = (selector, value) => fill({ selector, value });
+export async function fillForm({ fields }, editor = _editorOfOurs) {
+  const filled = await fillFields(fields, { run: runJS, editor, wait: (ms) => new Promise(r => setTimeout(r, ms)) });
+  return filled.fields.map(({ line }) => line).join("\n");
 }
 
 // ========== KEYBOARD ==========
@@ -6686,7 +6637,8 @@ export function refSelector(ref) {
 // Execute multiple safari.js operations in a single tool call
 // Avoids round-trip overhead of calling tools one by one
 // script is a JSON array of steps: [{action: "navigate", args: {url: "..."}}, {action: "click", args: {selector: "..."}}, ...]
-export async function runScript({ steps, onStep, actions: overrides = {} }) {
+// `redact(action, result)` masks what a step's tool masks.
+export async function runScript({ steps, onStep, actions: overrides = {}, redact = (_action, result) => result }) {
   const results = [];
   for (const step of steps) {
     const { action, args = {} } = step;
@@ -6726,7 +6678,8 @@ export async function runScript({ steps, onStep, actions: overrides = {} }) {
         results.push({ action, error: `Unknown action: ${action}` });
         continue;
       }
-      const result = await fn(args);
+      // Masked before the cut: an address that the cut went through was no longer seen as one, and came out in clear.
+      const result = redact(action, await fn(args));
       results.push({ action, result: typeof result === "string" ? result.substring(0, 2000) : result });
     } catch (err) {
       results.push({ action, error: err.message });
@@ -7206,7 +7159,29 @@ export async function extractTables({ selector, limit = 10 }) {
       });
       // What a cell shows: a <br> parts two words, and a style sheet or a hidden key to sort by is none. The cell itself may
       // be hidden, as a column that a narrow window leaves out.
-      function cells(tr) { return [...tr.cells].map(function(cell){ return [...cell.childNodes].map(shownText).join('').replace(/\\s+/g, ' ').trim(); }); }
+      function words(cell) { return [...cell.childNodes].map(shownText).join('').replace(/\\s+/g, ' ').trim(); }
+      // The rows as they are read, so that a value is told in the column it stands in: a cell that reaches down belongs to
+      // each row it reaches, and one that reaches over several columns leaves the others empty.
+      function lines(rows) {
+        var above = [], part = null;
+        return rows.map(function(tr) {
+          var line = [], at = 0;
+          if (tr.parentNode !== part) above = [];
+          part = tr.parentNode;
+          above.forEach(function(cell, column) { if (cell.left-- > 0) line[column] = cell.text; });
+          [...tr.cells].forEach(function(cell) {
+            while (at in line) at++;
+            var left = (cell.rowSpan || Infinity) - 1;
+            for (var column = 0; column < cell.colSpan; column++, at++) {
+              var text = column ? undefined : words(cell).substring(0, 200);
+              if (text !== undefined) line[at] = text;
+              if (left) above[at] = { text: text, left: left };
+            }
+          });
+          while (line.length && line[line.length - 1] === undefined) line.pop();
+          return Array.from(line, function(text) { return text === undefined ? '' : text; });
+        });
+      }
       return JSON.stringify([...tables].slice(0, ${Number(limit)}).map(function(table, ti) {
         // The table's own rows, those of its head first, and not those of a table inside one of its cells.
         var rows = [...table.rows];
@@ -7215,8 +7190,8 @@ export async function extractTables({ selector, limit = 10 }) {
         var head = table.tHead ? table.tHead.rows.length : 0;
         if (!head && rows[0] && rows[0].cells.length && [...rows[0].cells].every(function(cell){ return cell.tagName === 'TH'; })) head = 1;
         return {
-          index: ti, headers: rows.slice(0, head).flatMap(cells),
-          rows: rows.slice(head, head + 100).map(function(tr){ return cells(tr).map(function(text){ return text.substring(0, 200); }); }),
+          index: ti, headers: rows.slice(0, head).flatMap(function(tr) { return [...tr.cells].map(words); }),
+          rows: lines(rows.slice(0, head + 100)).slice(head),
           rowCount: rows.length - head
         };
       }));
@@ -7579,35 +7554,7 @@ export async function doctor({ extension = null, provesProfile = false, pause = 
 // ========== FORM AUTO-DETECT ==========
 
 export async function detectForms() {
-  return runJS(
-    `(function(){
-      ${PAGE_FIELD_JS}
-      var forms = [...document.querySelectorAll('form')];
-      if (forms.length === 0) {
-        var inputs = document.querySelectorAll('input, textarea, select');
-        if (inputs.length > 0) {
-          return JSON.stringify([{
-            index: 0, action: '(no form tag)', method: '', fields: [...inputs].slice(0, 30).map(function(el) {
-              return { tag: el.tagName, type: el.type || '', name: el.name || '', id: el.id || '',
-                placeholder: el.placeholder || '', required: el.required, value: (__mcpValue(el, el.value) || '').substring(0, 50),
-                selector: el.id ? '#' + el.id : (el.name ? '[name="' + el.name + '"]' : el.tagName.toLowerCase() + '[type="' + el.type + '"]') };
-            })
-          }]);
-        }
-        return JSON.stringify([]);
-      }
-      return JSON.stringify(forms.map(function(form, i) {
-        var fields = [...form.querySelectorAll('input, textarea, select')].map(function(el) {
-          return { tag: el.tagName, type: el.type || '', name: el.name || '', id: el.id || '',
-            placeholder: el.placeholder || '', required: el.required, value: (__mcpValue(el, el.value) || '').substring(0, 50),
-            selector: el.id ? '#' + el.id : (el.name ? '[name="' + el.name + '"]' : el.tagName.toLowerCase()) };
-        });
-        return { index: i, action: form.action || '', method: form.method || 'GET', id: form.id || '',
-          fieldCount: fields.length, fields: fields.slice(0, 30),
-          hasSubmit: !!form.querySelector('[type="submit"], button:not([type])') };
-      }));
-    })()`
-  );
+  return runJS(`(function(){${PAGE_FORMS_JS}return JSON.stringify(listForms());})()`);
 }
 
 // ========== SCROLL TO ELEMENT ==========
@@ -7731,38 +7678,42 @@ export async function clickAndWait({ selector, text, waitFor: waitSelector, time
 }
 
 // Fill form + submit — common for login, search, etc.
-export async function fillAndSubmit({ fields, submitSelector }) {
-  // A load the form's own change or blur events start is the step's own load too.
-  const since = Date.now();
-  const filled = String(await fillForm({ fields }));
-  if (/^(?:Not found|Nothing was chosen):/m.test(filled)) {
-    throw new Error(`The form was not submitted, because a field did not take its value:\n${filled}\nThe other fields are filled. Correct that one and call again.`);
-  }
+export async function fillAndSubmit({ fields, submitSelector }, editor = _editorOfOurs) {
   const tab = await _sessionTab('fillAndSubmit');
+  // A load the form's own change or blur events start is the step's own load too.
+  tab.since = Date.now();
+  const selectors = Array.from(fields, (field) => field.selector);
   // The submit click runs in the tab the polls below watch, in a page that still carries the
   // session's marker (_inTab). A click that proved its tab by a scan of its own could submit in the
-  // tab at one index while the polls read the tab at another.
-  tab.since = since;
-  const selectors = Array.from(fields, (field) => field.selector);
-  const press = async () => {
-    await _mayAct(); // the fields are filled by now: a pause that began meanwhile keeps them from being sent
-    const answer = await _inTab(tab,
-      `(function(){${PAGE_SUBMIT_JS}return __mcpSubmitFields(${JSON.stringify(selectors)},${JSON.stringify(submitSelector || "")});})()`,
-      { markerOnly: true, timeout: 15000 }
-    );
-    try { return JSON.parse(answer) || {}; } catch { return {}; /* the page left before it could say which button it was */ }
-  };
-  let sent = await press();
-  // A page that checks what was typed switches its button on only then.
-  if (sent.off) {
-    await new Promise(r => setTimeout(r, 700));
-    sent = await press();
+  // tab at one index while the polls read the tab at another. It is in one script with the look
+  // that saw every field hold its value: nothing can change one in between.
+  const { fields: told, sent, went } = await fillFields(fields, {
+    run: async (script) => {
+      await _mayAct(); // a pause that begins while the fields are filled keeps them from being sent
+      return _inTab(tab, script, { markerOnly: true, timeout: 15000 });
+    },
+    editor,
+    wait: (ms) => new Promise(r => setTimeout(r, ms)),
+    last: `${PAGE_SUBMIT_JS}return JSON.stringify({told:told,sent:JSON.parse(__mcpSubmitFields(${JSON.stringify(selectors)},${JSON.stringify(submitSelector || "")}))});`,
+  });
+  if (!sent) {
+    const lines = told.map(({ line }) => line).join("\n");
+    if (went) {
+      throw new Error(`No button was pressed: ${went}.\n${lines}\nIt may have sent them by itself: look at it with safari_snapshot before you send anything again.`);
+    }
+    const others = told.some(({ state }) => /^(kept|shown|done)$/.test(state));
+    const why = told.every(({ state }) => /^(kept|shown|gone|done)$/.test(state)) ? "is gone from the page since it was filled" : "did not take its value";
+    throw new Error(`The form was not submitted, because a field ${why}:\n${lines}\n` +
+      `${others ? "The other fields are filled. " : ""}Correct what is not and call again, or press the button with safari_click if the form is right as it is.`);
   }
   const written = `Filled: ${selectors.join(", ")}`;
+  // A page may have switched its button off because it sends by itself. A button pressed after that sends a second time.
+  if (sent.off) {
+    throw new Error(`No button was pressed: ${sent.no}.\n${written}\nThe page wants something else first, or it has sent them by itself: ` +
+      "look at it with safari_snapshot, and press the button with safari_click only when nothing was sent.");
+  }
   if (sent.no) {
-    throw new Error(`Nothing was submitted: ${sent.no}.\n${written}\n${sent.off
-      ? "The page wants something else first: see what with safari_snapshot, then press the button with safari_click."
-      : "Say which button sends them with submitSelector, or click it with safari_click."}`);
+    throw new Error(`Nothing was submitted: ${sent.no}.\n${written}\nSay which button sends them with submitSelector, or click it with safari_click.`);
   }
   if (sent.held) {
     throw new Error(`Nothing was submitted: ${sent.clicked} was pressed, but the browser holds the form back while a field is not valid: ${sent.held}.\n${written}\nCorrect that field and call again.`);
@@ -7770,7 +7721,8 @@ export async function fillAndSubmit({ fields, submitSelector }) {
   // Wait for navigation/reload — polled from Node (`do JavaScript` can't await).
   await new Promise(r => setTimeout(r, 300));
   const page = await _pollReadyAndRead(tab);
-  try { return JSON.stringify({ ...JSON.parse(page), clicked: sent.clicked }); } catch { return page; }
+  const shown = told.filter(({ state }) => state === "shown").map(({ line }) => line.replace(/^Filled: /, ""));
+  try { return JSON.stringify({ ...JSON.parse(page), clicked: sent.clicked, ...(shown.length ? { filled: shown } : {}) }); } catch { return page; }
 }
 
 // Full page analysis — extracts everything in ONE call
