@@ -82,9 +82,9 @@
       .replace(/\s*\(\d+\)$/, "").replace(/ /g, "\u00a0");
   }
 
-  function agentName(value, say) {
+  function agentName(value, say, inside = false) {
     const name = plain(value, 20); // the tag fits one line
-    if (!name) return say("agent_unknown");
+    if (!name) return say(inside ? "agent_unknown_inside" : "agent_unknown");
     return name.toLowerCase() === "claude" ? say("agent_claude") : apart(name);
   }
 
@@ -120,9 +120,8 @@
     const say = speaker(message);
     const link = connection.link || (status ? "live" : "moment");
     const live = link === "live" && status !== null && typeof status === "object";
-    const agent = live
-      ? agentName(status.agent || onlyName(status.jobs), say)
-      : agentName(connection.agent || "Claude", say);
+    const called = live ? status.agent || onlyName(status.jobs) : connection.agent || "Claude";
+    const agent = agentName(called, say);
 
     const view = {
       kind: "moment", sentence: "", detail: "", lead: "", primary: null, or: "", secondary: null,
@@ -131,7 +130,7 @@
       lang, dir: RIGHT_TO_LEFT.has(lang) ? "rtl" : "ltr",
     };
     const button = (act, label, extra = {}) => ({ act, label: say(label), main: false, ...extra });
-    const goOn = (act, extra = {}) => ({ act, label: say("go_on", joined(agent, lang)), main: false, ...extra });
+    const goOn = (act, extra = {}) => ({ act, label: say("go_on", joined(agentName(called, say, true), lang)), main: false, ...extra });
     const tell = (kind, sentence, detail = "") => Object.assign(view, { kind, sentence, detail });
     const kit = { say, agent, tagged: tag(agent), button, goOn, tell, view, connection, page, now, seenAt, lang, locale };
 

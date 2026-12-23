@@ -152,7 +152,7 @@ test("the panel in Safari’s toolbar uses the same words", { skip: "resting" in
     const found = said.get(alike(panel.en[english].message)), hebrew = found && form(found.hebrew, name ?? found.name);
     if (!hebrew || plain(hebrew) !== plain(panel.he[key].message)) wrong.push({ key, panel: panel.he[key].message, app: hebrew ?? missing });
   };
-  for (const key of ["agent_claude", "agent_unknown", "resting", "resting_ready", "working_some", "working_one", "working_many",
+  for (const key of ["agent_claude", "agent_unknown", "agent_unknown_inside", "resting", "resting_ready", "working_some", "working_one", "working_many",
     ...["opening", "reading", "looking", "clicking", "filling", "waiting", "running"].flatMap((doing) => [`now_${doing}`, `job_${doing}`]), "job_page",
     "more_one", "more_many", "ask", "ask_on", "asks_one", "asks_many", "others", "stopped_you", "stopped_until", "stopped_focus", "held_one", "held_many", "pages_kept",
     "trouble", "trouble_no_extension", "trouble_asleep", "trouble_not_paired", "trouble_safari_closed", "trouble_tried", "left_one", "left_many", "leftover_one", "leftover_many",

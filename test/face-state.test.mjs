@@ -69,6 +69,7 @@ const EXPECTED = {
   "stopped by the person": ["You stopped it. Safari is yours. Whenever you like, [!let Claude go on]", "3 jobs are waiting", "paused", ""],
   "stopped, with nothing waiting": ["You stopped it. Safari is yours. Whenever you like, [!let Claude go on]", "The pages stayed as they were", "paused", ""],
   "stopped for a while": ["You stopped it until 3:15 PM. Safari is yours. Whenever you like, [!let Claude go on]", "One job is waiting", "paused", ""],
+  "stopped, with agents of different names": ["You stopped it. Safari is yours. Whenever you like, [!let the agent go on]", "One job is waiting", "paused", ""],
   "stopped, with a question open": ["You stopped it. Safari is yours. Whenever you like, [!let Claude go on]", "One job is waiting", "paused", ""],
   "stopped, and Safari cannot be reached": ["You stopped it. Safari is yours. Whenever you like, [!let Claude go on]", "The pages stayed as they were", "paused", ""],
   "stopped, where Safari asks on every site": ["You stopped it. Safari is yours. Whenever you like, [!let Claude go on]", "The pages stayed as they were", "paused", ""],
@@ -135,6 +136,7 @@ test("a Hebrew word that is written in one with the agent's name fits a name in 
   const go = (agent) => bare(see({ ...sample("stopped by the person").status, agent }, { lang: "he" }).primary.label);
   assert.equal(go("Claude"), "\u05e9\u05e7\u05dc\u05d5\u05d3 \u05d9\u05de\u05e9\u05d9\u05da");
   assert.equal(go("Cursor"), "\u05e9\u2011Cursor \u05d9\u05de\u05e9\u05d9\u05da");
+  assert.equal(go(null), "\u05e9\u05d4\u05e1\u05d5\u05db\u05df \u05d9\u05de\u05e9\u05d9\u05da");
   assert.equal(joined("Cursor", "en"), "Cursor");
   assert.equal(joined("\u2068Cursor\u2069", "he"), "\u2011\u2068Cursor\u2069");
 });
