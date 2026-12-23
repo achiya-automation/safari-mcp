@@ -23,16 +23,16 @@ export function plainText(text) {
 
 /**
  * The numbers that a text can mean, written as a script writes them. None, one, or two: "1,200" is 1200 to one half of the
- * world and 1.2 to the other, whose reading comes second. With `loose` a word may stand on each side: "1,200 km".
+ * world and 1.2 to the other, whose reading comes second. With `loose` a unit may stand beside it, as a page writes one:
+ * "1,200 km", "30 days", "Rs 1,200". "12 Main Street" is no such number, and neither is "5K".
  */
 export function readNumbers(text, loose) {
   const all = plainText(text);
   if (/^-?\d+(\.\d+)?e[-+]?\d+$/i.test(all)) return [all];
   const [, before, body, after] = /^(\D*?)([.,]?\d(?:.*\d)?)(\D*)$/.exec(all) || [];
-  const money = /^(?:[\s%+.,-]|\p{Sc}|\b[A-Z]{3}\b)*$/u;
-  /* The 12 of "12 Main Street" is no amount. */
-  const unit = (text) => money.test(text) || (loose && text.split(" ").filter((word) => /\p{L}/u.test(word)).length < 2);
-  if (!body || !unit(before) || !unit(after)) return [];
+  const money = /^(?:[\s%.,-]|\p{Lu}{0,3}\p{Sc}|\b[A-Z]{3}\b)*$/u;
+  const unit = (side) => money.test(loose ? side.replace(/[\p{Ll}\p{Lo}\p{M}"'\u05F4]+|\p{Lu}\p{L}(?!\p{L})/u, "") : side);
+  if (!body || !unit(before.replace("+", "")) || !unit(after)) return [];
   const sign = before.includes("-") ? "-" : "";
   const number = body.replace(/(\d)[ '\u2019](?=\d{3}(?!\d))/g, "$1");
   const marks = number.replace(/\d/g, "");
@@ -59,9 +59,10 @@ export function bareNumber(number) {
 
 /**
  * The day and the time that a text names: { days: ["2026-12-25"], time: "14:30", zone: "" }. There are two days when nobody
- * can tell the day from the month, as in 3/4/2026: first the one that begins with the day.
+ * can tell the day from the month, as in 3/4/2026: first the one that begins with the day. When the year is known, a text may
+ * leave it out, or half of it: "Fri, Dec 25", "12/25/26".
  */
-export function readWhen(text, languages, year4) {
+export function readWhen(text, languages, known = "") {
   const pad = (some) => String(some).padStart(2, "0");
   let rest = plainText(text).replace(/\u05D0\u05D7\u05D4["'\u05F4]+\u05E6/, "pm").replace(/\u05DC\u05E4\u05E0\u05D4["'\u05F4]+\u05E6/, "am");
   let time = "";
@@ -82,18 +83,18 @@ export function readWhen(text, languages, year4) {
   const year = /^\D*(\d{4})\s?[-/.\u5E74\uB144]\s?(\d{1,2})\s?[-/.\u6708\uC6D4]\s?(\d{1,2})\D*$/.exec(rest);
   const short = /^\D*(\d{1,2})\s?([-/.])\s?(\d{1,2})\s?\2\s?(\d{4}|\d{2})\D*$/.exec(rest);
   if (year) days = [day(year[1], year[2], year[3])];
-  else if (short) {
-    const [, a, mark, b, y2] = short;
-    const y = y2.length < 4 ? year4 && `20${y2}` : y2;
-    if (!y) return { days: [], time, zone: (clock && clock[6]) || "" };
+  else if (short && (known || short[4].length > 2)) {
+    const [, a, mark, b, end] = short;
+    const y = end.length > 2 ? end : known.slice(0, 2) + end;
     /* With dots the day always comes first. */
     days = [day(y, b, a), day(y, a, b)].filter(Boolean).slice(0, mark === "." ? 1 : 2);
   } else {
     const numbers = rest.match(/\d+/g) || [];
-    const y = numbers.find((one) => one.length === 4) || (numbers.length === 1 && year4);
+    const said = numbers.find((one) => one.length === 4);
+    const y = said || known;
     const d = numbers.find((one) => one.length < 3);
     const months = new Set();
-    for (const word of ((numbers.length === 2 || (numbers.length === 1 && year4)) && y && d && rest.toLowerCase().match(/\p{L}[\p{L}\p{M}]{2,}/gu)) || []) {
+    for (const word of (numbers.length === (said ? 2 : 1) && y && d && rest.toLowerCase().match(/\p{L}[\p{L}\p{M}]{2,}/gu)) || []) {
       /* Hebrew writes "in December" as one word. */
       const own = [word, word.replace(/^\u05D1/, "")].filter((one) => one.length > 2);
       for (const language of languages) for (const beside of [undefined, "numeric"]) {
@@ -111,54 +112,54 @@ export function readWhen(text, languages, year4) {
 }
 
 /**
- * Whether a text field still holds what it was given: "kept", "shown" in the page's own way (1,200.50, 050-1234567, spaces in
- * a card number), or "lost". An amount goes by what it is worth: 120050 has all the digits of 1200.50, and is another one.
- * With `letters` only numbers and dates may be written in another way, and words are the same letter by letter.
+ * Whether a text field holds what it was given: "kept", "shown" in the page's own way (1,200.50, 050-1234567, spaces in a card
+ * number), or "lost". What is not plainly the same is lost: then nothing is sent, and the answer says what the field shows.
+ * With `letters` words have to be the same letter by letter, and only numbers and dates may be written in another way.
  */
 export function sameText(wanted, held, { password, phone, comma, languages, letters }) {
   if (held === wanted.replace(/\r\n?/g, "\n")) return "kept";
-  if (password) return "lost";
   const [asked, now] = [wanted, held].map((text) => plainText(text).toLowerCase());
-  const words = letters && asked.replace(/\P{L}/gu, "").length >= asked.replace(/\D/g, "").length;
-  if (!words && asked.replace(/ /g, "") === now.replace(/ /g, "")) return "shown";
-  if (!asked || !now) return "lost";
-  /* What begins with a zero is no amount but a phone number, a postcode or an ID. */
+  if (password || !asked || !now) return "lost";
+  const bare = (text) => text.replace(/[^\p{L}\p{N}]/gu, "");
+  const [a, b] = [bare(asked), bare(now)];
+
+  /* The country in front of a phone number, or the zero that stands for it at home. */
+  const [one, other] = [a, b].map((text) => text.replace(/^0+/, "")).sort((x, y) => x.length - y.length);
+  if ((phone || /^\+/.test(asked) || /^\+/.test(now)) && /^\d{7,}$/.test(one) && /^\d+$/.test(other) && other.endsWith(one) &&
+      other.length - one.length < 4) return "shown";
+
+  /* What begins with a zero is no amount but a postcode or an ID. */
   const worth = /^\D*0\d/.test(asked) ? [] : readNumbers(wanted);
-  const shows = readNumbers(held, true);
-  const [mineCoin, itsCoin] = [wanted, held].map((text) => /\p{Sc}/u.exec(plainText(text))?.[0] || /(?<!\p{L})[A-Z]{3}(?!\p{L})/u.exec(plainText(text))?.[0] || "");
-  const many = (text) => (/\d\s?(k|m|mio|mn|bn|b|tsd|mrd|thousand|million|billion|\u05D0\u05DC\u05E3|\u05DE\u05D9\u05DC\u05D9\u05D5\u05DF)(?!\p{L})/iu.exec(plainText(text)) || ["", ""])[1].toLowerCase();
-  if (worth.length && shows.length && many(wanted) !== many(held)) return "lost";
-  if (mineCoin && itsCoin && mineCoin !== itsCoin && mineCoin.length === itsCoin.length) return "lost";
-  if (worth.length && shows.length && !(letters && !readNumbers(held).length && !/^[^\p{L}]*\d[^\p{L}]*\p{Ll}{1,3}\.?$/u.test(plainText(held)))) {
+  const shows = readNumbers(held, !letters);
+  if (worth.length && shows.length) {
+    const [mineIn, itsIn] = [wanted, held].map((text) => (/\p{Lu}{0,3}\p{Sc}|\b[A-Z]{3}\b/u.exec(plainText(text)) || [""])[0]);
+    if (mineIn && itsIn && mineIn !== itsIn) return "lost";
     const mine = worth.length > 1 && comma ? 1 : 0;
     /* Two numbers with two readings each are read in one way: 1.200 did not stay what it was when it became 1,200. */
     const its = worth.length > 1 && shows.length > 1 ? [shows[mine]] : shows;
     return its.map(bareNumber).includes(bareNumber(worth[mine])) ? "shown" : "lost";
   }
-  if (asked.startsWith(now) && /\p{L}/u.test(asked.slice(now.length))) return "lost";
+
   if (asked.length < 40) {
     const when = readWhen(wanted, languages);
-    const then = readWhen(held, languages, when.days[0] && when.days[0].slice(0, 4));
+    const then = readWhen(held, languages, letters ? "" : (when.days[0] || "").slice(0, 4));
     const sameDay = when.days.length === then.days.length ? when.days[0] === then.days[0] : when.days.length === 1 && then.days.includes(when.days[0]);
     if ((when.days.length || when.time) && sameDay && when.time === then.time && when.zone === then.zone) return "shown";
   }
   /* The month in which a card ends. */
   const ends = (text) => { const [, m, y] = /^(\d{1,2}) ?\/ ?(?:20)?(\d{2})$/.exec(text) || []; return m && `${Number(m)}/${y}`; };
   if (ends(asked) && ends(asked) === ends(now)) return "shown";
-  const bare = (text) => text.replace(/[^\p{L}\p{N}]/gu, "");
-  const [a, b] = [bare(asked), bare(now)];
-  /* Marks that the page has put in take nothing away. Marks that it has taken out do, but not from a number. */
-  if (!words && a === b && (a === asked.replace(/ /g, "") || (!asked.includes("@") && !/[<>:]/.test(asked) && a.replace(/\D/g, "").length > 5 && a.replace(/\D/g, "").length * 2 >= a.length))) return "shown";
-  if (phone || /^\+/.test(asked) || (/^0[1-9]/.test(asked) && bare(now).replace(/^0+/, "").length > bare(asked).replace(/^0+/, "").length)) {
-    /* The country in front of the number, or the zero that stands for it at home. */
-    const [one, other] = [a, b].map((text) => text.replace(/^0+/, "")).sort((x, y) => x.length - y.length);
-    if (/^\d{7,}$/.test(one) && /^\d+$/.test(other) && other.endsWith(one) && other.length - one.length < 4 &&
-        (phone || a !== `0${b}`)) return "shown";
-  }
-  if (!letters && /\p{L}/u.test(asked) && !/\d/.test(asked) && now.startsWith(asked) && /^ ?[,(]/.test(now.slice(asked.length))) return "shown";
-  const site = (text) => text.replace(/^https?:\/\/|\/$/g, "");
-  const around = site(now).split(site(asked));
-  return !words && around.length === 2 && !/[\p{L}\p{N}]/u.test(around.join("")) ? "shown" : "lost";
+
+  if (letters && asked.replace(/\P{L}/gu, "").length >= asked.replace(/\D/g, "").length) return "lost";
+  const [mineTight, itsTight] = [asked, now].map((text) => text.replace(/ /g, ""));
+  /* Marks that the page has put in take nothing away. Marks that it has taken out do, 1/2 is not 12, but for a long number
+     such as that of a card. */
+  if (mineTight === itsTight || (a === b && (a === mineTight || /^(?:[ ()+./-]*\d){6,}$/.test(asked)))) return "shown";
+  /* A place that the page completes: "Tel Aviv, Israel", "London (LHR)". */
+  if (/\p{L}/u.test(asked) && now.startsWith(asked) && /^ ?[,(]/.test(now.slice(asked.length))) return "shown";
+  /* What stands before the field already, or behind it: @ann, #news, https://example.com/ */
+  const core = (text) => text.replace(/^(?:https?:\/\/|[@#])|[/,;]$/g, "");
+  return core(asked) === core(now) ? "shown" : "lost";
 }
 
 // ---------- what a field takes ----------

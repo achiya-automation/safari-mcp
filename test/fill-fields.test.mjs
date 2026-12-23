@@ -31,6 +31,11 @@ test("a number is read as people write it, and only a number is", () => {
   reads("1.200", "1.200", "1200");
   for (const none of ["", "five", "12 items", "1/2", "1-2", "14:30", "192.168.1.1", "1,2,3", "1,200.50.3"]) reads(none);
   for (const [one, other] of [["01200.50", "1200.5"], ["1200.00", "1200"], ["-0", "0"], ["1e3", "1000"]]) assert.equal(bareNumber(one), bareNumber(other));
+  reads("R$ 1.200,50", "1200.50");
+  for (const none of ["18+", "<5", "5K", "30 days", "1200 kr"]) reads(none);
+  // What a page writes beside a number is a unit. A street, or a thousand, is not.
+  for (const shown of ["1200 kr", "Rs 1200", "1200 K\u010D", "1200 \u05E9\u05F4\u05D7", "$ 1200", "1200 km"]) assert.deepEqual(readNumbers(shown, true), ["1200"], shown);
+  for (const none of ["1200 Main Street", "1200 Oxford", "1200K", "\u22651200", "1200 days of rain"]) assert.deepEqual(readNumbers(none, true), [], none);
 });
 
 test("a day and a time are read in the forms people write them in", () => {
@@ -50,6 +55,9 @@ test("a day and a time are read in the forms people write them in", () => {
   reads("3/4/2026", ["2026-04-03", "2026-03-04"]);
   reads("3.4.2026", ["2026-04-03"]);
   for (const none of ["", "tomorrow", "31/2/2026", "25/12/26", "25:00", "9"]) reads(none, []);
+  // Of a day that was asked for the year is known, and a page may leave it out, or half of it.
+  for (const shown of ["Fri, Dec 25", "12/25/26", "25.12.26", "25 \u05D1\u05D3\u05E6\u05DE\u05D1\u05E8"]) assert.deepEqual(readWhen(shown, ["he-IL", "en"], "2026").days, ["2026-12-25"], shown);
+  assert.equal(readWhen("2026-12-25T14:30+02:00", ["en"]).zone, "+02:00");
 });
 
 test("a value that the page writes in its own way is told from one that was lost", () => {
@@ -58,22 +66,26 @@ test("a value that the page writes in its own way is told from one that was lost
   };
   says("kept", [["Ann", "Ann"], ["", ""], ["one\r\ntwo", "one\ntwo"]]);
   says("shown", [
-    ["1200.50", "1,200.50"], ["1200.50", "\u20AA1,200.50"], ["1200.50", "1.200,50"], ["1200", "1,200.00"], ["5", "05"], ["30", "30 days"], ["1200", "1,200 km"],
-    ["0501234567", "050-1234567"], ["+972501234567", "050-123-4567"], ["4155550123", "(415) 555-0123"],
-    ["4111111111111111", "4111 1111 1111 1111"], ["12/2027", "12/27"], ["AB123CD", "AB-123-CD"],
-    ["2026-12-25", "25/12/2026"], ["2026-12-25", "Dec 25, 2026"], ["14:30", "2:30 PM"], ["3/4/2026", "03/04/2026"],
-    ["Ann Lee", " ann  lee"], ["ann", "@ann"], ["example.com", "https://example.com/"], ["Ann@Example.com", "ann@example.com"],
+    ["1200.50", "1,200.50"], ["1200.50", "\u20AA1,200.50"], ["1200.50", "1.200,50"], ["1200.50", "R$ 1.200,50"], ["1200", "1,200.00"], ["5", "05"], ["30", "30 days"], ["1200", "1,200 km"], ["25", "25%"],
+    ["0501234567", "050-1234567"], ["050-123-4567", "0501234567"], ["+972501234567", "050-123-4567"], ["0501234567", "+972 50-123-4567"], ["4155550123", "(415) 555-0123"], ["4155550123", "+14155550123"],
+    ["4111111111111111", "4111 1111 1111 1111"], ["4111-1111-1111-1111", "4111111111111111"], ["12/2027", "12/27"], ["1227", "12 / 27"], ["AB123CD", "AB-123-CD"], ["SW1A1AA", "SW1A 1AA"],
+    ["2026-12-25", "25/12/2026"], ["2026-12-25", "Dec 25, 2026"], ["2026-12-25", "Fri, Dec 25"], ["2026-12-25", "12/25/26"], ["14:30", "2:30 PM"], ["3/4/2026", "03/04/2026"],
+    ["Ann Lee", " ann  lee"], ["It's", "It\u2019s"], ["Tel Aviv", "Tel Aviv, Israel"], ["London", "London (LHR)"], ["Ann@Example.com", "ann@example.com"],
+    ["ann", "@ann"], ["@ann", "ann"], ["#ff8800", "ff8800"], ["example.com", "https://example.com/"], ["https://example.com", "example.com"],
   ]);
   says("lost", [
     ["1200.50", "12"], ["1200.50", "120050"], ["1200.50", "1,200"], ["1.200", "1,200"], ["-5", "5"], ["5", "-5"], ["1234", "12345"],
-    ["0501234567", "050123456"], ["4111111111111111", "4111 1111 1111 111"], ["012345678", "12345678"],
-    ["2026-12-25", "2026-12-26"], ["3/4/2026", "4/3/2026"], ["2:30 PM", "2:30"], ["2026-12-25 14:30", "25/12/2026"],
-    ["Ann Lee", "Ann"], ["Ann", "Ann Smith"], ["12", "12 Main Street"], ["Ann", ""], ["O'Brien", "OBrien"], ["C++", "C"], ["ann@example.com", "annexamplecom"], ["@ann", "ann"],
+    ["1/2", "12"], ["1-2", "12"], ["1.0.3", "103"], ["10:30", "1030"], ["v2.0", "v20"], ["<5", "5"], ["5", "5K"], ["10 USD", "10 EUR"], ["$10", "\u00A310"], ["10 USD", "10 \u20AC"],
+    ["0501234567", "050123456"], ["4111111111111111", "4111 1111 1111 111"], ["012345678", "12345678"], ["0012345678", "12345678"], ["+15551234567", "+445551234567"],
+    ["2026-12-25", "2026-12-26"], ["2026-12-25", "Dec 26"], ["3/4/2026", "4/3/2026"], ["2:30 PM", "2:30"], ["2026-12-25 14:30", "25/12/2026"], ["2026-12-25T14:30Z", "25/12/2026 14:30"],
+    ["Ann Lee", "Ann"], ["Ann", "Ann Smith"], ["12", "12 Main Street"], ["Ann", ""], ["O'Brien", "OBrien"], ["C++", "C"], ["ann@example.com", "annexamplecom"],
   ]);
   says("lost", [["pass Word", "pass word"]], { password: true });
+  says("shown", [["0501234567", "501234567"]], { phone: true });
   // Asked whether a text is there, words are the same letter by letter, and only numbers and dates may look different.
-  says("lost", [["Ann Lee", "Ann\u00A0Lee"], ["Ann Lee", "ann lee"], ["ann", "@ann"], ["example.com", "https://example.com"], ["AB123CD", "AB-123-CD"]], { letters: true });
-  says("shown", [["12 345", "12\u00A0345"], ["1200.50 USD", "$1,200.50"], ["25 December 2026", "25/12/2026"], ["4111111111111111", "4111 1111 1111 1111"], ["+972501234567", "050-123-4567"]], { letters: true });
+  says("lost", [["Ann Lee", "Ann\u00A0Lee"], ["Ann Lee", "ann lee"], ["ann", "@ann"], ["example.com", "https://example.com"], ["AB123CD", "AB-123-CD"], ["Tel Aviv", "Tel Aviv, Israel"],
+    ["5", "5 million"], ["5", "5K"], ["20", "20 Oxford"], ["30", "30 days"], ["10 USD", "10 EUR"], ["1/2", "12"], ["1-2", "12"], ["0012345678", "12345678"], ["2026-12-25", "Fri, Dec 25"]], { letters: true });
+  says("shown", [["12 345", "12\u00A0345"], ["1200.50", "$1,200.50"], ["25 December 2026", "25/12/2026"], ["4111111111111111", "4111 1111 1111 1111"], ["+972501234567", "050-123-4567"]], { letters: true });
 });
 
 // ---------- a form ----------
