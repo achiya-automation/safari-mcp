@@ -9,6 +9,10 @@
  *
  * These tests run the real sendContentCommand and the real bridge against one page. While
  * the page is busy, whatever the extension sends it waits in line and runs in order later.
+ *
+ * And a page can be gone when the fallback comes: its own script led the tab on in the middle
+ * of the click, or a moment before it. The next page has a "Continue" too, and it was pressed
+ * there as well. A page tells now whether it was the one that heard of the order.
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -24,11 +28,8 @@ const WAIT_MS = 20; // stands in for the 1.5 s
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const sent = (value) => JSON.parse(JSON.stringify(value)); // Safari copies what crosses over
 
-/**
- * first: who reaches the page first once it frees up, the bridge's "message" or the "fallback".
- * reply: "arrives", or how Safari loses it: "empty" (it resolves with nothing) or "never".
- */
-function busyPage({ first = "message", reply = "arrives", busy = true } = {}) {
+/** One page with the real bridge in it. What happens on it is written into `seen`, each word behind `name`. */
+function openPage(seen, name = "") {
   const { window } = new JSDOM(
     `<button id="buy">Buy</button><button id="off" aria-disabled="true">Off</button><a id="link" href="/next">Next</a><input id="name">`,
     { url: "http://localhost/start", runScripts: "outside-only", pretendToBeVisual: true }
@@ -37,9 +38,8 @@ function busyPage({ first = "message", reply = "arrives", busy = true } = {}) {
   window.document.elementFromPoint = () => null;
   window.Element.prototype.scrollIntoView = () => {};
   window.Element.prototype.getBoundingClientRect = () => ({ left: 0, top: 0, right: 90, bottom: 30, width: 90, height: 30 });
-  const seen = [];
   for (const [id, type] of [["buy", "click"], ["off", "click"], ["link", "click"], ["name", "input"], ["name", "change"]]) {
-    window.document.getElementById(id).addEventListener(type, () => seen.push(`${id} ${type}`));
+    window.document.getElementById(id).addEventListener(type, () => seen.push(`${name}${id} ${type}`));
   }
   const events = { addListener() {}, removeListener() {} };
   window.browser = {
@@ -47,6 +47,20 @@ function busyPage({ first = "message", reply = "arrives", busy = true } = {}) {
     storage: { local: { get: async () => ({ mcpEnabled: false }), set: async () => {} }, onChanged: events },
   };
   window.eval(COMMAND_CONTENT);
+  return window;
+}
+
+/**
+ * first: who reaches the page first once it frees up, the bridge's "message" or the "fallback".
+ * reply: "arrives", or how Safari loses it: "empty" (it resolves with nothing) or "never".
+ * asked: what Safari makes of the question whether a bridge listens: "arrives", or "lost".
+ * deaf: the page is open since before the extension was renewed. All of it is there, and its listener hears nothing.
+ * leaves: the page takes the order and makes way for the next one before it can answer.
+ */
+function busyPage({ first = "message", reply = "arrives", asked = "arrives", busy = true, deaf = false, leaves = false } = {}) {
+  const seen = [];
+  const window = openPage(seen);
+  const pages = [window];
 
   const line = []; // what waits for the page's main thread
   const enter = (from, task) => new Promise((resolve) => {
@@ -56,17 +70,19 @@ function busyPage({ first = "message", reply = "arrives", busy = true } = {}) {
   let injections = 0;
   const browser = {
     tabs: {
-      sendMessage: (_tab, message) => enter("message", () => new Promise((resolve) => {
-        window.__mcpContentCommandState.listener(sent(message), {}, (answer) => {
-          if (reply === "arrives") resolve(sent(answer));
-          if (reply === "empty") resolve(undefined);
+      sendMessage: (_tab, message) => (deaf ? Promise.resolve(undefined) : enter("message", () => new Promise((resolve) => {
+        const way = message.type === "mcp-content-ping" ? asked : reply;
+        pages.at(-1).__mcpContentCommandState.listener(sent(message), {}, (answer) => {
+          if (way === "arrives") resolve(sent(answer));
+          if (way === "empty" || way === "lost") resolve(undefined);
         });
-      })),
+        if (leaves && pages.length === 1) pages.push(openPage(seen, "next page: "));
+      }))),
     },
     scripting: {
       executeScript: ({ func, args }) => {
         injections++;
-        return enter("fallback", () => [{ result: sent(window.eval(`(${func})`)(...args)) }]);
+        return enter("fallback", () => [{ result: sent(pages.at(-1).eval(`(${func})`)(...args)) }]);
       },
     },
   };
@@ -74,16 +90,17 @@ function busyPage({ first = "message", reply = "arrives", busy = true } = {}) {
     const start = BACKGROUND.indexOf(opening);
     return BACKGROUND.slice(start, BACKGROUND.indexOf("\n}\n", start) + 2);
   };
-  const send = new Function("browser", "sleep", "crypto", "_PAGE_ANSWER_MS", "_PAGE_SILENT", [
+  const send = new Function("browser", "sleep", "crypto", "_PAGE_ANSWER_MS", "_PAGE_SILENT", "_PAGE_GONE", [
     HAND, cut("function _scriptArgs("), cut("function _withInjectionDeadline("), cut("async function execInTabIsolated("),
-    "return " + cut("async function sendContentCommand("),
-  ].join("\n"))(browser, sleep, globalThis.crypto, 10000, "the page is not answering");
+    cut("async function _contentBridgeListening("), "return " + cut("async function sendContentCommand("),
+  ].join("\n"))(browser, sleep, globalThis.crypto, 10000, "the page is not answering", "its page has gone");
 
   return {
     window, seen,
     injections: () => injections,
     async run(type, payload) {
       const result = send(1, type, payload, WAIT_MS);
+      result.catch(() => {}); // it is waited for below
       if (busy) {
         await sleep(WAIT_MS * 3); // the wait ends and the fallback joins the line
         assert.equal(line.length, 2, "both the message and the fallback wait for the page");
@@ -91,6 +108,7 @@ function busyPage({ first = "message", reply = "arrives", busy = true } = {}) {
         line.sort((a, b) => (a.from === first ? -1 : 0) - (b.from === first ? -1 : 0));
         for (const { run } of line.splice(0)) {
           run();
+          await sleep(1); // what follows from its answer
           this.between?.();
         }
       }
@@ -99,9 +117,11 @@ function busyPage({ first = "message", reply = "arrives", busy = true } = {}) {
       return answer;
     },
     close() {
-      window.__mcpContentCommandState.cleanup();
-      window.__mcpKeepaliveState.cleanup();
-      window.close();
+      for (const page of pages) {
+        page.__mcpContentCommandState.cleanup();
+        page.__mcpKeepaliveState.cleanup();
+        page.close();
+      }
     },
   };
 }
@@ -146,11 +166,31 @@ test("busy page: a disabled button is refused, not clicked by the fallback", () 
   assert.match(reply.result, /DISABLED/);
 }));
 
-for (const [type, payload, events] of [[...click("#buy"), ["buy click"]], [...fill, ["name input", "name change"]]]) {
-  test(`${type}: the bridge leaves alone what the fallback already did`, () => withPage({ first: "fallback" }, async (page) => {
+for (const [type, payload, events, words] of [
+  [...click("#buy"), ["buy click"], 'Clicked: BUTTON "Buy"'], [...fill, ["name input", "name change"], "Filled INPUT: 4 chars"],
+]) {
+  test(`${type}: a fallback that comes before the order leaves it to the bridge`, () => withPage({ first: "fallback" }, async (page) => {
+    assert.deepEqual(await page.run(type, payload), { ok: true, result: words });
+    assert.deepEqual(page.seen, events);
+  }));
+
+  test(`${type}: the bridge leaves alone what the fallback already did`, () => withPage({ first: "fallback", asked: "lost" }, async (page) => {
     const reply = await page.run(type, payload);
     assert.deepEqual(page.seen, events);
     assert.equal(reply.ok, true);
+    assert.match(reply.result, new RegExp(`^Scheduled ${type} \\(unconfirmed\\)`));
+  }));
+
+  for (const reply of ["empty", "never"]) {
+    test(`${type}: the page made way for the next one: that one is left alone, and nobody says that nothing happened (${reply})`, () => withPage({ reply, leaves: true, busy: false }, async (page) => {
+      await assert.rejects(page.run(type, payload), { message: "its page has gone" });
+      assert.deepEqual(page.seen, events);
+    }));
+  }
+
+  test(`${type}: a page that is open since before the extension was renewed is still worked on`, () => withPage({ deaf: true, busy: false }, async (page) => {
+    const reply = await page.run(type, payload);
+    assert.deepEqual(page.seen, events);
     assert.match(reply.result, new RegExp(`^Scheduled ${type} \\(unconfirmed\\)`));
   }));
 
@@ -166,13 +206,13 @@ for (const [type, payload, events] of [[...click("#buy"), ["buy click"]], [...fi
 
 // The caller looks in frames and closed shadow roots only when it hears "Element not found".
 for (const first of ["message", "fallback"]) {
-  test(`busy page: a target neither finds is a miss, not a click (${first} first)`, () => withPage({ first, reply: "empty" }, async (page) => {
+  test(`busy page: a target neither finds is a miss, not a click (${first} first)`, () => withPage({ first, asked: "lost", reply: "empty" }, async (page) => {
     assert.deepEqual(await page.run(...click("#elsewhere")), { ok: false, result: "Element not found" });
     assert.deepEqual(page.seen, []);
   }));
 }
 
-test("the fallback's miss sends the caller to the frames, so a late bridge must not act on its own find", () => withPage({ first: "fallback" }, async (page) => {
+test("the fallback's miss sends the caller to the frames, so a late bridge must not act on its own find", () => withPage({ first: "fallback", asked: "lost" }, async (page) => {
   const late = page.window.document.createElement("button");
   late.id = "late";
   late.addEventListener("click", () => page.seen.push("late click"));

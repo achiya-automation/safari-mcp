@@ -11,11 +11,13 @@
 //               opens in the page's own world alone, "WITHIN" when it stands in a frame of this one, or false
 // order.near    for words: not the thing with exactly these, but the nearest with these among others
 // order.frames  looks into the frames of this page as well, as far as they are of its own site
-// order.later   answers first and acts right behind the answer
+// order.later   answers first and acts right behind the answer. This is the way for a bridge that gave no answer
+// order.deaf    with it: the bridge of this page hears nothing any more
 // order.commandId, order.bridge   one order can come by two ways, and only one of them acts: see claimed()
 //
 // The answer is { ok, result } with words for the agent, or else { taken: true } when another way has done it,
-// { scheduled: true } for later, and { list: true } or { editor: true } for a fill that has a way of its own in background.js.
+// { scheduled: true } for later, { moved: true } when the page it was meant for has made way for this one, and
+// { list: true } or { editor: true } for a fill that has a way of its own in background.js.
 function mcpHand(order) {
   const { ref, selector, text, x, y } = order;
 
@@ -304,6 +306,9 @@ function mcpHand(order) {
     }
     return true;
   }
+  // The bridge of the page is told first. One that has not heard of this order stands in another page.
+  const bridge = globalThis.__mcpContentCommandState;
+  if (order.later && !order.deaf && bridge?.active && bridge.heard?.has(order.commandId) === false) return { moved: true };
   try {
     // The bridge claims what it has found, so that a miss leaves the others free to look. For them it is the other way
     // round: after their miss background.js looks in the frames, and a bridge that takes the order only now must not act

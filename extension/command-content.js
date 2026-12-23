@@ -483,9 +483,10 @@ _initializeMcpKeepalive();
 (() => {
   const previousCommandState = globalThis.__mcpContentCommandState;
   const commandEvent = browser.runtime.onMessage;
-  const heard = new Set(); // the runs this page was asked about, each right before its script was given to the page
+  const heard = new Set(); // what this page was told of: each click, each fill, and each script right before it came
   const commandState = {
     active: true,
+    heard, // for the hand that comes when this bridge was slow (hand.js)
     event: commandEvent,
     listener: null,
     cleanup() {
@@ -497,12 +498,10 @@ _initializeMcpKeepalive();
   const listener = (message, _sender, sendResponse) => {
     if (!commandState.active || globalThis.__mcpContentCommandState !== commandState) return false;
     if (!message) return false;
-    if (message.type === "mcp-content-click") {
-      sendResponse(handleClick(message.payload || {}));
-      return true;
-    }
-    if (message.type === "mcp-content-fill") {
-      sendResponse(handleFill(message.payload || {}));
+    if (message.type === "mcp-content-click" || message.type === "mcp-content-fill") {
+      const order = message.payload || {};
+      heard.add(order.commandId);
+      sendResponse(message.type === "mcp-content-click" ? handleClick(order) : handleFill(order));
       return true;
     }
     // Last-resort path for evaluate. On hardened SPAs (business.facebook.com) the

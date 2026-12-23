@@ -127,7 +127,7 @@ function extension(html, { url = "https://social.example/", frame = "", bridge =
     sleep: (ms) => new Promise((done) => setTimeout(done, ms)), getActiveTab: async () => ({ id: 1 }), _ask: (question) => question(),
     console: { ...console, warn() {} }, _keptOut: [],
   };
-  const functions = ["_scriptArgs", "_withInjectionDeadline", "sendContentCommand", "execInTab", "execInTabIsolated", "_runInFrames", "_executeInFrames",
+  const functions = ["_scriptArgs", "_withInjectionDeadline", "sendContentCommand", "_contentBridgeListening", "execInTab", "execInTabIsolated", "_runInFrames", "_executeInFrames",
     "_executeAllFrames", "execInFirstMatchingFrameMutating", "_chooseInList", "chooseInTab", "_fillEditor", "fillEditorInTab", "_fillMedium", "_byHand", "_deepQueryScript"];
   const cases = [commandCase("fill", "type_text"), commandCase("type_text", "extract_links"), commandCase("clear_field", "select_option"),
     commandCase("fill_form", "scroll_to"), commandCase("replace_editor", "get_element")];

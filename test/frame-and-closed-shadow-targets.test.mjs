@@ -150,7 +150,7 @@ function harness({ bridge = "live", frameOf = ["about:blank", "http://127.0.0.1:
   };
 
   const helpers = [
-    "_scriptArgs", "_withInjectionDeadline", "sendContentCommand", "execInTab", "execInTabIsolated",
+    "_scriptArgs", "_withInjectionDeadline", "sendContentCommand", "_contentBridgeListening", "execInTab", "execInTabIsolated",
     "_listedSite", "_askWhoseFrames", "_runInFrames", "_executeInFrames", "_executeAllFrames", "_executeWhereAllowed", "execInFirstMatchingFrameMutating", "_byHand",
     "_isFrameMiss", "execInAllFrames", "_deepQueryScript",
   ].map(fnSource).join("\n");

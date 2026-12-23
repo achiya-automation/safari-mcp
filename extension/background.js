@@ -3811,7 +3811,7 @@ async function handleCommand(type, payload) {
       if (payload.text) {
         return await goToText({
           look: () => execInTab(lookForText, [payload.text, payload.block], tabId),
-          busy: (error) => /injection stalled/.test(error.message),
+          busy: (error) => /\(the page is not answering\)/.test(error.message),
           sleep, text: payload.text, timeout: payload.timeout || 10000, further: payload.further,
         });
       }
@@ -5141,11 +5141,23 @@ async function sendContentCommand(tabId, type, payload, timeoutMs = 1500) {
     // The target is looked for before it returns, though: a miss must reach the caller,
     // which asks the frames and the closed shadow roots, instead of being "Scheduled"
     // for an action that can never find its element.
-    const outcome = await execInTabIsolated(mcpHand, [{ ...payload, do: type.slice("mcp-content-".length), later: true }], tabId);
+    const hand = (more) => execInTabIsolated(mcpHand, [{ ...payload, do: type.slice("mcp-content-".length), later: true, ...more }], tabId);
+    const late = () => Promise.race([Promise.resolve(reply).catch(() => null), sleep(timeoutMs)]);
+    let outcome = await hand();
+    if (outcome?.moved) {
+      // The bridge of this page has not heard of the order. Either it belongs to the next page, which was not meant, or
+      // the page is open since before the extension was renewed, and its bridge hears nothing any more.
+      if (await _contentBridgeListening(tabId, true)) {
+        const answer = await late();
+        if (answer) return answer;
+        throw new Error(_PAGE_GONE);
+      }
+      outcome = await hand({ deaf: true });
+    }
     if (outcome?.taken) {
       // The bridge has dealt with it, so its own answer is the true one and right behind.
-      const late = await Promise.race([Promise.resolve(reply).catch(() => null), sleep(timeoutMs)]);
-      if (late) return late;
+      const answer = await late();
+      if (answer) return answer;
     } else if (outcome && !outcome.scheduled) {
       return outcome;
     }
@@ -6286,13 +6298,13 @@ async function _bridgeEval(tabId, runId, script, deadline, given = false) {
 
 // Whether this tab's command bridge answers at all. A tab opened before the extension
 // loaded has none - the one case where bridge-first may fall back to injection knowing
-// the script cannot have started.
-async function _contentBridgeListening(tabId) {
+// the script cannot have started. A busy page says nothing in time, and that counts as `silent`.
+async function _contentBridgeListening(tabId, silent = false) {
   let timer;
   try {
     const answer = await Promise.race([
       browser.tabs.sendMessage(tabId, { type: "mcp-content-ping" }),
-      new Promise((resolve) => { timer = setTimeout(resolve, 1500); }),
+      new Promise((resolve) => { timer = setTimeout(resolve, 1500, silent); }),
     ]);
     return answer === true;
   } catch (_) {
