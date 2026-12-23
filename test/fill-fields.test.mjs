@@ -318,6 +318,15 @@ test("React hears of a new value, and of a field that is emptied", async () => {
   assert.deepEqual([state, said], [{ name: "new", note: "" }, ["Filled: #name", "Filled: #note"]]);
 });
 
+test("a page with an InputEvent of its own, that is no event, is filled as well", async () => {
+  const heard = [];
+  const { said, value } = await fill('<input id="name">', [["#name", "Ann"]], { prepare: (window) => {
+    window.eval("window.InputEvent = class InputEvent { constructor(point) { this.point = point; } }");
+    for (const type of ["input", "change"]) window.document.addEventListener(type, ({ target }) => heard.push(`${type} ${target.value}`));
+  } });
+  assert.deepEqual([said, value("#name"), heard], [["Filled: #name"], "Ann", ["input Ann", "change Ann"]]);
+});
+
 // ---------- the server's part ----------
 
 /** fillFields over a page, with the scripts it ran there and what it handed to the tool for editors. */

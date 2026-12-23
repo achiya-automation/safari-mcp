@@ -7009,8 +7009,11 @@ function _deepQueryScript() {
   // Only define once per page
   if (window.__mcpDeepQuery) return performance.timeOrigin;
   window.__mcpDeepQuery = function(selector) {
-    // For a ref, the page's book first sets right which element carries it (snapshot-refs.js).
-    const ask = (page) => page.dispatchEvent(new InputEvent("__mcp_ref", { data: selector, cancelable: true }));
+    // For a ref, the page's book first sets right which element carries it (snapshot-refs.js). A page can have an
+    // InputEvent of its own (a game, a drawing board) that is no event: there the mark is taken as it stands.
+    const ask = (page) => {
+      try { page.dispatchEvent(new InputEvent("__mcp_ref", { data: selector, cancelable: true })); } catch (_) {}
+    };
     // The first one that shows, else the first, as for a click (firstShown in hand.js).
     const shows = (el) => {
       const rect = el.getBoundingClientRect(), style = getComputedStyle(el);

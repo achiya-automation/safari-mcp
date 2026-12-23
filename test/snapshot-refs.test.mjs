@@ -753,6 +753,24 @@ for (const [how, only, options] of [
   });
 }
 
+test("a page with an InputEvent of its own, that is no event, can still be worked in", async (t) => {
+  const page = open(ROW);
+  const send = await inExtension(t, page);
+  page.window.eval("window.InputEvent = class InputEvent { constructor(point) { this.point = point; } }");
+  const heard = [];
+  page.window.Element.prototype.scrollIntoView = function () { heard.push(`scroll ${this.id}`); };
+  for (const type of ["mouseover", "focusin", "input"]) page.document.addEventListener(type, ({ target }) => heard.push(`${type} ${target.id}`), true);
+  page.document.execCommand = (_command, _ui, words) => { page.document.activeElement.value += words; return true; };
+  await send("snapshot", { gen: 3 });
+  for (const command of ["hover", "scroll_to_element", "type_text", "clear_field"]) {
+    const [id, args, wanted] = COMMANDS[command];
+    page.document.activeElement.blur();
+    heard.length = 0;
+    const reply = await send(command, { ...args("3_1"), selector: `#${id}` });
+    assert.ok(heard.includes(wanted), `${command}: ${reply}`);
+  }
+});
+
 test("in a frame of the page too", async (t) => {
   const page = copied("<p>Outside</p><iframe></iframe>");
   const frame = layout(page.document.querySelector("iframe").contentWindow);
