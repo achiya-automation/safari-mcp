@@ -256,6 +256,21 @@ for (const [kind, options] of [["with a profile", { profile: "Automation" }], ["
   }));
 }
 
+test("a wait whose tab went over other sites to a blocked one ends there, and does not say what is in the tab", () => withSafari({ profile: "Automation", sites: { ...sites, "https://login.test/": { title: "Login", text: "Who are you?" } } }, async (s) => {
+  s.block();
+  const receipt = receiptIn(await s.call("safari_new_tab", { url: SHOP }));
+  const tab = s.safari.opened.at(-1);
+  s.safari.load(tab, "https://login.test/");
+  s.safari.before = (type) => {
+    if (type !== "get_tab_receipt") return;
+    s.safari.before = null;
+    setTimeout(() => s.safari.load(tab, BANK), 200);
+  };
+  const reply = await s.call("safari_wait_for", { receipt, text: "Your order", timeout: 1000 });
+  assert.match(reply.text, NOT_THERE);
+  assert.ok(!/www\.bank\.test|Dana/.test(reply.text));
+}));
+
 test("a new tab at such a site is left alone, whoever opened it", () => withSafari({ profile: "Automation" }, async (s) => {
   s.block();
   await s.call("safari_new_tab", { url: SHOP });

@@ -2809,10 +2809,13 @@ async function _sendWait(type, payload, timeoutMs, call) {
   });
   // Its tab went over other sites meanwhile, as in a sign-in. The receipt is for the last one that a piece began on, and
   // what the caller does next is meant for the page where the wait ended.
-  const its = sessionCtx.getStore()?.call;
+  const { call: its, wall } = sessionCtx.getStore() || {};
   if (its?.moved && payload.receipt) {
     const { now } = await _renewReceipt(payload.receipt, its.moved.to).catch(() => ({}));
-    if (now) its.moved = _originOf(now) === its.moved.from ? null : { ...its.moved, to: now };
+    if (now) {
+      wall?.site(now);
+      its.moved = _originOf(now) === its.moved.from ? null : { ...its.moved, to: now };
+    }
   }
   return answer;
 }
