@@ -80,6 +80,19 @@ test("a value stands in its own column, also under a cell that reaches over seve
     { headers: ["City", "Sales"], rows: [["City", "2025", "2026"], ["Haifa", "5", "7"]], rowCount: 2 });
 });
 
+test("the words of the head stand over the values they are about", async () => {
+  const wide = (text, columns = 2) => `<td colspan="${columns}">${text}</td>`;
+  const table = async (head, ...body) => (await tablesOf(`<table><thead>${head}</thead><tbody>${body.join("")}</tbody></table>`))[0];
+  // Both the head and the rows have a cell of two columns, as GitHub's list of files.
+  assert.deepEqual(await table(`<tr>${wide("Item")}<td>Price</td></tr>`, `<tr>${wide("Lamp")}<td>130</td></tr>`), { headers: ["Item", "", "Price"], rows: [["Lamp", "", "130"]], rowCount: 1 });
+  // One word over a first and a last name.
+  assert.deepEqual(await table(`<tr>${wide("Name")}<td>City</td></tr>`, row("Dana", "Levi", "Haifa")), { headers: ["Name", "", "City"], rows: [["Dana", "Levi", "Haifa"]], rowCount: 1 });
+  // A head of two rows: 12 is the gross price.
+  assert.deepEqual(await table(`<tr><th rowspan="2">Name</th><th colspan="2">Price</th></tr>${heads("Net", "Gross")}`, row("Lamp", "10", "12")),
+    { headers: ["Name", "Price Net", "Gross"], rows: [["Lamp", "10", "12"]], rowCount: 1 });
+  assert.deepEqual((await table(`<tr>${wide("Sales in May", 3)}</tr>${heads("Item", "Sold", "Money")}`, row("Lamp", "3", "390"))).headers, ["Sales in May Item", "Sold", "Money"]);
+});
+
 test("the count is of all data rows, also where fewer are returned", async () => {
   const body = Array.from({ length: 130 }, (_, i) => row(i + 1, "x".repeat(300))).join("");
   const [table] = await tablesOf(`<table><thead>${heads("No.", "Text")}</thead><tbody>${body}</tbody></table>`);
