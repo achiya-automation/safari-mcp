@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { lineError, pausedAnswer, takenBackAnswer } from "../lane.js";
 import { PIECE_MS, PROXIED_PIECE_MS, keepsItsPlace, waitInPieces } from "../long-wait.js";
 import { pageLab } from "./page-lab.mjs";
+import { fakeExtension, fakeMac, freePort, serverCopy, startServer } from "./server-lab.mjs";
 
 const WANTED = { selector: "#x", receipt: "r_1", sessionId: "A" };
 const NOT_THERE = Symbol("the page was asked for the whole piece, and it was not there");
@@ -160,4 +161,33 @@ test("without the extension a pause, or its caller, ends a wait at its next look
   let looks = 0;
   await tools.setPauseCheck(async () => { if (++looks === 4) throw new Error("paused"); });
   await assert.rejects(tools.waitFor({ selector: "#x", timeout: 2000 }), /^Error: paused$/);
+});
+
+// An agent sends a wait and the click that depends on it in one go. Its own server reads both at once and works on them
+// side by side, so one step more on the way of the wait is enough for the click to pass it.
+test("sent in one go with a click, a wait goes to the page first", { timeout: 60_000 }, async (t) => {
+  const mac = fakeMac(t);
+  mac.installApp();
+  const port = await freePort();
+  const server = await startServer(t, mac, { port, cwd: serverCopy(t, mac), env: { SAFARI_MCP_EXTENSION_ONLY: "1" } });
+  let commands = [];
+  const extension = fakeExtension({
+    port, key: mac.secret(".safari-mcp-bridge-token"),
+    run: ({ type, payload }) => {
+      commands.push(type);
+      return { result: type === "new_tab" ? { tabIndex: 2, url: payload.url, receipt: "r_1" } : `${type} done` };
+    },
+  });
+  t.after(() => extension.stop());
+  assert.equal(await extension.connect(), 200);
+  await server.call("safari_new_tab", { url: "https://example.com/" });
+  const { stdin } = server.client.transport._process;
+  for (const timeout of [3000, 60_000]) {
+    commands = [];
+    stdin.cork(); // both lines leave in one write
+    const both = [server.call("safari_wait_for", { text: "Saved", timeout }), server.call("safari_click", { selector: "#next" })];
+    stdin.uncork();
+    assert.deepEqual((await Promise.all(both)).map(({ content }) => content[0].text), ["wait_for done", "click done"]);
+    assert.deepEqual(commands, ["wait_for", "click"], `a wait of ${timeout} ms`);
+  }
 });

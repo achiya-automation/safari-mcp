@@ -2762,7 +2762,8 @@ function _sendWait(type, payload, timeoutMs, call) {
     payload, call, now: Date.now,
     piece: () => (!_isExtensionHost && _primaryHasExtension ? PROXIED_PIECE_MS : PIECE_MS),
     async send(part, its) {
-      if (_preferAppleScript) await _untilExtensionIsBack(type, its); // it can go away between two of them
+      // It can go away between two of them. The first goes at once: what came in one go with the wait is right behind it.
+      if (_preferAppleScript && call.wait?.began) await _untilExtensionIsBack(type, its);
       return await _sendToExtension(type, part, timeoutMs, its);
     },
     sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
