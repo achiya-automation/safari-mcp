@@ -130,6 +130,20 @@ test("a tab that the person closed meanwhile is forgotten", async (t) => {
   assert.equal(stored().length, 2);
 });
 
+test("so is one that is closed while its page is still to answer", async (t) => {
+  const { safari, open, renew, tabAt } = await lab(t, { tune: { _PAGES_SAY_MS: 60 } });
+  const a = await open("A", "https://shop.example/cart"), b = await open("B", "https://shop.example/two");
+  const [tab] = tabAt("https://shop.example/cart");
+  let end;
+  safari.pages.get(tab.id).busy = new Promise((_, reject) => { end = reject; });
+  await renew();
+  assert.equal((await b.send("read_page")).error, null);
+  const answer = a.send("read_page"); // it waits for the page
+  safari.asPerson(({ removeTab }) => removeTab(tab.id));
+  end(new Error("The tab was closed"));
+  assert.match((await answer).error, /no record of that receipt/);
+});
+
 test("the page is written down once, and no command writes", async (t) => {
   const { safari, open, tabAt, loads } = await lab(t);
   const a = await open("A", "https://shop.example/cart");

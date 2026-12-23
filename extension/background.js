@@ -4112,39 +4112,41 @@ function _persistSoon() {
 }
 
 /**
- * Looks for the tabs of _missedReceipts among `tabs`. It asks the pages that show the address of one of them, and then the
- * others in the windows where one was found, because an address can change while this script sleeps. A page behind others
- * can take long to answer on a busy Mac. It is taken when it does, and its receipt is kept until then.
+ * Looks for the tabs of _missedReceipts among `tabs`. It asks the pages that show the address of one of them, and, because an
+ * address can change while this script sleeps, also the others in a window where one was found. A page behind others can take
+ * long to answer on a busy Mac. It is taken when it does, and its receipt is kept until then.
  */
 const _PAGES_SAY_MS = 3000; // for so long everybody waits
 const _PAGE_SAYS_LATE_MS = 8000; // and for so long a command for a page that has not answered then
-const _MAX_LOOKS = 10;
+const _LOOKED_FOR_MS = 30 * 60 * 1000;
 async function _findAgain(tabs, digests) {
   const missed = _missedReceipts; // the next reading of the storage makes another one
+  const shown = new Set(tabs.map((tab) => digests.get(tab.id)));
   const asked = new Set();
-  const windows = new Set();
   let open = 1;
   const answered = () => { if (!--open) missed.clear(); }; // every page has: the tabs of what is left are closed
-  const ask = (some) => Promise.race([sleep(_PAGES_SAY_MS), Promise.all(some.map(async (tab) => {
+  const ask = (some) => Promise.all(some.map(async (tab) => {
+    if (asked.has(tab)) return;
     asked.add(tab);
     open++;
-    const [page] = await browser.scripting.executeScript({ target: { tabId: tab.id }, func: () => 0 }).catch(() => []);
-    if (!page) return; // Safari lets nobody in just now
+    const [page] = await browser.scripting.executeScript({ target: { tabId: tab.id }, func: () => 0 })
+      .catch(() => browser.tabs.get(tab.id).then(() => [], () => [{}])); // Safari lets nobody in just now, or it is closed
+    if (!page) return;
     const record = [...missed.values()].find((one) => one.documentId === page.documentId);
     if (record && missed === _missedReceipts && !_tokenByTabId.has(tab.id)) {
-      windows.add(tab.windowId);
       missed.delete(record.token);
-      const { owners, looks, ...rest } = record;
+      const { owners, missedSince, ...rest } = record;
       _receiptByToken.set(record.token, { ...rest, tabId: tab.id, windowId: tab.windowId, identityDigest: digests.get(tab.id) });
       _tokenByTabId.set(tab.id, record.token);
       for (const sid of owners) _sessionOwnedTabs.set(sid, (_sessionOwnedTabs.get(sid) || new Set()).add(tab.id));
       _persistSoon();
+      const moved = [...missed.values()].some((one) => !shown.has(one.identityDigest));
+      if (moved) await ask(tabs.filter((other) => other.windowId === tab.windowId));
     }
     answered();
-  }))]);
-  const shown = new Set([...missed.values()].map((record) => record.identityDigest));
-  await ask(tabs.filter((tab) => shown.has(digests.get(tab.id))));
-  if (missed.size) await ask(tabs.filter((tab) => windows.has(tab.windowId) && !asked.has(tab)));
+  }));
+  const wanted = new Set([...missed.values()].map((record) => record.identityDigest));
+  await Promise.race([sleep(_PAGES_SAY_MS), ask(tabs.filter((tab) => wanted.has(digests.get(tab.id))))]);
   if (tabs.every((tab) => tab.url)) answered(); // one without an address may be on a website that the person has not allowed yet
 }
 
@@ -4402,10 +4404,10 @@ async function _hydrateOwnedTabs() {
         liveTabsById, claimedTabIds, record, browserEpoch
       );
       if (!resolved) {
-        const looks = (Number(storedRecord.looks) || 0) + 1; // a page that never answers is not waited for each time
-        if (!record.documentId || record.browserEpoch !== browserEpoch || looks > _MAX_LOOKS) continue;
+        const missedSince = Number(storedRecord.missedSince) || Date.now(); // one that never answers is not looked for forever
+        if (!record.documentId || record.browserEpoch !== browserEpoch || Date.now() - missedSince > _LOOKED_FOR_MS) continue;
         const owners = storedRecord.owners || [...storedOwners].filter(([, ids]) => ids.has(record.tabId)).map(([sid]) => sid);
-        missed.set(token, { ...record, owners, looks });
+        missed.set(token, { ...record, owners, missedSince });
         continue;
       }
 
