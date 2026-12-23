@@ -33,7 +33,7 @@ const refusal = async (promise) => {
   try { said = await promise; } catch (err) { return err.message; }
   assert.fail(`it was not refused, and said: ${said}`);
 };
-const switches = (app) => app.log.filter((line) => /^(select|give back)/.test(line));
+const switches = (app) => app.log.filter((line) => /^(select|give back \d)/.test(line));
 function untouched(app, name) {
   assert.deepEqual(app.events, [], `${name} sent something`);
   assert.deepEqual(app.shows(), app.shownBefore, `${name} left another tab on show`);
@@ -218,6 +218,53 @@ test("without the permission for real input it says who can give it, and gives t
   assert.match(await refusal(app.call(TOOLS.native_click.call)), /^Nothing was clicked: macOS does not let safari-helper act in Safari yet\. .*Accessibility > safari-helper/);
   assert.deepEqual(switches(app), ["select 2 in 11", "give back 1 in 11"]);
   assert.deepEqual(app.shows(), app.shownBefore);
+});
+
+// ---------- the clipboard ----------
+
+// Both paste: the one in a section that is open already, the other in its own.
+const EDITOR = TOOLS["native_type into an editor"].call;
+const FRAME = (s) => s.typeText({ text: "X" }); // into another site's frame, where no script can write
+function withFrame(app = mac()) {
+  const { document } = app.window(11).tabs[1].page;
+  document.body.insertAdjacentHTML("beforeend", "<iframe></iframe>");
+  document.querySelector("iframe").focus();
+  return app;
+}
+
+test("the page has read the text before the user's tab and what they had copied come back", async () => {
+  for (const paste of [EDITOR, FRAME]) {
+    const app = withFrame();
+    assert.match(await app.call(paste), /^Typed 1 chars/);
+    assert.deepEqual(app.took, ["X in 7"]);
+    assert.deepEqual([app.clipboard, app.shows()], [COPIED, app.shownBefore]);
+  }
+});
+
+test("nothing is on the clipboard while a paste waits for its turn, and two do not wait for each other", async () => {
+  const app = withFrame();
+  await app.call(FRAME);
+  assert.deepEqual(app.log.filter((line) => /clipboard|^select|^give/.test(line)),
+    ["hold the clipboard", "select 2 in 11", "lend the clipboard", "give back 1 in 11", "give back the clipboard"]);
+  await Promise.all([FRAME, EDITOR, FRAME].map((paste) => app.call(paste)));
+  assert.deepEqual([app.took, app.clipboard], [["X in 7", "X in 7", "X in 7", "X in 7"], COPIED]);
+});
+
+test("a clipboard that could not be put back is left alone, and its error keeps its words for index.js", async () => {
+  for (const paste of [EDITOR, FRAME]) {
+    const app = Object.assign(withFrame(), { kept: "CLIPBOARD_KEPT: nothing was done. The clipboard holds more than 20 MB." });
+    assert.equal(await refusal(app.call(paste)), app.kept);
+    untouched(app, String(paste));
+    if (paste === FRAME) assert.deepEqual(switches(app), []); // known before the user's tab was taken away
+  }
+});
+
+test("a paste that nobody reads is not called typed", async () => {
+  const app = Object.assign(mac(), { busy: true });
+  assert.match(await refusal(app.call(EDITOR)),
+    /^It is not certain whether this reached the page \(native paste timeout: nobody read the text from the clipboard within 5 s\)\. Look at the page first/);
+  await settled();
+  assert.equal(app.clipboard, COPIED);
 });
 
 // ---------- the user pauses the agents ----------

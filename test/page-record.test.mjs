@@ -1,0 +1,88 @@
+/**
+ * What a page says in its console and what it asks for over the network is recorded by a hook, set in the page by a tool of
+ * its own. Without it the tools that read the record answered `[]`, the same as for a silent page, and `safari_get_console`
+ * is one of the usual tools (SAFARI_MCP_TOOLS=core) while the one that sets the hook is not. Now the first look sets it and
+ * says so. A clear before the start had been a trap as well: the start took the empty list for a running record.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { redactRequestList } from "../url-redact.js";
+import { pageLab } from "./page-lab.mjs";
+
+const TOOLS = ["startConsoleCapture", "getConsoleMessages", "clearConsoleCapture", "getConsoleByLevel",
+  "startNetworkCapture", "getNetworkDetails", "clearNetworkCapture"];
+const STARTS = "Nothing was recorded in this page yet. Recording starts now";
+const LOOK_AGAIN = `${STARTS}: call again after the page has done something.`;
+const said = (reply) => JSON.parse(reply).map((message) => `${message.level}: ${message.message}`);
+const asked = (reply) => JSON.parse(reply).map((request) => `${request.type} ${request.method} ${request.url} ${request.status || request.error}`);
+
+for (const asOneLine of [false, true]) {
+  const way = asOneLine ? "AppleScript" : "extension";
+  // A page of its own for each test, with a network that answers: jsdom has no fetch, and a request is not sent for real.
+  const page = () => {
+    const { window, tools } = pageLab("<body></body>", TOOLS, { asOneLine });
+    for (const level of ["log", "warn", "error", "info"]) window.console[level] = () => {};
+    window.fetch = async (url) => {
+      if (url === "/gone") throw new Error("Load failed");
+      return { status: 201, statusText: "Created", headers: new Map([["content-type", "application/json"]]), url };
+    };
+    return { window, tools, says: () => window.eval("console.log('ready'); console.error('no such user', 7)") };
+  };
+
+  test(`the first look at a console starts the record and says so (${way})`, async () => {
+    const { window, tools, says } = page();
+    says();
+    assert.equal(await tools.getConsoleMessages({}), LOOK_AGAIN);
+    says();
+    window.dispatchEvent(new window.ErrorEvent("error", { message: "x is not defined" }));
+    assert.deepEqual(said(await tools.getConsoleMessages({})), ["log: ready", "error: no such user 7", "error: x is not defined"]);
+    assert.equal(await tools.startConsoleCapture({}), "Console capture started");
+    assert.equal(said(await tools.getConsoleMessages({})).length, 3, "a start on top of a running record lost it");
+  });
+
+  test(`so does a look at one level only (${way})`, async () => {
+    const { tools, says } = page();
+    assert.equal(await tools.getConsoleByLevel({ level: "error" }), LOOK_AGAIN);
+    says();
+    assert.deepEqual(said(await tools.getConsoleByLevel({ level: "error" })), ["error: no such user 7"]);
+    assert.deepEqual(said(await tools.getConsoleByLevel({ level: "warn" })), []);
+  });
+
+  test(`the first look at the requests starts their record and says so (${way})`, async () => {
+    const { window, tools } = page();
+    // The tool masks the secrets of the list on its way out, and has to let a sentence through as it is.
+    assert.equal(redactRequestList(await tools.getNetworkDetails({ filter: "/api" })), LOOK_AGAIN);
+    await window.eval("fetch('/api/users', { method: 'POST' })");
+    await window.eval("fetch('/gone').catch(() => {})");
+    window.eval("const request = new XMLHttpRequest(); request.open('PUT', '/api/photo'); request.dispatchEvent(new Event('error'))");
+    assert.deepEqual(asked(await tools.getNetworkDetails({})),
+      ["fetch POST /api/users 201", "fetch GET /gone Load failed", "xhr PUT /api/photo Network error"]);
+    assert.deepEqual(asked(await tools.getNetworkDetails({ filter: "/api", limit: 1 })), ["xhr PUT /api/photo Network error"]);
+  });
+
+  test(`a page that is recorded and silent gives an empty list (${way})`, async () => {
+    const { tools } = page();
+    await tools.startConsoleCapture({});
+    await tools.startNetworkCapture({});
+    assert.equal(await tools.getConsoleMessages({}), "[]");
+    assert.equal(await tools.getNetworkDetails({}), "[]");
+  });
+
+  test(`a clear before the start does not keep the record from starting (${way})`, async () => {
+    const { window, tools, says } = page();
+    assert.equal(await tools.clearConsoleCapture({}), `${STARTS}.`);
+    assert.equal(await tools.clearNetworkCapture({}), `${STARTS}.`);
+    await tools.startConsoleCapture({});
+    await tools.startNetworkCapture({});
+    says();
+    await window.eval("fetch('/api/users')");
+    assert.equal(said(await tools.getConsoleMessages({})).length, 2);
+    assert.deepEqual(asked(await tools.getNetworkDetails({})), ["fetch GET /api/users 201"]);
+    assert.equal(await tools.clearConsoleCapture({}), "Console cleared");
+    assert.equal(await tools.clearNetworkCapture({}), "Network capture cleared");
+    assert.equal(await tools.getConsoleMessages({}), "[]");
+    assert.equal(await tools.getNetworkDetails({}), "[]");
+    says();
+    assert.equal(said(await tools.getConsoleMessages({})).length, 2, "the record ended with the clear");
+  });
+}

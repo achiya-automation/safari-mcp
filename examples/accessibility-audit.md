@@ -22,7 +22,7 @@ This is a first pass, not a full WCAG audit. It catches the most common problems
 { "tool": "safari_accessibility_snapshot", "arguments": { "receipt": "<receipt from step 1>", "selector": "form#signup", "maxDepth": 8 } }
 ```
 
-**Expected output:** A JSON tree. Each node has a `role` (the `role` attribute, or the tag name when there is none) and, when present, `name` (from `aria-label`), `text`, `id`, ARIA states (`expanded`, `checked`, `selected`, `disabled`), `focusable`, and form details (`type`, `value`, `required`, `placeholder`). Images get `alt`, set to `"(missing)"` when the attribute is absent. Elements with `aria-hidden="true"` are left out.
+**Expected output:** A JSON tree. Each node has a `role` (the `role` attribute, or the tag name when there is none) and, when present, `name` (from `aria-label`), `text`, `id`, ARIA states (`expanded`, `checked`, `selected`, `disabled`), `focusable`, and form details (`type`, `value`, `required`, `placeholder`). Images get `alt`, set to `"(missing)"` when the attribute is absent. An empty `alt` means that the page marks the image as decorative. Elements with `aria-hidden="true"` are left out.
 
 ```json
 {
@@ -45,6 +45,7 @@ Look for these patterns in the snapshot:
 |---------------------|---------|-----|
 | `input` with only a `placeholder` and no `name` | The field has no label; a placeholder is not a label | Add a `<label for>` or `aria-label` |
 | `img` with `"alt": "(missing)"` | Screen readers announce the file name | Add `alt` text, or `alt=""` if the image is decorative |
+| `img` with `"alt": ""` | None when the image only decorates; screen readers pass over it | Add `alt` text if the image says something that the text around it does not |
 | `div` or `span` with `text` like "Continue" and no `focusable` | A "button" that keyboard users can't reach | Use a `<button>`, or add `role="button"`, `tabindex="0"` and a key handler |
 | `button` with no `text` and no `name` | An icon button with no accessible name | Add `aria-label` |
 

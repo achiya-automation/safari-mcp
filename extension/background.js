@@ -3818,7 +3818,7 @@ async function handleCommand(type, payload) {
       if (payload.text) {
         // Text-based scroll: scroll down until text appears in DOM (for virtual DOM/lazy loading)
         return await execInTab(async (text, block, timeout) => {
-          const deadline = Date.now() + (timeout || 10000);
+          const deadline = Date.now() + timeout;
           const scrollable = document.querySelector('[class*="grid"],[class*="virtual"],[class*="scroll"],[role="grid"],[role="table"]') || document.scrollingElement || document.documentElement;
           let lastY = -1;
           while (Date.now() < deadline) {
@@ -3837,7 +3837,7 @@ async function handleCommand(type, payload) {
             await new Promise(function(r) { setTimeout(r, 300); });
           }
           return "Timeout: text not found within " + timeout + "ms";
-        }, [payload.text, payload.block, payload.timeout], tabId);
+        }, [payload.text, payload.block, payload.timeout || 10000], tabId);
       }
       return await execInTab((selector, block) => {
         const el = (window.__mcpDeepQuery || document.querySelector.bind(document))(selector);

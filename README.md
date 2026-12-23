@@ -489,13 +489,13 @@ What the flag deliberately does *not* do:
 | `safari_clear_field` | Clear input field |
 | `safari_select_option` | Select dropdown option |
 | `safari_fill_form` | Batch fill multiple fields |
-| `safari_fill_and_submit` | Fill form + submit in one call |
+| `safari_fill_and_submit` | Fill a form and press its own submit button, in one call |
 | `safari_type_text` | Type real keystrokes (JS-based, no System Events) |
 | `safari_press_key` | Press key with modifiers |
 | `safari_react_select_set` | Set a react-select v5 value via React fiber — bypasses the menu UI |
 | `safari_react_select_list_options` | List a react-select v5 dropdown's options without opening it |
 | `safari_replace_editor` | Replace all content in a code editor (Monaco, CodeMirror, Ace, ProseMirror) |
-| `safari_verify_state` | Verify an editor's framework-level state matches expected — catch stale DOM before Submit |
+| `safari_verify_state` | Verify that an editor or input holds the whole expected text, by the framework's own state — catch stale DOM before Submit |
 
 ### Screenshots & PDF (3)
 | Tool | Description |
@@ -599,7 +599,7 @@ None of the three takes away the tab you are looking at, and all of them work on
 |------|-------------|
 | `safari_network` | Quick network requests via Performance API |
 | `safari_start_network_capture` | Start detailed capture (fetch + XHR) |
-| `safari_network_details` | Get captured requests with headers/timing |
+| `safari_network_details` | Get captured requests with headers/timing. The first call in a page starts the capture |
 | `safari_clear_network` | Clear captured requests |
 | `safari_mock_route` | Mock network responses (intercept fetch/XHR) |
 | `safari_clear_mocks` | Remove all network mocks |
@@ -608,7 +608,7 @@ None of the three takes away the tab you are looking at, and all of them work on
 | Tool | Description |
 |------|-------------|
 | `safari_start_console` | Start capturing console messages |
-| `safari_get_console` | Get all captured messages |
+| `safari_get_console` | Get all captured messages. The first call in a page starts the capture |
 | `safari_clear_console` | Clear captured messages |
 | `safari_console_filter` | Filter by level (log/warn/error) |
 

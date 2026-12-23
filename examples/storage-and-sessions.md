@@ -68,7 +68,7 @@ Clear localStorage and cookies, then open a new tab on the **same origin**. A ne
 // Returns: "Cleared localStorage: 3 items"
 
 { "tool": "safari_delete_cookies", "arguments": { "all": true } }
-// Returns: "Deleted 2 cookies"
+// Returns: "Deleted 2 cookies: session_id, lang"
 
 { "tool": "safari_new_tab", "arguments": { "url": "https://example.com" } }
 

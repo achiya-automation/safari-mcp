@@ -114,6 +114,9 @@ test("an action goes by its tool's name, with or without the prefix, and by the 
   for (const [verb, name] of Object.entries({
     read: "read_page", see: "snapshot", shot: "screenshot", eval: "evaluate", go: "navigate", readPage: "read_page", safari_read_page: "read_page",
     getElementInfo: "get_element", querySelectorAll: "query_all", waitForTime: "wait", clickAndOpenPopup: "click_and_open_popup",
+    getPageSource: "get_source", getLocalStorage: "local_storage", getSessionStorage: "session_storage", getCookies: "get_cookies",
+    getAccessibilityTree: "accessibility_snapshot", getPerformanceMetrics: "performance_metrics",
+    replaceEditorContent: "replace_editor", mockNetworkRoute: "mock_route",
   })) assert.equal(toolName(verb), `safari_${name}`, verb);
 });
 

@@ -3,7 +3,7 @@
 // 2. AppleScript + Swift daemon (~5ms) — keeps logins, always available
 // Extension is preferred. AppleScript is fallback when extension is not connected.
 
-import { execFile, spawn, spawnSync } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { tmpdir, homedir, release } from "node:os";
 import { join, dirname, basename, resolve as resolvePath } from "node:path";
@@ -19,6 +19,9 @@ import { safariSessionHint } from "./safari-session-hint.js";
 import { openWakePageScript, closeWakePageScript } from "./wake-page.js";
 import { PAGE_FIELD_JS, redactMarkupFieldValues } from "./sensitive-fields.js";
 import { PAGE_CHOOSE_JS } from "./choose-option.js";
+import { PAGE_SUBMIT_JS } from "./submit-form.js";
+import { PAGE_EDITOR_TEXT_JS } from "./editor-text.js";
+import { holdClipboard } from "./clipboard.js";
 import { currentSessionId } from "./session-context.js";
 import { parses } from "./script-repair.js";
 import { allowUserTabs } from "./ownership-state.js";
@@ -239,9 +242,8 @@ function safariNotRunningError() {
 // ========== CLIPBOARD LOCK ==========
 // Prevents concurrent clipboard operations from clobbering the user's clipboard.
 // While locked, any new clipboard operation waits until the current one completes.
+// What the user had copied is held, and given back, by clipboard.js.
 let _clipboardLocked = false;
-let _clipboardRestoreTimer = null;
-let _pendingClipboardRestore; // content stashed for a synchronous flush on shutdown (see flushClipboardRestore)
 
 async function _acquireClipboardLock(timeoutMs = 10000) {
   const start = Date.now();
@@ -258,40 +260,9 @@ function _releaseClipboardLock() {
   _clipboardLocked = false;
 }
 
-// pbcopy/pbpaste pick the text encoding from the locale, and under launchd there is none:
-// they fall back to MacRoman, so Hebrew (any non-ASCII) went in and out as mojibake —
-// both the text the tool pasted and the user's own clipboard it put back.
+// pbpaste picks the text encoding from the locale, and under launchd there is none: it falls
+// back to MacRoman, so Hebrew (any non-ASCII) came out as mojibake.
 const PB_ENV = { ...process.env, LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8" };
-
-// Save current clipboard and return it for later restore
-async function _saveClipboard() {
-  try {
-    const { stdout } = await execFileAsync("pbpaste", [], { env: PB_ENV });
-    return stdout;
-  } catch { return null; }
-}
-
-// Write text to the macOS clipboard via pbcopy. Single place that handles EPIPE on the stdin
-// stream (pbcopy exiting before it reads) — an unhandled 'error' there would otherwise reach
-// uncaughtException and kill the whole server.
-function _pbcopy(text) {
-  return new Promise((resolve, reject) => {
-    const proc = spawn("pbcopy", [], { stdio: ["pipe", "ignore", "ignore"], env: PB_ENV });
-    proc.stdin.on("error", reject);
-    proc.on("error", reject);
-    proc.on("close", resolve);
-    proc.stdin.write(text);
-    proc.stdin.end();
-  });
-}
-
-// Restore clipboard immediately (no async setTimeout leak)
-async function _restoreClipboard(savedContent) {
-  if (savedContent === null) return;
-  try {
-    await _pbcopy(savedContent);
-  } catch {}
-}
 
 // ========== ACTIVE TAB TRACKING ==========
 // Instead of visually switching tabs (which interrupts the user),
@@ -3382,6 +3353,9 @@ export async function fill({ selector, value, ref }) {
       await _nativeTypeViaClipboard(value);
       return `Filled (native paste fallback after value-mismatch, ${value.length} chars)`;
     } catch (e) {
+      if (/^CLIPBOARD_KEPT/.test(e.message)) {
+        return _lockedPasteResult(await runJS(lockedEditorPasteScript(selector, value)), result, NOT_PUT_BACK);
+      }
       return `${result} (native paste fallback failed: ${e.message})`;
     }
   }
@@ -3407,6 +3381,9 @@ export async function fill({ selector, value, ref }) {
       await _nativeTypeViaClipboard(value);
       return `Filled CE (native paste in dialog, ${value.length} chars)`;
     } catch (e) {
+      if (/^CLIPBOARD_KEPT/.test(e.message)) {
+        return _lockedPasteResult(await runJS(lockedEditorPasteScript(selector, value)), "ERR native paste in dialog", NOT_PUT_BACK);
+      }
       return `ERR native paste in dialog: ${e.message}`;
     }
   }
@@ -3414,8 +3391,9 @@ export async function fill({ selector, value, ref }) {
   return result;
 }
 
-// Locked-screen stand-in for the native Cmd+V of a fill: the screen takes no keystrokes,
-// but the browser's own editing commands still run. Select the field's content and replace
+// Stand-in for the native Cmd+V of a fill where there can be none: a locked screen takes no
+// keystrokes, and the clipboard may hold something that could not be put back (clipboard.js).
+// The browser's own editing commands still run. Select the field's content and replace
 // it with insertText, which goes through the editor's input pipeline (beforeinput/input
 // that ProseMirror, Lexical and React read) without a blur that would close a dialog and
 // without touching the clipboard. Answers 'ok', 'not-found' or 'mismatch' (never the field's
@@ -3432,9 +3410,10 @@ export function lockedEditorPasteScript(selector, value) {
     `if(now.indexOf(probe)>=0)return 'ok';` +
     `return 'mismatch';})()`;
 }
-function _lockedPasteResult(out, failure) {
-  if (out === "ok") return "Filled (screen locked: page editing commands, not native paste; clipboard untouched)";
-  return `${failure} (screen locked, page-event fallback: ${out})`;
+const NOT_PUT_BACK = "what is on the clipboard could not be put back";
+function _lockedPasteResult(out, failure, why = "screen locked") {
+  if (out === "ok") return `Filled (${why}: page editing commands, not native paste; clipboard untouched)`;
+  return `${failure} (${why}, page-event fallback: ${out})`;
 }
 
 // Verify the framework-level state of an editor or input matches `expected`.
@@ -3443,23 +3422,31 @@ function _lockedPasteResult(out, failure) {
 // while the framework's internal store still holds the old value, so a Submit click
 // sends the stale data. Call this after `fill` and BEFORE `click`-Submit.
 //
-// Returns JSON: { match: boolean, mode: 'input'|'prosemirror'|'lexical'|'closure'|'contenteditable',
+// It is the last look before something is sent, so the whole text is compared: a letter that says the opposite after a
+// friendly first line is no match, and neither is one that stands there twice or under an old draft. `hint` says where the
+// two first part.
+//
+// Returns JSON: { match: boolean, mode: 'input'|'prosemirror'|'lexical'|'codemirror'|'closure'|'contenteditable',
 //                 actual: string, expected: string, hint?: string }
 export async function verifyState({ selector, expected, ref }) {
   if (ref) selector = refSelector(ref);
   if (!selector) throw new Error("verifyState requires selector or ref");
   const sel = escJsSingleQuote(selector);
   const exp = String(expected || '').replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n").replace(/\r/g, "");
-  const expSnippet = String(expected || '').substring(0, 30).replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n").replace(/\r/g, "");
   return runJS(
     `(function(){
       ${PAGE_FIELD_JS}
+      ${PAGE_EDITOR_TEXT_JS}
       var el = document.querySelector('${sel}');
       if (!el && window.mcpQuerySelectorDeep) el = window.mcpQuerySelectorDeep('${sel}');
       if (!el) return JSON.stringify({ match: false, mode: 'not-found', actual: '', expected: '${exp}' });
 
       var expected = '${exp}';
-      var snippet = '${expSnippet}';
+      function editorHolds(mode, text, exact) {
+        var hint = textDiff(expected, text, exact);
+        var actual = exact ? text : text.replace(/[^\\S\\n]*\\n\\s*/g, '\\n').trim();
+        return JSON.stringify({ match: !hint, mode: mode, actual: actual.substring(0, 200), expected: expected.substring(0, 200), hint: hint || undefined });
+      }
 
       // ProseMirror — check view state, not DOM
       var pm = el.closest && el.closest('.ProseMirror') || el.querySelector && el.querySelector('.ProseMirror');
@@ -3473,8 +3460,9 @@ export async function verifyState({ selector, expected, ref }) {
           var fk = Object.keys(pm).find(function(k){return k.indexOf('__reactFiber')===0||k.indexOf('__reactInternalInstance')===0;});
           if (fk) { var fb = pm[fk]; for (var d=0; d<20 && fb; d++){ var pp=fb.memoizedProps||(fb.stateNode&&fb.stateNode.props); if (pp){ var pv=pp.editorView||pp.view; if (pv&&pv.state){ v=pv; break; }} fb=fb.return; }}
         }
-        var pmText = v && v.state && v.state.doc ? (v.state.doc.textContent || '') : (pm.textContent || '');
-        return JSON.stringify({ match: pmText.indexOf(snippet) >= 0, mode: 'prosemirror', actual: pmText.substring(0, 200), expected: expected.substring(0, 200) });
+        // Without the view, the document it drew last hangs on the page's element.
+        var pmDoc = (v && v.state && v.state.doc) || (pm.pmViewDesc && pm.pmViewDesc.node);
+        return editorHolds('prosemirror', pmDoc ? docText(pmDoc) : shownText(pm));
       }
 
       // Lexical — read editor state
@@ -3486,34 +3474,43 @@ export async function verifyState({ selector, expected, ref }) {
       if (lex && typeof lex.getEditorState === 'function') {
         try {
           var lexText = '';
-          lex.getEditorState().read(function(){
-            lexText = (lexEl || el).textContent || '';
+          var lexState = lex.getEditorState();
+          lexState.read(function(){
+            var lexRoot = lexState._nodeMap && lexState._nodeMap.get('root');
+            lexText = lexRoot ? lexRoot.getTextContent() : shownText(lexEl || el);
           });
-          return JSON.stringify({ match: lexText.indexOf(snippet) >= 0, mode: 'lexical', actual: lexText.substring(0, 200), expected: expected.substring(0, 200) });
+          return editorHolds('lexical', lexText);
         } catch (_lE) {}
       }
 
-      // Closure (Medium and similar) — check element textContent (Closure mutates DOM directly)
+      // CodeMirror 6 — the page holds only the lines on show, the state all of them. White space is part of the code
+      var cm = el.closest && el.closest('.cm-editor');
+      var cmContent = cm && cm.querySelector('.cm-content');
+      var cmView = cmContent && (cmContent.cmView || cmContent.cmTile);
+      cmView = cmView && cmView.view;
+      if (cmView && cmView.state && cmView.state.doc) return editorHolds('codemirror', cmView.state.doc.toString(), true);
+
+      // Closure (Medium and similar) — check what the element shows (Closure mutates DOM directly)
       var isClosure = Object.keys(el).some(function(k){return k.indexOf('closure_uid_')===0;}) || location.hostname.indexOf('medium.com') >= 0;
-      if (isClosure) {
-        var clText = el.textContent || '';
-        return JSON.stringify({ match: clText.indexOf(snippet) >= 0, mode: 'closure', actual: clText.substring(0, 200), expected: expected.substring(0, 200) });
+      // An input of such a page is an input: its text is no part of the page's
+      if (isClosure && el.value === undefined) {
+        return editorHolds('closure', shownText(el));
       }
 
       // Generic contenteditable
       if (el.isContentEditable) {
-        var ceText = el.textContent || '';
-        return JSON.stringify({ match: ceText.indexOf(snippet) >= 0, mode: 'contenteditable', actual: ceText.substring(0, 200), expected: expected.substring(0, 200) });
+        return editorHolds('contenteditable', shownText(el));
       }
 
       // Standard input/textarea/select
       var actualVal = el.value !== undefined ? String(el.value) : '';
       var match = actualVal === expected;
-      var hint = '';
+      // Of a field that holds a secret, not even the place where a guess goes wrong
+      var hint = __mcpValue(el, 'x') === 'x' ? textDiff(expected, actualVal, true) : '';
       // Detect React store/_valueTracker mismatch — common Featured.com / Next.js RSC bug
       if (!match && el._valueTracker && typeof el._valueTracker.getValue === 'function') {
         var tracked = el._valueTracker.getValue();
-        if (tracked !== actualVal) hint = 'React _valueTracker out of sync (tracked=' + JSON.stringify(__mcpValue(el, tracked).substring(0, 60)) + ')';
+        if (tracked !== actualVal) hint += (hint ? ' ' : '') + 'React _valueTracker out of sync (tracked=' + JSON.stringify(__mcpValue(el, tracked).substring(0, 60)) + ')';
       }
       return JSON.stringify({ match: match, mode: 'input', actual: __mcpValue(el, actualVal).substring(0, 200), expected: expected.substring(0, 200), hint: hint });
     })()`
@@ -3955,35 +3952,40 @@ export async function pressKey({ key, modifiers = [] }) {
 // state, not DOM, so Enter submits empty. This function fixes that by going through the
 // real paste pipeline.
 async function _nativeTypeViaClipboard(text) {
-  // The text would sit on the clipboard (and Universal Clipboard) for an input that cannot land.
+  // The text would sit on the clipboard for an input that cannot land.
   await assertScreenUnlocked();
   await _assertSessionTabInFront();
-  await _acquireClipboardLock();
-  let savedClipboard;
+  // MUST have windowId — global CGEvent (windowId=0) would steal focus and move mouse
+  const { windowId } = await _getSafariWindowGeometry();
+  if (!windowId) throw new Error("Cannot native-paste without Safari window ID — would steal focus");
+  await _pasteText(text, windowId);
+  return `Typed ${text.length} chars (native paste into iframe)`;
+}
+
+// Cmd+V in the Safari window (CGEvent: NO activate, NO focus steal) with `text` on the clipboard.
+// The user's clipboard and the user's tab come back only after Safari has read the text: a page
+// that is busy for a moment would otherwise get what the user had copied, or their tab the text.
+async function _pasteText(text, windowId) {
+  let held, late = 0;
+  // In this call's turn, with the user's tab still on show and their clipboard as it is.
+  const prepare = async () => {
+    await _acquireClipboardLock();
+    try { held = await holdClipboard(); } finally { if (!held) _releaseClipboardLock(); }
+  };
   try {
-    // Save current clipboard
-    savedClipboard = await _saveClipboard();
-
-    // Set clipboard to our text via pipe (safe from shell injection)
-    await _pbcopy(text);
-
-    // Paste via CGEvent Cmd+V targeted to Safari window — NO activate, NO focus steal
-    // MUST have windowId — global CGEvent (windowId=0) would steal focus and move mouse
-    const geo = await _getSafariWindowGeometry();
-    if (!geo.windowId) {
-      throw new Error("Cannot native-paste without Safari window ID — would steal focus");
-    }
-    // keyCode 9 = V key, flags: ["cmd"]
-    await _helperNativeKeyboard(9, ["cmd"], geo.windowId);
-
-    // Wait for paste to settle
-    await new Promise(r => setTimeout(r, 100)); // 100ms is enough for Cmd+V to process
-    return `Typed ${text.length} chars (native paste into iframe)`;
+    await _withTargetTabFronted(async () => {
+      if (!held) await prepare(); // the section was open already
+      await held.lend(text);
+      // keyCode 9 = V key, flags: ["cmd"]
+      await _helperNativeKeyboard(9, ["cmd"], windowId);
+      await held.taken();
+    }, { prepare });
+  } catch (err) {
+    if (/^native (keyboard|paste) timeout/.test(err.message)) late = 10_000; // the page may still get the key
+    throw err;
   } finally {
-    // ALWAYS restore the user's clipboard + release the lock — even if the daemon died
-    // mid-paste — so the user never silently inherits the tool's pasted text.
-    if (savedClipboard !== undefined) await _restoreClipboard(savedClipboard).catch(() => {});
-    if (_clipboardLocked) _releaseClipboardLock();
+    const back = held?.giveBack(late).finally(_releaseClipboardLock);
+    if (!late) await back;
   }
 }
 
@@ -4163,6 +4165,7 @@ export async function replaceEditorContent({ text }) {
   // textarea, and sends Cmd+A/Cmd+V to the Safari window (Safari stays in the background).
   // Not on a locked screen: the keystrokes would go to the lock screen and the text would
   // sit on the clipboard. The in-page editor paths below still run there.
+  let note = "";
   if (mpParsed && mpParsed.kind === 'monaco' && mpParsed.hasTextarea && !(await isScreenLocked())) {
     try {
       // Step 1: Install editor capture hook (if not already) + try to find visible editable editor
@@ -4192,20 +4195,12 @@ export async function replaceEditorContent({ text }) {
       // Step 3: Cmd+A, then the text through the clipboard + Cmd+V, to the Safari window
       await _helperNativeKeyboard(0, ["cmd"], winId);
       await new Promise(r => setTimeout(r, 100));
-      await _acquireClipboardLock();
-      try {
-        const savedClip = await _saveClipboard();
-        await _pbcopy(text);
-        await _helperNativeKeyboard(9, ["cmd"], winId);
-        await new Promise(r => setTimeout(r, 200));
-        await _restoreClipboard(savedClip);
-      } finally {
-        _releaseClipboardLock();
-      }
+      await _pasteText(text, winId);
       await new Promise(r => setTimeout(r, 300));
       return 'Monaco(native-paste): replaced ' + text.split('\n').length + ' lines';
     } catch(e) {
       // Fall through to remaining editor-type checks
+      if (/^CLIPBOARD_KEPT/.test(e.message)) note = ` (${NOT_PUT_BACK}, so this was no real paste: look whether the page kept it)`;
     }
   }
 
@@ -4316,7 +4311,7 @@ export async function replaceEditorContent({ text }) {
     })()`
     , { timeout: 15000 }
   );
-  return result;
+  return result + note;
 }
 
 // ========== SCREENSHOT ==========
@@ -6359,19 +6354,28 @@ export async function resetEmulation() {
 
 // ========== CONSOLE CAPTURE ==========
 
+// What a page says or asks for is recorded by a hook in the page, from the moment it is set until the page is left or
+// reloaded. Whoever asks a page without one for its record sets it, and is told so: an empty list would read as a page that
+// was silent, and an agent with the usual tools only (SAFARI_MCP_TOOLS=core) has no other tool that starts a recording.
+const NOT_RECORDED = "Nothing was recorded in this page yet. Recording starts now";
+const _whatWasRecorded = (list, record, pick = '') =>
+  runJS(`window.${list}?JSON.stringify(window.${list}${pick}):(${record},'${NOT_RECORDED}: call again after the page has done something.')`);
+const _forgetWhatWasRecorded = (list, record, done) => runJS(`window.${list}?(window.${list}=[],'${done}'):(${record},'${NOT_RECORDED}.')`);
+
+const RECORD_CONSOLE_JS =
+  "(function(){if(!window.__mcp_console){window.__mcp_console=[];var orig={log:console.log,warn:console.warn,error:console.error,info:console.info};['log','warn','error','info'].forEach(function(level){console[level]=function(){window.__mcp_console.push({level:level,message:[].slice.call(arguments).map(String).join(' '),time:Date.now()});if(window.__mcp_console.length>2000)window.__mcp_console.shift();orig[level].apply(console,arguments);};});window.addEventListener('error',function(e){window.__mcp_console.push({level:'error',message:e.message,time:Date.now()});if(window.__mcp_console.length>2000)window.__mcp_console.shift();});}})()";
+
 export async function startConsoleCapture() {
-  await runJS(
-    "(function(){if(!window.__mcp_console){window.__mcp_console=[];var orig={log:console.log,warn:console.warn,error:console.error,info:console.info};['log','warn','error','info'].forEach(function(level){console[level]=function(){window.__mcp_console.push({level:level,message:[].slice.call(arguments).map(String).join(' '),time:Date.now()});if(window.__mcp_console.length>2000)window.__mcp_console.shift();orig[level].apply(console,arguments);};});window.addEventListener('error',function(e){window.__mcp_console.push({level:'error',message:e.message,time:Date.now()});if(window.__mcp_console.length>2000)window.__mcp_console.shift();});}})()"
-  );
+  await runJS(RECORD_CONSOLE_JS);
   return "Console capture started";
 }
 
 export async function getConsoleMessages() {
-  return runJS("JSON.stringify(window.__mcp_console||[])");
+  return _whatWasRecorded("__mcp_console", RECORD_CONSOLE_JS);
 }
 
 export async function clearConsoleCapture() {
-  return runJS("(window.__mcp_console=[],'Console cleared')");
+  return _forgetWhatWasRecorded("__mcp_console", RECORD_CONSOLE_JS, "Console cleared");
 }
 
 // ========== PDF SAVE ==========
@@ -6688,7 +6692,8 @@ export async function getAccessibilityTree({ selector, maxDepth = 5 }) {
         if (ariaHidden === 'true') node.hidden = true;
         if (tabIndex >= 0) node.focusable = true;
         if (el.tagName === 'A' && el.href) node.href = el.href;
-        if (el.tagName === 'IMG') { node.alt = el.alt || '(missing)'; node.src = el.src; }
+        // An empty alt is an answer too: the picture is decorative, and a screen reader passes over it.
+        if (el.tagName === 'IMG') { node.alt = el.hasAttribute('alt') ? el.alt : '(missing)'; node.src = el.src; }
         if (['INPUT','TEXTAREA','SELECT'].includes(el.tagName)) {
           node.type = el.type || el.tagName.toLowerCase();
           node.value = (__mcpValue(el, el.value) || '').substring(0, 100);
@@ -6730,18 +6735,41 @@ export async function setCookie({ name, value, domain, path: cookiePath, expires
 }
 
 export async function deleteCookies({ name, all }) {
-  if (all) {
-    return pageJS(
-      `(function(){var cookies=document.cookie.split(';');var count=0;cookies.forEach(function(c){var name=c.split('=')[0].trim();document.cookie=name+'=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/';count++;});return 'Deleted '+count+' cookies';})()`
-    );
-  }
-  if (name) {
-    const safeName = escJsSingleQuote(name);
-    return pageJS(
-      `(document.cookie='${safeName}=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/','Deleted cookie: ${safeName}')`
-    );
-  }
-  throw new Error("deleteCookies requires name or all:true");
+  if (!name && !all) throw new Error("deleteCookies requires name or all:true");
+  // A write ends a cookie only when it names the cookie's own domain and path, and scripts are told neither. So each name
+  // is expired for every parent domain of the host and every parent path of the address, until the page no longer sees it.
+  // Safari takes a write to a __Secure- or __Host- name only with `secure`, and one to a partitioned cookie only with
+  // `partitioned`. A write that names a cookie that is not there changes nothing.
+  return pageJS(
+    `(function(){
+      var seen = function() { return document.cookie.split(';').map(function(c) { return c.split('=')[0].trim(); }).filter(Boolean); };
+      var one = ${all ? "null" : JSON.stringify(String(name))};
+      var found = seen().filter(function(n, i, names) { return names.indexOf(n) === i && (one === null || n === one); });
+      var hidden = '. HttpOnly cookies are hidden from scripts, and stay.';
+      if (!found.length) return "Nothing was deleted: the page's scripts see no cookie" + (one === null ? '' : ' named ' + one) + hidden;
+      var labels = location.hostname.split('.');
+      var domains = [''].concat(labels.slice(0, Math.max(1, labels.length - 1)).map(function(_, i) { return '; domain=' + labels.slice(i).join('.'); }));
+      var paths = ['/'];
+      location.pathname.split('/').filter(Boolean).reduce(function(dir, part) { paths.push(dir + part, dir + part + '/'); return dir + part + '/'; }, '/');
+      var left = found;
+      paths.forEach(function(path) {
+        domains.forEach(function(domain) {
+          if (!left.length) return;
+          left.forEach(function(n) {
+            ['', '; secure', '; secure; partitioned'].forEach(function(flags) {
+              document.cookie = n + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=' + path + domain + flags;
+            });
+          });
+          var now = seen();
+          left = left.filter(function(n) { return now.indexOf(n) >= 0; });
+        });
+      });
+      var gone = found.filter(function(n) { return left.indexOf(n) < 0; });
+      var told = function(names) { return names.slice(0, 40).join(', ') + (names.length > 40 ? ' and ' + (names.length - 40) + ' more' : ''); };
+      if (left.length) return (gone.length ? 'Deleted ' + gone.length + ' of ' + found.length + ' cookies: ' + told(gone) : 'Nothing was deleted') + '. Still there: ' + told(left) + hidden;
+      return one === null ? 'Deleted ' + gone.length + (gone.length === 1 ? ' cookie: ' : ' cookies: ') + told(gone) : 'Deleted cookie: ' + one;
+    })()`
+  );
 }
 
 // ========== SESSION STORAGE ==========
@@ -6838,54 +6866,20 @@ export async function clipboardRead() {
   }
 }
 
-export async function clipboardWrite({ text, restore = true }) {
+export async function clipboardWrite({ text }) {
   await _acquireClipboardLock();
+  let held;
   try {
-    // Save current clipboard
-    const oldClipboard = restore ? await _saveClipboard() : null;
-
-    // Use spawn + stdin pipe — safe from shell injection (no shell involved)
-    await _pbcopy(text);
-
-    // Restore clipboard after 2 seconds (reduced from 5s — shorter exposure window)
-    if (restore && oldClipboard !== null) {
-      if (_clipboardRestoreTimer) clearTimeout(_clipboardRestoreTimer);
-      // Stash the content so flushClipboardRestore() can restore it synchronously if the
-      // process is signalled to exit inside this 2s window — otherwise the user is left
-      // holding the tool's pasted text (violates the clipboard-safety guarantee).
-      _pendingClipboardRestore = oldClipboard;
-      _clipboardRestoreTimer = setTimeout(async () => {
-        await _restoreClipboard(oldClipboard);
-        _pendingClipboardRestore = undefined;
-        _clipboardRestoreTimer = null;
-        _releaseClipboardLock();
-      }, 2000);
-      return `Copied ${text.length} chars to clipboard (will restore in 2s)`;
-    }
-
-    _releaseClipboardLock();
-    return `Copied ${text.length} chars to clipboard`;
+    held = await holdClipboard();
+    await held.lend(text);
   } catch (err) {
     _releaseClipboardLock();
     throw err;
   }
-}
-
-// Synchronously flush a pending clipboard restore — called from the shutdown handler so the
-// user never inherits the tool's pasted text if the process exits inside the 2s restore
-// window. Uses spawnSync (blocking) because we're on the exit path and can't await a Promise.
-export function flushClipboardRestore() {
-  if (_clipboardRestoreTimer) {
-    clearTimeout(_clipboardRestoreTimer);
-    _clipboardRestoreTimer = null;
-  }
-  if (_pendingClipboardRestore === undefined) return;
-  const content = _pendingClipboardRestore;
-  _pendingClipboardRestore = undefined;
-  try {
-    spawnSync("pbcopy", [], { input: content, env: PB_ENV });
-  } catch { /* best effort — we're exiting anyway */ }
-  _releaseClipboardLock();
+  // Two seconds are enough for whoever needs the text, and a short time for the user to miss
+  // their own. When this process ends before that, it comes back by itself (clipboard.js).
+  setTimeout(() => held.giveBack().finally(_releaseClipboardLock), 2000);
+  return `Copied ${text.length} chars to clipboard (will restore in 2s)`;
 }
 
 // ========== NETWORK MOCKING ==========
@@ -6969,9 +6963,7 @@ export async function waitForTime({ ms }) {
 
 // ========== NETWORK CAPTURE (Detailed) ==========
 
-export async function startNetworkCapture() {
-  await runJS(
-    `(function(){if(!window.__mcp_network){window.__mcp_network=[];
+const RECORD_NETWORK_JS = `(function(){if(!window.__mcp_network){window.__mcp_network=[];
     var origFetch=window.fetch;
     window.fetch=function(){var url=arguments[0];var opts=arguments[1]||{};var start=Date.now();
       return origFetch.apply(this,arguments).then(function(resp){
@@ -6994,20 +6986,20 @@ export async function startNetworkCapture() {
         window.__mcp_network.push({url:this.__mcp_url,method:this.__mcp_method,error:'Network error',type:'xhr',time:new Date().toISOString()});if(window.__mcp_network.length>5000)window.__mcp_network.shift();
       });
       return origXHR.apply(this,arguments);
-    };}})()`
-  );
+    };}})()`;
+
+export async function startNetworkCapture() {
+  await runJS(RECORD_NETWORK_JS);
   return "Network capture started (fetch + XHR interception)";
 }
 
 export async function clearNetworkCapture() {
-  return runJS("(window.__mcp_network=[],'Network capture cleared')");
+  return _forgetWhatWasRecorded("__mcp_network", RECORD_NETWORK_JS, "Network capture cleared");
 }
 
 export async function getNetworkDetails({ limit = 50, filter } = {}) {
   const filterStr = filter ? `.filter(function(r){return r.url.includes('${escJsSingleQuote(filter)}')})` : "";
-  return runJS(
-    `JSON.stringify((window.__mcp_network||[])${filterStr}.slice(-${Number(limit)}))`
-  );
+  return _whatWasRecorded("__mcp_network", RECORD_NETWORK_JS, `${filterStr}.slice(-${Number(limit)})`);
 }
 
 // ========== PERFORMANCE METRICS ==========
@@ -7113,9 +7105,7 @@ export async function throttleNetwork({ profile, latency, downloadKbps, uploadKb
 
 export async function getConsoleByLevel({ level }) {
   const safeLevel = escJsSingleQuote(level);
-  return runJS(
-    `JSON.stringify((window.__mcp_console||[]).filter(function(m){return m.level==='${safeLevel}'}))`
-  );
+  return _whatWasRecorded("__mcp_console", RECORD_CONSOLE_JS, `.filter(function(m){return m.level==='${safeLevel}'})`);
 }
 
 // ========== DATA EXTRACTION ==========
@@ -7124,13 +7114,24 @@ export async function extractTables({ selector, limit = 10 }) {
   const sel = selector ? `'${escJsSingleQuote(selector)}'` : "'table'";
   return runJS(
     `(function(){
-      var tables = [...document.querySelectorAll(${sel})].slice(0, ${Number(limit)});
-      return JSON.stringify(tables.map(function(table, ti) {
-        var headers = [...table.querySelectorAll('thead th, thead td, tr:first-child th')].map(function(th){ return th.textContent.trim(); });
-        var rows = [...table.querySelectorAll('tbody tr, tr')].slice(headers.length ? 0 : 1).map(function(tr) {
-          return [...tr.querySelectorAll('td, th')].map(function(td){ return td.textContent.trim().substring(0, 200); });
-        });
-        return { index: ti, headers: headers, rows: rows.slice(0, 100), rowCount: rows.length };
+      // A selector may name the box around a table. A set, because it may name the table as well.
+      var tables = new Set();
+      document.querySelectorAll(${sel}).forEach(function(el) {
+        (/^(TABLE|THEAD|TBODY|TFOOT)$/.test(el.tagName) ? [el] : el.querySelectorAll('table')).forEach(function(table) { tables.add(table); });
+      });
+      function cells(tr) { return [...tr.cells].map(function(cell){ return cell.textContent.trim(); }); }
+      return JSON.stringify([...tables].slice(0, ${Number(limit)}).map(function(table, ti) {
+        // The table's own rows, those of its head first, and not those of a table inside one of its cells.
+        var rows = [...table.rows];
+        // Without a head, a first row of nothing but header cells is one. In a row like "Mon, 9-17" the header cell
+        // names the row, and stays in it.
+        var head = table.tHead ? table.tHead.rows.length : 0;
+        if (!head && rows[0] && rows[0].cells.length && [...rows[0].cells].every(function(cell){ return cell.tagName === 'TH'; })) head = 1;
+        return {
+          index: ti, headers: rows.slice(0, head).flatMap(cells),
+          rows: rows.slice(head, head + 100).map(function(tr){ return cells(tr).map(function(text){ return text.substring(0, 200); }); }),
+          rowCount: rows.length - head
+        };
       }));
     })()`
   );
@@ -7174,7 +7175,7 @@ export async function extractImages({ limit = 50 }) {
     `JSON.stringify([...document.querySelectorAll('img')].slice(0,${Number(limit)}).map(function(img){
       var r = img.getBoundingClientRect();
       return {
-        src: img.src, alt: img.alt || '(missing)', width: img.naturalWidth, height: img.naturalHeight,
+        src: img.src, alt: img.hasAttribute('alt') ? img.alt : '(missing)', width: img.naturalWidth, height: img.naturalHeight,
         displayWidth: Math.round(r.width), displayHeight: Math.round(r.height),
         loading: img.loading || 'eager', srcset: img.srcset || '',
         inViewport: r.top < window.innerHeight && r.bottom > 0,
@@ -7653,22 +7654,24 @@ export async function fillAndSubmit({ fields, submitSelector }) {
   // session's marker (_inTab). A click that proved its tab by a scan of its own could submit in the
   // tab at one index while the polls read the tab at another.
   tab.since = since;
-  if (submitSelector) {
-    const sel = escJsSingleQuote(submitSelector);
-    await _inTab(tab,
-      `(function(){var el=document.querySelector('${sel}');if(el)el.click();})()`,
-      { markerOnly: true, timeout: 15000 }
-    );
-  } else {
-    // Auto-find and click submit button
-    await _inTab(tab,
-      `(function(){var btn=document.querySelector('[type=submit],button:not([type])');if(btn)btn.click();})()`,
-      { markerOnly: true, timeout: 15000 }
-    );
+  const selectors = Array.from(fields, (field) => field.selector);
+  const answer = await _inTab(tab,
+    `(function(){${PAGE_SUBMIT_JS}return __mcpSubmitFields(${JSON.stringify(selectors)},${JSON.stringify(submitSelector || "")});})()`,
+    { markerOnly: true, timeout: 15000 }
+  );
+  let sent = {};
+  try { sent = JSON.parse(answer) || {}; } catch { /* the page left before it could say which button it was */ }
+  const written = `Filled: ${selectors.join(", ")}`;
+  if (sent.no) {
+    throw new Error(`Nothing was submitted: ${sent.no}.\n${written}\nSay which button sends them with submitSelector, or click it with safari_click.`);
+  }
+  if (sent.held) {
+    throw new Error(`Nothing was submitted: ${sent.clicked} was pressed, but the browser holds the form back while a field is not valid: ${sent.held}.\n${written}\nCorrect that field and call again.`);
   }
   // Wait for navigation/reload — polled from Node (`do JavaScript` can't await).
   await new Promise(r => setTimeout(r, 300));
-  return _pollReadyAndRead(tab);
+  const page = await _pollReadyAndRead(tab);
+  try { return JSON.stringify({ ...JSON.parse(page), clicked: sent.clicked }); } catch { return page; }
 }
 
 // Full page analysis — extracts everything in ONE call
@@ -7692,7 +7695,7 @@ export async function analyzePage() {
         else result.links.external++;
         if(a.rel&&a.rel.includes('nofollow'))result.links.nofollow++;
       });
-      result.images = {total:document.querySelectorAll('img').length,withoutAlt:[...document.querySelectorAll('img:not([alt]),img[alt=""]')].length};
+      result.images = {total:document.querySelectorAll('img').length,withoutAlt:document.querySelectorAll('img:not([alt])').length,decorative:document.querySelectorAll('img[alt=""]').length};
       result.forms = document.querySelectorAll('form').length;
       result.text = document.body.innerText.substring(0,5000);
       return JSON.stringify(result);

@@ -52,6 +52,7 @@ process.env.HOME = tmpHome;
 const own = await import("../ownership-state.js");
 const { textResult, errorResult, evalResult } = await import("../response.js");
 const scriptRepair = await import("../script-repair.js");
+const { ACTS_ON_NO_TAB, toolName } = await import("../registry.js");
 const { redactPath, redactUrlFields, redactRequestList } = await import("../url-redact.js");
 const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../text-window.js");
 const { escJsSingleQuote, escAppleScriptString } = await import("../injected-escape.js");
@@ -103,7 +104,7 @@ function safariWindow(tabs, front = 1, redirects = {}) {
     const entry = { tab: tabs.indexOf(tab) + 1, js };
     w.ran.push(entry);
     const win = { name: tab.marker || "", __mcpTabMarker: tab.pageMarker };
-    const document = { title: "", readyState: "complete", body: { innerText: `text of ${tab.url}` }, addEventListener() {} };
+    const document = { title: "", readyState: "complete", cookie: `cookie of ${tab.url}`, body: { innerText: `text of ${tab.url}` }, addEventListener() {} };
     let value;
     try {
       const performance = { timeOrigin: tab.born ?? 0 };
@@ -190,7 +191,7 @@ function safariWindow(tabs, front = 1, redirects = {}) {
 // ---------- safari.js, for real ----------
 
 // Session state and its accessors, resolveActiveTab(), the marker stamp and the identity guard,
-// runJS(), navigate(), readPage(), newTab(), closeTab(), switchTab(), evaluate() and runScript().
+// runJS(), navigate(), readPage(), newTab(), closeTab(), switchTab(), waitFor(), evaluate(), getCookies() and runScript().
 const safariParts = [
   between(safariSource, "const _sessions = new Map();", "\n// ========== DIAGNOSTIC LOG"),
   between(safariSource, "function _assertNotFallingBackToUserTab(", "\n// ========== TAB IDENTITY MARKER"),
@@ -201,8 +202,8 @@ const safariParts = [
   between(safariSource, "export async function readPage(", "\nexport async function getPageSource("),
   between(safariSource, "async function _injectHelpersfast()", "\n// Ensure helpers are injected"),
   between(safariSource, "export async function newTab(", "\n// A tab index this session can prove it owns"),
-  between(safariSource, "async function _provenOwnTabIndex()", "\n// ========== WAIT"),
-  between(safariSource, "// ========== EVALUATE ==========", "\n// ========== ELEMENT INFO"),
+  between(safariSource, "async function _provenOwnTabIndex()", "\n// ========== ELEMENT INFO"),
+  between(safariSource, "let _pageJSRunner = null;", "\n// ========== NETWORK (via Performance API)"),
   between(safariSource, "export async function runScript(", "\n// ========== ACCESSIBILITY SNAPSHOT"),
 ].join("\n");
 const safariExports = [...safariParts.matchAll(/^export (?:async )?function (\w+)/gm)].map((m) => m[1]);
@@ -291,7 +292,7 @@ const FAILING_EXTENSION = {
 function loadServer(safari, extension = NO_EXTENSION, profile = "") {
   const commands = [];
   const deps = {
-    ...lineStubs, safari, SESSION_ID: "daemon", currentSessionId: () => sid,
+    ...lineStubs, safari, SESSION_ID: "daemon", currentSessionId: () => sid, toolName, ACTS_ON_NO_TAB,
     process: { env: profile ? { SAFARI_PROFILE: profile } : {} }, console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS, evalResult, ...scriptRepair,
     sendToExtension: async (type, payload) => {
       commands.push({ type, payload });
@@ -451,6 +452,42 @@ test("a session with no tab still reads the page the user is looking at", async 
   const batch = await outcome(() => server.safari_run_script({ steps: [{ action: "readPage" }] }));
   assert.match(batch, new RegExp(`text of ${USER_URL}`));
   assert.equal(window.ranIn(1).length, 2);
+});
+
+// A step of run_script's first form asks for a tab exactly when the tool it is named after does. The steps had a list of
+// their own (22.12.26), and three of its lines were wrong on a whole server: waitFor answered about the user's page, where
+// safari_wait_for is refused, and verifyState and reactSelectListOptions were refused, where their tools are not. Cookies
+// and storage stood on it as well: only the guard of the page script that reads them kept those back.
+const ACTIONS = actionTable.split("\n").flatMap((line) => (line.includes(":") ? line.split(":")[0] : line).split(",")).map((name) => name.trim()).filter(Boolean);
+
+test("every step asks for a tab when its tool does, and only then", async () => {
+  assert.ok(ACTIONS.length > 50, `only ${ACTIONS.length} actions were found in safari.js`);
+  for (const action of ACTIONS) {
+    const tool = toolName(action);
+    assert.ok(index.includes(`server.tool(\n  "${tool}",`), `${action} goes by ${tool}, which is no tool`);
+    const { server } = await machine("clean");
+    const asked = await outcome(async () => { if (!ACTS_ON_NO_TAB.has(tool)) server.assertTabOwnership(tool.replace("safari_", "")); });
+    const step = await outcome(() => server.safari_run_script({ steps: [{ action, args: { index: 1 } }] }));
+    assert.equal(/refusing "/.test(step), /refusing "/.test(asked), `${action}: ${step}`);
+  }
+});
+
+for (const [action, args] of [["waitFor", { text: "inbox", timeout: 50 }], ["getCookies", {}], ["getLocalStorage", { key: "token" }], ["getSessionStorage", {}]]) {
+  test(`a session with no tab learns nothing about the user's page from a ${action} step`, async () => {
+    const { window, server } = await machine("clean");
+    const result = await outcome(() => server.safari_run_script({ steps: [{ action, args }, { action: "readPage" }] }));
+    assert.match(result, REFUSED);
+    assert.deepEqual(window.ranIn(1), [], "a script ran in the user's page");
+  });
+}
+
+test("the same steps work in the session's own tab", async () => {
+  const { server } = await machine("clean");
+  await server.safari_new_tab({ url: OTHER_URL });
+  const steps = [{ action: "waitFor", args: { text: "other", timeout: 50 } }, { action: "getCookies" }];
+  const [waited, cookies] = JSON.parse((await server.safari_run_script({ steps })).content[0].text);
+  assert.equal(waited.result, "Found text: other");
+  assert.equal(cookies.result, `cookie of ${OTHER_URL}`);
 });
 
 // ---------- 3. a session with a tab of its own works in it ----------

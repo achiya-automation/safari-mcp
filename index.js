@@ -31,7 +31,7 @@ import { jpegSize } from "./image-size.js";
 import { diffSnapshots, findInSnapshot, interactiveOnly, capSnapshot, SNAPSHOT_DEFAULT_MAX_CHARS, lastSnapshots as _lastSnapshots } from "./snapshot-diff.js";
 import { saveOutput, pageAsText } from "./output-file.js";
 import { SERVER_INSTRUCTIONS, annotationsFor } from "./agent-guide.js";
-import { ACTS_ON_NO_TAB, withReceipt } from "./registry.js";
+import { ACTS_ON_NO_TAB, toolName, withReceipt } from "./registry.js";
 import { createWall } from "./blocked-hosts.js";
 import { runBatch } from "./batch.js";
 import { createBatchHost } from "./host.js";
@@ -615,9 +615,7 @@ let _cleaningUp = false;
 async function _shutdown() {
   if (_cleaningUp) return;
   _cleaningUp = true;
-  // Restore the user's clipboard synchronously FIRST — if a native paste is mid-flight, its
-  // 2s restore timer would never fire once we exit, leaving the tool's text on the clipboard.
-  try { safari.flushClipboardRestore(); } catch {}
+  // The user's clipboard needs nothing here: whoever holds it gives it back when this process ends (clipboard.js).
   // Cap tab cleanup — if the daemon/Safari is wedged at shutdown (exactly when a SIGTERM
   // tends to arrive), listTabs/closeTab can each block for their full timeout; never let
   // that hang the exit past 3s.
@@ -2819,24 +2817,16 @@ function _onlyReads(type) {
   return _READS_OWN_TAB.has(type) || (_noOwnershipCheck.has(type) && !["new_tab", "switch_tab", "reload_extension"].includes(type));
 }
 
-// run_script action names (camelCase) that don't require an owned tab — strictly
-// read-only steps, plus newTab/switchTab/listTabs which mirror _noOwnershipCheck
-// (switchTab still has to prove its tab: by the session's marker in safari.js switchTab(),
-// or through the extension, which knows the tabs it opened by their id).
-// Everything that can change page or tab state (navigate, evaluate, reload, goBack,
-// closeTab, ...) is asserted PER STEP while the batch runs (see the run_script
-// handler): a batch can change the active tab mid-run, so a single pre-flight
-// check is not enough. "evaluate" in particular was exempt here while the
-// standalone safari_evaluate tool was guarded — an inconsistency that allowed
-// arbitrary JS in an unowned tab via batching.
-const _RUNSCRIPT_OWNERSHIP_EXEMPT = new Set([
-  "newTab", "switchTab", "listTabs",
-  "readPage", "getPageSource", "screenshot", "screenshotElement",
-  "waitFor", "waitForTime", "getElementInfo", "querySelectorAll",
-  "extractTables", "extractMeta", "extractImages", "extractLinks",
-  "analyzePage", "detectForms", "getAccessibilityTree", "getPerformanceMetrics",
-  "getLocalStorage", "getSessionStorage", "getCookies",
-]);
+// run_script action names (its first form, {action, args}) have no list of their own for this: a step needs a tab of this
+// session's own exactly when the tool it is named after does. There was a list, and it drifted: waitFor told a session
+// without a tab what stands on the page the user looks at, cookies and storage were kept back only by a guard further in,
+// and verifyState was refused where its tool is not. Asked PER STEP while the batch runs (see the run_script handler): a
+// batch can change the active tab mid-run, so a single pre-flight check is not enough. (switchTab still has to prove its
+// tab: by the session's marker in safari.js switchTab(), or through the extension, which knows the tabs it opened by id.)
+function _stepNeedsOwnTab(action) {
+  const tool = toolName(String(action));
+  return !ACTS_ON_NO_TAB.has(tool) && !_noOwnershipCheck.has(tool.replace("safari_", ""));
+}
 
 // Origin of a URL, or "" when it has none (about:blank, "missing value", junk).
 // An empty result must never compare equal to another empty result at a call site.
@@ -3381,7 +3371,7 @@ async function _runExtensionBatchAction(action, args = {}) {
 
     case "scrollToElement":
       return await extensionOrFallback(
-        "scroll_to_element", { selector: args.selector, text: args.text, block: args.block, timeout: args.timeout },
+        "scroll_to_element", { selector: args.selector, text: args.text, block: args.block, timeout: args.timeout || 10000 },
         () => safari.scrollToElement(args)
       );
 
@@ -4603,16 +4593,21 @@ server.tool(
 // screen's password field), so the native tools refuse there (safari.js, SCREEN LOCK GATE). The
 // in-page tools keep working while locked: rather than fail, a native call on a locked screen
 // does the same thing with page events and says so. requireTrusted keeps the refusal, for a
-// page that ignores events a script made (isTrusted=false).
+// page that ignores events a script made (isTrusted=false). Text for an editor needs the clipboard,
+// and what the person has copied stays there when it could not be put back (clipboard.js).
 async function _nativeOrPageEvents(args, native, pageEvents) {
   try {
     return textResult(await native());
   } catch (err) {
-    const [why] = /^(SCREEN_LOCKED|EXTENSION_ONLY)/.exec(String(err?.message || "")) || [];
+    const why = {
+      SCREEN_LOCKED: "Screen locked",
+      EXTENSION_ONLY: "Extension-only mode",
+      CLIPBOARD_KEPT: "What is on the clipboard could not be put back, so it was left alone",
+    }[/^[A-Z_]+/.exec(String(err?.message || ""))?.[0]];
     if (args.requireTrusted || !why) throw err;
     const result = await pageEvents(err);
     const text = typeof result === "string" ? result : JSON.stringify(result);
-    return textResult(`${text}\n[${why === "SCREEN_LOCKED" ? "Screen locked" : "Extension-only mode"}: done with page events (isTrusted=false), not native input. requireTrusted:true fails instead.]`);
+    return textResult(`${text}\n[${why}: done with page events (isTrusted=false), not native input. requireTrusted:true fails instead.]`);
   }
 }
 
@@ -4765,11 +4760,11 @@ server.tool(
 
 server.tool(
   "safari_verify_state",
-  "Whether an editor or an input really holds a value. Frameworks keep a state of their own: the field can show new text while a submit still sends the old. Call it after safari_fill, before a submit that matters. Returns {match, mode, actual, expected, hint?}.",
+  "Whether an editor or an input really holds a text, all of it. Frameworks keep a state of their own: the field can show new text while a submit still sends the old. Call it after safari_fill, before a submit that matters. Returns {match, mode, actual, expected, hint?}; the hint says where the two first part.",
   {
     receipt: _RECEIPT_PARAM,
     selector: z.string().describe("CSS selector of the editor/input to verify"),
-    expected: z.string().describe("The value, or a part of the text, that should be there"),
+    expected: z.string().describe("The whole text that should be there. In an editor any white space counts as one space"),
   },
   async (args) => {
     const result = await safari.verifyState(args);
@@ -5743,7 +5738,7 @@ server.tool(
 
 server.tool(
   "safari_network",
-  "What the page has loaded, with addresses and times; needs no preparation. For methods and status codes call safari_start_network_capture first, then safari_network_details.",
+  "What the page has loaded, with addresses and times, also before this call. For methods and status codes use safari_network_details.",
   { limit: z.coerce.number().optional().describe("Max requests to return (default: 50)") },
   async ({ limit }) => {
     const result = await safari.getNetworkRequests({ limit });
@@ -5812,7 +5807,7 @@ server.tool(
         }
         // A closeTab step is a close_tab, so every refusal that belongs to closing applies to it,
         // the one for a tab adopted from the user included (#92, condition 2).
-        if (!_RUNSCRIPT_OWNERSHIP_EXEMPT.has(action)) {
+        if (_stepNeedsOwnTab(action)) {
           _assertTabOwnership(action === "closeTab" ? "close_tab" : `run_script:${action}`);
         }
       };
@@ -5940,7 +5935,7 @@ server.tool(
 
 server.tool(
   "safari_get_console",
-  "The console messages since safari_start_console",
+  "The page's console messages since recording began. The first call in a page starts it: call again after the page has done something.",
   {},
   async () => {
     const result = await safari.getConsoleMessages();
@@ -6191,7 +6186,7 @@ server.tool(
 
 server.tool(
   "safari_network_details",
-  "The requests recorded since safari_start_network_capture",
+  "The page's fetch and XHR requests since recording began, with method and status. The first call in a page starts it: call again after the page has done something.",
   {
     receipt: _RECEIPT_PARAM,
     limit: z.coerce.number().optional().describe("Max requests (default: 50)"),
@@ -6245,7 +6240,7 @@ server.tool(
 
 server.tool(
   "safari_console_filter",
-  "The console messages of one level since safari_start_console",
+  "The page's console messages of one level, recorded as for safari_get_console",
   { level: z.enum(["log", "warn", "error", "info"]).describe("Console level to filter") },
   async (args) => {
     const result = await safari.getConsoleByLevel(args);
@@ -6280,7 +6275,7 @@ server.tool(
 
 server.tool(
   "safari_extract_images",
-  "Extract all images with src, alt, dimensions, loading strategy, viewport visibility",
+  "Extract all images with src, alt (\"\" on a decorative one, \"(missing)\" where there is none), dimensions, loading strategy, viewport visibility",
   { limit: z.coerce.number().optional().describe("Max images (default: 50)") },
   async (args) => {
     const result = await safari.extractImages(args);
@@ -6472,7 +6467,8 @@ server.tool(
   async (args) => {
     const result = await extensionOrFallback(
       "scroll_to_element",
-      { selector: args.selector, text: args.text, block: args.block, ..._explicitReceipt(args) },
+      // The time is named also when the call names none: an older extension says it in its answer without knowing it.
+      { selector: args.selector, text: args.text, block: args.block, timeout: args.timeout || 10000, ..._explicitReceipt(args) },
       () => safari.scrollToElement(args)
     );
     return textResult(result);
@@ -6498,7 +6494,7 @@ server.tool(
 
 server.tool(
   "safari_fill_and_submit",
-  "Fill a form and submit it. The submit button is found by itself when `submitSelector` is left out.",
+  "Fill a form and submit it. Without `submitSelector` it presses the form's own submit button, as Enter would. When it cannot tell which button that is, nothing is submitted and the reply says so.",
   {
     fields: z.array(z.object({
       selector: z.string().describe("CSS selector"),

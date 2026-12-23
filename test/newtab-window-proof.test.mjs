@@ -41,6 +41,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import * as extensionOnly from "../extension-only.js";
 import { escAppleScriptString } from "../injected-escape.js";
+import { PAGE_SUBMIT_JS } from "../submit-form.js";
 import {
   answerCreationScript, answerMarkerScan, answerTabScript, isMarkerScan, isTabScript, scriptWindowRef,
 } from "./fake-safari-scripts.mjs";
@@ -258,7 +259,7 @@ function loadSafari(app, { fast = app.run } = {}) {
     execFileAsync: async (_cmd, [path]) => ({ stdout: await app.run(files.get(path)) }),
     tmpdir: () => "/tmp", join: (...parts) => parts.join("/"),
     _focusGuardActive: true, _helperGetFrontApp: async () => null, restoreFocusIfStolen: async () => {},
-    ...extensionOnly,
+    ...extensionOnly, PAGE_SUBMIT_JS,
   };
   return new Function(
     "AsyncLocalStorage", "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
@@ -417,7 +418,7 @@ const LOADS = [
   { name: "navigateAndRead", when: "right after the marker scan", after: /set wid to/, run: (s) => s.navigateAndRead(NEXT), lands: NEXT, ran: /window\.onbeforeunload=null/ },
   { name: "clickAndWait", when: "right after the marker scan", after: /set wid to/, run: (s) => s.clickAndWait({ selector: "#go" }), lands: NEXT },
   { name: "clickAndWait", when: "while it waits for an element", after: /set wid to/, run: (s) => s.clickAndWait({ selector: "#go", waitFor: "#go" }), lands: NEXT, ran: /document\.querySelector\('#go'\)\?'1':''/ },
-  { name: "fillAndSubmit", when: "right after it submits", after: /if\(el\)el\.click\(\)/, run: (s) => s.fillAndSubmit({ fields: {}, submitSelector: "#go" }), lands: NEXT },
+  { name: "fillAndSubmit", when: "right after it submits", after: /__mcpSubmitFields\(/, run: (s) => s.fillAndSubmit({ fields: {}, submitSelector: "#go" }), lands: NEXT },
   { name: "fillAndSubmit", when: "right after the marker scan", after: /set wid to/, run: (s) => s.fillAndSubmit({ fields: {}, submitSelector: "#go" }), lands: NEXT },
   { name: "scrollToElement", when: "right after the marker scan", after: /set wid to/, run: (s) => s.scrollToElement({ text: "nowhere" }), lands: DEST, ran: /SCROLL:/, loads: false },
 ];
@@ -921,7 +922,7 @@ const STEPS = [
   { name: "goBack", write: /history\.back\(\)/, run: (s) => s.goBack(), lands: START, sameSite: true },
   { name: "goForward", write: /history\.forward\(\)/, run: (s) => s.goForward(), lands: NEXT, extra: { forward: [NEXT] } },
   { name: "clickAndWait", write: /el\.click\(\);/, run: (s) => s.clickAndWait({ selector: "#go" }), lands: NEXT },
-  { name: "fillAndSubmit", write: /if\(el\)el\.click\(\)/, run: (s) => s.fillAndSubmit({ fields: {}, submitSelector: "#go" }), lands: NEXT },
+  { name: "fillAndSubmit", write: /__mcpSubmitFields\(/, run: (s) => s.fillAndSubmit({ fields: {}, submitSelector: "#go" }), lands: NEXT },
   { name: "scrollToElement", write: null, run: (s) => s.scrollToElement({ text: "nowhere" }), lands: DEST },
 ];
 for (const step of STEPS) {

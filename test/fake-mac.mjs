@@ -57,8 +57,7 @@ const REPLACED = `
   async function _helperAxDomOnce(id, action, value) { return app.press(id, action, value); }
   async function _helperNativeKeyboardRaw(key, flags) { return app.key([...flags, key].join("+")); }
   async function _helperNativeHover(x, y, windowId) { return app.hover(windowId); }
-  async function _saveClipboard() { return app.clipboard; }
-  async function _pbcopy(text) { app.clipboard = text; app.copies.push(text); }
+  async function holdClipboard() { return app.hold(); }
 `;
 
 /**
@@ -76,7 +75,7 @@ export function mac({ profile = "", setting = false, locked = false, darwin = 27
     ],
     ...options,
   });
-  Object.assign(app, { setting, locked, events: [], clipboard: COPIED, copies: [], files: new Map(), waits: [], shownBefore: app.shows() });
+  Object.assign(app, { setting, locked, events: [], clipboard: COPIED, copies: [], took: [], files: new Map(), waits: [], shownBefore: app.shows() });
   const inFront = (id) => app.selected(id);
 
   app.press = (id, action, value) => app.step(action, () => {
@@ -99,6 +98,23 @@ export function mac({ profile = "", setting = false, locked = false, darwin = 27
   });
   app.key = (keys) => app.step("key", () => { app.events.push(`key ${keys} in ${inFront(app.front).id}`); return "sent"; });
   app.hover = (windowId) => app.step("hover", () => { app.events.push(`hover in ${inFront(windowId).id}`); return "sent"; });
+
+  // The clipboard as clipboard.js lends it. A page reads it a moment after the key, in the tab that is on show by then:
+  // `app.took` says what and where. With `app.busy` it does not read it in time, and `app.kept` is the error of a clipboard
+  // that may not be touched.
+  app.hold = async () => {
+    app.log.push("hold the clipboard");
+    if (app.kept) throw new Error(app.kept);
+    return {
+      async lend(text) { app.log.push("lend the clipboard"); app.clipboard = text; app.copies.push(text); },
+      async taken() {
+        await new Promise(setImmediate);
+        if (app.busy) throw new Error("native paste timeout: nobody read the text from the clipboard within 5 s");
+        app.took.push(`${app.clipboard} in ${inFront(app.front).id}`);
+      },
+      async giveBack() { app.log.push("give back the clipboard"); app.clipboard = COPIED; },
+    };
+  };
 
   // The commands of macOS that a picture goes through. `unrecorded`: no Screen Recording permission,
   // or "by id" where macOS captures the screen and no single window.
@@ -156,7 +172,7 @@ export function mac({ profile = "", setting = false, locked = false, darwin = 27
 
   const safari = wholeSafari({
     app, replaced: REPLACED, env: profile ? { SAFARI_PROFILE: profile } : {},
-    give: `nativeClick, nativeHover, nativeType, nativeKeyboard, resizeWindow, emulate, resetEmulation, screenshot, screenshotElement, savePDF,
+    give: `nativeClick, nativeHover, nativeType, nativeKeyboard, typeText, resizeWindow, emulate, resetEmulation, screenshot, screenshotElement, savePDF,
       domScreenshot, drawnNote, isScreenLocked, appleScriptJSAllowed, hasOwnedTab, isTabFromExtension, saveFrontmostApp, setFocusGuard, restoreFocusIfStolen,
       setPauseCheck, withPageRoute, state: _st`,
     promisify: () => app.exec, release: () => `${darwin}.0.0`,

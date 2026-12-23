@@ -91,7 +91,7 @@ Fill all fields and submit the form in a single operation.
 }
 ```
 
-**Expected output:** All fields filled, form submitted. If `submitSelector` is omitted, Safari MCP auto-detects the submit button.
+**Expected output:** All fields filled, form submitted. If `submitSelector` is omitted, Safari MCP presses the submit button of the form that holds these fields, as Enter would. When it cannot tell which button that is, it submits nothing and says so.
 
 ## 6. Use snapshot refs for framework-heavy forms
 
