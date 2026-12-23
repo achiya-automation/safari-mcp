@@ -127,6 +127,35 @@ test("a command that fails ends with its number and says what ran", () => withSa
   assert.equal((await run(["tabs"])).out, "no tab is open");
 }));
 
+const notGiven = (what, tool) => `safari-mcp: Nothing ran. ${what} needs ${tool}, which the person at this Mac did not give you (SAFARI_MCP_TOOLS): do without it, or ask them to add it.`;
+
+test("a shell holds to the person's list of tools, and may always ask what is wrong and close what it opened", () => withSafari({ profile: "Automation", env: { SAFARI_MCP_TOOLS: "safari_new_tab, safari_snapshot" } }, async (s, run) => {
+  assert.match((await run(["open", SHOP])).out, /^t1 /);
+  assert.match((await run(["see"])).out, /Buy/);
+  s.safari.commands.length = 0;
+  for (const [args, what, tool] of [
+    [["read"], "Step 1 (read)", "safari_read_page"], // the name that goes into the setting, not the command's
+    [["click", "Buy", "--see"], "Step 1 (click)", "safari_click"],
+    [["run", "return 1"], "Step 1 (eval)", "safari_evaluate"],
+    [["look", NEWS, "--see", "--shot", "page.jpg"], "Step 2 (shot)", "safari_screenshot"],
+    [["call", "get_cookies"], "Step 1 (get_cookies)", "safari_get_cookies"],
+  ]) {
+    const refused = await run(args);
+    assert.deepEqual([refused.code, refused.out, refused.err], [10, "", notGiven(what, tool)]);
+  }
+  assert.deepEqual([s.safari.commands, s.safari.effects], [[], []]);
+  assert.equal((await run(["doctor", "-q"])).code, 0);
+  assert.equal((await run(["close"])).out, "closed t1");
+}));
+
+test("a person who gave no tool that opens a page is not passed by with a shell", () => withSafari({ profile: "Automation", env: { SAFARI_MCP_TOOLS: "safari_read_page" } }, async (s, run) => {
+  for (const args of [["open", SHOP], ["look", SHOP]]) {
+    const refused = await run(args);
+    assert.deepEqual([refused.code, refused.err], [10, notGiven("Opening a page", "safari_new_tab")]);
+  }
+  assert.deepEqual(s.safari.opened, []);
+}));
+
 test("a shell and an agent have tabs of their own, and a receipt hands one over", () => withSafari({ profile: "Automation" }, async (s, run) => {
   const [, receipt] = (await s.call("safari_new_tab", { url: NEWS })).text.match(/"receipt":\s*"([^"]+)"/);
   assert.equal((await run(["tabs"])).out, "no tab is open");

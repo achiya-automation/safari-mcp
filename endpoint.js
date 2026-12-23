@@ -55,7 +55,8 @@ function reasonOf({ code, ran, why, error }) {
 
 const TAB_IS_GONE = /the receipt's tab is closed|no record of that receipt/;
 
-// The server's messages name the tools of an agent. These are the commands that do the same.
+// The server's messages name the tools of an agent. These are the commands that do the same. Where the person has to add a tool
+// to a setting, it keeps its name.
 const COMMANDS = {
   safari_doctor: "doctor", safari_new_tab: "open", safari_close_tab: "close", safari_read_page: "read", safari_snapshot: "see",
   safari_wait_for: "wait", safari_list_tabs: "tabs", safari_screenshot: "shot", safari_navigate: "go", safari_evaluate: "run",
@@ -64,7 +65,7 @@ const COMMANDS = {
 const inShell = (text) => text
   .replace(/^(?:⚠️ )?Tab safety: (\w)/, (_, first) => first.toUpperCase())
   .replace(/\bsafari_snapshot find\b/g, "safari-mcp see --find")
-  .replace(/\bsafari_\w+/g, (tool) => (COMMANDS[tool] ? `safari-mcp ${COMMANDS[tool]}` : tool))
+  .replace(/\bsafari_\w+\b(?!, which the person at this Mac did not give)/g, (tool) => (COMMANDS[tool] ? `safari-mcp ${COMMANDS[tool]}` : tool))
   .replaceAll('{do:"help"}', "safari-mcp tools")
   .replace("`timeout` gives a call", "--timeout gives a command")
   .replace("Your receipt works again; repeat the call", "Its name still works; repeat the command")

@@ -46,9 +46,10 @@ const sentence = (text) => (/[.!?]$/.test(text.trim()) ? text.trim() : `${text.t
 
 // `list` holds the names the person gave with SAFARI_MCP_TOOLS. Without one a step can be any tool.
 const onList = (list, name) => !list || list.has(name) || OWN.has(name);
-/** Refuses a step whose tool is not on the person's list. */
-function holdTo(list, step, name) {
-  if (!onList(list, name)) throw unusable(`${step} needs ${name}, which the person at this Mac did not give you (SAFARI_MCP_TOOLS): do without it, or ask them to add it.`);
+/** Refuses what needs a tool that is not on the person's list. */
+function holdTo(list, what, name) {
+  if (onList(list, name)) return;
+  throw coded(`Nothing ran. ${what} needs ${name}, which the person at this Mac did not give you (SAFARI_MCP_TOOLS): do without it, or ask them to add it.`, "BLOCKED", "no");
 }
 /** The same for a call in the form this tool had first: its steps, {action, args}, do not go through planOf. */
 export function holdFormer(list, steps, tools) {
@@ -208,6 +209,7 @@ export async function runSteps({ url, receipt, steps, keepOpen, return: tell, ti
   if (!url && !steps.length) throw unusable("Give `url` to look at a page, or `steps` to work in your tab.");
   const actions = new Map([...host.tools, ...OWN]);
   actions.delete("safari_run_script"); // it runs the steps, and cannot be one
+  if (url && !host.list?.has("safari_run_script")) holdTo(host.list, "Opening a page", "safari_new_tab"); // a shell needs no safari_run_script
   const plan = planOf(steps, actions, host.list);
   for (const name of actions.keys()) if (!onList(host.list, name)) actions.delete(name); // {do:"help"} does not offer them
   const time = timeFor(Math.min(Math.max(Number(timeout) || 45_000, 1000), 110_000), host.cancelled);
