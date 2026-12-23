@@ -17,9 +17,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
-import { PAGE_CHOOSE_JS } from "../choose-option.js";
 import { escJsSingleQuote } from "../injected-escape.js";
-import { PAGE_EDITOR_TEXT_JS } from "../editor-text.js";
+import { PAGE_HOLDS_JS } from "../fill-fields.js";
 import { openRefBook } from "../snapshot-refs.js";
 
 // Missing before the fix: every test below that needs it fails on its own.
@@ -118,7 +117,7 @@ function safariFn(name, deps) {
   const at = SAFARI.search(new RegExp(`\\n(?:export )?(?:async )?function ${name}\\(`));
   assert.ok(at >= 0, `safari.js declares ${name}`);
   const src = SAFARI.slice(at + 1, SAFARI.indexOf("\n}\n", at) + 2).replace(/^export /, "");
-  const all = { escJsSingleQuote, openRefBook, PAGE_EDITOR_TEXT_JS, refSelector: (ref) => `[data-mcp-ref="${ref}"]`, ...fields, ...deps };
+  const all = { escJsSingleQuote, openRefBook, refSelector: (ref) => `[data-mcp-ref="${ref}"]`, ...fields, ...deps };
   return new Function(...Object.keys(all), `${src}\nreturn ${name};`)(...Object.values(all));
 }
 
@@ -168,7 +167,7 @@ test("safari_accessibility_snapshot and safari_detect_forms mask sensitive field
 });
 
 test("safari_verify_state does not echo what a sensitive field holds", async () => {
-  const out = JSON.parse(await runSafari("verifyState", { selector: "#pw", expected: "a-guess" }, { PAGE_CHOOSE_JS }));
+  const out = JSON.parse(await runSafari("verifyState", { selector: "#pw", expected: "a-guess" }, { PAGE_HOLDS_JS }));
   assert.equal(out.match, false);
   assert.equal(out.actual, "[redacted 12 chars]");
 });

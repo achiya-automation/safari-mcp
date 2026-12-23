@@ -4878,11 +4878,11 @@ server.tool(
 
 server.tool(
   "safari_verify_state",
-  "Whether an editor or an input really holds a text, all of it. Frameworks keep a state of their own: the field can show new text while a submit still sends the old. Call it after safari_fill, before a submit that matters. Returns {match, mode, actual, expected, hint?}; the hint says where the two first part.",
+  "Whether a field or an editor really holds what it should, all of it. Frameworks keep a state of their own: the field can show new text while a submit still sends the old. Call it after safari_fill, before a submit that matters. A box answers by being checked, a list by everything that is chosen in it. Returns {match, mode, actual, expected, hint?}; the hint says where the two first part.",
   {
     receipt: _RECEIPT_PARAM,
-    selector: z.string().describe("CSS selector of the editor/input to verify"),
-    expected: z.string().describe("The whole text that should be there. In an editor any white space counts as one space"),
+    selector: z.string().describe("CSS selector of the field or editor to verify"),
+    expected: z.string().describe("The whole text that should be there. In an editor any white space counts as one space, and in a field an amount or a date may be written in the page's own way. For a check box or a radio button true or false, for a list with several choices all of them, with commas between"),
   },
   async (args) => {
     const result = await safari.verifyState(args);

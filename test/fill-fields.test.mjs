@@ -58,7 +58,7 @@ test("a value that the page writes in its own way is told from one that was lost
   };
   says("kept", [["Ann", "Ann"], ["", ""], ["one\r\ntwo", "one\ntwo"]]);
   says("shown", [
-    ["1200.50", "1,200.50"], ["1200.50", "\u20AA1,200.50"], ["1200.50", "1.200,50"], ["1200", "1,200.00"], ["5", "05"],
+    ["1200.50", "1,200.50"], ["1200.50", "\u20AA1,200.50"], ["1200.50", "1.200,50"], ["1200", "1,200.00"], ["5", "05"], ["30", "30 days"], ["1200", "1,200 km"],
     ["0501234567", "050-1234567"], ["+972501234567", "050-123-4567"], ["4155550123", "(415) 555-0123"],
     ["4111111111111111", "4111 1111 1111 1111"], ["12/2027", "12/27"], ["AB123CD", "AB-123-CD"],
     ["2026-12-25", "25/12/2026"], ["2026-12-25", "Dec 25, 2026"], ["14:30", "2:30 PM"], ["3/4/2026", "03/04/2026"],
@@ -68,9 +68,12 @@ test("a value that the page writes in its own way is told from one that was lost
     ["1200.50", "12"], ["1200.50", "120050"], ["1200.50", "1,200"], ["1.200", "1,200"], ["-5", "5"], ["5", "-5"], ["1234", "12345"],
     ["0501234567", "050123456"], ["4111111111111111", "4111 1111 1111 111"], ["012345678", "12345678"],
     ["2026-12-25", "2026-12-26"], ["3/4/2026", "4/3/2026"], ["2:30 PM", "2:30"], ["2026-12-25 14:30", "25/12/2026"],
-    ["Ann Lee", "Ann"], ["Ann", "Ann Smith"], ["Ann", ""], ["O'Brien", "OBrien"], ["C++", "C"], ["ann@example.com", "annexamplecom"], ["@ann", "ann"],
+    ["Ann Lee", "Ann"], ["Ann", "Ann Smith"], ["12", "12 Main Street"], ["Ann", ""], ["O'Brien", "OBrien"], ["C++", "C"], ["ann@example.com", "annexamplecom"], ["@ann", "ann"],
   ]);
   says("lost", [["pass Word", "pass word"]], { password: true });
+  // Asked whether a text is there, words are the same letter by letter, and only numbers and dates may look different.
+  says("lost", [["Ann Lee", "Ann\u00A0Lee"], ["Ann Lee", "ann lee"], ["ann", "@ann"], ["example.com", "https://example.com"], ["AB123CD", "AB-123-CD"]], { letters: true });
+  says("shown", [["12 345", "12\u00A0345"], ["1200.50 USD", "$1,200.50"], ["25 December 2026", "25/12/2026"], ["4111111111111111", "4111 1111 1111 1111"], ["+972501234567", "050-123-4567"]], { letters: true });
 });
 
 // ---------- a form ----------
@@ -231,8 +234,9 @@ test("a list for several choices gets those that are named, and no other", async
 
 test("what a person could not fill is left alone, and the reply says why", async () => {
   const { said, value } = await fill(`<input id="price" value="100" readonly><fieldset disabled><input id="code" value="A"></fieldset><input id="cv" type="file"><button type="button" id="day">Pick a day</button>
-    <div id="card"><input id="one"><input id="two"></div><div id="menu">Choose</div><input id="stars" type="range" min="1" max="5"><input id="zip" maxlength="5">`,
-    [["#price", "1"], ["#code", "B"], ["#cv", "/tmp/cv.pdf"], ["#day", "today"], ["#card", "4111"], ["#menu", "Two"], ["#stars", "9"], ["#zip", "1234567"]]);
+    <div id="card"><input id="one"><input id="two"></div><div id="menu">Choose</div><input id="stars" type="range" min="1" max="5"><input id="zip" maxlength="5">
+    <div class="monaco-editor" id="source"><textarea class="inputarea"></textarea></div>`,
+    [["#price", "1"], ["#code", "B"], ["#cv", "/tmp/cv.pdf"], ["#day", "today"], ["#card", "4111"], ["#menu", "Two"], ["#stars", "9"], ["#zip", "1234567"], ["#source", "let a;"]]);
   assert.deepEqual([value("#price"), value("#code"), value("#zip")], ["100", "A", ""]);
   assert.deepEqual(said, [
     "Not filled: #price is read-only: nobody can type into it. If it opens a calendar or a list, press it with safari_click and choose there",
@@ -243,6 +247,7 @@ test("what a person could not fill is left alone, and the reply says why", async
     "Not filled: #menu is no field but a DIV. Press it with safari_click, and choose in what it opens",
     'Not filled: #stars was given "9" and holds "5". It goes from 1 to 5',
     "Not filled: #zip takes 5 characters at most, and this has 7",
+    "Not filled: #source is a code editor. Give it its text with safari_replace_editor",
   ]);
 });
 

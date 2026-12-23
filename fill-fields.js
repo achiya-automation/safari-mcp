@@ -9,6 +9,7 @@
 /* global document, InputEvent -- the page's own. */
 import { PAGE_FIND_JS, bestOf, everyMatch, forPage, isShown } from "./page-find.js";
 import { chooseOption } from "./choose-option.js";
+import { PAGE_EDITOR_TEXT_JS, textDiff } from "./editor-text.js";
 import { isSensitiveField, maskValue } from "./sensitive-fields.js";
 
 // ---------- what a text means ----------
@@ -22,14 +23,16 @@ export function plainText(text) {
 
 /**
  * The numbers that a text can mean, written as a script writes them. None, one, or two: "1,200" is 1200 to one half of the
- * world and 1.2 to the other, whose reading comes second. With `loose` any words may stand around the number.
+ * world and 1.2 to the other, whose reading comes second. With `loose` a word may stand on each side: "1,200 km".
  */
 export function readNumbers(text, loose) {
   const all = plainText(text);
   if (/^-?\d+(\.\d+)?e[-+]?\d+$/i.test(all)) return [all];
   const [, before, body, after] = /^(\D*?)([.,]?\d(?:.*\d)?)(\D*)$/.exec(all) || [];
   const money = /^(?:[\s%+.,-]|\p{Sc}|\b[A-Z]{3}\b)*$/u;
-  if (!body || (!loose && !(money.test(before) && money.test(after)))) return [];
+  /* The 12 of "12 Main Street" is no amount. */
+  const unit = (text) => money.test(text) || (loose && text.split(" ").filter((word) => /\p{L}/u.test(word)).length < 2);
+  if (!body || !unit(before) || !unit(after)) return [];
   const sign = before.includes("-") ? "-" : "";
   const number = body.replace(/(\d)[ '\u2019](?=\d{3}(?!\d))/g, "$1");
   const marks = number.replace(/\d/g, "");
@@ -108,12 +111,14 @@ export function readWhen(text, languages) {
 /**
  * Whether a text field still holds what it was given: "kept", "shown" in the page's own way (1,200.50, 050-1234567, spaces in
  * a card number), or "lost". An amount goes by what it is worth: 120050 has all the digits of 1200.50, and is another one.
+ * With `letters` only numbers and dates may be written in another way, and words are the same letter by letter.
  */
-export function sameText(wanted, held, { password, phone, comma, languages }) {
+export function sameText(wanted, held, { password, phone, comma, languages, letters }) {
   if (held === wanted.replace(/\r\n?/g, "\n")) return "kept";
   if (password) return "lost";
   const [asked, now] = [wanted, held].map((text) => plainText(text).toLowerCase());
-  if (asked.replace(/ /g, "") === now.replace(/ /g, "")) return "shown";
+  const words = letters && asked.replace(/\P{L}/gu, "").length >= asked.replace(/\D/g, "").length;
+  if (!words && asked.replace(/ /g, "") === now.replace(/ /g, "")) return "shown";
   if (!asked || !now) return "lost";
   /* What begins with a zero is no amount but a phone number, a postcode or an ID. */
   const worth = /^\D*0\d/.test(asked) ? [] : readNumbers(wanted);
@@ -136,7 +141,7 @@ export function sameText(wanted, held, { password, phone, comma, languages }) {
   const bare = (text) => text.replace(/[^\p{L}\p{N}]/gu, "");
   const [a, b] = [bare(asked), bare(now)];
   /* Marks that the page has put in take nothing away. Marks that it has taken out do, but not from a number. */
-  if (a === b && (a === asked.replace(/ /g, "") || (!asked.includes("@") && a.replace(/\D/g, "").length * 2 >= a.length))) return "shown";
+  if (!words && a === b && (a === asked.replace(/ /g, "") || (!asked.includes("@") && a.replace(/\D/g, "").length * 2 >= a.length))) return "shown";
   if (phone || /^[+0]/.test(asked)) {
     /* The country in front of the number, or the zero that stands for it at home. */
     const [one, other] = [a, b].map((text) => text.replace(/^0+/, "")).sort((x, y) => x.length - y.length);
@@ -145,7 +150,7 @@ export function sameText(wanted, held, { password, phone, comma, languages }) {
   }
   const site = (text) => text.replace(/^https?:\/\/|\/$/g, "");
   const around = site(now).split(site(asked));
-  return around.length === 2 && !/[\p{L}\p{N}]/u.test(around.join("")) ? "shown" : "lost";
+  return !words && around.length === 2 && !/[\p{L}\p{N}]/u.test(around.join("")) ? "shown" : "lost";
 }
 
 // ---------- what a field takes ----------
@@ -181,6 +186,64 @@ export function fieldIn(el) {
   return one && more.every((other) => radio(one) && radio(other)) ? one : null;
 }
 
+/** Whether a field is a check box, a switch or a radio button: the browser's own, or one that the page has drawn. */
+export function isBox(el) {
+  return /^(checkbox|switch|radio)$/.test(el.tagName === "INPUT" ? el.type : el.getAttribute("role"));
+}
+
+/** Whether a box is checked. */
+export function isOn(box) {
+  return box.tagName === "INPUT" ? box.checked : box.getAttribute("aria-checked") === "true";
+}
+
+/** The words that stand beside a box, or its value when there are none. */
+export function boxWords(box) {
+  const named = (box.getAttribute("aria-labelledby") || "").split(/\s+/).map((id) => id && box.getRootNode().getElementById(id)).filter(Boolean);
+  /* The next field has words of its own. */
+  const fields = "input,select,textarea,button";
+  const field = (node) => node.nodeType === 1 && (node.matches(fields) || node.querySelector(fields));
+  let beside = box.nextSibling;
+  while (beside && !field(beside) && !beside.textContent.trim()) beside = beside.nextSibling;
+  return [box.getAttribute("aria-label") || "", (named.length ? named : Array.from(box.labels || [])).map((label) => label.textContent).join(" "),
+    box.textContent, beside && !field(beside) ? beside.textContent : "", box.getAttribute("value") || ""].map((text) => text.replace(/\s+/g, " ").trim()).find(Boolean) || "";
+}
+
+/** All the boxes of the question that a box belongs to. */
+export function boxGroup(box) {
+  if (box.tagName === "INPUT") {
+    return Array.from(box.name ? box.getRootNode().querySelectorAll("input") : [box])
+      .filter((one) => one === box || (one.type === box.type && one.name === box.name && one.form === box.form));
+  }
+  const around = box.closest('[role="radiogroup"],[role="group"],fieldset');
+  return Array.from(around ? around.querySelectorAll(`[role="${box.getAttribute("role")}"]`) : [box]);
+}
+
+/**
+ * The field that a selector means: `el`, its `type`, and `alone` when the selector names this one box and not all the boxes
+ * of its question. Or `no`, which says why there is none, and `code` for a code editor. `found` is the element that has the
+ * selector.
+ */
+export function fieldOf(selector) {
+  let all;
+  try { all = everyMatch(selector); } catch {
+    const [, id] = /^#(\S+)$/.exec(selector) || [];
+    return { no: `Not found: ${selector} is no CSS selector${id ? `. Such an id is written [id=${JSON.stringify(id)}]` : ""}` };
+  }
+  const found = bestOf(all);
+  if (!found) return { no: `Not found: ${selector}`, later: true, nowhere: true };
+  const el = fieldIn(found);
+  /* A code editor catches the keys in a small field, and its text is not in there. */
+  if (el && el.matches(".monaco-editor .inputarea, .CodeMirror > div > textarea, .ace_text-input")) {
+    return { found, code: true, no: `Not filled: ${selector} is a code editor. Give it its text with safari_replace_editor` };
+  }
+  if (!el) {
+    return { found, no: `Not filled: ${selector} is no field but a ${found.tagName}. ${everyMatch("input,textarea,select", found).length > 1
+      ? "It has several fields in it: name one of them" : "Press it with safari_click, and choose in what it opens"}` };
+  }
+  const several = all.filter((one) => one.type === found.type).length > 1 || (el !== found && everyMatch('input,[role="radio"]', found).length > 1);
+  return { found, el, alone: !several, type: el.tagName === "INPUT" ? el.type : "" };
+}
+
 /**
  * What it takes to give the field of a selector its value:
  *   off       why a person could not give it now, when that is so
@@ -191,29 +254,15 @@ export function fieldIn(el) {
  * may pass by itself.
  */
 export function fieldPlan(selector, wanted) {
+  const field = fieldOf(selector);
+  const { el, type } = field;
   const not = (why) => ({ no: `Not filled: ${selector} ${why}` });
-  let all;
-  try { all = everyMatch(selector); } catch {
-    const [, id] = /^#(\S+)$/.exec(selector) || [];
-    return { no: `Not found: ${selector} is no CSS selector${id ? `. Such an id is written [id=${JSON.stringify(id)}]` : ""}` };
-  }
-  const found = bestOf(all);
-  if (!found) return { no: `Not found: ${selector}`, later: true, nowhere: true };
-  const el = fieldIn(found);
-  if (!el) {
-    return not(`is no field but a ${found.tagName}. ${everyMatch("input,textarea,select", found).length > 1
-      ? "It has several fields in it: name one of them" : "Press it with safari_click, and choose in what it opens"}`);
-  }
-  const type = el.tagName === "INPUT" ? el.type : "";
-  if (/^(checkbox|radio)$/.test(type) || /^(checkbox|switch|radio)$/.test(el.getAttribute("role"))) {
-    /* Whether the selector names this one box, or all the boxes of its question. */
-    const several = all.filter((one) => one.type === found.type).length > 1 || (el !== found && everyMatch('input,[role="radio"]', found).length > 1);
-    return boxPlan(selector, wanted, el, !several);
-  }
-  if (el.tagName === "SELECT") return listPlan(selector, wanted, el);
+  if (!el) return field;
+  if (isBox(el)) return boxPlan(selector, wanted, field);
+  if (el.tagName === "SELECT") return listPlan(selector, wanted, field);
   if (type === "file") return not("takes a file: give it one with safari_upload_file");
   if (/^(submit|button|reset|image)$/.test(type)) return not("is a button and no field: press it with safari_click");
-  return type || el.tagName === "TEXTAREA" ? textPlan(selector, wanted, el, type) : { editor: true };
+  return type || el.tagName === "TEXTAREA" ? textPlan(selector, wanted, field) : { editor: true };
 }
 
 /**
@@ -236,29 +285,20 @@ export function chosenFrom(list, wanted, several) {
   return { chosen: each, no: missing ? missing.reply : "" };
 }
 
-/** A check box is ticked and a radio button chosen by a click: for true or false, or for the words that stand beside it. */
-export function boxPlan(selector, wanted, el, alone) {
-  const native = el.tagName === "INPUT";
-  const radio = (native ? el.type : el.getAttribute("role")) === "radio";
-  const on = (one) => (native ? one.checked : one.getAttribute("aria-checked") === "true");
-  const words = (one) => {
-    const named = (one.getAttribute("aria-labelledby") || "").split(/\s+/).map((id) => id && one.getRootNode().getElementById(id)).filter(Boolean);
-    let beside = one.nextSibling;
-    while (beside && !beside.textContent.trim() && beside.tagName !== "INPUT") beside = beside.nextSibling;
-    return [one.getAttribute("aria-label") || "", (named.length ? named : Array.from(one.labels || [])).map((label) => label.textContent).join(" "),
-      one.textContent, beside ? beside.textContent : ""].map((text) => text.replace(/\s+/g, " ").trim()).find(Boolean) || "";
-  };
-  const around = el.closest('[role="radiogroup"],[role="group"],fieldset');
-  const group = native
-    ? Array.from(el.name ? el.getRootNode().querySelectorAll("input") : [el]).filter((one) => one === el || (one.type === el.type && one.name === el.name && one.form === el.form))
-    : Array.from(around ? around.querySelectorAll(`[role="${el.getAttribute("role")}"]`) : [el]);
+/**
+ * A check box is ticked and a radio button chosen by a click: for true or false, or for the words that stand beside it. When
+ * it is only `asked` whether they are, one that is switched off can be the answer too.
+ */
+export function boxPlan(selector, wanted, { el, alone, asked }) {
+  const radio = (el.tagName === "INPUT" ? el.type : el.getAttribute("role")) === "radio";
+  const group = boxGroup(el);
   /* By its value or its words, as an option of a list: one rule for both. */
   const list = document.createElement("select");
   for (const one of group) {
     const option = document.createElement("option");
     option.value = one.getAttribute("value") || `\u0000${list.length}`;
-    option.text = words(one) || one.getAttribute("value") || "";
-    option.disabled = Boolean(whyOff(one));
+    option.text = boxWords(one);
+    option.disabled = !asked && Boolean(whyOff(one));
     list.append(option);
   }
 
@@ -270,35 +310,43 @@ export function boxPlan(selector, wanted, el, alone) {
   if (!plain || (radio && !yes)) {
     const { chosen, no } = chosenFrom(list, wanted, !radio);
     if (!no) goal = chosen.map(({ at }) => [group[at], true]);
-    else if (plain && on(el)) return not("is a radio button, which goes off only when another one is chosen: choose that one");
+    else if (plain && isOn(el) && !asked) return not("is a radio button, which goes off only when another one is chosen: choose that one");
     else if (!plain && group.length === 1) return not(`is a ${radio ? "radio button" : "check box"}: give it true or false, not ${quoted(wanted)}`);
     else if (!plain) return { no: no.replace(/^Nothing was chosen/, `$& in ${selector}`), later: true };
   }
-  const named = alone && goal[0][0] === el ? "" : ` ${goal.map(([one]) => quoted(words(one))).join(", ")}`;
+  const named = alone && goal[0][0] === el ? "" : ` ${goal.map(([one]) => quoted(boxWords(one))).join(", ")}`;
   return {
-    off: goal.filter(([one, want]) => on(one) !== want).map(([one]) => whyOff(one)).find(Boolean),
-    set() { for (const [one, want] of goal) if (on(one) !== want) { one.focus(); one.click(); fire(one); } },
-    look: () => (goal.every(([one, want]) => on(one) === want) ? "kept" : "lost"),
+    goal: goal.map(([one]) => one),
+    off: goal.filter(([one, want]) => isOn(one) !== want).map(([one]) => whyOff(one)).find(Boolean),
+    set() { for (const [one, want] of goal) if (isOn(one) !== want) { one.focus(); one.click(); fire(one); } },
+    look: () => (goal.every(([one, want]) => isOn(one) === want) ? "kept" : "lost"),
     line(state) {
       const [[, want]] = goal;
       if (state === "lost") return `Not filled: ${selector}${named} was to be ${want ? "checked, and is not" : "unchecked, and is still checked"}`;
-      const also = radio || alone ? [] : group.filter((one) => on(one) && !goal.some(([mine]) => mine === one)).map((one) => quoted(words(one)));
+      const also = radio || alone ? [] : group.filter((one) => isOn(one) && !goal.some(([mine]) => mine === one)).map((one) => quoted(boxWords(one)));
       return `${want ? "Checked" : "Unchecked"}: ${selector}${named}${also.length ? ` (still checked, as before: ${also.join(", ")})` : ""}`;
     },
   };
 }
 
+/** The words that a list shows for an option. */
+export function optionWords(option) {
+  return (option.label || option.text).replace(/\s+/g, " ").trim();
+}
+
 /** A list. One for several choices gets exactly those that are named, with commas between them. */
-export function listPlan(selector, wanted, el) {
+export function listPlan(selector, wanted, { el, asked }) {
   /* Asked on a copy of its options, so that a question changes nothing, and without the page's own onchange. */
   const copy = document.createElement("select");
   copy.append(...Array.from(el.cloneNode(true).childNodes));
+  if (asked) for (const one of copy.querySelectorAll("option,optgroup")) one.disabled = false;
   const { chosen, no } = el.multiple && !wanted.trim() ? { chosen: [], no: "" } : chosenFrom(copy, wanted, el.multiple);
   if (no) return { no: whyOff(el) ? `Not filled: ${selector} ${whyOff(el)}` : no.replace(/^Nothing was chosen/, `$& in ${selector}`), later: true };
   const goal = new Set(chosen.map(({ at }) => at));
   const now = () => Array.from(el.options).filter((option) => option.selected);
-  const names = () => now().map((option) => quoted((option.label || option.text).replace(/\s+/g, " ").trim())).join(", ") || "nothing";
+  const names = () => now().map((option) => quoted(optionWords(option))).join(", ") || "nothing";
   return {
+    goal: [...goal].map((at) => el.options[at]),
     off: whyOff(el),
     set() {
       if (!el.multiple) { chooseOption(el, wanted); return; }
@@ -314,8 +362,11 @@ export function listPlan(selector, wanted, el) {
   };
 }
 
-/** What is typed: a text, and the numbers, dates and colours that the browser takes in one form only. */
-export function textPlan(selector, wanted, el, type) {
+/**
+ * What is typed: a text, and the numbers, dates and colours that the browser takes in one form only. When it is only `asked`
+ * whether a text is there, its words have to be the same letter by letter.
+ */
+export function textPlan(selector, wanted, { el, type, asked }) {
   const not = (why) => ({ no: `Not filled: ${selector} ${why}` });
   const unread = (kind, as) => not(`takes ${kind}, and ${quoted(is)} is none. Write it as ${as}`);
   const either = (kind, some) => not(`takes ${kind}, and ${quoted(is)} can mean ${some.join(" or ")}. Write it like one of these`);
@@ -368,6 +419,7 @@ export function textPlan(selector, wanted, el, type) {
   const now = () => boxes.map((one) => one.value).join("");
   const told = (text) => (secret ? maskValue(text) : quoted(text));
   return {
+    now,
     off: whyOff(el) || (el.readOnly && !/^(range|color|hidden)$/.test(type)
       ? "is read-only: nobody can type into it. If it opens a calendar or a list, press it with safari_click and choose there" : ""),
     set() {
@@ -389,7 +441,7 @@ export function textPlan(selector, wanted, el, type) {
       if (number) return held && value && bareNumber(held) === bareNumber(value) ? "shown" : "lost";
       const minutes = (text) => text.replace(/(:\d\d):00(\.0+)?$/, "$1");
       if (moment || type === "color") return held && minutes(held) === minutes(value) ? "shown" : "lost";
-      if (sameText(value, held, { password: type === "password", phone, comma, languages }) === "lost") return "lost";
+      if (sameText(value, held, { password: type === "password", phone, comma, languages, letters: asked }) === "lost") return "lost";
       return secret ? "kept" : "shown"; /* how the page writes a card number is nothing to tell */
     },
     line(state) {
@@ -403,6 +455,45 @@ export function textPlan(selector, wanted, el, type) {
         (range || list || (held ? "" : ". The page took it out, or made something else of it: see safari_snapshot"));
     },
   };
+}
+
+/**
+ * Whether a field holds what it should, for the last look before something is sent: { match, actual, hint }. A box answers by
+ * being checked, and a list by everything that is chosen in it. An amount or a date may stand there in the page's own way.
+ * `hint` says how the two differ, and nothing about a secret.
+ */
+export function fieldHolds({ el, alone, type }, wanted) {
+  const field = { el, alone, type, asked: true };
+  const say = (names, none) => names.map(quoted).join(", ") || none;
+  /* "Not filled: It takes a date, ...": the part that answers a question. */
+  const why = (no) => (no ? `${no.replace(/^[^:]+: (.)/, (all, first) => first.toUpperCase())}. ` : "");
+  if (isBox(el)) {
+    const { goal = [], look, no } = boxPlan("It", wanted, field);
+    const on = boxGroup(el).filter(isOn);
+    /* The question is about this one box, or about its group, of which nothing else may be checked either. */
+    const mine = alone && goal.every((one) => one === el);
+    const match = !no && look() === "kept" && (mine || goal.length === on.length);
+    const now = isOn(el) ? "checked" : "unchecked";
+    const other = (type || el.getAttribute("role")) === "radio" && !isOn(el) && on[0];
+    const stands = mine ? `It is ${now}${other ? `: ${quoted(boxWords(other))} is chosen` : ""}.` : `Checked: ${say(on.map(boxWords), "none of them")}.`;
+    return { match, actual: mine ? now : on.map(boxWords).join(", "), hint: match ? "" : why(no) + stands };
+  }
+  const secret = isSensitiveField(type, el.getAttribute("autocomplete"));
+  const told = (match, actual, hint) => ({ match, actual: secret && actual ? maskValue(actual) : actual, hint: secret ? "" : hint });
+  if (el.tagName === "SELECT") {
+    const { goal } = listPlan("It", wanted, field);
+    const on = Array.from(el.options).filter((option) => option.selected);
+    /* The usual countries stand on top and once more below: either is the one that was meant. */
+    const twin = (option) => (other) => option.value === other.value && optionWords(option) === optionWords(other);
+    const match = (!el.multiple && el.value === wanted) || Boolean(goal && goal.length === on.length && goal.every((option) => on.some(twin(option))));
+    const shows = say(on.map(optionWords), "nothing");
+    if (el.multiple) return told(match, on.map(optionWords).join(", "), match ? "" : `Chosen in the list: ${shows}.`);
+    return told(match, el.value, match ? "" : `The list shows ${shows}${on.length ? `, which sends ${quoted(el.value)}` : ""}.`);
+  }
+  const { no, look, now } = textPlan("It", wanted, field);
+  const held = no ? String(el.value) : now();
+  const state = no ? "lost" : look();
+  return told(state !== "lost", held, state === "shown" ? "It is the same, written in the page's own way." : no ? why(no).trim() : textDiff(wanted, held, true));
 }
 
 /**
@@ -427,7 +518,9 @@ export function fillPass(fields) {
 }
 
 export const PAGE_FILL_JS = PAGE_FIND_JS + forPage(isSensitiveField, `const maskValue = ${maskValue};`, chooseOption, plainText, readNumbers,
-  bareNumber, readWhen, sameText, quoted, whyOff, fire, fieldIn, fieldPlan, chosenFrom, boxPlan, listPlan, textPlan, fillPass);
+  bareNumber, readWhen, sameText, quoted, whyOff, fire, fieldIn, isBox, isOn, boxWords, boxGroup, fieldOf, fieldPlan, chosenFrom, boxPlan,
+  optionWords, listPlan, textPlan, fillPass);
+export const PAGE_HOLDS_JS = PAGE_FILL_JS + PAGE_EDITOR_TEXT_JS + forPage(fieldHolds);
 
 // ---------- the server's part ----------
 

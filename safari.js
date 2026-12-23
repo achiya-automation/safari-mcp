@@ -19,7 +19,7 @@ import { safariSessionHint } from "./safari-session-hint.js";
 import { openWakePageScript, closeWakePageScript } from "./wake-page.js";
 import { PAGE_FIELD_JS, redactMarkupFieldValues } from "./sensitive-fields.js";
 import { PAGE_CHOOSE_JS } from "./choose-option.js";
-import { fillFields } from "./fill-fields.js";
+import { PAGE_HOLDS_JS, fillFields } from "./fill-fields.js";
 import { PAGE_SUBMIT_JS } from "./submit-form.js";
 import { PAGE_EDITOR_TEXT_JS } from "./editor-text.js";
 import { holdClipboard } from "./clipboard.js";
@@ -3459,33 +3459,53 @@ function _lockedPasteResult(out, failure, why = "screen locked") {
 //
 // It is the last look before something is sent, so the whole text is compared: a letter that says the opposite after a
 // friendly first line is no match, and neither is one that stands there twice or under an old draft. `hint` says where the
-// two first part.
+// two first part. A box answers by being checked and a list by all that is chosen in it, and an amount or a date may stand
+// there in the page's own way (fieldHolds in fill-fields.js).
 //
 // Returns JSON: { match: boolean, mode: 'input'|'prosemirror'|'lexical'|'codemirror'|'closure'|'contenteditable'|'not-found'|'no-field',
 //                 actual: string, expected: string, hint?: string }
 export async function verifyState({ selector, expected, ref }) {
   if (ref) selector = refSelector(ref);
   if (!selector) throw new Error("verifyState requires selector or ref");
-  const sel = escJsSingleQuote(selector);
-  const exp = String(expected || '').replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n").replace(/\r/g, "");
+  // JSON writes a tab as \t. A real one would arrive as a space where AppleScript sends the script, as one line.
+  const wanted = JSON.stringify(String(expected ?? "").replace(/\r\n?/g, "\n"));
   return runJS(
     `(function(){
-      ${PAGE_FIELD_JS}
-      ${PAGE_EDITOR_TEXT_JS}
-      ${PAGE_CHOOSE_JS}
-      var el = document.querySelector('${sel}');
-      if (!el && window.mcpQuerySelectorDeep) el = window.mcpQuerySelectorDeep('${sel}');
-      if (!el) return JSON.stringify({ match: false, mode: 'not-found', actual: '', expected: '${exp}' });
+      ${PAGE_HOLDS_JS}
+      var expected = ${wanted};
+      var asked = fieldOf(${JSON.stringify(String(selector))});
+      function answer(mode, match, actual, hint) {
+        return JSON.stringify({ match: match, mode: mode, actual: actual.substring(0, 200), expected: expected.substring(0, 200), hint: hint });
+      }
+      if (!asked.found) return answer('not-found', false, '', asked.no);
+      if (asked.code) return answer('no-field', false, '', 'This is a code editor, which keeps its text outside the page. Ask it with safari_evaluate.');
 
-      var expected = '${exp}';
+      // The field that the element stands for: a label's, or the only one in a component. A component with a value of its own
+      // is asked for that, unless a box is in it: its value does not say whether it is checked. A button and a list item have
+      // a value too, which nobody types
+      var el = asked.found;
+      var value = /^(BUTTON|LI)$/.test(el.tagName) ? undefined : el.value;
+      if (asked.el && (value === undefined || isBox(asked.el))) { el = asked.el; value = el.value; }
+      function fieldHeld() {
+        var it = fieldHolds({ el: el, alone: asked.alone, type: el.tagName === 'INPUT' ? el.type : '' }, expected);
+        // Detect React store/_valueTracker mismatch — common Featured.com / Next.js RSC bug
+        if (!it.match && !isBox(el) && el._valueTracker && typeof el._valueTracker.getValue === 'function') {
+          var tracked = String(el._valueTracker.getValue());
+          if (tracked !== el.value) it.hint += (it.hint ? ' ' : '') + 'React _valueTracker out of sync (tracked=' +
+            (isSensitiveField(el.type, el.getAttribute('autocomplete')) ? maskValue(tracked) : quoted(tracked)) + ')';
+        }
+        return answer('input', it.match, it.actual, it.hint);
+      }
+      // A search box in an editor, or a check box in its task list, is asked for itself
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || isBox(el)) return fieldHeld();
+
       function editorHolds(mode, text, exact) {
         var hint = textDiff(expected, text, exact);
-        var actual = exact ? text : text.replace(/[^\\S\\n]*\\n\\s*/g, '\\n').trim();
-        return JSON.stringify({ match: !hint, mode: mode, actual: actual.substring(0, 200), expected: expected.substring(0, 200), hint: hint || undefined });
+        return answer(mode, !hint, exact ? text : text.replace(/[^\\S\\n]*\\n\\s*/g, '\\n').trim(), hint || undefined);
       }
 
       // ProseMirror — check view state, not DOM
-      var pm = el.closest && el.closest('.ProseMirror') || el.querySelector && el.querySelector('.ProseMirror');
+      var pm = el.closest('.ProseMirror') || el.querySelector('.ProseMirror');
       if (pm) {
         var v = (pm.pmViewDesc && pm.pmViewDesc.view) || (pm.cmView && pm.cmView.view) || null;
         if (!v) {
@@ -3502,7 +3522,7 @@ export async function verifyState({ selector, expected, ref }) {
       }
 
       // Lexical — read editor state
-      var lexEl = el.closest && el.closest('[data-lexical-editor="true"]');
+      var lexEl = el.closest('[data-lexical-editor="true"]');
       var lex = lexEl && lexEl.__lexicalEditor;
       if (!lex) {
         var lc = el; for (var li = 0; li < 15 && lc; li++) { if (lc.__lexicalEditor) { lex = lc.__lexicalEditor; break; } lc = lc.parentElement; }
@@ -3520,7 +3540,7 @@ export async function verifyState({ selector, expected, ref }) {
       }
 
       // CodeMirror 6 — the page holds only the lines on show, the state all of them. White space is part of the code
-      var cm = el.closest && el.closest('.cm-editor');
+      var cm = el.closest('.cm-editor');
       var cmContent = cm && cm.querySelector('.cm-content');
       var cmView = cmContent && (cmContent.cmView || cmContent.cmTile);
       cmView = cmView && cmView.view;
@@ -3528,8 +3548,7 @@ export async function verifyState({ selector, expected, ref }) {
 
       // Closure (Medium and similar) — check what the element shows (Closure mutates DOM directly)
       var isClosure = Object.keys(el).some(function(k){return k.indexOf('closure_uid_')===0;}) || location.hostname.indexOf('medium.com') >= 0;
-      // An input of such a page is an input: its text is no part of the page's
-      if (isClosure && el.value === undefined) {
+      if (isClosure && value === undefined) {
         return editorHolds('closure', shownText(el));
       }
 
@@ -3537,35 +3556,8 @@ export async function verifyState({ selector, expected, ref }) {
       if (el.isContentEditable) {
         return editorHolds('contenteditable', el.querySelector('[data-slate-placeholder]') ? '' : shownText(el));
       }
-      if (el.value === undefined) {
-        return JSON.stringify({ match: false, mode: 'no-field', actual: '', expected: expected.substring(0, 200), hint: 'This ' + el.tagName +
-          ' is no field, and no editor that can be asked for its text. Name the element that takes the typing.' });
-      }
-
-      // Standard input/textarea/select
-      var actualVal = String(el.value);
-      var match = actualVal === expected;
-      // Of a field that holds a secret, not even the place where a guess goes wrong
-      var open = __mcpValue(el, 'x') === 'x';
-      var hint = open ? textDiff(expected, actualVal, true) : '';
-      // A list is chosen from by the words it shows. A stand-in with its options is asked in the same way, so nothing moves
-      // on the page: the words hold when the option they name says and sends what the chosen one does
-      var chosen = el.tagName === 'SELECT' && el.options[el.selectedIndex];
-      if (chosen && expected && !match) {
-        var none = function(){};
-        var asked = { tagName: 'SELECT', options: el.options, selectedIndex: -1, matches: none, focus: none, closest: none, dispatchEvent: none };
-        __mcpChooseOption(asked, expected);
-        var meant = el.options[asked.selectedIndex];
-        var says = function(o){ return (o.label || o.text || '').replace(/\\s+/g, ' ').trim(); };
-        match = !!meant && meant.value === actualVal && says(meant) === says(chosen);
-        hint = match || !open ? '' : 'The list shows ' + JSON.stringify(says(chosen).substring(0, 60)) + ', which sends ' + JSON.stringify(actualVal.substring(0, 60)) + '.';
-      }
-      // Detect React store/_valueTracker mismatch — common Featured.com / Next.js RSC bug
-      if (!match && el._valueTracker && typeof el._valueTracker.getValue === 'function') {
-        var tracked = el._valueTracker.getValue();
-        if (tracked !== actualVal) hint += (hint ? ' ' : '') + 'React _valueTracker out of sync (tracked=' + JSON.stringify(__mcpValue(el, tracked).substring(0, 60)) + ')';
-      }
-      return JSON.stringify({ match: match, mode: 'input', actual: __mcpValue(el, actualVal).substring(0, 200), expected: expected.substring(0, 200), hint: hint });
+      if (value !== undefined) return fieldHeld();
+      return answer('no-field', false, '', 'This ' + el.tagName + ' is no field, and no editor that can be asked for its text. Name the element that takes the typing.');
     })()`
   );
 }
