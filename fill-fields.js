@@ -422,17 +422,22 @@ export function textPlan(selector, wanted, { el, type, asked }) {
     value = one;
   }
 
-  /* A code in boxes for one character each. */
+  /* A code in boxes for one character each: the row that begins with this field, one for each character. */
   let boxes = [el];
-  const most = /^(text|search|tel|url|email|password|)$/.test(type) ? Math.max(0, Number(el.getAttribute("maxlength")) || 0) : 0;
+  const code = /^\(?\d[\d ()/-]*\d$/.test(is) ? is.replace(/[ ()/-]/g, "") : is;
+  const rowOf = (fits) => {
+    const all = Array.from(el.getRootNode().querySelectorAll("input")).filter((one) => one.type === type && one.form === el.form && fits(one));
+    return all.slice(all.indexOf(el), all.indexOf(el) + code.length);
+  };
+  const lengthOf = (one) => Math.max(0, Number(one.getAttribute("maxlength")) || 0); /* React writes "no limit" as -1 */
+  const most = /^(text|search|tel|url|email|password|)$/.test(type) ? lengthOf(el) : 0;
   if (most && value.length > most) {
-    const bare = /^\(?\d[\d ()/-]*\d$/.test(is) ? is.replace(/[ ()/-]/g, "") : is;
-    const row = Array.from(el.getRootNode().querySelectorAll("input")).filter((one) => one.type === type && one.form === el.form && Number(one.getAttribute("maxlength")) === 1);
-    if (bare.length > most) {
-      if (most > 1 || row.length - row.indexOf(el) < bare.length) return not(`takes ${most} characters at most, and this has ${value.length}`);
-      boxes = row.slice(row.indexOf(el), row.indexOf(el) + bare.length);
+    if (code.length > most) {
+      const row = most > 1 ? [] : rowOf((one) => lengthOf(one) === 1);
+      if (row.length < code.length) return not(`takes ${most} characters at most, and this has ${value.length}`);
+      boxes = row;
     }
-    value = bare;
+    value = code;
   }
   const secret = isSensitiveField(type, el.getAttribute("autocomplete"));
   const phone = type === "tel" || /tel|phone|mobile/i.test(`${el.name} ${el.id} ${el.getAttribute("autocomplete")}`);
@@ -458,10 +463,10 @@ export function textPlan(selector, wanted, { el, type, asked }) {
     look() {
       const held = now();
       if (held === wanted) return "kept";
-      if (held && boxes.length === 1 && is.length > held.length && is.startsWith(held)) {
-        const row = Array.from(el.getRootNode().querySelectorAll("input")).filter((one) => one.type === type && one.form === el.form);
-        const after = row.slice(row.indexOf(el), row.indexOf(el) + is.length);
-        if (after.length === is.length && after.every((one, at) => one.value === is[at])) return "kept";
+      /* The page has spread the code over its boxes, as it does with one that is pasted into the first. */
+      if (held.length === 1 && code.length > 1) {
+        const row = rowOf(() => true);
+        if (row.length === code.length && row.every((one, at) => one.value === code[at])) return "kept";
       }
       if (number) return held && value && bareNumber(held) === bareNumber(value) ? "shown" : "lost";
       const minutes = (text) => text.replace(/(:\d\d):00(\.0+)?$/, "$1");

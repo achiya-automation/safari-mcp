@@ -275,6 +275,26 @@ test("a code goes into its row of boxes for one character each", async () => {
   assert.deepEqual([Array.from(document.querySelectorAll("input"), (box) => box.value).join(""), said], ["123456", ['Filled: #c0, which shows "123456"']]);
 });
 
+test("a page that spreads a code over its boxes by itself has taken it", async () => {
+  const row = [1, 2, 3, 4].map((i) => `<input id="c${i}" name="c${i}">`).join("");
+  const spread = (kept) => ({ document }) => {
+    const boxes = Array.from(document.querySelectorAll("input"));
+    boxes[0].addEventListener("input", () => { const typed = boxes[0].value; if (typed.length > 1) boxes.forEach((box, i) => { box.value = i < kept ? typed[i] : ""; }); });
+  };
+  const all = await submit(row, [["#c1", "12 34"]], { prepare: spread(4) });
+  assert.equal(all.sent, null, "the page took the space for a digit");
+  assert.deepEqual((await submit(row, [["#c1", "1234"]], { prepare: spread(4) })).sent, { c1: "1", c2: "2", c3: "3", c4: "4" });
+  // Of one that lost a digit on the way the reply says what the first box holds.
+  const less = await submit(row, [["#c1", "1234"]], { prepare: spread(3) });
+  assert.equal(less.sent, null);
+  assert.match(less.said, /\nNot filled: #c1 was given "1234" and holds "1"\n/);
+});
+
+test("maxlength -1, as React writes that there is no limit, is no limit", async () => {
+  const { said, value } = await fill('<input id="name" maxlength="-1"><input id="note" maxlength="-1" value="old text">', [["#name", "Dana Levi"], ["#note", ""]]);
+  assert.deepEqual([value("#name"), value("#note"), said], ["Dana Levi", "", ["Filled: #name", "Filled: #note"]]);
+});
+
 test("a hidden copy of a field is not the one that is filled", async () => {
   const { sent } = await submit('<div style="display:none"><input class="mail" name="phone-mail"></div><input class="mail" name="mail"><input type="hidden" name="agree" value="0"><input type="checkbox" name="agree" value="1">',
     [[".mail", "a@example.com"], ["[name=agree]", "true"]]);
