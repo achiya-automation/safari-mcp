@@ -46,7 +46,7 @@ function app([name, does, what]) {
     board.clearContents;
     board.writeObjects($([item]));
     $.NSFileHandle.fileHandleWithStandardOutput.writeData($("ready").dataUsingEncoding($.NSUTF8StringEncoding));
-    $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.distantFuture);
+    $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(300)); // it may outlive a test that was stopped
   } else if (does === "pbcopy") {
     board.clearContents;
     board.setDataForType($.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile, "public.utf8-plain-text");
@@ -112,9 +112,16 @@ const THINGS = {
   nothing: [],
 };
 
+// Every program here takes its time on a busy Mac, more than the tools allow it. None of these tests is about that.
+const PATIENT = 60_000;
+/** The clipboard as every tool holds it, and with patience. `reads` is how long it waits for somebody to read the text. */
+async function hold({ reads = PATIENT, ...options } = {}) {
+  const held = await holdClipboard({ answerMs: PATIENT, ...options });
+  return { ...held, taken: (ms = reads) => held.taken(ms), giveBack: (late) => held.giveBack(late && PATIENT) };
+}
 /** What every tool does: it keeps what the person has copied, and puts a text there. */
 async function lend(text, options) {
-  const held = await holdClipboard(options);
+  const held = await hold(options);
   await held.lend(text);
   return held;
 }
@@ -143,7 +150,7 @@ describe("what the person had copied", { skip, concurrency: 4 }, () => {
   test("nothing is touched before the text comes, and what the person copies until then comes back too", async () => {
     const board = fresh();
     const before = await copy(board, PICTURE);
-    const held = await holdClipboard({ board });
+    const held = await hold({ board });
     assert.deepEqual(await look(board), before);
     await copy(board, THINGS["two files"]);
     await held.lend(TEXT);
@@ -175,7 +182,7 @@ describe("what the person had copied", { skip, concurrency: 4 }, () => {
     process.kill(-server.pid, "SIGKILL"); // with everything it started that is still its own, as Ctrl+C does
     assert.deepEqual(await back(board), PICTURE);
 
-    await lend("forgotten", { board, loanMs: 1500 });
+    await lend("forgotten", { board, loanMs: 4000 });
     assert.deepEqual(await back(board), PICTURE);
   });
 
@@ -216,13 +223,15 @@ describe("what the person had copied", { skip, concurrency: 4 }, () => {
     await copy(board, PICTURE);
     const held = await lend(TEXT, { board });
     await assert.rejects(held.taken(200), /^Error: native paste timeout: nobody read the text from the clipboard within 0\.2 s$/);
-    const given = held.giveBack(20_000);
+    const given = held.giveBack(PATIENT);
     await pause(300);
     assert.equal(await does(board, "paste"), TEXT);
     await given;
     assert.deepEqual((await look(board)).items, PICTURE);
 
-    await (await lend(TEXT, { board })).giveBack(300); // it never wakes up
+    const unread = await holdClipboard({ board, answerMs: PATIENT });
+    await unread.lend(TEXT);
+    await unread.giveBack(300); // it never wakes up
     assert.deepEqual((await look(board)).items, PICTURE);
   });
 
@@ -230,7 +239,7 @@ describe("what the person had copied", { skip, concurrency: 4 }, () => {
     const board = fresh();
     const kept = async (says, limit = undefined) => {
       const before = await look(board);
-      await assert.rejects(holdClipboard({ board, limit }), (err) => says.test(err.message));
+      await assert.rejects(hold({ board, limit }), (err) => says.test(err.message));
       assert.deepEqual(await look(board), before); // the same change count: it was not even written again
     };
     await copy(board, PICTURE);
@@ -270,27 +279,34 @@ const ON_SHOW = `
 /** safari.js with the pasteboard of this test in the place of the person's, and the clock of this process. */
 const safari = (more = {}) => wholeSafari({
   replaced: ON_SHOW, give: "clipboardWrite, clipboardRead, _nativeTypeViaClipboard", keys() {},
-  holdClipboard, spawn, promisify, setTimeout, clearTimeout, env: process.env, ...more,
+  holdClipboard: hold, spawn, promisify, setTimeout, clearTimeout, env: process.env, ...more,
 });
+/** The same with its two seconds in the hands of the test, which may need longer to read the text: they end with pass(). */
+function inTwoSeconds() {
+  let putOff;
+  const later = (then, ms) => { if (ms === 2000) putOff = then; else setTimeout(then, ms); };
+  return { ...safari({ setTimeout: later }), pass: () => putOff() };
+}
 
 test("safari_clipboard_write puts a copied picture back after two seconds", { skip }, async () => {
   await copy(PERSON, PICTURE);
-  const { clipboardWrite, clipboardRead } = safari();
+  const { clipboardWrite, clipboardRead, pass } = inTwoSeconds();
   assert.equal(await clipboardWrite({ text: TEXT }), `Copied ${TEXT.length} chars to clipboard (will restore in 2s)`);
   assert.equal(await does(PERSON, "paste"), TEXT);
-  await pause(2000);
-  await clipboardRead(); // waits for its turn, and so for the picture
+  await pass();
   assert.deepEqual((await look(PERSON)).items, PICTURE);
+  await clipboardRead(); // the next in line is let in
 });
 
 test("safari_clipboard_write says that it left the clipboard alone, and works again after the next copy", { skip }, async () => {
-  const { clipboardWrite } = safari();
+  const { clipboardWrite, pass } = inTwoSeconds();
   const quit = await unreadable(PERSON);
   await assert.rejects(clipboardWrite({ text: TEXT }), /^Error: CLIPBOARD_KEPT: nothing was done\./);
   quit();
   await copy(PERSON, PICTURE);
   await clipboardWrite({ text: TEXT });
   assert.equal(await does(PERSON, "paste"), TEXT);
+  await pass();
 });
 
 test("an editor gets the text even when its page is busy, and the picture comes back after that", { skip }, async () => {
@@ -298,7 +314,7 @@ test("an editor gets the text even when its page is busy, and the picture comes 
   await copy(board, PICTURE);
   let pasted;
   const { _nativeTypeViaClipboard } = safari({
-    holdClipboard: () => holdClipboard({ board }),
+    holdClipboard: () => hold({ board }),
     keys(pressed) {
       assert.equal(pressed, "cmd+9");
       pasted = pause(700).then(() => does(board, "paste"));
@@ -315,10 +331,7 @@ test("a page that wakes up after the tool has given up gets the text, and not th
   let key;
   const { _nativeTypeViaClipboard } = safari({
     keys: () => key(),
-    async holdClipboard() {
-      const held = await holdClipboard({ board });
-      return { ...held, taken: () => held.taken(100) };
-    },
+    holdClipboard: () => hold({ board, reads: 100 }),
   });
   key = () => { throw new Error("native keyboard timeout"); }; // it may have been sent
   await assert.rejects(_nativeTypeViaClipboard(TEXT), /^Error: native keyboard timeout/);

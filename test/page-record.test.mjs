@@ -88,6 +88,20 @@ for (const asOneLine of [false, true]) {
       ["fetch GET /api/users?page=2 201", "fetch POST /api/order 201", "fetch GET /stub 200", ...["", "json", "blob", "arraybuffer"].map((type) => `xhr GET /api/file.${type} undefined`)]);
   });
 
+  test(`a page that asks again with the same request object gets one entry for each answer (${way})`, async () => {
+    const { window, tools } = page();
+    await tools.getNetworkDetails({});
+    // It asks for the next one while it is told of the last, as a page that polls does.
+    window.eval(`const poll = new XMLHttpRequest();
+      let count = 0;
+      const next = () => poll.open("GET", "/poll/" + ++count);
+      poll.onload = poll.onerror = next;
+      next();
+      for (const end of ["load", "error", "load", "error"]) poll.dispatchEvent(new Event(end));`);
+    assert.deepEqual(asked(await tools.getNetworkDetails({})),
+      ["xhr GET /poll/1 undefined", "xhr GET /poll/2 Network error", "xhr GET /poll/3 undefined", "xhr GET /poll/4 Network error"]);
+  });
+
   test(`a page that is recorded and silent gives an empty list (${way})`, async () => {
     const { tools } = page();
     await tools.startConsoleCapture({});

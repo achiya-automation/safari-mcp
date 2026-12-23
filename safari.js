@@ -3471,6 +3471,7 @@ export async function verifyState({ selector, expected, ref }) {
     `(function(){
       ${PAGE_FIELD_JS}
       ${PAGE_EDITOR_TEXT_JS}
+      ${PAGE_CHOOSE_JS}
       var el = document.querySelector('${sel}');
       if (!el && window.mcpQuerySelectorDeep) el = window.mcpQuerySelectorDeep('${sel}');
       if (!el) return JSON.stringify({ match: false, mode: 'not-found', actual: '', expected: '${exp}' });
@@ -3544,7 +3545,20 @@ export async function verifyState({ selector, expected, ref }) {
       var actualVal = String(el.value);
       var match = actualVal === expected;
       // Of a field that holds a secret, not even the place where a guess goes wrong
-      var hint = __mcpValue(el, 'x') === 'x' ? textDiff(expected, actualVal, true) : '';
+      var open = __mcpValue(el, 'x') === 'x';
+      var hint = open ? textDiff(expected, actualVal, true) : '';
+      // A list is chosen from by the words it shows. A stand-in with its options is asked in the same way, so nothing moves
+      // on the page: the words hold when the option they name says and sends what the chosen one does
+      var chosen = el.tagName === 'SELECT' && el.options[el.selectedIndex];
+      if (chosen && expected && !match) {
+        var none = function(){};
+        var asked = { tagName: 'SELECT', options: el.options, selectedIndex: -1, matches: none, focus: none, closest: none, dispatchEvent: none };
+        __mcpChooseOption(asked, expected);
+        var meant = el.options[asked.selectedIndex];
+        var says = function(o){ return (o.label || o.text || '').replace(/\\s+/g, ' ').trim(); };
+        match = !!meant && meant.value === actualVal && says(meant) === says(chosen);
+        hint = match || !open ? '' : 'The list shows ' + JSON.stringify(says(chosen).substring(0, 60)) + ', which sends ' + JSON.stringify(actualVal.substring(0, 60)) + '.';
+      }
       // Detect React store/_valueTracker mismatch — common Featured.com / Next.js RSC bug
       if (!match && el._valueTracker && typeof el._valueTracker.getValue === 'function') {
         var tracked = el._valueTracker.getValue();
@@ -7019,14 +7033,17 @@ const RECORD_NETWORK_JS = `(function(){if(!window.__mcp_network){window.__mcp_ne
     };
     var origXHR=XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open=function(method,url){
-      this.__mcp_method=method;this.__mcp_url=String(url);this.__mcp_start=Date.now();
+      var heard=this.__mcp_start;this.__mcp_method=method;this.__mcp_url=String(url);this.__mcp_start=Date.now();
+      // A page may ask again and again with one object, and may do so while it is told of the last answer. So the object is
+      // listened to once, and with \`true\`: ahead of the page, while the answer is still in it
+      if(heard)return origXHR.apply(this,arguments);
       this.addEventListener('load',function(){
         var xhr=this;note(function(){var got=xhr.response;return {url:xhr.__mcp_url,method:xhr.__mcp_method,status:xhr.status,statusText:xhr.statusText,
           type:'xhr',duration:Date.now()-xhr.__mcp_start,responseSize:typeof got==='string'?got.length:got?{blob:got.size,arraybuffer:got.byteLength}[xhr.responseType]:undefined,time:new Date().toISOString()};});
-      });
+      },true);
       this.addEventListener('error',function(){
         var xhr=this;note(function(){return {url:xhr.__mcp_url,method:xhr.__mcp_method,error:'Network error',type:'xhr',time:new Date().toISOString()};});
-      });
+      },true);
       return origXHR.apply(this,arguments);
     };}})()`;
 
