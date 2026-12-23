@@ -216,6 +216,7 @@ export function handLab(way, html) {
     /** The tab stands behind another one from now on. Safari tells of a focus that moves there by focusin and focusout alone. */
     behind() {
       for (const { view } of frames) {
+        view.document.hasFocus = () => false;
         for (const type of ["focus", "blur"]) view.addEventListener(type, (event) => { if (event.isTrusted) event.stopImmediatePropagation(); }, true);
       }
     },

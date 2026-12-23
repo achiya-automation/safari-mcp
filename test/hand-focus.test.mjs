@@ -115,9 +115,18 @@ test("what is selected in an editor stays so when a button beside it is pressed"
       lab.$("#bold").focus = function () { focus.call(this); selection.removeAllRanges(); };
       text.focus();
       selection.setBaseAndExtent(text.firstChild, 6, text.firstChild, 10);
-      lab.$("#bold").addEventListener("click", () => lab.seen.push(String(selection)));
+      lab.$("#bold").addEventListener("click", () => lab.seen.push(selection.rangeCount && `${selection.anchorOffset} ${selection}`));
       await lab.run("click", { selector: "#bold" });
-      assert.deepEqual(lab.seen, ["dear"], way);
+      assert.deepEqual(lab.seen.splice(0), ["6 dear"], way);
+
+      // Set in the tab in front, a caret gives the editor its focus back, and a page that closes on "blur" opens again.
+      for (const [where, caret] of [["in front", 0], ["behind", "16 "]]) {
+        text.focus();
+        selection.setBaseAndExtent(text.firstChild, 16, text.firstChild, 16);
+        if (where === "behind") lab.behind();
+        await lab.run("click", { selector: "#bold" });
+        assert.deepEqual(lab.seen.splice(0), [caret], `${way}, ${where}`);
+      }
     } finally { lab.close(); }
   }
 });

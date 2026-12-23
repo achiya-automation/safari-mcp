@@ -255,15 +255,15 @@ function mcpHand(order) {
   // A press takes the focus to the nearest thing around it that can have it, and to nothing when there is none.
   function takeFocus(el) {
     const page = el.ownerDocument, before = focused(page), chosen = page.getSelection();
-    const { anchorNode, anchorOffset, focusNode, focusOffset } = chosen;
+    const { anchorNode, anchorOffset, focusNode, focusOffset, isCollapsed } = chosen;
     let at = el;
     for (; at && at !== before && focused(page) === before; at = at.parentElement || at.getRootNode().host) {
       try { at.focus({ preventScroll: true }); } catch (_) {}
     }
     if (!at) before?.blur();
     // What is selected in an editor stays so when a person presses a button beside it. After a script has moved the focus
-    // Safari has let go of it.
-    if (before?.isContentEditable && anchorNode?.isConnected && !chosen.rangeCount) {
+    // Safari has let go of it. In the tab in front this gives the editor its focus back, so a caret alone is not worth it.
+    if (before?.isContentEditable && anchorNode?.isConnected && !chosen.rangeCount && !(isCollapsed && page.hasFocus())) {
       chosen.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
     }
   }
