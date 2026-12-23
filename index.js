@@ -2796,8 +2796,8 @@ function sendToExtension(type, payload = {}, timeoutMs = 30000, call = {}) {
 }
 
 /** A wait for something on a page goes in pieces, so that others have their turn between them (long-wait.js). */
-function _sendWait(type, payload, timeoutMs, call) {
-  return waitInPieces({
+async function _sendWait(type, payload, timeoutMs, call) {
+  const answer = await waitInPieces({
     payload, call, now: Date.now,
     piece: () => (!_isExtensionHost && _primaryHasExtension ? PROXIED_PIECE_MS : PIECE_MS),
     async send(part, its) {
@@ -2807,6 +2807,14 @@ function _sendWait(type, payload, timeoutMs, call) {
     },
     sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
   });
+  // Its tab went over other sites meanwhile, as in a sign-in. The receipt is for the last one that a piece began on, and
+  // what the caller does next is meant for the page where the wait ended.
+  const its = sessionCtx.getStore()?.call;
+  if (its?.moved && payload.receipt) {
+    const { now } = await _renewReceipt(payload.receipt, its.moved.to).catch(() => ({}));
+    if (now) its.moved = _originOf(now) === its.moved.from ? null : { ...its.moved, to: now };
+  }
+  return answer;
 }
 
 function _sendToExtension(type, payload = {}, timeoutMs = 30000, call = {}) {
@@ -3763,7 +3771,8 @@ async function _followTab(op, receipt, refusal, { moves = 1, ran = false, sentIt
   if (!_SAYS_WHERE_THE_TAB_IS.has(op)) wall?.site(to, ran || sentIt); // those leave the page they find
   const moved = `moved ${from ? `from ${from} ` : ""}to ${to}`;
   const thenDo = (advice) => (look ? "" : ` Your receipt works again; ${advice}.`); // the tab of a look closes with it
-  if (moves > 3) {
+  // A person who signs in goes over many sites, and a wait goes along.
+  if (moves > (op === "wait_for" ? 60 : 3)) {
     throw _tabError(`nothing ran. The tab keeps moving from one site to the next (now ${to}). Wait for the page with safari_wait_for, then repeat the call.`);
   }
   if (ran && !goesOn) {
