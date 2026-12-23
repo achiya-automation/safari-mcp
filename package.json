@@ -116,6 +116,7 @@
     "skill-install.js",
     "describe.js",
     "script-repair.js",
+    "scroll-to-text.js",
     "text-window.js",
     "pdf-text.js",
     "url-redact.js",

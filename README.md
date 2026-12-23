@@ -511,7 +511,7 @@ None of the three takes away the tab you are looking at, and all of them work on
 |------|-------------|
 | `safari_scroll` | Scroll up/down by pixels |
 | `safari_scroll_to` | Scroll to exact position |
-| `safari_scroll_to_element` | Smooth scroll to element |
+| `safari_scroll_to_element` | Scroll to an element, or down to a text, also in lists that load as you scroll |
 
 ### Tab Management (5)
 | Tool | Description |

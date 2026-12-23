@@ -28,6 +28,7 @@ import { answerLeft, leaveAnswerJS } from "./dialogs.js";
 import { dragJS, toldDrag } from "./drag.js";
 import { SAID_JS } from "./in-page.js";
 import { LAY_JS, LIFT_JS, accepts, fileType, giveJS, pasteJS, placeJS, previewJS, toldPaste, toldUpload, withoutPlace } from "./give-file.js";
+import { goToText, lookForText } from "./scroll-to-text.js";
 import { openRefBook } from "./snapshot-refs.js";
 import { askForFile } from "./pdf-text.js";
 import { currentSessionId } from "./session-context.js";
@@ -7378,45 +7379,31 @@ export async function detectForms() {
 
 // ========== SCROLL TO ELEMENT ==========
 
-export async function scrollToElement({ selector, text, block = "center", timeout = 10000 }) {
+export async function scrollToElement({ selector, text, block = "center", timeout = 10000, further }) {
   const safeBlock = String(block).replace(/[^a-z]/gi, '') || 'center';
   if (selector) {
     const sel = escJsSingleQuote(selector);
     return runJS(
-      `(function(){var el=document.querySelector('${sel}');if(!el)return 'Element not found: ${sel}';el.scrollIntoView({behavior:'smooth',block:'${safeBlock}'});var r=el.getBoundingClientRect();return 'Scrolled to: '+el.tagName+' at y='+Math.round(r.y);})()`
+      `(function(){var el=document.querySelector('${sel}');if(!el)return 'Element not found: ${sel}';` +
+      `if(el.checkVisibility&&!el.checkVisibility())return 'Not found in sight: ${sel} is on the page, but hidden, for example in a closed menu or a folded part. Open that first.';` +
+      `el.scrollIntoView({behavior:'instant',block:'${safeBlock}'});var r=el.getBoundingClientRect();return 'Scrolled to: '+el.tagName+' at y='+Math.round(r.y);})()`
     );
   }
   if (text) {
-    // Virtual DOM scroll: scroll down repeatedly until text appears (for Airtable, etc.).
-    // Each check+scroll is one synchronous step; the loop is driven from Node because
-    // `do JavaScript` can't await an in-page delay (see _evaluateAsync).
-    const safeText = escJsSingleQuote(text);
     const tab = await _sessionTab('scrollToElement');
-    const stepJs =
-      `(function(){` +
-      `var scrollable=document.querySelector('[class*="grid"],[class*="virtual"],[class*="scroll"],[role="grid"],[role="table"]')||document.scrollingElement||document.documentElement;` +
-      `var tw=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,null);` +
-      `while(tw.nextNode()){if(tw.currentNode.textContent.trim().includes('${safeText}')){var el=tw.currentNode.parentElement;el.scrollIntoView({behavior:'smooth',block:'${safeBlock}'});return 'Found and scrolled to: "'+el.textContent.trim().substring(0,50)+'"';}}` +
-      `var curY=scrollable.scrollTop;scrollable.scrollBy(0,500);return 'SCROLL:'+curY;})()`;
-    const deadline = Date.now() + Number(timeout);
-    let lastY = -1;
-    while (Date.now() < deadline) {
-      // Each step scrolls in the page only once that page proves it is the session's (_inTab).
-      const r = await _inTab(tab, stepJs, { markerOnly: true, timeout: 5000 }).catch((err) => {
-        if (err.tabUnproven) throw err;
-        return '';
-      });
-      if (typeof r === 'string' && r.startsWith('Found')) return r;
-      if (typeof r === 'string' && r.startsWith('SCROLL:')) {
-        const curY = parseInt(r.slice(7), 10);
-        if (curY === lastY) return `Text not found: ${text} (scrolled to bottom)`;
-        lastY = curY;
-      }
-      await new Promise(res => setTimeout(res, 300));
-    }
-    return `Timeout: text not found within ${timeout}ms`;
+    const lookJs = `JSON.stringify((${lookForText})(${JSON.stringify(String(text))},'${safeBlock}'))`;
+    // Each look scrolls in the page only once that page proves it is the session's (_inTab).
+    const look = async () => {
+      const said = await _inTab(tab, lookJs, { markerOnly: true, timeout: 5000 });
+      if (!said) throw new Error("The page gave no answer, so nothing is known of the text.");
+      return JSON.parse(said);
+    };
+    return goToText({
+      look, busy: (error) => !error.tabUnproven, sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+      text, timeout: Number(timeout), further,
+    });
   }
-  throw new Error("scrollToElement requires selector or text");
+  throw new Error("Nothing was scrolled: say what to scroll to, with `selector` or `text`.");
 }
 
 // ========== COMBO TOOLS (multi-step operations in a single call) ==========
