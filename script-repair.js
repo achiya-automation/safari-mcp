@@ -193,13 +193,14 @@ export function scriptTookTooLong(error) {
   const said = String(error?.message || error);
   const seconds = said.match(/no result within (\d+(?:\.\d+)?)\s?s\b|did not settle within (\d+)s/)?.slice(1).find(Boolean);
   if (!seconds) return error;
-  // The extension says this of a page that gave no answer from before the script came. A Mac at its limit can also take so
-  // long to wake one that was left alone, so nobody says that it is stuck.
+  // The extension says this of a page that gave no answer from before the script came, and it keeps the script from
+  // beginning when the page comes free. A Mac at its limit can also take so long to wake a page that was left alone, so
+  // nobody says that it is stuck.
   if (/has not begun the script/.test(said)) {
     return Object.assign(new Error(
-      `The script has not begun: the page gave no answer for ${seconds} s. It is stuck, a dialog of its own (confirm, alert, prompt) is open, or this Mac is very busy. ` +
-      "The script waits there and still runs if the page comes free. Close the tab with safari_close_tab, then it never runs, and open the address again."
-    ), { ran: "maybe", code: "MAYBE_RAN", cause: error });
+      `Nothing ran. The page gave no answer for ${seconds} s: it is stuck, a dialog of its own (confirm, alert, prompt) is open, or this Mac is very busy. ` +
+      "The script will not run later either, so you can send it again. If the page stays silent, close the tab with safari_close_tab and open the address again."
+    ), { ran: "no", code: "BUSY", cause: error });
   }
   return Object.assign(new Error(
     `The script gave no result in ${seconds} s. It may still be running in the page, but its result is lost, and it was not run again. ` +

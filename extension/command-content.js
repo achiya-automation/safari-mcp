@@ -517,9 +517,10 @@ _initializeMcpKeepalive();
       return true;
     }
     // Lets the background tell "no bridge in this tab" (nothing can have run) from a
-    // bridge that took an evaluate and then failed (the script may have run).
+    // bridge that took an evaluate and then failed (the script may have run). Asked right before a
+    // script and heard only when the time of that script is over, it keeps the script from beginning.
     if (message.type === "mcp-content-ping") {
-      sendResponse(true);
+      sendResponse(Date.now() > message.until && claimCommand(message.runId) ? "late" : true);
       return true;
     }
     return false;

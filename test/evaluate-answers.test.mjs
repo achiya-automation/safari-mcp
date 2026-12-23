@@ -24,6 +24,7 @@ const SITES = {
   "https://strict-too.test/": { title: "Strict too", text: "Another site", refuses: "scripts" },
   "https://stuck.test/": { title: "Stuck", stuck: true },
   "https://stuck-by-it.test/": { title: "Stuck by the script", stuck: "by the script" },
+  "https://heard-late.test/": { title: "Heard late", stuck: "heard late" },
 };
 
 const open = async (s, url) => {
@@ -107,18 +108,21 @@ describe("with a profile and the extension", () => {
   });
 
   // It used to say "It may still be running in the page" of a script that a page with an endless loop never came to.
-  test("a page that was stuck before the script came: the script has not begun, and what ends it for good", async () => {
+  test("a page that was stuck before the script came: nothing ran, and the script can be sent again", async () => {
     const receipt = await open(s, "https://stuck.test/");
     const reply = await run(receipt, "document.title");
     assert.equal(reply.isError, true);
-    assert.match(reply.text, /^The script has not begun: the page gave no answer for 0\.9 s\. .+ The script waits there and still runs if the page comes free\. Close the tab with safari_close_tab, then it never runs,/);
+    assert.match(reply.text, /^Nothing ran\. The page gave no answer for 0\.9 s: .+ The script will not run later either, so you can send it again\. If the page stays silent, close the tab with safari_close_tab/);
     assert.equal(s.safari.sent("evaluate").filter((sent) => sent.payload.receipt === receipt).length, 1, "it was sent once");
   });
 
-  test("a page that answered until the script came: the script may be what runs there", async () => {
-    const receipt = await open(s, "https://stuck-by-it.test/");
-    assert.match((await run(receipt, "while (true) {}")).text, /^The script gave no result in 0\.9 s\. It may still be running in the page,/);
-  });
+  // A Mac at its limit may not let the extension read what the page answered before the time is over.
+  for (const [when, url] of [["until the script came", "https://stuck-by-it.test/"], ["in time, and was heard a moment too late", "https://heard-late.test/"]]) {
+    test(`a page that answered ${when}: the script may be what runs there`, async () => {
+      const receipt = await open(s, url);
+      assert.match((await run(receipt, "while (true) {}")).text, /^The script gave no result in 0\.9 s\. It may still be running in the page,/);
+    });
+  }
 
   test("safari_eval_file answers the same way, in the tab of its receipt", async () => {
     const receipt = await open(s, "https://plain.test/");

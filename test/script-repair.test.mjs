@@ -221,9 +221,9 @@ test("a script that ran out of time says how to do it right", () => {
   assert.equal(error.ran, "maybe");
   assert.match(scriptTookTooLong(new Error("safari_evaluate: async script did not settle within 35s")).message, /in 35 s/);
   assert.ok(background.includes("s and has not begun the script "), "the extension's words changed: update scriptTookTooLong");
-  const waits = scriptTookTooLong(new Error("safari_evaluate: evaluate: the page gave no result within 25s and has not begun the script (the page is not answering)."));
-  assert.match(waits.message, /^The script has not begun: the page gave no answer for 25 s\. It is stuck, a dialog of its own \(confirm, alert, prompt\) is open, or this Mac is very busy\. /);
-  assert.deepEqual([waits.code, waits.ran], ["MAYBE_RAN", "maybe"], "the page may still come to it");
+  const silent = scriptTookTooLong(new Error("safari_evaluate: evaluate: the page gave no result within 25s and has not begun the script (the page is not answering)."));
+  assert.match(silent.message, /^Nothing ran\. The page gave no answer for 25 s: it is stuck, a dialog of its own \(confirm, alert, prompt\) is open, or this Mac is very busy\. The script will not run later either, so you can send it again\. /);
+  assert.deepEqual([silent.code, silent.ran], ["BUSY", "no"]);
   const other = new Error("Extension not connected");
   assert.equal(scriptTookTooLong(other), other);
 });

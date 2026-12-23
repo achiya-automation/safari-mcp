@@ -78,7 +78,8 @@ function extensionEvaluate(browser, budgetMs) {
  *   redirect          the page sends the tab on to this address
  *   loadMs            the page takes this long to arrive
  *   refuses           "scripts": a policy with no eval and no inline script (github.com); "eval": inline scripts still run
- *   stuck             true: the page answers nothing; "by the script": it answered until the script came
+ *   stuck             true: the page answers nothing; "by the script": it answered until the script came; "heard late": the
+ *                     same, but its answer is read only once the time of the script is over
  *   vars              variables of the page's own JavaScript
  */
 const DEFAULT_PAGE = {};
@@ -110,7 +111,8 @@ export class FakeSafari {
         sendMessage: async (tabId, message) => {
           const { stuck } = this.site(this.tabs.find((tab) => tab.id === tabId).url);
           if (!stuck) throw new Error("Could not establish connection. Receiving end does not exist.");
-          if (stuck === "by the script" && message.type === "mcp-content-ping") return true;
+          if (message.type === "mcp-content-ping" && stuck === "heard late") await sleep(budgetMs + 20);
+          if (message.type === "mcp-content-ping" && stuck !== true) return true;
           return new Promise(() => {});
         },
         query: async () => this.tabs,
