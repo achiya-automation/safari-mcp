@@ -4116,7 +4116,7 @@ function _persistSoon() {
  * address can change while this script sleeps, also the others in a window where one was found. A page behind others can take
  * long to answer on a busy Mac. It is taken when it does, and its receipt is kept until then.
  */
-const _PAGES_SAY_MS = 3000; // for so long everybody waits
+const _PAGES_SAY_MS = 3000; // for so long everybody waits, once
 const _PAGE_SAYS_LATE_MS = 8000; // and for so long a command for a page that has not answered then
 const _LOOKED_FOR_MS = 30 * 60 * 1000;
 async function _findAgain(tabs, digests) {
@@ -4146,8 +4146,9 @@ async function _findAgain(tabs, digests) {
     answered();
   }));
   const wanted = new Set([...missed.values()].map((record) => record.identityDigest));
-  await Promise.race([sleep(_PAGES_SAY_MS), ask(tabs.filter((tab) => wanted.has(digests.get(tab.id))))]);
-  if (tabs.every((tab) => tab.url)) answered(); // one without an address may be on a website that the person has not allowed yet
+  const looking = ask(tabs.filter((tab) => wanted.has(digests.get(tab.id))));
+  answered();
+  await looking;
 }
 
 function _withBrowserEpochStorageLock(operation) {
@@ -4384,6 +4385,7 @@ async function _hydrateOwnedTabs() {
     const recoveredTokens = new Map();
     const recoveredOwners = new Map();
     const missed = new Map();
+    let newlyMissed = false;
 
     for (const storedRecord of records) {
       const token = String(storedRecord?.token || "");
@@ -4394,7 +4396,7 @@ async function _hydrateOwnedTabs() {
         browserEpoch: String(storedRecord?.browserEpoch || ""),
         receiptOrigin: String(storedRecord?.receiptOrigin || ""),
         identityDigest: String(storedRecord?.identityDigest || ""),
-        documentId: String(storedRecord?.documentId || ""),
+        documentId: _pageOfTab.get(Number(storedRecord?.tabId)) || String(storedRecord?.documentId || ""),
         was: Array.isArray(storedRecord?.was) ? storedRecord.was.map(String) : [],
         issuedAt: Number(storedRecord?.issuedAt) || Date.now(),
       };
@@ -4404,8 +4406,13 @@ async function _hydrateOwnedTabs() {
         liveTabsById, claimedTabIds, record, browserEpoch
       );
       if (!resolved) {
+        // Safari counts on: after a renewal every tab and every window has a higher number than any before it. One that is
+        // there from before says that this script has only slept, and a tab that is gone then was closed.
+        const { tabId, windowId } = record;
+        if (!liveTabsById.has(tabId) && liveTabs.some((tab) => tab.id < tabId || tab.windowId === windowId)) continue;
         const missedSince = Number(storedRecord.missedSince) || Date.now(); // one that never answers is not looked for forever
         if (!record.documentId || record.browserEpoch !== browserEpoch || Date.now() - missedSince > _LOOKED_FOR_MS) continue;
+        newlyMissed ||= !storedRecord.missedSince;
         const owners = storedRecord.owners || [...storedOwners].filter(([, ids]) => ids.has(record.tabId)).map(([sid]) => sid);
         missed.set(token, { ...record, owners, missedSince });
         continue;
@@ -4452,7 +4459,8 @@ async function _hydrateOwnedTabs() {
     for (const [sid, restored] of recoveredOwners) _sessionOwnedTabs.set(sid, restored);
     _missedReceipts = missed;
     if (missed.size) {
-      await _findAgain(liveTabs.filter((tab) => !claimedTabIds.has(tab.id)), liveDigests);
+      const looking = _findAgain(liveTabs.filter((tab) => tab.url && !claimedTabIds.has(tab.id)), liveDigests); // no address, no page
+      if (newlyMissed) await Promise.race([sleep(_PAGES_SAY_MS), looking]);
       if (missed.size) _persistSoon();
       if (generation !== _browserEpochGeneration) throw new Error("Browser session changed during tab ownership recovery");
     }
@@ -4657,7 +4665,10 @@ async function _refreshAllReceiptIdentities() {
 // receipt this worker had simply never seen was told to rotate a tab that never moved.
 async function _resolveReceiptTab(token, { allowOriginChange = false } = {}) {
   const normalized = String(token || "");
-  const silent = () => _recordOf(normalized, _missedReceipts);
+  const silent = () => {
+    const missed = !_recordOf(normalized) && _recordOf(normalized, _missedReceipts);
+    return missed && Date.now() - missed.missedSince < _LOOKED_FOR_MS;
+  };
   if (silent()) { // outside the lock, so nobody else waits for this page
     const end = Date.now() + _PAGE_SAYS_LATE_MS;
     while (silent() && Date.now() < end) await sleep(100);
@@ -4674,7 +4685,7 @@ async function _resolveReceiptTab(token, { allowOriginChange = false } = {}) {
       })().catch(() => {});
     }
     if (silent()) {
-      throw new Error("Tab safety: nothing ran. The Safari extension was started again, and the page of that receipt has not answered since, so it is not known which tab it is in. Repeat the call in a moment.");
+      throw new Error("Tab safety: nothing ran. The Safari extension was started again, and the page of that receipt has not answered since, so it is not known which tab it is in. Repeat the call in a moment. If it stays so, open the page again with safari_new_tab.");
     }
     const record = _recordOf(normalized);
     if (!/^[A-Za-z0-9_-]{24,}$/.test(normalized) || !_isValidReceiptRecord(normalized, record)) {
