@@ -156,7 +156,7 @@ test("a page is asked again when Safari has lost its answer", async (t) => {
 test("a tab that is closed while the script only sleeps is gone at once, whatever else is open", async (t) => {
   // Nothing was started anew then, so there is no page to look for: neither a start page nor a page of the person with the
   // same address, which takes its time, keeps anybody waiting.
-  const { safari, open, tabAt } = await lab(t);
+  const { safari, open, tabAt } = await lab(t, { tune: { _PAGES_SAY_MS: 20000 } }); // so long that a busy Mac cannot be taken for it
   const a = await open("A", "https://shop.example/cart"), b = await open("B", "https://shop.example/two");
   const [tab] = tabAt("https://shop.example/cart");
   safari.openTab();
@@ -166,7 +166,7 @@ test("a tab that is closed while the script only sleeps is gone at once, whateve
   const at = Date.now();
   assert.equal(page(await b.send("read_page")), "https://shop.example/two");
   assert.match((await a.send("read_page")).error, /no record of that receipt/);
-  assert.ok(Date.now() - at < 2500, `${Date.now() - at} ms`);
+  assert.ok(Date.now() - at < 15000, `${Date.now() - at} ms`);
 });
 
 test("a tab that is closed while the extension is away is not waited for because a start page is open", async (t) => {
@@ -182,7 +182,7 @@ test("a tab that is closed while the extension is away is not waited for because
 });
 
 test("a page that stays silent costs the others one wait, and its own agent does not hear of it forever", async (t) => {
-  const { safari, bridge, open, renew, tabAt } = await lab(t, { tune: { _PAGES_SAY_MS: 1500, _PAGE_SAYS_LATE_MS: 60, _LOOKED_FOR_MS: 6000 } });
+  const { safari, bridge, open, renew, tabAt } = await lab(t, { tune: { _PAGES_SAY_MS: 5000, _PAGE_SAYS_LATE_MS: 60, _LOOKED_FOR_MS: 14000 } });
   const a = await open("A", "https://shop.example/cart"), b = await open("B", "https://shop.example/two");
   safari.pages.get(tabAt("https://shop.example/cart")[0].id).busy = new Promise(() => {});
   await renew();
@@ -190,11 +190,11 @@ test("a page that stays silent costs the others one wait, and its own agent does
   assert.equal((await b.send("read_page")).error, null);
   const ms = async (work) => { const at = Date.now(); await work(); return Date.now() - at; };
   const unknown = () => bridge.send("read_page", { receipt: "f".repeat(36), sessionId: "C" });
-  assert.ok(await ms(() => Promise.all([unknown(), b.send("read_page")])) < 1400, "a receipt that nobody knows stops nobody");
+  assert.ok(await ms(() => Promise.all([unknown(), b.send("read_page")])) < 4900, "a receipt that nobody knows stops nobody");
   safari.unload();
-  assert.ok(await ms(() => b.send("read_page")) < 1400, "nor does the next script of the background ask everybody to wait");
+  assert.ok(await ms(() => b.send("read_page")) < 4900, "nor does the next script of the background ask everybody to wait");
   assert.match((await a.send("read_page")).error, /has not answered since/);
-  await sleep(since + 6100 - Date.now());
+  await sleep(since + 14500 - Date.now());
   assert.match((await a.send("read_page")).error, /no record of that receipt/);
 });
 
