@@ -3275,15 +3275,291 @@ async function handleCommand(type, payload) {
           const MARK = "data-mcp-ref";
           let book = window.__mcpRefBook;
           if (!book || book.page !== document) {
-            const refs = new WeakMap();
+            /* Of each element: its ref, and what it was called and where it stood when a snapshot last showed it. */
+            const entries = new WeakMap();
             let start = first + "_" + frame;
             let given = 0;
+            let look = null;
             /* A snapshot that Safari ran in another world of this page may have opened a book there with the same number. */
             if (!document.dispatchEvent(new InputEvent("__mcp_ref", { data: start + "1", cancelable: true }))) {
               start += Math.random().toString(36).slice(2, 9) + "_";
             }
+
+            const LONGEST = 400;
+            const LINE = 'tr, li, article, [role="row"], [role="listitem"], [role="article"]';
+            const wordsOf = (text) => text.match(/\p{L}[\p{L}\p{M}\p{N}]*|\p{N}(?:[\p{N}.,:]*\p{N})?/gu) || [];
+            /* What stays when a clock, a counter or "3 minutes ago" goes on: the words, and a number like 1042. */
+            const lastingOf = (text) => wordsOf(text).filter((word) => /^(?:\p{L}|\p{N}{4,}$)/u.test(word)).join(" ");
+            const roleOf = (el) => el.getAttribute("role") || "";
+            const isButton = (el) => el.localName === "button" || /^(?:button|switch|checkbox|radio)$/.test(roleOf(el)) ||
+              (el.localName === "input" && /^(?:submit|button|reset|image)$/.test(el.type));
+            const isField = (el) => !isButton(el) && (/^(?:input|select|textarea)$/.test(el.localName) ||
+              /^(?:textbox|searchbox|combobox|spinbutton|slider)$/.test(roleOf(el)) ||
+              /^(?:|true|plaintext-only)$/.test(el.getAttribute("contenteditable") ?? "false"));
+            /* Whether two parts of the page are built the same: then they can be rows of one list. */
+            const isLike = (one, other) => {
+              if (one.localName !== other.localName) return false;
+              const [mine, its] = [one, other].map((el) => (el.getAttribute("class") || "").split(/\s+/).filter(Boolean));
+              if (!mine.length || !its.length || mine.some((name) => its.includes(name))) return true;
+              /* Not `children`: a form that asks for the number of children has its field there. */
+              let [a, b] = [one.firstElementChild, other.firstElementChild];
+              while (a && b && a.localName === b.localName) [a, b] = [a.nextElementSibling, b.nextElementSibling];
+              return !a && !b;
+            };
+
+            /* Reads what the page says in and around its controls. It goes by the document alone, never by
+               a style or a size: that is quick, and a look at one part of the page reads the same. */
+            const readPage = () => {
+              const shadowOf = window.__mcpGetShadowRoot || ((el) => el.shadowRoot);
+              const texts = [new Map(), new Map(), new Map()];
+              const [labels, labelled, kinds, lists] = [new Map(), new Map(), new Map(), new Map()];
+              const once = (map, key, make) => map.has(key) ? map.get(key) : map.set(key, make()).get(key);
+
+              /* The words of a node. With `more` also what is on buttons, and where links and pictures lead; with 2, what is in fields too. */
+              const hear = (node, more = 0) => {
+                if (node.nodeType === 3) return node.data.trim();
+                if (node.nodeType !== 1 || /^(?:script|style|noscript|template|svg)$/.test(node.localName)) return "";
+                if (isField(node)) return more > 1 && !/^(?:password|checkbox|radio|file)$/.test(node.type) ? String(node.value || "").slice(0, 40) : "";
+                if (isButton(node) && !isLong(node)) return more ? labelOf(node) : "";
+                const called = node.getAttribute("aria-label") || node.getAttribute("alt");
+                const leads = more && (node.getAttribute("href") || node.getAttribute("src") || "").replace(/^\w+:\/\/[^/]+/, "").slice(0, 60);
+                return [called, leads, textOf(node, more)].filter(Boolean).join(" ");
+              };
+              const textOf = (part, more = 0) => once(texts[more], part, () => {
+                const slotted = part.localName === "slot" ? part.assignedNodes() : [];
+                const nodes = slotted.length ? slotted : (shadowOf(part) || part).childNodes;
+                let text = "";
+                for (let i = 0; i < nodes.length && text.length < LONGEST; i++) text += " " + hear(nodes[i], more);
+                return text.trim().slice(0, 2 * LONGEST);
+              });
+
+              /* What an element is called. A field is called by its label, never by what was typed into it. */
+              const labelOf = (el) => once(labels, el, () => {
+                let label = el.getAttribute("aria-label");
+                if (!label && isField(el)) {
+                  const root = el.getRootNode();
+                  /* `el.labels` goes through the whole page for each field. */
+                  const byId = once(labelled, root, () => new Map([...root.querySelectorAll("label[for]")].map((one) => [one.getAttribute("for"), one])));
+                  const by = (root.getElementById && root.getElementById(el.getAttribute("aria-labelledby"))) || byId.get(el.id) || el.closest("label");
+                  label = (by && textOf(by)) || el.getAttribute("title") || el.getAttribute("name") || el.getAttribute("placeholder");
+                } else if (!label) label = (el.localName === "input" ? el.value : textOf(el)) || el.getAttribute("title");
+                return (label || "").trim();
+              });
+              /* Too much to be a name: a card that can be clicked as a whole. */
+              const isLong = (el) => labelOf(el).length > 100;
+              /* A name goes without its counters: "Comments (3)". A day, a page and a cross have none. */
+              const nameOf = (el) => isLong(el) ? "" : lastingOf(labelOf(el));
+
+              /* All elements of the kind of `el` in its document or shadow root, in the order of the page, with their names.
+                 A row that can be clicked is of one kind with all that lie as deep: its class may say that it is selected. */
+              const keyOf = (el, depth) => roleOf(el) ? "[" + roleOf(el) : el.localName === "input" ? "input " + el.type
+                : /^(?:a|button|select|textarea|summary|details|label)$|-/.test(el.localName) ? el.localName : el.localName + " " + depth;
+              const kindOf = (el) => {
+                const root = el.getRootNode();
+                const { byKey, depths } = once(kinds, root, () => {
+                  const [byKey, depths] = [new Map(), new Map([[root, 0]])];
+                  for (const one of root.querySelectorAll("*")) {
+                    const depth = depths.get(one.parentNode) + 1;
+                    depths.set(one, depth);
+                    once(byKey, keyOf(one, depth), () => ({ all: [] })).all.push(one);
+                  }
+                  return { byKey, depths };
+                });
+                const kind = once(byKey, keyOf(el, depths.get(el)), () => ({ all: [el] }));
+                if (!kind.at) {
+                  kind.names = kind.all.map(nameOf);
+                  kind.at = new Map(kind.all.map((one, i) => [one, i]));
+                  kind.alike = new Map();
+                  kind.all.forEach((one, i) => once(kind.alike, kind.names[i], () => []).push(one));
+                }
+                return kind;
+              };
+
+              /* What a place says: a part of the page, what stands on one side of it up to the next of `others`, or an element itself. */
+              const read = ({ part, side, others }, more) => {
+                if (side === "=") return isField(part) ? labelOf(part) : hear(part, 1);
+                if (!side) return textOf(part, more);
+                let text = "";
+                for (let [node, i] = [part, 0]; i < 40 && text.length < LONGEST; i++) {
+                  node = side === "<" ? node.previousSibling : node.nextSibling;
+                  if (!node || others.some((other) => node.contains(other))) break;
+                  text += " " + hear(node, more);
+                }
+                return text.trim();
+              };
+              /* Whether beside a part stands one that is built like it and holds `other`: then the two are rows of a list. */
+              const isTwin = (part, other) => {
+                if (!part.parentNode || !part.parentNode.contains(other)) return false;
+                let twin = other;
+                while (twin.parentNode !== part.parentNode) twin = twin.parentNode;
+                return isLike(part, twin);
+              };
+              /* Where alike[i] stands: the rows of a list around it, from the inside out, at most two that say something. */
+              const placesOf = (alike, i, whole) => {
+                const el = alike[i];
+                const isCard = whole && !shadowOf(el);
+                const own = whole ? "" : hear(el);
+                const line = el.parentElement && el.parentElement.closest(LINE);
+                const neighbours = [alike[i - 1], alike[i + 1]].filter(Boolean);
+                /* A list can be written without a box for each row: then the row is the words beside the part. */
+                const besides = (part, others, more) => ["", "<", ">"].map((side) => ({ el, part, side, others })).filter((place) => read(place, more));
+                const isBeside = (places) => places.some((place) => place.side);
+                let [before, after, rows, places, silent] = [i - 1, i + 1, 0, [], []];
+                for (let part = alike.length > 1 || isCard ? el : line; part && rows < 2; part = alike.length > 1 && part.parentElement) {
+                  while (after - before < 20 && alike[before] && part.contains(alike[before])) before--;
+                  while (after - before < 20 && alike[after] && part.contains(alike[after])) after++;
+                  if (after - before === 20) break;
+                  const others = [alike[before], alike[after]].filter(Boolean);
+                  const listed = others.some((other) => isTwin(part, other));
+                  if (!listed && part !== line && !(isCard && part === el)) continue;
+                  const bare = part === el ? !whole : textOf(part) === own;
+                  const found = !bare ? [{ el, part, side: "", others }] : listed ? besides(part, others) : [];
+                  if (!bare || isBeside(found)) {
+                    places.push(...found);
+                    rows++;
+                  } else if (listed) silent = besides(part, others, 2);
+                }
+                /* A comment within a comment stands beside nothing that is built like it. */
+                for (let [part, twin] = [el, neighbours[0]]; twin && !places.length;) {
+                  const [up, itsUp] = [part.parentElement, twin.parentElement];
+                  if (!up || !itsUp || up === itsUp || !isLike(up, itsUp)) break;
+                  if (isBeside(besides(part, neighbours))) places = besides(part, neighbours);
+                  [part, twin] = [up, itsUp];
+                }
+                return places.length || isField(el) ? places : silent;
+              };
+              /* The places of all elements that nothing else tells apart. */
+              const listOf = (alike, whole) => once(lists, alike, () => {
+                const rows = new Map(alike.map((el, i) => [el, placesOf(alike, i, whole)]));
+                const list = [...rows.values()].flat();
+                const saidBy = new Map();
+                for (const place of list) {
+                  place.list = list;
+                  place.lasting = lastingOf(read(place));
+                  const said = place.side + place.lasting;
+                  saidBy.set(said, saidBy.has(said) && saidBy.get(said) !== place.part ? null : place.part);
+                }
+                for (const place of list) place.told = !!place.lasting && saidBy.get(place.side + place.lasting) !== null;
+                /* Where the rows do not tell them apart, a number in the name may: "Room 12", the days of a month. */
+                for (const [el, places] of rows) {
+                  if (alike.length < 2 || whole || places.some((place) => place.told)) continue;
+                  places.push({ el, part: el, side: "=", others: [], list, told: false });
+                  list.push(places[places.length - 1]);
+                }
+                if (list.some((place) => !place.told)) for (const place of list) [place.plain, place.full] = [read(place, 1), read(place, 2)];
+                return { rows, list };
+              });
+              /* The few words around an element, for the day a list grows there. */
+              const aroundOf = (el, more) => {
+                let part = el;
+                for (let up = el; up && textOf(up).length <= LONGEST / 2; up = up.parentElement || up.getRootNode().host) part = up;
+                return labelOf(el) + " " + textOf(part, more);
+              };
+
+              const describe = (el) => {
+                const { names, at, alike } = kindOf(el);
+                const name = names[at.get(el)];
+                let self = el;
+                let { rows, list } = listOf(alike.get(name), isLong(el));
+                /* A web component keeps its button to itself. Then it is the components that are alike. */
+                for (let host = el.getRootNode().host; host && !rows.get(self).some((place) => place.side !== "="); host = host.getRootNode().host) {
+                  self = host;
+                  ({ rows, list } = listOf(kindOf(host).all, true));
+                }
+                const places = rows.get(self);
+                const told = places.some((place) => place.told);
+                return { name, names, at: at.get(el), href: el.getAttribute("href"), places, told, around: aroundOf(el, told ? 0 : 2), list };
+              };
+              /* What an earlier place says now. */
+              const readAgain = (place) => !place.part.contains(place.el) ? null : place.told ? lastingOf(read(place)) : read(place, 2);
+              return { labelOf, nameOf, aroundOf, read, readAgain, describe };
+            };
+
+            const said = (place) => place.told ? place.lasting : place.full;
+            /* What the others of a list say, in the way of this place. */
+            const othersOf = (place, list) => list
+              .filter((one) => one.part !== place.part && one.side === place.side && one.el.localName === place.el.localName)
+              .map((one) => place.told ? one.lasting : one.full);
+            /* Whether one says what another said, or another says what it said. */
+            const isSwapped = (was, now, among, theirs) => was !== now &&
+              ((!!was && theirs.includes(was) && !among.includes(was)) || (!!now && among.includes(now) && !theirs.includes(now)));
+            /* How much is left of the words that only this one had. */
+            const leftOf = (was, now, among) => {
+              const [shared, still, words] = [new Set(among.flatMap(wordsOf)), new Set(wordsOf(now)), wordsOf(was)];
+              const own = words.filter((word) => !shared.has(word));
+              const telling = own.length ? own : words;
+              return telling.length ? telling.filter((word) => still.has(word)).length / telling.length : 1;
+            };
+            /* Whether only what stands in the fields of a row has changed: the agent may have typed it there. */
+            const isTyped = (place, page) => !place.told && place.side !== "=" && place.plain === page.read(place, 1);
+            /* Whether a list has grown around an element that stood alone: its row has words that were not there. */
+            const isKnown = (words, around) => {
+              const known = new Set(wordsOf(around));
+              return wordsOf(lastingOf(words) || words).every((word) => known.has(word));
+            };
+            const isGrown = (was, now, page, more) => now.places.some((place) => !isKnown(page.read(place, more), was.around) &&
+              !was.places.some((one) => one.part === place.part && one.side === place.side));
+
+            /* Whether a later snapshot shows the same element: it is called the same, and its row says the same. */
+            const isSame = (was, now, page) => {
+              if (was.name !== now.name || isGrown(was, now, page, was.told ? 0 : 2)) return false;
+              const isFirst = (place) => place.part === was.places[0].part;
+              const told = was.places.some((place) => isFirst(place) && place.told);
+              return was.places.every((place) => {
+                const again = page.readAgain(place);
+                if (isFirst(place) || !told) return again === said(place);
+                /* The list that a told row stands in may change, as long as it is the same list. */
+                const [among, theirs] = [othersOf(place, place.list), othersOf(place, now.list)];
+                return again === null || (!isSwapped(said(place), again, among, theirs) && leftOf(said(place), again, among) > 0.5);
+              });
+            };
+            /* Whether an element stands for something else than it did. A word that changed is no reason: it takes
+               a sign that the page filled its rows anew. */
+            const hasMoved = (el, was) => {
+              const page = readPage();
+              const [changed, stays] = [[], []];
+              for (const place of was.places) {
+                const again = page.readAgain(place);
+                if (again === said(place)) stays.push(place);
+                else if (again !== null) changed.push([place, again]);
+              }
+              if (page.nameOf(el) === was.name && !changed.length && page.aroundOf(el, was.told ? 0 : 2) === was.around) return false;
+              const now = page.describe(el);
+              const isGoneFrom = (theirs) => (one) => !theirs.includes(one);
+              /* "Play" that is called "Pause" now is still that button. It is another when what stood beside it is gone too, or when it leads elsewhere. */
+              const isToggle = isButton(el) || (el.localName === "a" && was.href === now.href);
+              for (const [place, again] of changed) {
+                const [among, theirs] = [othersOf(place, place.list), othersOf(place, now.list)];
+                if (isSwapped(said(place), again, among, theirs)) return true;
+                if (isTyped(place, page)) continue;
+                const left = leftOf(said(place), again, among);
+                if (!left && (place.side !== "=" || !isToggle || among.some(isGoneFrom(theirs)))) return true;
+                /* Little is left, and none of the others is as it was. */
+                if (place.told && left < 0.5 && among.length && among.every(isGoneFrom(theirs))) return true;
+              }
+              const namesOf = (one, near) => one.names.filter((name, i) => i !== one.at && Math.abs(i - one.at) <= near);
+              if (isSwapped(was.name, now.name, namesOf(was, Infinity), namesOf(now, Infinity))) return true;
+              if (!stays.some((place) => place.told)) {
+                const [among, theirs] = [namesOf(was, 3), namesOf(now, 3)];
+                const left = leftOf(was.name, now.name, among);
+                if (!left && (!isToggle || among.some(isGoneFrom(theirs)))) return true;
+                if (left < 0.5 && among.length && among.every(isGoneFrom(theirs))) return true;
+              }
+              /* A list has grown around it, and one that is new there says what stood here. */
+              const more = was.told ? 0 : 1;
+              const known = new Set(was.places.flatMap((place) => place.list.map((one) => one.part)));
+              return isGrown(was, now, page, more) && now.list.some((place) => {
+                const words = known.has(place.part) || now.places.includes(place) ? "" : page.read(place, more);
+                return !!words && words !== page.labelOf(place.el) && isKnown(words, was.around);
+              });
+            };
+
+            const isAnother = (el, entry) => {
+              try { return !!entry.places && hasMoved(el, entry); } catch { return false; }
+            };
+
             const setMark = (el) => {
-              const ref = refs.get(el) || null;
+              const ref = entries.get(el)?.ref || null;
               if (el.getAttribute(MARK) === ref) return;
               if (ref) el.setAttribute(MARK, ref);
               else el.removeAttribute(MARK);
@@ -3294,14 +3570,18 @@ async function handleCommand(type, payload) {
               /* A ref that another document gave can only be here on a copy: the mark goes. */
               if (ref.slice(0, ref.lastIndexOf("_") + 1) === start) event.preventDefault();
               const shadowOf = window.__mcpGetShadowRoot || ((el) => el.shadowRoot);
-              const look = (root) => {
+              const search = (root) => {
                 for (const el of root.querySelectorAll("*")) {
-                  if (refs.get(el) === ref || el.getAttribute(MARK) === ref) setMark(el);
+                  const entry = entries.get(el);
+                  const asked = entry && entry.ref === ref;
+                  /* The number of an element that stands for something else now is never given again. */
+                  if (asked && isAnother(el, entry)) entries.delete(el);
+                  if (asked || el.getAttribute(MARK) === ref) setMark(el);
                   const shadow = shadowOf(el);
-                  if (shadow) look(shadow);
+                  if (shadow) search(shadow);
                 }
               };
-              look(document);
+              search(document);
             };
             book = window.__mcpRefBook = {
               page: document,
@@ -3309,11 +3589,24 @@ async function handleCommand(type, payload) {
                 /* Each time: document.open() takes the listeners of a page away, and the same one is not added twice. */
                 document.addEventListener("__mcp_ref", answer);
                 document.querySelectorAll("[" + MARK + "]").forEach(setMark);
+                /* What was read is for this look alone. */
+                look = null;
+                (async () => { await null; look = null; })();
               },
               refOf(el) {
-                if (!refs.has(el)) refs.set(el, start + ++given);
+                const was = entries.get(el);
+                const entry = { ref: was && was.ref };
+                /* A page may have put something else in the place of what this reads with, such as Map. Then an element keeps its ref whatever it says. */
+                try {
+                  look = look || readPage();
+                  const now = look.describe(el);
+                  if (was && was.places && !isSame(was, now, look)) entry.ref = null;
+                  Object.assign(entry, now, { list: null });
+                } catch { /* It has no place then, and is found by itself alone. */ }
+                entry.ref = entry.ref || start + ++given;
+                entries.set(el, entry);
                 setMark(el);
-                return refs.get(el);
+                return entry.ref;
               },
             };
           }

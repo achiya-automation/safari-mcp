@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * An element keeps its ref for as long as it is on the page, and a ref never leads to another one.
+ * An element keeps its ref for as long as it is on the page and in its row, and a ref never leads to
+ * another one.
  *
  * Each snapshot used to take all refs off the page and give new ones, so a ref from an earlier look
  * was dead, also when the later look was at one dialog, and an open dialog's own refs were dead at
@@ -130,17 +131,6 @@ test("an element whose mark the page took off, or that left the page and came ba
   assert.equal(refOf(look(5), "Delete"), ref);
 });
 
-test("a row that the page fills with something else keeps its ref, and the diff shows it", () => {
-  const { document, look } = open('<ul><li tabindex="0">Ada</li><li tabindex="0">Bob</li><li tabindex="0">Cy</li></ul>');
-  const before = look(3);
-  const rows = document.querySelectorAll("li");
-  [rows[0].textContent, rows[1].textContent] = ["Bob", "Dee"]; // scrolled by one
-  assert.equal(diffSnapshots(before, look(4)), [
-    "Changes since the previous snapshot (1 added, 1 removed, 1 with a new ref):",
-    '~ <li ref="3_1">Bob</li>', '+ <li ref="3_2">Dee</li>', "- <li>Ada</li>",
-  ].join("\n"));
-});
-
 test("a frame and a web component keep the refs of their elements too", () => {
   const { window, document, look, carries } = open('<div id="open"></div><div id="closed"></div><iframe></iframe><button>Top</button>');
   const roots = { open: document.getElementById("open").attachShadow({ mode: "open" }), closed: document.getElementById("closed").attachShadow({ mode: "closed" }) };
@@ -197,6 +187,191 @@ test("the extension runs the same book as the server", () => {
   const begin = BACKGROUND.indexOf("        function openRefBook(first, frame) {");
   const end = BACKGROUND.indexOf("\n        }\n", begin) + "\n        }".length;
   assert.equal(BACKGROUND.slice(begin, end).replace(/^ {8}/gm, ""), String(openRefBook));
+});
+
+// ---------- a page that fills its rows by place ----------
+
+/**
+ * A page that draws its list by place, as React does without keys and a table that uses its rows
+ * again: each element stays, and gets the words of the next one.
+ */
+function drawing(html) {
+  const page = open('<header><h1>Team</h1><a href="/">Home</a></header><main></main><footer>Made by us</footer>');
+  const { window, document } = page;
+  const openBook = window.eval(`(${openRefBook})`);
+  const every = (root) => [...root.querySelectorAll("*")].flatMap((el) => [el, ...(el.shadowRoot ? every(el.shadowRoot) : [])]);
+  const kids = (node) => [...node.childNodes];
+  const fill = (old, next) => {
+    if (old.nodeType === 3) { if (old.data !== next.data) old.data = next.data; return; }
+    for (const { name } of [...old.attributes]) if (name !== "data-mcp-ref" && !next.hasAttribute(name)) old.removeAttribute(name);
+    for (const { name, value } of [...next.attributes]) if (old.getAttribute(name) !== value) old.setAttribute(name, value);
+    if (old.localName === "input") old.value = next.getAttribute("value") || "";
+    if (old.shadowRoot && next.shadowRoot) fillAll(old.shadowRoot, next.shadowRoot);
+    fillAll(old, next);
+  };
+  const fillAll = (old, next) => {
+    const [here, there] = [kids(old), kids(next)];
+    there.forEach((node, i) => {
+      if (!here[i]) old.append(node);
+      else if (here[i].nodeName === node.nodeName) fill(here[i], node);
+      else here[i].replaceWith(node);
+    });
+    for (const node of here.slice(there.length)) node.remove();
+  };
+  let gen = 0;
+  return {
+    ...page,
+    draw(people, minutes = 0) {
+      const next = document.createElement("main");
+      next.innerHTML = html(people, minutes);
+      for (const inside of next.querySelectorAll("template")) {
+        inside.parentNode.attachShadow({ mode: "open" }).append(inside.content);
+        inside.remove();
+      }
+      fill(document.querySelector("main"), next);
+    },
+    /** A look: what each ref that it gave does when it is pressed. */
+    take() {
+      const refOf = openBook(++gen, "");
+      return every(document).filter((el) => el.hasAttribute("data-does")).map((el) => [refOf(el), el.getAttribute("data-does")]);
+    },
+    /** What the element does that a ref leads to, or undefined. */
+    leadsTo(ref) {
+      page.carries(ref);
+      const [el, ...more] = every(document).filter((one) => one.getAttribute("data-mcp-ref") === ref);
+      assert.equal(more.length, 0, "one element for a ref");
+      return el?.getAttribute("data-does");
+    },
+  };
+}
+
+const PEOPLE = [["Alice Jones", "Paris"], ["Bob Stone", "London"], ["Carol Reed", "Rome"], ["Dan Wood", "Paris"]].map(([name, city], i) => ({ name, city, id: 1041 + i }));
+const OTHERS = [["Zoe Hart", "Bonn"], ["Yan Fox", "Kyiv"], ["Xia Lee", "Rome"], ["Will Kay", "Riga"]].map(([name, city], i) => ({ name, city, id: 1090 + i }));
+const press = (word, does, name) => `<button data-does="${does} ${name}">${word}</button>`;
+const rows = (row, [before, after] = ["", ""]) => (people, minutes) => before + people.map((one, i) => row(one, i, minutes)).join("") + after;
+const inside = (html) => `<template>${html}</template>`;
+
+/** Lists as pages build them. What a control does stands in `data-does`, which the book does not read. */
+const LISTS = {
+  "a table": rows(({ name, city }) => `<tr><td>${name}</td><td>${city}</td><td>${press("Edit", "edit", name)}${press("Delete", "delete", name)}</td></tr>`, ["<table>", "</table>"]),
+  "a list with links": rows(({ name, id }) => `<li><a href="/p/${id}" data-does="open ${name}">${name}</a> ${press("Delete", "delete", name)}</li>`, ["<ul>", "</ul>"]),
+  "names behind the buttons": rows(({ name }) => `<li>${press("Delete", "delete", name)}<p>${name}</p></li>`, ["<ul>", "</ul>"]),
+  "cards with one button twice": rows(({ name }) => `<div class="card">${press("Buy", "buy", name)}<h3>${name}</h3>${press("Buy", "buy", name)}</div>`),
+  "cards with a button for each line": rows(({ name, city }) => `<div class="card"><h3>${name}</h3><p>${city} ${press("Change", "move", name)}</p><p>Phone ${press("Change", "call", name)}</p></div>`),
+  "a chat": rows(({ name, city }, i, minutes) => `<div class="message"><b>${name}</b><p>I am in ${city} today</p><time>${i + minutes} minutes ago</time>${press("Reply", "reply", name)}${press("Like", "like", name)}</div>`),
+  "a mail list": rows(({ name, city }, i, minutes) => `<div role="row"><input type="checkbox" aria-label="Select" data-does="select ${name}"><b>${name}</b><span>Your order for ${city}</span><i>${i + minutes} min</i>${press("Archive", "archive", name)}</div>`),
+  "a grid without rows": rows(({ name, city }) => `<div>${name}</div><div>${city}</div><div>${press("Delete", "delete", name)}</div>`, ['<div class="grid">', "</div>"]),
+  "pictures without words": rows(({ name, id }) => `<figure><img src="/i/${id}.jpg">${press("Delete", "delete", name)}</figure>`),
+  "rows told by a number": rows(({ id }) => `<li>Invoice ${id} ${press("Pay", "pay", id)}</li>`, ["<ul>", "</ul>"]),
+  "a form whose labels change": rows(({ name }, i) => `<div><label for="f${i}">${name}</label><input id="f${i}" data-does="ask ${name}"></div>`, ["<form>", "</form>"]),
+  "rows of fields": rows(({ name }) => `<div class="line"><input placeholder="Item" value="${name}">${press("Remove", "remove", name)}</div>`),
+  "a menu": rows(({ name }) => press(name, "go to", name), ["<nav>", "</nav>"]),
+  "rows to click, one chosen": rows(({ name, city }, i) => `<div class="row${i ? "" : " chosen"}" tabindex="0" data-does="open ${name}">${name} <i>${city}</i></div>`),
+  "comments within comments": (people) => people.reduceRight((below, { name }) => `<div class="comment"><p>${name} says hello</p>${press("Reply", "reply", name)}${below}</div>`, ""),
+  "a component for each row": rows(({ name }) => `<my-row>${inside(`<span>${name}</span>${press("Delete", "delete", name)}`)}</my-row>`),
+  "a component for each button": rows(({ name }) => `<li>${name} <my-button>${inside(press("Delete", "delete", name))}</my-button></li>`, ["<ul>", "</ul>"]),
+};
+const CHANGES = {
+  "the first one goes": (people) => people.slice(1),
+  "the second one goes": (people) => people.filter((_, i) => i !== 1),
+  "another order": (people) => [...people].reverse(),
+  "a new one on top": (people) => [OTHERS[0], ...people],
+  "scrolled by two": (people) => [...people.slice(2), ...OTHERS.slice(0, 2)],
+  "the next page": () => OTHERS,
+};
+
+for (const [name, html] of Object.entries(LISTS)) {
+  test(`${name}: filled by place, and no ref leads to what another row shows now`, () => {
+    const page = drawing(html);
+    for (const [change, next] of Object.entries(CHANGES)) {
+      for (const looks of [false, true]) {
+        page.draw(PEOPLE);
+        const given = page.take();
+        page.draw(next(PEOPLE));
+        const later = looks ? page.take() : [];
+        // What stands in a field may have been typed there: before the next look nothing tells.
+        if (name === "rows of fields" && change === "the next page" && !looks) continue;
+        for (const [ref, does] of given) {
+          assert.ok([does, undefined].includes(page.leadsTo(ref)), `${change}, ${looks ? "after" : "without"} a look: ${does} leads to ${page.leadsTo(ref)}`);
+        }
+        for (const [ref, does] of later) assert.equal(page.leadsTo(ref), does, "a ref that was just given leads to its element");
+      }
+    }
+    // One alone, and another comes on top of it.
+    for (const looks of [false, true]) {
+      if (name === "rows of fields" && !looks) continue;
+      page.draw(PEOPLE.slice(0, 1));
+      const given = page.take();
+      page.draw([OTHERS[0], PEOPLE[0]]);
+      if (looks) page.take();
+      for (const [ref, does] of given) assert.ok([does, undefined].includes(page.leadsTo(ref)), `one alone: ${does} leads to ${page.leadsTo(ref)}`);
+    }
+  });
+
+  test(`${name}: the clock goes on and one more comes at the end, and every ref stays`, () => {
+    const page = drawing(html);
+    page.draw(PEOPLE);
+    const given = page.take();
+    page.draw(PEOPLE, 7);
+    page.document.querySelector("h1").textContent = "Team (4)";
+    page.document.querySelector("header").insertAdjacentHTML("beforeend", "<p>Saved at 12:40</p>");
+    for (const [ref, does] of given) assert.equal(page.leadsTo(ref), does, "without a look");
+    assert.deepEqual(page.take(), given);
+    page.draw([...PEOPLE, OTHERS[0]], 8);
+    for (const [ref, does] of given) assert.equal(page.leadsTo(ref), does, "one more, without a look");
+    const later = page.take();
+    // In a grid without boxes for its rows the last one ends where the page goes on.
+    const known = given.slice(0, name === "a grid without rows" ? -1 : undefined);
+    for (const one of known) assert.ok(later.some(([ref, does]) => ref === one[0] && does === one[1]), `one more: ${one[1]}`);
+  });
+}
+
+test("a row that the page fills with something else gets a new ref, and the diff shows it", () => {
+  const { document, look, carries } = open('<ul><li tabindex="0">Ada</li><li tabindex="0">Bob</li><li tabindex="0">Cy</li></ul>');
+  const before = look(3);
+  const rows = document.querySelectorAll("li");
+  [rows[0].textContent, rows[1].textContent] = ["Bob", "Dee"]; // scrolled by one
+  assert.deepEqual(carries("3_1"), [], "Ada is gone");
+  assert.equal(diffSnapshots(before, look(4)), [
+    "Changes since the previous snapshot (1 added, 1 removed, 1 with a new ref):",
+    '~ <li ref="3_4">Bob</li>', '+ <li ref="3_5">Dee</li>', "- <li>Ada</li>",
+  ].join("\n"));
+  assert.equal(carries("3_3").length, 1);
+});
+
+test("what an agent does to a row itself takes no ref away", () => {
+  const row = (name) => `<li>${name} <input aria-label="Note"><select aria-label="Role"><option>Guest</option><option>Admin</option></select><button>Follow</button><button>Save</button></li>`;
+  const { document, look, carries } = open(`<ul>${["Ada", "Bob", "Cy"].map(row).join("")}</ul>`);
+  const snapshot = look(3);
+  const bob = document.querySelectorAll("li")[1];
+  const refs = [...bob.children].map((el) => el.getAttribute("data-mcp-ref"));
+  bob.querySelector("input").value = "Call him";
+  bob.querySelector("select").value = "Admin";
+  bob.querySelector("button").textContent = "Following";
+  bob.insertAdjacentHTML("beforeend", "<p>Saved</p>");
+  refs.forEach((ref, i) => assert.deepEqual(carries(ref), [bob.children[i]]));
+  // The row says more now than it did: its controls get new refs, and those of the others stay.
+  const later = look(4);
+  assert.equal(later.match(/ref="3_\d+"/g).filter((ref) => snapshot.includes(ref)).length, 8);
+  for (const ref of refs) assert.deepEqual(carries(ref), []);
+});
+
+test("fields that only what stands in them tells apart keep their refs while an agent types", () => {
+  const { document, look, carries } = open(`${'<div class="line"><input placeholder="Item"><input placeholder="Price"><button>Remove</button></div>'.repeat(3)}<button>Add</button>`);
+  look(3);
+  const all = [...document.querySelectorAll("input, button")];
+  const refs = all.map((el) => el.getAttribute("data-mcp-ref"));
+  document.querySelectorAll("input").forEach((field, i) => { field.value = `Typed ${i}`; });
+  refs.forEach((ref, i) => assert.deepEqual(carries(ref), [all[i]]));
+});
+
+test("a page that has put a Map of its own in the place of the browser's still gets refs that work", () => {
+  const { window, document, look, carries } = open('<ul><li>Ada <button>Delete</button></li><li>Bob <button>Delete</button></li></ul>');
+  window.eval("Map = function () { this.items = {}; }");
+  const first = look(3);
+  assert.deepEqual(first.match(/ref="[^"]+"/g), ['ref="3_1"', 'ref="3_2"']);
+  assert.equal(look(4), first);
+  assert.deepEqual(carries("3_2"), [document.querySelectorAll("button")[1]]);
 });
 
 // ---------- the first number, which tells one page's refs from another's ----------
