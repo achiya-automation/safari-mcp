@@ -9,7 +9,7 @@
  *      _activeTabIndex (the exact failure caused when the user inserts/closes
  *      tabs while the agent works) — operations hit OUR tab, not the user's.
  *
- * Run:  SAFARI_PROFILE='אוטומציות' node scripts/test-tab-tracking.js
+ * Run:  SAFARI_PROFILE='אוטומציות' node scripts/live-tab-tracking.js
  * Requires the profile window open and "Allow JavaScript from Apple Events".
  */
 process.env.SAFARI_PROFILE = process.env.SAFARI_PROFILE || 'אוטומציות';

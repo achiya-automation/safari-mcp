@@ -7,7 +7,7 @@
  * returned "(undefined)" and safari_wait_for never actually waited. This test
  * exercises the real AppleScript bridge, not just the string-building logic.
  *
- * Run:  SAFARI_PROFILE='אוטומציות' node scripts/test-evaluate-live.js
+ * Run:  SAFARI_PROFILE='אוטומציות' node scripts/live-evaluate.js
  * Requires the profile window open and "Allow JavaScript from Apple Events".
  */
 process.env.SAFARI_PROFILE = process.env.SAFARI_PROFILE || 'אוטומציות';
