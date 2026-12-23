@@ -209,7 +209,7 @@ function _contentWakeTokenMatches(given) {
 const SESSION_ID = _daemonSessionId();
 
 function _daemonSessionId() {
-  if (!process.env.SAFARI_MCP_HTTP) return randomUUID().slice(0, 8);
+  if (planTransport(process.env).kind !== "http") return randomUUID().slice(0, 8);
   const file = join(OWNERSHIP_DIR, "daemon-session-id");
   try {
     const existing = readFileSync(file, "utf8").trim();
