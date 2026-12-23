@@ -131,20 +131,33 @@ test("what is selected in an editor stays so when a button beside it is pressed"
   }
 });
 
-// The words that say what goes into an editor lie over it and let a press through. Pressed by its words, "Write a post"
-// told the editor that it was left, and a window that writes a post closes on that.
-test("words that let a press through give the focus to what is behind them", () => inEveryWay(
-  `<input id="mail"><input id="city" data-box="10 500 200 30"><span id="words" style="pointer-events: none" data-box="14 504 60 20">Your city</span>`,
+// The words that say what goes into an editor lie over it and let a press through, or they lie under it. Pressed by its
+// words, "Write a post" told the editor that it was left, and a window that writes a post closes on that.
+test("a press on words lands on the editor over them or behind them, and gives it the focus", () => inEveryWay(
+  `<input id="mail"><span id="under" data-box="14 504 60 20">Your city</span><input id="city" data-box="10 500 200 30">
+   <span id="over" style="pointer-events: none" data-box="14 504 60 20">Your city</span>
+   <button id="go" data-box="10 600 90 20">Go</button><div id="banner" data-box="0 590 900 60">Cookies</div>
+   <input id="hidden" type="checkbox" style="display: none"><button id="corner" data-box="0 0 9 9">Home</button>`,
   async (lab, way) => {
     lab.behind();
-    lab.hears("#mail, #city", "blur", "focus");
-    await enter(lab, way);
-    lab.seen.length = 0;
-    for (const again of [1, 2]) {
-      await lab.run("click", { selector: "#words" });
-      assert.deepEqual(lab.seen, ["blur #mail", "focus #city"], `press ${again}`);
+    lab.hears("#mail, #city, #go, #corner", "blur", "focus");
+    for (const words of ["#over", "#under"]) {
+      await enter(lab, way);
+      lab.seen.length = 0;
+      for (const again of [1, 2]) {
+        await lab.run("click", { selector: words });
+        assert.deepEqual(lab.seen, ["blur #mail", "focus #city"], `${words}, press ${again}`);
+      }
     }
-  }, WAYS.filter((way) => way !== "AppleScript"))); // which presses nothing that lets a press through
+    // A button under a banner has the focus after the agent's press, as before, and keeps it at the next.
+    lab.seen.length = 0;
+    for (const _again of [1, 2]) await lab.run("click", { selector: "#go" });
+    assert.deepEqual(lab.seen, ["blur #city", "focus #go"]);
+    // A box that is not drawn lies nowhere, and what stands in the corner of the page is not pressed for it.
+    await lab.run("fill", { selector: "#hidden", value: "true" });
+    assert.equal(lab.$("#hidden").checked, true);
+    assert.deepEqual(lab.seen, ["blur #city", "focus #go", "blur #go"]);
+  }, WAYS.filter((way) => way !== "AppleScript"))); // which looks for the thing on top before it presses
 
 test("a closed web component hears of the focus once, and so does the page around it", async () => {
   const lab = handLab("a closed shadow root", '<input id="mail"><input id="city">');

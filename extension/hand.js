@@ -252,14 +252,16 @@ function mcpHand(order) {
     return el;
   }
 
-  // A press takes the focus to the nearest thing around it that can have it, and to nothing when there is none.
-  function takeFocus(el) {
+  // A press takes the focus to the nearest thing around it that can have it, and to nothing when there is none. The words
+  // that say what goes into an editor lie under it, or over it and let the press through: it lands on the editor.
+  function takeFocus(el, lands = el) {
     const page = el.ownerDocument, before = focused(page), chosen = page.getSelection();
+    if (before === el) return;
     const { anchorNode, anchorOffset, focusNode, focusOffset, isCollapsed } = chosen;
-    let at = el;
-    for (; at && at !== before && focused(page) === before; at = at.parentElement || at.getRootNode().host) {
-      try { at.focus({ preventScroll: true }); } catch (_) {}
-    }
+    const give = (to) => { try { to.focus({ preventScroll: true }); } catch (_) {} };
+    if (lands !== el) give(el);
+    let at = lands;
+    for (; at && at !== before && focused(page) === before; at = at.parentElement || at.getRootNode().host) give(at);
     if (!at) before?.blur();
     // What is selected in an editor stays so when a person presses a button beside it. After a script has moved the focus
     // Safari has let go of it. In the tab in front this gives the editor its focus back, so a caret alone is not worth it.
@@ -310,10 +312,8 @@ function mcpHand(order) {
     // A page that cancels the press keeps the focus where it is: the "Bold" of an editor does, and a menu that opens when
     // its button goes down. After a cancelled "pointerdown" Safari sends the click, but nothing else of the mouse.
     const pressed = pointer("pointerdown", 1, 0.5);
-    // Words over an editor or a field that say what goes there let a press through, and it takes the focus to what is
-    // behind them. Taken from the words, the editor would hear that it was left.
-    const through = hit && getComputedStyle(from).pointerEvents === "none";
-    if (pressed && mouse("mousedown", 1)) takeFocus(through ? hit : from);
+    // What has no size lies nowhere: a box that is not drawn, which safari_fill presses all the same.
+    if (pressed && mouse("mousedown", 1)) takeFocus(from, (rect.width && rect.height && hit) || from);
     pointer("pointerup");
     if (pressed) mouse("mouseup");
 
