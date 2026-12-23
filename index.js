@@ -3449,10 +3449,7 @@ async function _runExtensionBatchAction(action, args = {}) {
       );
 
     case "scrollToElement":
-      return await extensionOrFallback(
-        "scroll_to_element", { selector: args.selector, text: args.text, block: args.block, timeout: args.timeout || 10000 },
-        () => safari.scrollToElement(args)
-      );
+      return await _scrollToElement(args);
 
     case "hover":
       return await extensionOrFallback(
@@ -6570,24 +6567,35 @@ server.tool(
 
 server.tool(
   "safari_scroll_to_element",
-  "Scroll to an element, by `selector` or by `text`. With text it scrolls on until the text is there, for lists that load as you scroll.",
+  "Scroll to an element, by `selector` or by `text`. With text it goes down until the words can be seen, on the page or in the list or dialog that scrolls, for lists that load as you scroll.",
   {
     receipt: _RECEIPT_PARAM,
     selector: z.string().optional().describe("CSS selector of target element"),
-    text: z.string().optional().describe("Text to find — scrolls down until it appears (for virtual DOM/lazy loading)"),
+    text: z.string().optional().describe("Words to find, as the page shows them. Hidden ones do not count"),
     block: z.enum(["start", "center", "end", "nearest"]).optional().describe("Scroll alignment (default: center)"),
-    timeout: z.coerce.number().optional().describe("Max time to scroll in ms (default: 10000)"),
+    timeout: z.coerce.number().optional().describe("How long to search for a text, in ms (default: 10000)"),
   },
-  async (args) => {
-    const result = await extensionOrFallback(
-      "scroll_to_element",
-      // The time is named also when the call names none: an older extension says it in its answer without knowing it.
-      { selector: args.selector, text: args.text, block: args.block, timeout: args.timeout || 10000, ..._explicitReceipt(args) },
-      () => safari.scrollToElement(args)
-    );
-    return textResult(result);
-  }
+  async (args) => textResult(await _scrollToElement(args, _explicitReceipt(args)))
 );
+
+/**
+ * One command of the extension has half a minute, so a longer search is made of several. Up to this long it is one, and
+ * what was sent together with it comes after its end.
+ */
+const _SEARCH_PIECE_MS = 10000;
+
+async function _scrollToElement({ selector, text, block, timeout }, receipt = {}) {
+  if (!selector && !String(text ?? "").trim()) throw new Error("Nothing was scrolled: say what to scroll to, with `selector` or `text`.");
+  // The time is named also when the call names none: an older extension says it in its answer without knowing it.
+  const whole = timeout || 10000;
+  const notYet = /^Timeout: text not found within \d+ms/;
+  for (let left = whole, further = false; ; further = true) {
+    const piece = { selector, text, block, timeout: Math.min(left, _SEARCH_PIECE_MS), ...(further && { further }) };
+    const said = await extensionOrFallback("scroll_to_element", { ...piece, ...receipt }, () => safari.scrollToElement(piece));
+    left -= piece.timeout;
+    if (left <= 0 || !notYet.test(said)) return String(said).replace(notYet, `Timeout: text not found within ${whole}ms`);
+  }
+}
 
 // ========== COMBO TOOLS (fast multi-step operations) ==========
 
