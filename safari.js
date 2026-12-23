@@ -2876,9 +2876,9 @@ export async function click({ selector, text, x, y, ref }) {
   const FP = `(location.href+'|'+document.querySelectorAll('*').length+'|'+document.documentElement.innerHTML.length+'|'+(document.activeElement?(document.activeElement.tagName+'#'+(document.activeElement.id||'')):''))`;
   const coreJS = (finderExpr, notFound) =>
     `(function(){var el=${finderExpr};if(!el)return JSON.stringify({err:${JSON.stringify(notFound)}});${selectGuard}` +
-    `var target=mcpResolveTarget(el)||el;var before=${FP};` +
+    `var target=mcpResolveTarget(el)||el;var text=mcpNormalizeText(target.innerText||target.textContent).substring(0,50);var before=${FP};` +
     `if(!mcpClick(target))return JSON.stringify({err:target.disabled||target.getAttribute('aria-disabled')==='true'?'Element is DISABLED \u2014 cannot click':'Element not visible, or it lets no press reach it'});` +
-    `return JSON.stringify({tag:target.tagName,text:mcpNormalizeText(target.innerText||target.textContent).substring(0,50),changed:before!==(${FP}),fp:before});})()`;
+    `return JSON.stringify({tag:target.tagName,text:text,changed:before!==(${FP}),fp:before});})()`;
 
   let result;
   if (ref) {

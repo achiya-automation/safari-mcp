@@ -79,3 +79,22 @@ test("exact words in a frame come before longer ones on the page around it", asy
     assert.deepEqual(lab.seen, ["click #save"]);
   } finally { lab.close(); }
 });
+
+const LISTS = `
+  <table>
+    <tr><td>Alice Jones</td><td><button id="alice">Delete</button><button id="edit">Edit</button></td></tr>
+    <tr><td>Bob Stone</td><td><button id="bob">Delete</button><button>Edit</button></td></tr>
+  </table>
+  <div class="card"><h3>Tent</h3><p>2 persons</p><div><button id="tent">Buy</button></div></div><div class="card"><h3>Lamp</h3><div><button>Buy</button></div></div>
+  <table><tr data-box="10 900 90 20"><td>Zoe Hart</td></tr><tr data-box="10 930 90 20"><td>Yan Fox</td></tr></table>
+  <table><tr data-box="100 900 90 20"><td><button id="zoe">Call</button></td></tr><tr data-box="100 930 90 20"><td><button id="yan">Call</button></td></tr></table>
+  <h2>Shipping</h2><p><button id="next" onclick="this.textContent = 'Pay 900.00'">Continue</button></p>`;
+
+test("the answer has the words from before the press, and where more buttons have them, what stands in the row of this one", () => inEveryWay(LISTS, async (lab, way) => {
+  const words = { alice: '"Delete" beside "Alice Jones"', bob: '"Delete" beside "Bob Stone"', edit: '"Edit" beside "Alice Jones"', tent: '"Buy" beside "Tent 2 persons"',
+    yan: '"Call" beside "Yan Fox"', next: '"Continue"' };
+  for (const [id, said] of Object.entries(words)) {
+    const answer = (await lab.run("click", { selector: `#${id}` })).split("\n")[0];
+    assert.equal(answer.replace("Clicked (iframe): ", "Clicked: "), `Clicked: BUTTON ${way === "AppleScript" ? said.replace(/ beside .*/, "") : said}`);
+  }
+}, WAYS.filter((way) => way !== "the bridge is gone")));
