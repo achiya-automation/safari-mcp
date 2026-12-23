@@ -2746,7 +2746,24 @@ const _commandTimeouts = {
 // the profile that carries the content script relays wake-ups instantly and keeps the worker
 // alive — so keep exactly one such page open, served by this daemon itself.
 const KEEPALIVE_TAB_ENABLED = process.env.SAFARI_MCP_KEEPALIVE_TAB === "1";
-const KEEPALIVE_HTML = '<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><title>Safari MCP · keepalive</title><meta name="robots" content="noindex"><style>body{font-family:-apple-system,system-ui,sans-serif;margin:3rem auto;max-width:36rem;padding:0 1rem;color:#1a2230;background:#f3f5f8;line-height:1.6}code{background:#ddeff2;padding:.1em .4em;border-radius:3px}</style></head><body><h1>Safari MCP</h1><p>הטאב הזה משאיר את ההרחבה ערה ברקע, כדי שהפקודה הראשונה אחרי הפסקה תרוץ מיד. אפשר להשאיר אותו פתוח; אם סוגרים אותו, הוא ייפתח שוב לבד.</p><p>לביטול: <code>SAFARI_MCP_KEEPALIVE_TAB=0</code> בהגדרות הדמון.</p></body></html>';
+// What the page says: in English, and in Hebrew where Safari is in Hebrew. The two say the same. Hebrew
+// stands here as escapes, so that everybody who reads this source sees the same text.
+const KEEPALIVE_WORDS = {
+  en: [
+    "This tab keeps the extension awake in the background, so that the first command after a break runs at once. You can leave it open; if you close it, it opens again by itself.",
+    "To turn it off: <code>SAFARI_MCP_KEEPALIVE_TAB=0</code> in the settings of Safari MCP.",
+  ],
+  he: [
+    "\u05d4\u05d8\u05d0\u05d1 \u05d4\u05d6\u05d4 \u05de\u05e9\u05d0\u05d9\u05e8 \u05d0\u05ea \u05d4\u05d4\u05e8\u05d7\u05d1\u05d4 \u05e2\u05e8\u05d4 \u05d1\u05e8\u05e7\u05e2, \u05db\u05d3\u05d9 \u05e9\u05d4\u05e4\u05e7\u05d5\u05d3\u05d4 \u05d4\u05e8\u05d0\u05e9\u05d5\u05e0\u05d4 \u05d0\u05d7\u05e8\u05d9 \u05d4\u05e4\u05e1\u05e7\u05d4 \u05ea\u05e8\u05d5\u05e5 \u05de\u05d9\u05d3. \u05d0\u05e4\u05e9\u05e8 \u05dc\u05d4\u05e9\u05d0\u05d9\u05e8 \u05d0\u05d5\u05ea\u05d5 \u05e4\u05ea\u05d5\u05d7; \u05d0\u05dd \u05e1\u05d5\u05d2\u05e8\u05d9\u05dd \u05d0\u05d5\u05ea\u05d5, \u05d4\u05d5\u05d0 \u05d9\u05d9\u05e4\u05ea\u05d7 \u05e9\u05d5\u05d1 \u05dc\u05d1\u05d3.",
+    "\u05dc\u05d1\u05d9\u05d8\u05d5\u05dc: <code>SAFARI_MCP_KEEPALIVE_TAB=0</code> \u05d1\u05d4\u05d2\u05d3\u05e8\u05d5\u05ea \u05e9\u05dc Safari MCP.",
+  ],
+};
+const KEEPALIVE_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Safari MCP &middot; keepalive</title><meta name="robots" content="noindex"><style>body{font-family:-apple-system,system-ui,sans-serif;margin:3rem auto;max-width:36rem;padding:0 1rem;color:#1a2230;background:#f3f5f8;line-height:1.6}code{background:#ddeff2;padding:.1em .4em;border-radius:3px}</style></head><body><h1>Safari MCP</h1><p>${KEEPALIVE_WORDS.en.join("</p><p>")}</p><script>
+if (/^he\\b/i.test(navigator.language)) {
+  Object.assign(document.documentElement, { lang: "he", dir: "rtl" });
+  ${JSON.stringify(KEEPALIVE_WORDS.he)}.forEach((line, i) => { document.querySelectorAll("p")[i].innerHTML = line; });
+}
+</script></body></html>`;
 const KEEPALIVE_URL = `http://127.0.0.1:${HTTP_PORT}/keepalive`;
 const KEEPALIVE_SESSION = `${SESSION_ID}:keepalive`;
 let _keepaliveBusy = false;
