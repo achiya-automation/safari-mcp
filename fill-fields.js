@@ -6,7 +6,7 @@
 // is read for what it means to that kind of field, and the field is looked at again once the page has had its say.
 //
 // What stands above PAGE_FILL_JS runs in the page, as one line, so it has no comment that ends with its line.
-/* global document, InputEvent -- the page's own. */
+/* global document, window, InputEvent -- the page's own. */
 import { PAGE_FIND_JS, bestOf, everyMatch, forPage, isShown } from "./page-find.js";
 import { chooseOption } from "./choose-option.js";
 import { PAGE_EDITOR_TEXT_JS, textDiff } from "./editor-text.js";
@@ -534,7 +534,7 @@ export function fillPass(fields) {
       });
     } else if (plan.no) told.push({ state: plan.later ? "later" : "no", line: plan.no, nowhere: plan.nowhere });
     else if (plan.off) told.push({ state: "later", line: `Not filled: ${selector} ${plan.off}` });
-    else { plan.set(); told.push({ state: "set" }); }
+    else { plan.set(); told.push({ state: "set", line: `Filled: ${selector}` }); }
   }
   return told;
 }
@@ -543,6 +543,28 @@ export const PAGE_FILL_JS = PAGE_FIND_JS + forPage(isSensitiveField, `const mask
   bareNumber, readWhen, sameText, quoted, whyOff, fire, fieldIn, isBox, isOn, boxWords, boxGroup, fieldOf, fieldPlan, chosenFrom, boxPlan,
   optionWords, listPlan, textPlan, fillPass);
 export const PAGE_HOLDS_JS = PAGE_FILL_JS + PAGE_EDITOR_TEXT_JS + forPage(fieldHolds);
+
+/**
+ * Hears what the page does by itself once it has the values: it submits the form, or leaves for another page. A form that a
+ * script submits tells nobody, so only the leaving shows. `__mcpOn` keeps the buttons that were on: one of these that is off
+ * now was switched off because of what was typed. The answer is whether the page is another one than at the last look.
+ */
+export function watchPage(begins) {
+  const anew = !document.__mcpFilled;
+  document.__mcpFilled = true;
+  if (!window.__mcpHears && window.addEventListener) {
+    window.__mcpHears = true;
+    window.addEventListener("submit", () => { window.__mcpSubmits = true; }, true);
+    if (window.navigation) window.navigation.addEventListener("navigate", (event) => { if (!event.destination.sameDocument) window.__mcpLeaves = true; });
+  }
+  if (begins || anew) {
+    window.__mcpSubmits = window.__mcpLeaves = false;
+    window.__mcpOn = new WeakSet(everyMatch("button,input").filter((el) => !el.matches(":disabled") && el.getAttribute("aria-disabled") !== "true"));
+  }
+  return anew;
+}
+
+const PAGE_WATCH_JS = forPage(watchPage);
 
 // ---------- the server's part ----------
 
@@ -553,7 +575,8 @@ export const PAGE_HOLDS_JS = PAGE_FILL_JS + PAGE_EDITOR_TEXT_JS + forPage(fieldH
  *   last                     statements for the page once every field holds its value, in one breath with the look that saw it:
  *                            they answer { told, sent }
  * `went` says how the page has gone on by itself, as one does that sends a code at its last digit. Nothing is pressed then:
- * it would be a button of the next page, or the code would go a second time.
+ * it would be a button of the next page, or the code would go a second time. One that loads the same form anew after a choice
+ * is waited for, up to eight seconds, and filled to the end.
  * The first look comes a round trip after the writing. A field that is not there yet, is switched off or lacks the option, and
  * one that lost its value or is gone, are looked at twice more within a second: the page may be at work on them.
  */
@@ -564,31 +587,33 @@ export async function fillFields(fields, { run, editor, wait, last = "" }) {
   const waits = [300, 700];
   let sent = null;
   let anew = false;
-  let begun = false;
-  let gone = false;
-  /* What the page does by itself once it has the values: it sends a form, leaves, or switches a button off that was on. */
-  const watch = "if(!window.__mcpHears&&window.addEventListener){window.__mcpHears=true;window.addEventListener('submit',function(){window.__mcpGone=true;},true);if(window.navigation)navigation.addEventListener('navigate',function(event){if(!event.destination.sameDocument)window.__mcpGone=true;});}" +
-    "window.__mcpGone=false;window.__mcpOff=new WeakSet(everyMatch('button,input').filter(function(el){return el.disabled;}));";
+  let begins = true;
+  let submits = false;
+  let leaves = false;
+  let looks = 40;
   for (;;) {
     const asked = all.map(({ selector, value, state }) => ({
       selector, value, state: /^(no|done)$/.test(state) ? "done" : state && state !== "later" ? "set" : "",
     }));
-    const ready = last && !all.some(({ state }) => !state || /^(no|later)$/.test(state));
+    const ready = last && !submits && !all.some(({ state }) => !state || /^(no|later)$/.test(state));
     const wrote = all.some(({ state }) => state && !/^(no|later)$/.test(state));
-    const answer = await run(`(function(){${PAGE_FILL_JS}${begun ? "" : watch}var told=fillPass(${JSON.stringify(asked)});${ready
-      ? `if(!window.__mcpGone&&told.every(function(one){return /^(kept|shown|done)$/.test(one.state);})){${last}}` : ""}` +
-      "var anew=!document.__mcpFilled;document.__mcpFilled=true;return JSON.stringify({told:told,anew:anew,gone:window.__mcpGone===true});})()");
-    begun = true;
+    const answer = await run(`(function(){${PAGE_FILL_JS}${PAGE_WATCH_JS}var anew=watchPage(${begins});var told=fillPass(${JSON.stringify(asked)});${ready
+      ? `if(!window.__mcpSubmits&&!window.__mcpLeaves&&told.every(function(one){return /^(kept|shown|done)$/.test(one.state);})){${last}}` : ""}` +
+      "return JSON.stringify({told:told,anew:anew,submits:window.__mcpSubmits===true,leaves:window.__mcpLeaves===true});})()");
+    begins = false;
     let said = null;
     try { said = JSON.parse(answer); } catch { /* the page left before it could answer */ }
     if (!said || !Array.isArray(said.told)) {
-      if (ready) sent = {};
+      if (ready && !leaves) sent = {};
       break;
     }
     said.told.forEach((one, i) => { if (one.state !== "done") Object.assign(all[i], { nowhere: false }, one); });
     sent = said.sent || null;
     if (wrote && said.anew) anew = true;
-    if (said.gone) { gone = true; if (last) break; }
+    submits = submits || Boolean(last && said.submits);
+    leaves = Boolean(last && said.leaves);
+    // What became of the fields shows only on the page that comes: it says "Welcome", or it is the same form with its cities.
+    if (leaves && looks > 0) { looks--; await wait(200); continue; }
 
     // An editor has a way of its own.
     const other = all.find(({ state }) => state === "editor");
@@ -601,13 +626,13 @@ export async function fillFields(fields, { run, editor, wait, last = "" }) {
       Object.assign(other, { state: took ? "done" : "no", nowhere: false });
       continue;
     }
-    /* A page that sends by itself begins to leave a moment after the writing. */
+    // A page that sends by itself begins to leave a moment after the writing.
     if (all.some(({ state }) => state === "set")) { if (last) await wait(20); continue; }
-    if (sent && sent.turned) break;
+    if (submits || leaves || (sent && sent.turned)) break;
     if (!waits.length || !((sent && sent.off) || all.some(({ state }) => /^(later|lost|gone)$/.test(state)))) break;
     await wait(waits.shift());
   }
-  const went = gone && !sent ? "the page has sent the form by itself" : all.every(({ state }) => state === "gone") ? "the filled fields are not on the page any more"
+  const went = submits ? "the page has submitted the form by itself" : leaves ? "the page is on its way to another one by itself" : all.every(({ state }) => state === "gone") ? "the filled fields are not on the page any more"
     : anew && all.some(({ state }) => /^(lost|gone)$/.test(state)) ? "the page has loaded anew since they were filled"
       : all.every(({ emptied }) => emptied) ? "the page has emptied the fields again" : "";
   return { fields: all, sent, went };
