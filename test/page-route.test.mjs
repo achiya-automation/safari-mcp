@@ -20,12 +20,16 @@ import { after, test } from "node:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import vm from "node:vm";
 import "./no-pause.mjs";
+import { serverCopy } from "./server-lab.mjs";
 import { isFinal } from "../lane.js";
 
 // A stand-in osascript that records that it was called, and answers as Safari does while the
-// switch is off. In place before safari.js loads.
+// switch is off. In place before safari.js loads. The native helper beside safari.js is a way to
+// Safari too, so a copy is loaded that has a stand-in for it: this test once read the cookies of
+// the page in front of whoever ran it.
 const dir = mkdtempSync(join(tmpdir(), "safari-mcp-page-route-"));
 const osascriptCalls = join(dir, "calls");
 writeFileSync(join(dir, "osascript"), `#!/bin/sh\nprintf "%s\n" "$2" >> "${osascriptCalls}"\necho "execution error: Safari got an error (8)" >&2\nexit 1\n`, { mode: 0o755 });
@@ -34,7 +38,7 @@ after(() => rmSync(dir, { recursive: true, force: true }));
 const picture = join(dir, "dot.png");
 writeFileSync(picture, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"));
 
-const safari = await import("../safari.js");
+const safari = await import(pathToFileURL(join(serverCopy(null, { home: join(dir, "home") }), "safari.js")).href);
 const INDEX = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const cut = (start, end) => {
   const from = INDEX.indexOf(start);
