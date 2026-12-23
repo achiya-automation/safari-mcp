@@ -3361,13 +3361,17 @@ async function _runExtensionBatchAction(action, args = {}) {
   }
 }
 
-// The run_script steps whose result names the page a tab is on: that URL is masked as the
-// tools mask it (url-redact.js). Other steps return what the batch asked to read.
+// The run_script steps whose result names the page a tab is on, or a frame of it: that URL is masked as
+// the tools mask it (url-redact.js). Other steps return what the batch asked to read.
 const _PAGE_URL_STEPS = new Set([
   "navigate", "navigateAndRead", "readPage", "reload", "goBack", "goForward",
   "newTab", "switchTab", "listTabs", "getReceipt", "clickAndOpenPopup",
+  "clickAndWait", "fillAndSubmit", "analyzePage", "querySelectorAll",
 ]);
 function _redactStepResult(action, result) {
+  if (action === "getAccessibilityTree") return redactLinks(result);
+  // A click that followed a link, as safari_click has it.
+  if (action === "click" && typeof result === "string") return result.replace(/^(Navigated to: )(\S+)/, (_, lead, url) => lead + redactUrl(url));
   return _PAGE_URL_STEPS.has(action) ? redactUrlFields(result) : result;
 }
 // The legacy runScript answers with JSON text: [{action, result}…].

@@ -153,6 +153,24 @@ test("every tool that reports where a tab is masks the URL before answering", ()
   assert.match(src, /setActiveTabURL\(_tabUrlKey\(_tabResultUrl\(result\)\)\)/);
 });
 
+test("a step of safari_run_script masks what its tool masks", () => {
+  const src = readFileSync(new URL("../index.js", import.meta.url), "utf8");
+  const part = src.slice(src.indexOf("const _PAGE_URL_STEPS"), src.indexOf("// The legacy runScript answers with JSON text"));
+  const step = new Function("redactUrl", "redactUrlFields", "redactLinks", `${part}\nreturn _redactStepResult;`)(redactUrl, redactUrlFields, redactLinks);
+  const secret = "https://example.com/home?page=2&access_token=ya29";
+  const masked = "https://example.com/home?page=2&access_token=[redacted]";
+  for (const action of ["navigate", "readPage", "listTabs", "clickAndWait", "fillAndSubmit", "analyzePage"]) {
+    assert.equal(step(action, JSON.stringify({ title: "Home", url: secret })), JSON.stringify({ title: "Home", url: masked }), action);
+  }
+  assert.equal(step("querySelectorAll", JSON.stringify([{ tag: "A", frame: secret }])), JSON.stringify([{ tag: "A", frame: masked }]));
+  assert.equal(step("getAccessibilityTree", JSON.stringify({ role: "a", href: secret })), JSON.stringify({ role: "a", href: masked }));
+  assert.equal(step("click", `Navigated to: ${secret}`), `Navigated to: ${masked}`);
+  assert.equal(step("click", 'Clicked: BUTTON "Send"'), 'Clicked: BUTTON "Send"');
+  // What the agent asked to read stays as it is, with a tool and with a step.
+  for (const action of ["evaluate", "extractLinks"]) assert.equal(step(action, secret), secret, action);
+  assert.equal(step("click", { ok: true }).ok, true);
+});
+
 // Fake values, shaped like the real ones.
 const HN_AUTH = "0123456789abcdef0123456789abcdef01234567";
 
