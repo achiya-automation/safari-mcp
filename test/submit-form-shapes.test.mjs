@@ -205,6 +205,9 @@ test("in a page-wide form a button that says nothing is pressed only when no lin
   const above = await submit(`<form>${state}<div>${button("bad", "Deutsch")}</div><input id="a">${link}</form>`, ["#a"]);
   assert.deepEqual(above.pressed, []);
   assert.ok(above.said.includes('BUTTON "Deutsch" (#bad), A "Tallenna" (#link)'), above.said);
+  const alone = await submit(`<form>${state}<div>${button("bad", "Deutsch")}</div><input id="a"></form>`, ["#a"]);
+  assert.deepEqual(alone.pressed, []);
+  assert.match(alone.said, /^Nothing was submitted: the fields are in one form with the whole page, and the only button near them stands above them: BUTTON "Deutsch" \(#bad\)\./);
   // A link to another page, and one of an ordinary form that a script listens to, are links.
   for (const other of ['href="/other"', 'href="#" onclick="return false"']) {
     assert.deepEqual((await submit(`<form><input id="a"><a id="link" ${other}>${LABELS.English.save}</a>${button("go", "Tallenna")}</form>`, ["#a"])).pressed, ["go"], other);
