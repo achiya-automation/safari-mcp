@@ -82,6 +82,7 @@ function harness({ bridge = "live", frameOf = ["about:blank", "http://127.0.0.1:
     stubLayout(win);
     win.document.execCommand = (command, _ui, value) => {
       typed.push({ document: label, command, value });
+      if (command === "insertText") win.document.activeElement.value += value;
       return true;
     };
   }
@@ -152,7 +153,7 @@ function harness({ bridge = "live", frameOf = ["about:blank", "http://127.0.0.1:
   const helpers = [
     "_scriptArgs", "_withInjectionDeadline", "sendContentCommand", "_contentBridgeListening", "execInTab", "execInTabIsolated",
     "_listedSite", "_askWhoseFrames", "_runInFrames", "_executeInFrames", "_executeAllFrames", "_executeWhereAllowed", "execInFirstMatchingFrameMutating", "_byHand",
-    "_isFrameMiss", "execInAllFrames", "_deepQueryScript",
+    "_isFrameMiss", "execInAllFrames", "_deepQueryScript", "_typeText",
   ].map(fnSource).join("\n");
   const cases = [
     commandCase("click", "click_open_popup"),
@@ -242,8 +243,9 @@ test("the bridge still owns ordinary clicks: no injected fallback runs", () => w
 
 test("type_text into an iframe field types inside that frame, never through the top document", () => withHarness(async (h) => {
   const result = await h.run("type_text", { text: "hello", selector: '[data-mcp-ref="2_ns_2"]' });
-  assert.match(result, /iframe/);
-  assert.deepEqual(h.typed, [{ document: "frame", command: "insertText", value: "hello" }]);
+  assert.equal(result, "Typed 5 chars");
+  assert.deepEqual([...new Set(h.typed.map(({ document }) => document))], ["frame"]);
+  assert.equal(h.typed.map(({ value }) => value).join(""), "hello");
 }));
 
 for (const [bridge, how] of [["live", ""], ["dead", ", also with the bridge gone"]]) {
