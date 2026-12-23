@@ -80,6 +80,22 @@ for (const [language, says] of Object.entries(LABELS)) {
       `<form id="page"><header><input id="q" style="display:none">${button("find", says.search)}</header><main><input id="user"><input id="pass" type="password">${button("go", says.login)}</main></form>`, ["#user", "#pass"], "go"],
     "one form around the whole page, with a link that sends the login": [
       `<form id="page"><header><input id="q">${button("find", says.search)}<button id="bars">${icon}</button></header><div><input id="user"><input id="pass" type="password"><a id="go" href="javascript:void(0)">${says.login}</a></div></form>`, ["#user", "#pass"], "go"],
+    "ASP.NET's form around the whole page, where a link saves and the one button is about something else": [
+      `<form id="page"><input type="hidden" name="__VIEWSTATE" value="1"><div><h1>1</h1><input id="a"><a id="go" href="javascript:__doPostBack('a','')">${says.save}</a></div><div>${button("bad", "Empty basket")}</div></form>`, ["#a"], "go"],
+    "the same with the button in the box of the fields": [
+      `<form id="page"><input type="hidden" name="__EVENTTARGET"><div><input id="a"><a id="go" href="javascript:__doPostBack('a','')">${says.save}</a>${button("bad", "Empty basket", 'type="submit"')}</div></form>`, ["#a"], "go"],
+    "JSF's form around the whole page, where a link saves and the one button searches": [
+      `<form id="page"><div><input id="q">${button("find", says.search)}</div><div><input id="a"><input id="b"><a id="go" href="#" onclick="return false">${says.save}</a></div><input type="hidden" name="javax.faces.ViewState" value="1"></form>`, ["#a", "#b"], "go"],
+    "the same with a button for another language": [
+      `<form id="page"><div>${button("lang", "Deutsch")}</div><div><input id="a"><a id="go" href="#" onclick="return false">${says.save}</a></div><input type="hidden" name="jakarta.faces.ViewState" value="1"></form>`, ["#a"], "go"],
+    "a form whose one submit button cancels": [
+      `<form><input id="a">${button("no", says.cancel)}${button("yes", says.save, plain)}</form>`, ["#a"], "yes"],
+    "a form in steps, whose submit button waits for the last one": [
+      `<form><div><input id="a">${button("on", says.next, plain)}</div><div style="display:none"><input id="pay">${button("early", says.save)}</div></form>`, ["#a"], "on"],
+    "the same, with the button itself hidden": [
+      `<form><input id="a">${button("on", says.next, plain)}${button("early", says.save, 'type="submit" style="display:none"')}</form>`, ["#a"], "on"],
+    "a form with a hidden question before it deletes": [
+      `<form><input id="a">${button("go", says.save, plain)}<div style="display:none">${button("bad", "Yes, delete it")}</div></form>`, ["#a"], "go"],
     "a lone button that leaves or destroys": [
       `<div><input id="a">${button("bad", says.leave, plain)}</div>`, ["#a"], null],
     "a lone button that leaves, in another section": [
@@ -131,6 +147,52 @@ test("a form whose only button leaves is not submitted with it", async () => {
   const { pressed, sent, said } = await submit(`<form><input id="pass" type="password">${button("gone", "Delete my account")}</form>`, ["#pass"]);
   assert.deepEqual([pressed, sent], [[], []]);
   assert.match(said, /^Nothing was submitted: the form has no other button to send it than BUTTON "Delete my account" \(#gone\)\.\n/);
+});
+
+test("the one button of a form is pressed, also when it only shows or fetches something", async () => {
+  // Each of these stood in the list of what leaves, and the form was refused, although it has no other button.
+  for (const says of ["Show results", "View offers", "Download the guide", "Open account", "Unsubscribe", "Report a problem", "Edit profile", "Print label", "Share", "Upload", "Get a quote", "Tallenna",
+    "Ergebnisse anzeigen", "Afficher les r\u00E9sultats", "Mostrar resultados", "\u05D4\u05E6\u05D2 \u05EA\u05D5\u05E6\u05D0\u05D5\u05EA", "\u041F\u043E\u043A\u0430\u0437\u0430\u0442\u044C", "\u8868\u793A\u3059\u308B", "\u663E\u793A\u7ED3\u679C"]) {
+    assert.deepEqual((await submit(`<form><input id="a"><input id="b">${button("go", says)}</form>`, ["#a"])).pressed, ["go"], says);
+    assert.deepEqual((await submit(`<form><input type="hidden" name="javax.faces.ViewState"><input id="a"><input id="b">${button("go", says)}</form>`, ["#a", "#b"])).pressed, ["go"], `${says}, in a form of JSF`);
+    // Without a form nothing says that it belongs to the fields. The reply names it.
+    const bare = await submit(`<div><input id="a">${button("go", says, plain)}</div>`, ["#a"]);
+    assert.deepEqual(bare.pressed, [], says);
+    assert.ok(bare.said.includes(`BUTTON "${says}" (#go)`), bare.said);
+  }
+  // Beside one that sends, it is not the one.
+  assert.deepEqual((await submit(`<form><input id="a">${button("look", "Preview")}${button("go", "Tallenna")}</form>`, ["#a"])).pressed, ["go"]);
+});
+
+test("a button beside the one field that was given has to say that it sends", async () => {
+  // Each stands in a box with the field, and the button of the whole form below it.
+  for (const helper of ["+", "Find address", "Disconnect", "Generate", "Check availability", "Swap origin and destination", "Redeem"]) {
+    const { pressed, sent, said } = await submit(`<form id="f"><input id="name"><div><input id="a">${button("help", helper)}</div>${button("go", "Save changes")}</form>`, ["#a"]);
+    assert.deepEqual([pressed, sent], [[], []], helper);
+    assert.ok(said.startsWith(`Nothing was submitted: the form has more than one button that sends it: BUTTON "${helper}" (#help), BUTTON "Save changes" (#go).`), said);
+  }
+});
+
+test("a search goes as Enter sends it, whatever its buttons say", async () => {
+  const google = (more, first = "Google Search", second = "I'm Feeling Lucky") => `<div><form id="f" ${more}><textarea id="q"></textarea><center><input type="submit" id="go" value="${first}"><input type="submit" id="luck" value="${second}"></center></form></div>`;
+  assert.deepEqual((await submit(google('action="/search"'), ["#q"])).pressed, ["go"]);
+  assert.deepEqual((await submit(google('action="/search" method="GET"', "Buscar con Google", "Voy a tener suerte"), ["#q"])).pressed, ["go"]);
+  // What a form that posts does cannot be taken back, and a form without an address belongs to a script.
+  assert.deepEqual((await submit(google('action="/search" method="post"'), ["#q"])).pressed, []);
+  assert.deepEqual((await submit(google(""), ["#q"])).pressed, []);
+});
+
+test("a submit button that nobody sees is pressed only when nothing on show could be meant", async () => {
+  const press = async (inside) => (await submit(`<form id="f"><input id="a"><input id="b">${inside}</form>`, ["#a", "#b"]));
+  const hidden = 'type="submit" style="display:none"';
+  assert.deepEqual((await press(`${button("enter", "Log in", hidden)}<div>Log in</div>`)).pressed, ["enter"], "a login that a drawn button sends");
+  assert.deepEqual((await press(`<input id="enter" ${hidden}>${button("sms", "Send code", plain)}`)).pressed, ["enter"], "one without a word is there for Enter");
+  const asks = await press(`${button("bad", "Yes, delete it", hidden)}${button("go", "Tallenna", plain)}`);
+  assert.deepEqual(asks.pressed, []);
+  assert.match(asks.said, /^Nothing was submitted: nobody sees the form's submit button now, and it is not certain that a button near them sends them: BUTTON "Tallenna" \(#go\)\./);
+  const only = await press(`<div style="display:none">${button("bad", "Delete project")}</div>`);
+  assert.deepEqual(only.pressed, []);
+  assert.match(only.said, /^Nothing was submitted: nobody sees the form's submit button now: BUTTON "Delete project" \(#bad\)\./);
 });
 
 test("ASP.NET's own word for what Enter presses is taken", async () => {
