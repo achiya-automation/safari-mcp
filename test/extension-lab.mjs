@@ -10,7 +10,7 @@
 // stays. Both reach the test's bridge and nothing else: their fetch refuses every other address.
 //
 // `safari.loses` takes answers away from the extension, and `safari.timersRest` its timers: both happen on a
-// locked and busy Mac.
+// locked and busy Mac. `safari.hang(tabId)` is a page that never answers again.
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { randomBytes, webcrypto } from "node:crypto";
@@ -51,7 +51,14 @@ function event() {
 // "?spins" a loading sign, "?picture" one picture, "?refuses=page" (or "all") a policy that lets no
 // script string into the page's own world (or into the extension's beside it either), "?holds=<address>"
 // another page inside this one, as often as wanted, "?hidden" a page that takes no room there, "?sealed" one
-// that lets no script in (sandbox=""). `above`: the origins of the pages it stands in.
+// that has no world of its own for a script (sandbox="", or the same in its policy), "?leads=<address>" one
+// whose link leads there ("&stays": and Safari does not go; "&app": it is no link, the page goes there itself). `above`: the origins of the pages it stands in.
+// What can become of an address instead of its page stands above load().
+const NO_ACCESS = {
+  tab: "Invalid call to scripting.executeScript(). This extension does not have access to this tab.",
+  frame: "Failed to execute script. Extension does not have access to this frame.",
+};
+class HTMLElement {}
 function makePage(url, above = []) {
   const listeners = new Map();
   const kind = new URLSearchParams(url.split("?")[1] || "");
@@ -64,7 +71,7 @@ function makePage(url, above = []) {
   const document = {
     title: "title of " + url, readyState: "complete", visibilityState: "visible",
     body: { innerText: kind.has("draws") ? "" : text },
-    documentElement: { outerHTML: "<html></html>" },
+    documentElement: Object.assign(new HTMLElement(), { outerHTML: "<html></html>" }),
     querySelector: () => null, getElementById: () => null,
     querySelectorAll: (selector) => [
       ...((kind.has("spins") && /spinner/.test(selector)) || (kind.has("picture") && /\bimg\b/.test(selector)) ? [box] : []),
@@ -90,7 +97,7 @@ function makePage(url, above = []) {
   const origin = /^about:/.test(url) && above.length ? above[0] : new URL(url).origin;
   const [innerWidth, innerHeight] = kind.has("hidden") ? [0, 0] : [1200, 800];
   const made = (own, strings) => {
-    const world = { document, location: { href: url, ancestorOrigins: above }, origin, innerWidth, innerHeight, performance: clock, Event, URL, setTimeout, clearTimeout, console, ...own };
+    const world = { document, location: { href: url, ancestorOrigins: above }, origin, innerWidth, innerHeight, performance: clock, Event, URL, HTMLElement, setTimeout, clearTimeout, console, ...own };
     world.window = world.top = world.self = world;
     return vm.createContext(world, { codeGeneration: { strings, wasm: false } });
   };
@@ -99,10 +106,13 @@ function makePage(url, above = []) {
   // The extension's own world: the same document, and none of the page's variables.
   const beside = made({}, kind.get("refuses") !== "all");
   const inside = kind.getAll("holds").map((address) => makePage(address, [origin, ...above]));
-  // Into a frame without an address of its own, or a sealed one, Safari lets no script.
-  const shut = kind.has("sealed") ? "A JavaScript exception occurred"
-    : above.length && !/^https?:/.test(url) ? "Failed to execute script. Extension does not have access to this frame." : "";
-  return { url, world, beside, shut, clicks: 0, blocked: null, ran: [], frames: inside.flatMap((page) => [page, ...page.frames]) };
+  // Safari lets no script into a frame without an address of its own, or of a site that the person denies the
+  // extension, nor into the page it shows itself when it could not open an address. A sealed one takes those of
+  // the extension's own world.
+  const shut = kind.has("fails") || kind.has("denied") || (above.length && !/^https?:/.test(url)) ? { MAIN: NO_ACCESS.frame, ISOLATED: NO_ACCESS.frame }
+    : kind.has("sealed") ? { MAIN: "A JavaScript exception occurred" } : {};
+  if (kind.has("fails")) document.title = "Failed to open page";
+  return { url, world, beside, shut, leads: kind.get("leads"), stays: kind.has("stays"), app: kind.has("app"), clicks: 0, blocked: null, ran: [], frames: inside.flatMap((page) => [page, ...page.frames]) };
 }
 
 /**
@@ -136,6 +146,7 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
     asked: [], captures: 0, windowsCreated: 0, writes: [], lastTabClosed: 0, loads: 0, maxLoads: 0,
     badges: [], reloads: [], focused: [], selected: [], injected: [], bells: 0, loaded: 0, reloaded: 0,
     calls: {}, // how often each function of tabs and windows was called, by the extension or by a test
+    visits: {}, // how often each address was asked for in a tab that was sent there
   };
   let access = sites;
   let nextTab = 100;
@@ -174,26 +185,64 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
   };
   const openTab = ({ url = "about:blank", active = false, windowId = [...windows.keys()][0], openerTabId, index } = {}) => {
     const tab = { id: nextTab++, windowId, url, title: "", status: "complete", active: false, openerTabId };
+    ways.set(tab.id, { back: [], on: [] });
     if (/^safari-web-extension:/.test(url)) tab.own = true;
     tabs.set(tab.id, tab);
-    pages.set(tab.id, makePage(url));
-    tab.title = pages.get(tab.id).world.document.title;
+    // What can become of an address shows only in a tab that is sent there.
+    if (/^(?:about:blank)?$/.test(url)) empty(tab);
+    else if (BECOMES.test(url)) { empty(tab); load(tab, url); } else {
+      pages.set(tab.id, makePage(url));
+      tab.title = pages.get(tab.id).world.document.title;
+    }
     if (index === 0) for (const [id, other] of [...tabs]) if (other !== tab) { tabs.delete(id); tabs.set(id, other); } // before all others
     if (active || inWindow(windowId).length === 1) select(tab.id);
     return tab;
   };
-  // "?answers=900" in an address: the site takes 900 ms to answer, and the tab, which is loading, shows
-  // until then what it showed before. "?load=300": from then on the page loads for 300 ms.
+  // A tab without a page: nothing in it tells why, and no script goes in.
+  const empty = (tab) => {
+    Object.assign(tab, { url: "", title: "", own: false });
+    pages.set(tab.id, { ...makePage("about:blank"), refused: NO_ACCESS.tab });
+  };
+  // "?answers=900" in an address: the site takes 900 ms to answer ("?answers=never": it does not), and the tab,
+  // which is loading, shows until then what it showed before. "?load=300": from then on the page loads for 300 ms.
+  // "?fails": Safari cannot open the address, and shows a page of its own there. "?gives=nothing": the site answers
+  // with a file that Safari downloads, or with nothing, and the tab stays as it was. "?denied": the person does not
+  // allow the extension on that site, and Safari shows it a tab without an address.
+  const BECOMES = /[?&](?:answers=|fails\b|gives=nothing|denied\b)/;
+  const ways = new Map(); // tab id -> the pages behind it and those before it
   const load = (tab, url) => {
-    const late = Number(/[?&]answers=(\d+)/.exec(url)?.[1] || 0);
-    if (!late) return arrive(tab, url);
-    tab.status = "loading";
-    setTimeout(() => { if (tabs.has(tab.id)) arrive(tab, url); }, late);
+    const mine = tab.going = {}; // a later address takes its place
+    const says = (status) => { tab.status = status; events.onUpdated.emit(tab.id, { status }, copy(tab)); };
+    if (pages.get(tab.id).stuck) return says("loading"); // Safari does not leave the page before it answers
+    seen.visits[url] = (seen.visits[url] || 0) + 1;
+    if (!BECOMES.test(url)) return arrive(tab, url);
+    says("loading");
+    const answers = /[?&]answers=(\w+)/.exec(url)?.[1] || "30";
+    if (answers === "never") return undefined;
+    setTimeout(() => {
+      if (!tabs.has(tab.id) || tab.going !== mine) return undefined;
+      if (/[?&]gives=nothing/.test(url)) return says("complete");
+      if (/[?&]denied\b/.test(url)) { empty(tab); return says("complete"); }
+      return arrive(tab, url);
+    }, Number(answers));
+    return undefined;
+  };
+  /** Shows the page of before, or the one after it, as it was left. */
+  const turn = (id, from, to) => {
+    const tab = need(id);
+    const page = ways.get(id)[from].pop();
+    if (!page) return;
+    ways.get(id)[to].push(pages.get(id));
+    pages.set(id, page);
+    Object.assign(tab, { url: page.url, title: page.world.document.title, status: "complete" });
+    events.onUpdated.emit(id, { url: tab.url, status: "complete" }, copy(tab));
   };
   const arrive = (tab, url) => {
+    const before = pages.get(tab.id);
+    if (tab.url && tab.url !== url) Object.assign(ways.get(tab.id), { back: [...ways.get(tab.id).back, before], on: [] });
     tab.url = url;
     tab.own = /^safari-web-extension:/.test(url);
-    pages.get(tab.id).closeDialog?.();
+    before.closeDialog?.();
     pages.set(tab.id, makePage(url));
     const finish = () => {
       tab.status = "complete";
@@ -233,6 +282,7 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
     const page = pages.get(tabId);
     page.blocked = new Promise((resolve) => { page.closeDialog = () => { page.blocked = null; resolve(); }; });
   };
+  const hang = (tabId) => Object.assign(pages.get(tabId), { blocked: new Promise(() => {}), stuck: true });
   const area = (name) => ({
     get: async (keys) => {
       await wait();
@@ -278,15 +328,17 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
       },
       remove: async (id) => { await wait(); removeTab(id); },
       reload: async (id) => { await wait(); seen.reloads.push(id); load(need(id), need(id).url); },
-      goBack: async () => { await wait(); },
-      goForward: async () => { await wait(); },
+      goBack: async (id) => { await wait(); turn(id, "back", "on"); },
+      goForward: async (id) => { await wait(); turn(id, "on", "back"); },
       sendMessage: async (id, message) => {
         await wait();
         need(id);
         return onPage(id, (page) => {
-          if (message.type !== "mcp-content-click") return undefined;
+          if (message.type !== "mcp-content-click" || page.refused || page.shut.ISOLATED) return undefined; // nobody is there to hear it
           page.clicks += 1;
-          const reply = { ok: true, result: "Clicked: " + message.payload.selector };
+          // Safari follows a link by itself, a moment after the click has given its answer.
+          if (page.leads && !page.stays) setTimeout(() => { if (pages.get(id) === page) load(tabs.get(id), page.leads); }, 5);
+          const reply = { ok: true, result: page.leads && !page.app ? `__MCP_NAVIGATE__:${page.leads}\nA "Next"` : "Clicked: " + message.payload.selector };
           if (!page.dialogOnClick) return reply;
           dialog(id); // confirm() holds the page inside the handler, and the reply with it
           return page.blocked.then(() => reply);
@@ -339,6 +391,7 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
         await asks("scripting.executeScript");
         seen.injected.push({ tab: target.tabId, world, args, files });
         return onPage(target.tabId, async (page) => {
+          if (page.refused) throw new Error(page.refused);
           if (files) {
             for (const file of files) safari.files[file]?.(page.beside || page.world, target.tabId);
             return [{ frameId: 0, result: null }];
@@ -348,7 +401,7 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
           const answers = [];
           for (const [frameId, shown] of [page, ...page.frames].entries()) {
             if (!target.allFrames && !(target.frameIds || [0]).includes(frameId)) continue;
-            if (shown.shut) { answers.push({ frameId, error: shown.shut }); continue; }
+            if (shown.shut[world]) { answers.push({ frameId, error: shown.shut[world] }); continue; }
             shown.ran.push(`${func.name || "a function"} in ${world}`);
             const run = vm.runInContext(`(${String(func)})`, world === "MAIN" ? shown.world : shown.beside);
             const result = await run(...structuredClone(args));
@@ -429,7 +482,7 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
     }
   }
   const safari = {
-    browser, tabs, windows, pages, events, kept, seen, dialog, openWindow, openTab, background, deliver,
+    browser, tabs, windows, pages, events, kept, seen, dialog, hang, openWindow, openTab, background, deliver,
     files: {}, // name -> (world, tabId) => what the file does when it is put into a page
     /**
      * Set by a test, and asked at each call the extension makes, with a name such as "tabs.get" and the first thing

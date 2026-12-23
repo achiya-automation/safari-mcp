@@ -14,10 +14,12 @@ const ADS = "https://ads.test/";
 const BANK = holding("https://pay.bank.test/form", "about:blank", ADS);
 const CHAT = holding("https://chat.test/");
 const HIDDEN = "https://sync.hidden.test/?hidden";
-const SEALED = "https://www.vault.test/?sealed";
+const DENIED = "https://www.vault.test/?denied";
+const SEALED = holding("https://mail.test/") + "&sealed";
 // In the order Safari gives them numbers: the shop 0, the bank 1 with its two 2 and 3, a frame of the shop's own 4, the chat 5,
-// one that takes no room 6, and one that lets no script in 7. Safari lets none into 2 and 4 either.
-const SHOP = holding("https://shop.test/", BANK, "about:blank", CHAT, HIDDEN, SEALED);
+// one that takes no room 6, one of a site that Safari keeps the extension out of 7, and a sealed one 8. Safari lets no script
+// into 2, 4 and 7, and into 8 only beside its page.
+const SHOP = holding("https://shop.test/", BANK, "about:blank", CHAT, HIDDEN, DENIED, SEALED);
 const NOT_THERE = /^BLOCKED: nothing ran there\. The person at this Mac keeps agents out of bank\.test\. Do not look for another way in\./;
 
 async function shop(t) {
@@ -36,7 +38,7 @@ test("a listed site is not entered inside another page, nor is what it shows ins
   const { send, ran } = await shop(t);
   const keptOut = ["other.test", "bank.test"];
   const frames = await send("list_frames", { keptOut });
-  assert.deepEqual(listed(frames), ["shop.test", "kept out", "shut", "kept out", "shut", "chat.test", "sync.hidden.test", "shut"]);
+  assert.deepEqual(listed(frames), ["shop.test", "kept out", "shut", "kept out", "shut", "chat.test", "sync.hidden.test", "shut", "mail.test"]);
   for (const { frameId, error, ...rest } of [frames[1], frames[3]]) {
     assert.match(error, NOT_THERE);
     assert.deepEqual(Object.keys(rest), ["index"], `frame ${frameId} tells something of the page`);
@@ -50,6 +52,10 @@ test("a listed site is not entered inside another page, nor is what it shows ins
   assert.equal(await send("evaluate", { keptOut, frame: 5, script: "document.body.innerText" }), "This is chat.test.");
   assert.equal(await send("evaluate", { keptOut, frame: "//chat.test/", script: "document.body.innerText" }), "This is chat.test.");
   assert.equal(await send("evaluate", { keptOut, frame: 0, script: "document.body.innerText" }), "This is shop.test.");
+  assert.equal(await send("evaluate", { keptOut, frame: 8, script: "document.body.innerText" }), "This is mail.test.");
+  assert.match(await send("evaluate", { keptOut: ["mail.test"], frame: 8, script: "document.body.innerText" }), /keeps agents out of mail\.test/);
+  // What Safari says of one frame is told of that frame, and not of the page.
+  assert.match(await send("evaluate", { frame: 7, script: "1" }), /^Failed to execute script\. Extension does not have access to this frame\.$/);
 });
 
 test("the place of a tab says that its page shows a listed site, for a picture and for real input", async (t) => {
@@ -72,7 +78,7 @@ test("the place of a tab says that its page shows a listed site, for a picture a
 test("without a listed site in the page everything is as it was, and no frame is asked anything", async (t) => {
   const { send, ran } = await shop(t);
   // The page first and its frames as they were made, in whatever order Safari hands the answers over.
-  const all = ["shop.test", "pay.bank.test", "shut", "ads.test", "shut", "chat.test", "sync.hidden.test", "shut"];
+  const all = ["shop.test", "pay.bank.test", "shut", "ads.test", "shut", "chat.test", "sync.hidden.test", "shut", "mail.test"];
   assert.deepEqual(listed(await send("list_frames")), all);
   assert.ok(!ran().flat().some((call) => call.startsWith("_whoseFrame")));
   assert.equal(await send("evaluate", { frame: 1, script: "document.body.innerText" }), "This is pay.bank.test.");

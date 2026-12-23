@@ -73,7 +73,7 @@ function between(source, startMark, endMark, from = 0) {
 const caseAt = (name) => BACKGROUND.indexOf(`case "${name}": {`);
 
 const EXT = {
-  readPage: between(BACKGROUND, "(sel, maxLen) => {", "\n      };", caseAt("read_page")) + "\n}",
+  readPage: between(BACKGROUND, "(sel, maxLen) => {", "}, [payload.selector, ", caseAt("read_page")) + "}",
   snapshot: between(BACKGROUND, "(rootSelector, snapshotGen) => {", "}, [payload.selector || null", caseAt("snapshot")) + "}",
   getElement: between(BACKGROUND, "(selector) => {", "}, [payload.selector], tabId);", caseAt("get_element")) + "}",
   queryAll: between(BACKGROUND, "(selector, limit) => {", "\n      };", caseAt("query_all")) + "\n}",
@@ -113,12 +113,15 @@ test("extension safari_query_all masks sensitive fields", () => {
 
 // ---------- the page scripts safari.js builds (AppleScript path and direct tools) ----------
 
+// What takeSnapshot says of a tab without elements (test/files-in-a-tab.test.mjs).
+const shows = new Function(`${between(SAFARI, "const _SHOWS_PDF", "// Poll document.readyState")} return { _SHOWS_PDF, _SHOWS_DATA, _SHOWS_NOTHING_YET };`)();
+
 // A function as safari.js declares it, compiled with fakes for what it calls.
 function safariFn(name, deps) {
   const at = SAFARI.search(new RegExp(`\\n(?:export )?(?:async )?function ${name}\\(`));
   assert.ok(at >= 0, `safari.js declares ${name}`);
   const src = SAFARI.slice(at + 1, SAFARI.indexOf("\n}\n", at) + 2).replace(/^export /, "");
-  const all = { escJsSingleQuote, openRefBook, PAGE_EDITOR_TEXT_JS, refSelector: (ref) => `[data-mcp-ref="${ref}"]`, ...fields, ...deps };
+  const all = { ...shows, escJsSingleQuote, openRefBook, PAGE_EDITOR_TEXT_JS, refSelector: (ref) => `[data-mcp-ref="${ref}"]`, ...fields, ...deps };
   return new Function(...Object.keys(all), `${src}\nreturn ${name};`)(...Object.values(all));
 }
 

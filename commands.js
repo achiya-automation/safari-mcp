@@ -10,7 +10,7 @@ export const MOST_SECONDS = 110;
 /** The number a command ends with, by the word that --json has for it. 0 is that it did what it was asked for. */
 export const EXIT = {
   MISS: 1, FAILED: 1, USAGE: 2, NO_SERVER: 3, ASLEEP: 4, SITE_ACCESS: 4, TAB: 5, THREW: 6, SYNTAX: 6, CSP: 7, MAYBE_RAN: 8, SCRIPT_RUNNING: 8, BUSY: 9,
-  PAUSED_BY_USER: 10, BLOCKED: 10, TIMEOUT: 124,
+  PAUSED_BY_USER: 10, BLOCKED: 10, PAGE_NOT_OPENED: 11, NO_ANSWER_YET: 11, NO_PAGE: 11, TIMEOUT: 124,
 };
 
 /** A command that cannot go on. `code` is one of EXIT, and `next` what to do about it. */

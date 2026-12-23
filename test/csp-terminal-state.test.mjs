@@ -13,6 +13,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import "./no-pause.mjs";
+import { isFinal } from "../lane.js";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
@@ -106,7 +107,7 @@ function route({ profile, reply, fallbackValue = "via AppleScript" }) {
     _ownedTabURLs: own._ownedTabURLs, _addOwnedURL: own._addOwnedURL, _markBlankTabOpened: own._markBlankTabOpened,
     _isURLOwned: own._isURLOwned, _sessionTabs: own._sessionTabs, BLANK_TAB_SENTINEL: own.BLANK_TAB_SENTINEL,
     _preferAppleScript: !!profile, _extensionConnected: true, _profileExtensionVerified: true,
-    _isExtensionHost: false, _commandTimeouts: {},
+    _isExtensionHost: false, _commandTimeouts: {}, isFinal,
   };
   const extensionOrFallback = new Function(...Object.keys(deps), `${routing}\nreturn extensionOrFallback;`)(...Object.values(deps));
   const call = (type) => extensionOrFallback(type, { receipt: RECEIPT, script: "document.body.innerText" }, async () => {
@@ -163,8 +164,8 @@ for (const mode of MODES) {
 }
 
 for (const mode of MODES) {
-  test(`${mode.name}: what the person does not allow, or has stopped, is not done another way`, async () => {
-    for (const code of ["SITE_ACCESS", "PAUSED_BY_USER", "BLOCKED"]) {
+  test(`${mode.name}: what the person does not allow or has stopped, and a tab without a page, are not tried another way`, async () => {
+    for (const code of ["SITE_ACCESS", "PAUSED_BY_USER", "BLOCKED", "PAGE_NOT_OPENED", "NO_ANSWER_YET", "NO_PAGE"]) {
       for (const type of ["new_tab", "read_page", "evaluate", "click"]) {
         const { call, appleScript } = route({ profile: mode.profile, reply: Object.assign(new Error("ask the person"), { code, ran: "no", dispatched: false }) });
         await assert.rejects(call(type), { code, message: "ask the person" });

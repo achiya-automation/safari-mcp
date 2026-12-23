@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
-  createLine, nextInLine, nextAmongLanes, inTheWay, laneOf, patience, noAnswer, emptyAnswer, pausedAnswer, lineError, withAnswer, failureLine, lineReport,
+  createLine, nextInLine, nextAmongLanes, inTheWay, laneOf, patience, noAnswer, emptyAnswer, pausedAnswer, lineError, withAnswer, failureLine, lineReport, hasNoPage, isFinal,
   BELL_HOLD_MS, COMPANY_MS, MAX_WAIT_MS, NO_BEAT_MS, POLL_HOLD_MS, RUN_FORGOTTEN_MS, STUCK_AFTER_MS,
 } from "../lane.js";
 
@@ -454,6 +454,23 @@ describe("errors that come without a code", () => {
     assert.equal(kept.message, `${words} safari_setup tells when it is done.`);
     const quoted = new Error(`the page says "${words}"`);
     assert.equal(withAnswer(quoted, { type: "click" }), quoted);
+  });
+
+  test("a tab without a page: which it is, whether anything ran, and that nobody has to try another way", () => {
+    for (const [words, code, ran] of [
+      ["PAGE_NOT_OPENED: Safari could not open http://127.0.0.1:1/ and shows a page of its own there.", "PAGE_NOT_OPENED", "yes"],
+      ["NO_ANSWER_YET: nothing ran. No page has come from https://slow.test yet.", "NO_ANSWER_YET", "no"],
+      ["NO_ANSWER_YET: the tab was sent to https://slow.test/, and no page has come from there yet.", "NO_ANSWER_YET", "yes"],
+      ["NO_PAGE: nothing ran. This tab is blank. Give it an address with safari_navigate.", "NO_PAGE", "no"],
+      ["NO_PAGE: the tab left its page while this was at work, and shows none now.", "NO_PAGE", "yes"],
+    ]) {
+      const kept = withAnswer(new Error(words), { type: "read_page" });
+      assert.deepEqual([kept.code, kept.ran, kept.message, isFinal(kept), hasNoPage(kept)], [code, ran, words, true, true]);
+      const quoted = new Error(`the page says "${words}"`);
+      assert.equal(withAnswer(quoted, { type: "read_page" }), quoted);
+    }
+    for (const code of ["PAUSED_BY_USER", "SITE_ACCESS", "BLOCKED"]) assert.deepEqual([isFinal({ code }), hasNoPage({ code })], [true, false], code);
+    for (const error of [{ code: "BUSY" }, { code: "ASLEEP" }, {}, undefined]) assert.deepEqual([isFinal(error), hasNoPage(error)], [false, false]);
   });
 
   test("a pause keeps its own words, and nothing ran", () => {

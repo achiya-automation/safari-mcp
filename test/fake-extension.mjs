@@ -315,6 +315,13 @@ export class FakeSafari {
     await tab.loading;
     return `Navigated to: ${element.href}`;
   }
+  async _click_and_read(tab, { selector, text }) {
+    const element = this.element(tab, selector) || Object.values(this.site(tab.url).elements || {}).find((el) => text && el.text === text);
+    const said = await this._click(tab, { selector, text });
+    if (!element) return said;
+    await tab.loading;
+    return JSON.stringify({ ...this._landed(tab), clicked: `${element.tag || "DIV"} "${element.text || ""}"`, text: this.text(tab) });
+  }
   async _click_open_popup(tab, { selector, sessionId }) {
     const { popup } = this.element(tab, selector) || {};
     if (!popup) throw refusal("No HTTP(S) popup URL was captured; the one-shot click was not retried");

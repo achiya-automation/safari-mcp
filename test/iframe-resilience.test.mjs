@@ -112,7 +112,8 @@ test("all-frame injection has a deadline and MAIN-to-ISOLATED fallback", () => {
 
 test("background page text falls back when WebKit innerText is empty", () => {
   const readPage = commandCase("read_page", "get_source");
-  assert.match(readPage, /document\.body\?\.innerText \|\| document\.body\?\.textContent \|\| ""/);
+  assert.match(readPage, /if \(!payload\.selector\) return await _textOf\(/);
+  assert.match(background, /function _pageText\([^]*?document\.body\?\.innerText \|\| document\.body\?\.textContent \|\| ""/);
   assert.match(readPage, /frameResult !== null && frameResult !== undefined/);
 });
 

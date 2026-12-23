@@ -690,6 +690,21 @@ function bringIntoReach(el) {
   return el.getBoundingClientRect();
 }
 
+// The address for which Safari leaves the page after a click on this link that nobody prevented, "" when it
+// stays on it: the link leads to another place in the page, to another tab, a file or another app, or it
+// is part of a text that is being edited. The click in background.js has a copy.
+function leavesFor(link) {
+  const read = (value) => (value && typeof value === "object" ? value.baseVal : value) || ""; // SVG keeps them in objects
+  const address = link && !link.isContentEditable ? read(link.href) : "";
+  const frame = address && (read(link.target) || document.querySelector("base[target]")?.target || "");
+  if (!address || !/^(?:_self|_top|_parent)?$/i.test(frame)) return "";
+  let to;
+  try { to = new URL(address, document.baseURI); } catch { return ""; }
+  if (!/^https?:$/.test(to.protocol) || (link.hasAttribute("download") && to.origin === location.origin)) return "";
+  const page = (url) => url.split("#")[0];
+  return to.href.includes("#") && page(to.href) === page(location.href) ? "" : to.href;
+}
+
 function handleClick(payload) {
   try {
     const el = clickTarget(payload);
@@ -705,9 +720,8 @@ function handleClick(payload) {
     let from = deepElementFromPoint(cx, cy);
     if (!from || !(from === el || el.contains(from))) from = el;
 
-    const anchor = el.closest ? el.closest("a[href]") : null;
-    const href = anchor && anchor.href && !anchor.href.startsWith("javascript:") ? anchor.href : "";
-    const beforeUrl = location.href;
+    const anchor = el.closest("a[href]");
+    const link = from.closest("a, area") || el.closest("a, area"); // the one that this click is on
     const common = {
       bubbles: true, cancelable: true, composed: true, view: window,
       clientX: cx, clientY: cy, button: 0, detail: 1,
@@ -750,10 +764,11 @@ function handleClick(payload) {
     } finally {
       submitted.stop();
     }
-    const target = anchor ? (anchor.getAttribute("target") || "") : "";
-    if (href && notPrevented && location.href === beforeUrl && (!target || target === "_self")) {
-      return { ok: true, result: "__MCP_NAVIGATE__:" + href };
-    }
+    // Safari follows the link by itself. The address is asked for only now: what listens to the click may
+    // have given the link another one.
+    const words = el.tagName + (el.textContent ? ' "' + el.textContent.trim().substring(0, 50) + '"' : "");
+    const to = notPrevented ? leavesFor(link) : "";
+    if (to) return { ok: true, result: "__MCP_NAVIGATE__:" + to + "\n" + words };
 
     if (form && notPrevented && !submitted.seen) {
       const submitter = el.tagName === "BUTTON" || el.tagName === "INPUT" ? el : undefined;
@@ -762,7 +777,7 @@ function handleClick(payload) {
 
     return {
       ok: true,
-      result: "Clicked: " + el.tagName + (el.textContent ? ' "' + el.textContent.trim().substring(0, 50) + '"' : ""),
+      result: "Clicked: " + words,
     };
   } catch (error) {
     return { ok: false, result: "Content click failed: " + (error && error.message ? error.message : String(error)) };

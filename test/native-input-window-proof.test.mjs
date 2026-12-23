@@ -61,7 +61,7 @@ function fakeSafari({ profile = null, front = MINE, onShow = false, windowCaptur
   const inPage = (t, js) => {
     const out = vm.runInNewContext(js, {
       window: { name: t.name, outerHeight: 900, innerHeight: 810, devicePixelRatio: 2 },
-      document: { documentElement: { scrollHeight: 2400, scrollWidth: 1200 }, activeElement: { tagName: "DIV", focus() {} }, querySelector: () => element },
+      document: { body: {}, documentElement: { scrollHeight: 2400, scrollWidth: 1200 }, activeElement: { tagName: "DIV", focus() {} }, querySelector: () => element },
     });
     if (typeof out?.then !== "function") return String(out ?? "");
     out.then(null, () => {});

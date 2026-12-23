@@ -391,7 +391,7 @@ test("reload occurs only after the host accepts the result acknowledgement", asy
   let releaseAck;
   const ack = new Promise((resolve) => { releaseAck = resolve; });
   const harness = Function(
-    "handleCommand", "_bridgeFetch", "browser", "chrome", "setTimeout", "HTTP_URL", "console",
+    "_inItsPage", "_bridgeFetch", "browser", "chrome", "setTimeout", "HTTP_URL", "console",
     "_stopHeartbeat", "scheduleReconnect", "events",
     `let isConnected = true;
      let _bridgeWorkerRetiring = false;
@@ -442,7 +442,7 @@ test("a rejected reload result never reloads the worker", async () => {
   );
   let reloads = 0;
   const harness = Function(
-    "handleCommand", "_bridgeFetch", "browser", "chrome", "setTimeout", "HTTP_URL", "console",
+    "_inItsPage", "_bridgeFetch", "browser", "chrome", "setTimeout", "HTTP_URL", "console",
     "_stopHeartbeat", "scheduleReconnect",
     `let isConnected = true;
      const _holdAwake = () => () => {};
@@ -631,7 +631,7 @@ test("a dequeued command keeps one bridge endpoint and serial execution across g
   assert.match(polling, /`\$\{bridgeUrl\}\/heartbeat`/);
   assert.match(polling, /executeAndReply\(msg, bridgeUrl\)/);
   assert.match(polling, /_commandExecutionTail = previousExecution\.catch\(\(\) => \{\}\)\.then/);
-  assert.match(execute, /async function executeAndReply\(msg, bridgeUrl = HTTP_URL, run = handleCommand\)/);
+  assert.match(execute, /async function executeAndReply\(msg, bridgeUrl = HTTP_URL, run = _inItsPage\)/);
   assert.match(execute, /`\$\{bridgeUrl\}\/result`/);
   assert.match(connect, /await _commandExecutionTail\.catch\(\(\) => \{\}\)/);
   assert.match(connect, /_bridgeWorkerRetiring/);
@@ -926,20 +926,21 @@ test("the isolated command bridge is shipped in the extension", () => {
   assert.match(xcodeProject, /scripts\/copy-web-extension\.sh/);
 });
 
-test("same-tab link clicks navigate from the worker without losing the command result", () => {
+test("a click on a link is answered by the worker, which waits for the page and never asks the site again", () => {
   const clickCase = background.slice(
     background.indexOf('case "click":'),
-    background.indexOf('case "double_click":')
+    background.indexOf('case "click_open_popup":')
   );
-  assert.match(clickCase, /return "__MCP_NAVIGATE__:" \+ href/);
+  assert.match(clickCase, /if \(to\) return "__MCP_NAVIGATE__:" \+ to \+ "\\n" \+ words/);
   assert.match(clickCase, /execInTabIsolated/);
   assert.match(clickCase, /result\.startsWith\("__MCP_NAVIGATE__:"\)/);
-  assert.match(clickCase, /await browser\.tabs\.update\(tabId, \{ url: href \}\)/);
-  assert.match(clickCase, /await waitForTabLoad\(tabId/);
+  // Safari follows the link by itself (behaviour: test/extension-no-page.test.mjs).
+  assert.match(clickCase, /_followed\(targetTab, \{ to, since \}, payload\)/);
+  assert.doesNotMatch(clickCase, /tabs\.update\(/);
   assert.match(clickCase, /let from = document\.elementFromPoint\(cx, cy\)/);
   // One click from the leaf; its result gates navigation (behaviour: test/click-once.test.mjs).
   assert.match(clickCase, /notPrevented = from\.dispatchEvent\(new MouseEvent\("click", \{ \.\.\.s, buttons: 0 \}\)\)/);
-  assert.match(clickCase, /if \(href && notPrevented && location\.href === beforeUrl/);
+  assert.match(clickCase, /const to = notPrevented \? leavesFor\(link\) : ""/);
   assert.doesNotMatch(clickCase, /location\.href = href/);
   assert.match(background, /world: "ISOLATED"/);
 });
@@ -1129,6 +1130,7 @@ test("new_tab navigates with the caller's exact raw URL and returns only safe me
     "_receiptOrigin",
     "_safeTabUrl",
     "_closeTabForSession",
+    "_whatANewTabShows",
     `${newTabCase}; return _newTabForSession;`
   )(
     "default",
@@ -1168,7 +1170,8 @@ test("new_tab navigates with the caller's exact raw URL and returns only safe me
       const parsed = new URL(url);
       return parsed.origin + parsed.pathname;
     },
-    async (sessionId, tab) => { closed.push([sessionId, tab.id]); }
+    async (sessionId, tab) => { closed.push([sessionId, tab.id]); },
+    async () => ""
   );
   const exactUrl = "https://example.test/p?X-Signature=ab%2fCD%2Bef&x=a%20b&dup=1&dup=2#/route?next=%2F";
   const result = await newTabForSession("session-a", { url: exactUrl });

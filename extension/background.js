@@ -407,9 +407,15 @@ async function _listTabsForSession(sessionId) {
 // busy — several tabs loading at once, or a second session driving the same window —
 // and the caller's own budget is 30s (75s on a profile), so waiting a little longer
 // here is free. It stays well short of that ceiling.
-async function _waitForNavigatedTab(tabId, timeoutMs = 12000) {
+// Null: no address came in that time, or none will come. That is so when the tab is gone, and when Safari
+// has stopped loading and the tab is still without one (see WHEN THERE IS NO PAGE).
+const _NO_PAGE_AFTER_MS = 1500;
+const _ADDRESS_COMES_MS = 12000;
+async function _waitForNavigatedTab(tabId, timeoutMs = _ADDRESS_COMES_MS) {
   const deadline = Date.now() + timeoutMs;
   let pause = 25;
+  let emptySince = 0;
+  let missing = 0;
   do {
     const liveTab = await _ask(() => browser.tabs.get(tabId)).catch(() => null);
     // Safari can resolve tabs.update() with the requested URL while tabs.get() still
@@ -421,6 +427,9 @@ async function _waitForNavigatedTab(tabId, timeoutMs = 12000) {
       _addressWaiters.delete(tabId);
       return liveTab;
     }
+    missing = liveTab ? 0 : missing + 1;
+    emptySince = liveTab?.status === "complete" ? emptySince || Date.now() : 0;
+    if (missing > 1 || (emptySince && Date.now() - emptySince >= _NO_PAGE_AFTER_MS)) break;
     if (Date.now() >= deadline) break;
     // Safari's own event ends the pause (_onTabUpdated). In case there is none it asks again, less and
     // less often: a site that takes ten seconds to answer cost hundreds of questions.
@@ -494,6 +503,7 @@ async function _newTabForSession(sessionId, payload) {
   // before this point bound the receipt digest to about:blank, so the first real command
   // could see the destination URL and reject its own freshly issued receipt as stale.
   let receiptTab = newTab;
+  let note = "";
   if (rawNavigationUrl && rawNavigationUrl !== "about:blank") {
     // Pass the caller's exact string. Parsing is permitted for validation/output, but
     // serializing it would corrupt signed query bytes and application fragments.
@@ -515,6 +525,7 @@ async function _newTabForSession(sessionId, payload) {
     // lands cross-origin can re-mint through get_tab_receipt on the still-owned tab.
     const liveNavigatedTab = await _waitForNavigatedTab(newTab.id);
     receiptTab = liveNavigatedTab || { ...newTab, url: rawNavigationUrl };
+    note = await _whatANewTabShows(newTab.id, liveNavigatedTab);
   }
   const receiptIdentity = receiptTab.url || rawNavigationUrl || "about:blank";
   const receipt = await _issueTabReceipt(receiptTab, {
@@ -526,6 +537,7 @@ async function _newTabForSession(sessionId, payload) {
     safeUrl: _safeTabUrl(receiptIdentity),
     ...(receipt ? { receipt } : {}),
     tabIndex: newTab.index + 1,
+    ...(note ? { note } : {}),
   };
 }
 
@@ -1880,7 +1892,7 @@ const _ENDS_A_STUCK_COMMAND = new Set(["close_tab", "reload_extension"]);
 
 async function _runInTurn(entry, ahead, type, payload) {
   // A person asked to see the tab, perhaps because the command in it takes so long.
-  if (type === "show_tab") return handleCommand(type, payload);
+  if (type === "show_tab") return _inItsPage(type, payload);
   const until = Date.now() + _TURN_WAIT_MS;
   const follow = async (before) => {
     const free = Promise.all(before.map((other) => other.done)).then(() => true);
@@ -1898,7 +1910,7 @@ async function _runInTurn(entry, ahead, type, payload) {
 
   // Asked only now: a command before this one may have changed which tab is the session's current.
   const tabId = await _tabOfCommand(type, payload);
-  if (tabId === null) return handleCommand(type, payload);
+  if (tabId === null) return _inItsPage(type, payload);
   const line = _tabLines.get(tabId) || new Set();
   _tabLines.set(tabId, line);
   const before = [...line];
@@ -1917,7 +1929,7 @@ async function _runInTurn(entry, ahead, type, payload) {
   entry.done.then(leave);
   try {
     await follow(before);
-    return await handleCommand(type, payload);
+    return await _inItsPage(type, payload);
   } finally {
     leave();
   }
@@ -1935,7 +1947,7 @@ async function _tabOfCommand(type, payload) {
 
 // ========== SHARED: Execute command and send response ==========
 
-async function executeAndReply(msg, bridgeUrl = HTTP_URL, run = handleCommand) {
+async function executeAndReply(msg, bridgeUrl = HTTP_URL, run = _inItsPage) {
   if (!msg || !msg.id || !msg.type) return;
 
   const letGo = _holdAwake();
@@ -2062,6 +2074,7 @@ async function handleCommand(type, payload) {
       : await getTargetTab(null, sessionId);
   }
   const tabId = targetTab.id;
+  payload._tabId = tabId; // for _inItsPage
 
   // getReceipt is a capability rotation, not an ownership bootstrap. A verified old
   // receipt may follow its tab across an origin-changing redirect; without one, the
@@ -2101,6 +2114,11 @@ async function handleCommand(type, payload) {
   if (type !== "list_tabs" && type !== "switch_tab" && _isHome(targetTab)) {
     throw new Error(`${type} did not start: this session has no tab yet, and the window shows no website. Use safari_new_tab first.`);
   }
+  if (tabId !== null && !_NEEDS_NO_PAGE.has(type)) {
+    if (!targetTab.url) throw new Error(_NO_PAGE_YET);
+    // A reload may bring the page after all, and a picture shows what is there.
+    if (type !== "reload" && type !== "screenshot" && _isKnownAsSafarisOwn(targetTab)) throw new Error(_NO_PAGE_YET);
+  }
 
   await _pointTo(type, payload, targetTab);
 
@@ -2112,46 +2130,33 @@ async function handleCommand(type, payload) {
 
     // --- Navigation ---
     case "navigate": {
-      // Suppress onbeforeunload dialogs before navigating
-      await _withInjectionDeadline(browser.scripting.executeScript({
-        target: { tabId },
-        world: "MAIN",
-        func: () => { window.onbeforeunload = null; },
-      })).catch(() => {});
-      const since = Date.now();
-      await browser.tabs.update(tabId, { url: payload.url });
-      const still = await waitForTabLoad(tabId, payload.timeout || 30000, since);
-
-      if (!still) await _untilPageShows(tabId, payload.url);
-
+      const more = await _sendTab(targetTab, payload);
       const updated = await _ask(() => browser.tabs.get(tabId));
       // Update this session's cache with new URL so subsequent commands target this tab
       _setSessionTab(sessionId, updated.id, updated.url, payload._turn);
-      return { title: updated.title, url: updated.url, ...still };
+      return { title: updated.title, url: updated.url, ...more };
     }
 
-    case "go_back": {
-      await browser.tabs.goBack(tabId);
-      await waitForTabSettled(tabId, 3000);
-      const updated = await _ask(() => browser.tabs.get(tabId));
-      _setSessionTab(sessionId, updated.id, updated.url, payload._turn);
-      return { title: updated.title, url: updated.url };
-    }
-
+    case "go_back":
     case "go_forward": {
-      await browser.tabs.goForward(tabId);
-      await waitForTabSettled(tabId, 3000);
+      const since = Date.now();
+      await (type === "go_back" ? browser.tabs.goBack(tabId) : browser.tabs.goForward(tabId));
+      _setSessionTab(sessionId, tabId, "", payload._turn);
+      const came = await _pageArrives(tabId, { from: targetTab, since, timeout: _LINK_WAIT_MS });
       const updated = await _ask(() => browser.tabs.get(tabId));
       _setSessionTab(sessionId, updated.id, updated.url, payload._turn);
-      return { title: updated.title, url: updated.url };
+      const more = came.nothing
+        ? { note: `The tab still shows the same page: there may be none ${type === "go_back" ? "before" : "after"} it in this tab.` }
+        : came.more;
+      return { title: updated.title, url: updated.url, ...more };
     }
 
     case "reload": {
       const since = Date.now();
       await browser.tabs.reload(tabId, { bypassCache: payload.hard || false });
-      const still = await waitForTabLoad(tabId, 30000, since);
+      const came = await _pageArrives(tabId, { from: targetTab, since, to: targetTab.url });
       const updated = await _ask(() => browser.tabs.get(tabId));
-      return { title: updated.title, url: updated.url, ...still };
+      return { title: updated.title, url: updated.url, ...(came.nothing ? _GAVE_NO_PAGE : came.more) };
     }
 
     // --- Page Info ---
@@ -2164,7 +2169,9 @@ async function handleCommand(type, payload) {
       // tab after a redirect, but it cannot authorize any page mutation on the new
       // origin. No MAIN-world injection and no page URL/history/hash mutation occurs.
       const liveTab = await _ask(() => browser.tabs.get(tabId));
-      const origin = _receiptOrigin(liveTab.url);
+      // A tab that has no page yet stays the one of the site it was sent to.
+      const waits = liveTab.url ? "" : _receiptByToken.get(_tokenByTabId.get(tabId))?.receiptOrigin;
+      const origin = waits || _receiptOrigin(liveTab.url);
       if (!origin) {
         throw new Error("Cannot issue a receipt for this tab URL");
       }
@@ -2246,27 +2253,19 @@ async function handleCommand(type, payload) {
     }
 
     case "read_page": {
-      const readPage = (sel, maxLen) => {
-        if (sel) {
-          const el = document.querySelector(sel);
-          if (!el) return null;
-          if (el.value === undefined || el.value === "") return (el.innerText || el.textContent || "").substring(0, maxLen);
-          // A password, one-time-code or card field: say it is filled, never what it holds
-          // (sensitive-fields.js is the definition; Safari runs this function on its own).
-          const secret = (el) => (el.tagName === "INPUT" && el.type === "password") || /(?:^|\s)(?:current-password|new-password|one-time-code|cc-\S*)(?:\s|$)/i.test(el.getAttribute("autocomplete") || "");
-          return secret(el) ? `[redacted ${String(el.value).length} chars]` : el.value.substring(0, maxLen);
-        }
-        const bodyText = document.body?.innerText || document.body?.textContent || "";
-        return JSON.stringify({ title: document.title, url: location.href, text: bodyText.substring(0, maxLen) });
-      };
-      const args = [payload.selector || null, payload.maxLength || 50000];
-      if (payload.selector) {
-        const frameResult = await execInAllFrames(readPage, args, tabId);
-        return frameResult !== null && frameResult !== undefined
-          ? frameResult
-          : "Element not found: " + payload.selector;
-      }
-      return await execInTab(readPage, args, tabId);
+      if (!payload.selector) return await _textOf(tabId, payload.maxLength);
+      const frameResult = await execInAllFrames((sel, maxLen) => {
+        const el = document.querySelector(sel);
+        if (!el) return null;
+        if (el.value === undefined || el.value === "") return (el.innerText || el.textContent || "").substring(0, maxLen);
+        // A password, one-time-code or card field: say it is filled, never what it holds
+        // (sensitive-fields.js is the definition; Safari runs this function on its own).
+        const secret = (el) => (el.tagName === "INPUT" && el.type === "password") || /(?:^|\s)(?:current-password|new-password|one-time-code|cc-\S*)(?:\s|$)/i.test(el.getAttribute("autocomplete") || "");
+        return secret(el) ? `[redacted ${String(el.value).length} chars]` : el.value.substring(0, maxLen);
+      }, [payload.selector, payload.maxLength || 50000], tabId);
+      return frameResult !== null && frameResult !== undefined
+        ? frameResult
+        : "Element not found: " + payload.selector;
     }
 
     case "get_source": {
@@ -2354,6 +2353,7 @@ async function handleCommand(type, payload) {
 
     // --- Click & Input ---
     case "click": {
+      const since = Date.now();
       let result;
       try {
         const response = await sendContentCommand(tabId, "mcp-content-click", {
@@ -2541,10 +2541,20 @@ async function handleCommand(type, payload) {
         from.dispatchEvent(new PointerEvent("pointerup", { ...p, buttons: 0, pressure: 0 }));
         from.dispatchEvent(new MouseEvent("mouseup", { ...s, buttons: 0 }));
 
-        const beforeUrl = location.href;
-        const anchor = el.closest ? el.closest("a[href]") : null;
-        const href = anchor && anchor.href && !anchor.href.startsWith("javascript:") ? anchor.href : "";
-        const anchorTarget = anchor ? (anchor.getAttribute("target") || "") : "";
+        // The link that this click is on, and where Safari leaves the page for when nobody prevents it
+        // (command-content.js is the definition; Safari runs this function on its own).
+        const link = from.closest("a, area") || el.closest("a, area");
+        const leavesFor = (link) => {
+          const read = (value) => (value && typeof value === "object" ? value.baseVal : value) || ""; // SVG keeps them in objects
+          const address = link && !link.isContentEditable ? read(link.href) : "";
+          const frame = address && (read(link.target) || document.querySelector("base[target]")?.target || "");
+          if (!address || !/^(?:_self|_top|_parent)?$/i.test(frame)) return "";
+          let to;
+          try { to = new URL(address, document.baseURI); } catch { return ""; }
+          if (!/^https?:$/.test(to.protocol) || (link.hasAttribute("download") && to.origin === location.origin)) return "";
+          const page = (url) => url.split("#")[0];
+          return to.href.includes("#") && page(to.href) === page(location.href) ? "" : to.href;
+        };
         // One click only. Calling `.click()` and then dispatching another click used to
         // toggle custom comboboxes open and immediately closed. Dispatch from the leaf so
         // event.target/currentTarget match a real click. That click also submits a submit
@@ -2572,9 +2582,10 @@ async function handleCommand(type, payload) {
           window.removeEventListener("submit", onSubmit, true);
           window.removeEventListener("invalid", onInvalid, true);
         }
-        if (href && notPrevented && location.href === beforeUrl && (!anchorTarget || anchorTarget === "_self")) {
-          return "__MCP_NAVIGATE__:" + href;
-        }
+        // Asked only now: what listens to the click may have given the link another address.
+        const words = el.tagName + (el.textContent ? ' "' + el.textContent.trim().substring(0, 50) + '"' : "");
+        const to = notPrevented ? leavesFor(link) : "";
+        if (to) return "__MCP_NAVIGATE__:" + to + "\n" + words;
 
         // Form submit fallback — requestSubmit fires the submit event and validation
         if (form && notPrevented && !submitSeen) {
@@ -2588,19 +2599,14 @@ async function handleCommand(type, payload) {
           } catch (_) {}
         }
 
-        return "Clicked: " + el.tagName + (el.textContent ? ' "' + el.textContent.trim().substring(0, 50) + '"' : "");
+        return "Clicked: " + words;
         }, [payload.selector, payload.text, payload.x, payload.y, payload.ref], tabId);
       }
 
       if (typeof result === "string" && result.startsWith("__MCP_NAVIGATE__:")) {
-        const href = result.substring("__MCP_NAVIGATE__:".length);
-        await browser.tabs.update(tabId, { url: href });
-        await waitForTabLoad(tabId, payload.timeout || 30000);
-        try {
-          const updated = await _ask(() => browser.tabs.get(tabId));
-          _setSessionTab(sessionId, updated.id, updated.url, payload._turn);
-        } catch {}
-        return "Navigated to: " + href;
+        const [to, ...words] = result.substring("__MCP_NAVIGATE__:".length).split("\n");
+        payload._clicked = words.join("\n"); // for click_and_read, which says what it clicked
+        return await _followed(targetTab, { to, since }, payload);
       }
 
       // Fallback: the content bridge runs in the top frame's ISOLATED world, so it misses
@@ -2655,31 +2661,30 @@ async function handleCommand(type, payload) {
     // --- Click + Read (combo — saves 1 full MCP round-trip) ---
     // Reuses the click handler's logic (no code duplication)
     case "click_and_read": {
-      await handleCommand("click", payload);
+      const since = Date.now();
+      const clicked = String(await handleCommand("click", payload));
+      // Nothing was clicked. The text of the page would read as if it had been.
+      if (/^(?:Element (?:not found|not visible|is DISABLED)|No click target|Content click failed|rel=dialog click failed)/.test(clicked)) return clicked;
 
-      // Smart wait: if page is navigating, wait for load; otherwise short settle time
-      const waitMs = payload.wait;
-      if (waitMs) {
-        await sleep(waitMs); // User explicitly requested a wait
-      } else {
-        // Wait up to 200ms to detect if navigation started
-        await sleep(50);
-        const currentTab = await _ask(() => browser.tabs.get(tabId)).catch(() => null);
-        if (currentTab?.status === "loading") {
-          await waitForTabLoad(tabId, 10000);
-        } else {
-          await sleep(100); // Short settle for SPA state changes
-        }
+      // What the reader has to know of the click itself: its page is not complete, there was none, or nobody could confirm it.
+      const [said, ofItsPage] = clicked.split("\n");
+      const followed = said.startsWith("Navigated to: ");
+      const stayed = said.startsWith("Clicked the link to ");
+      const notes = [followed ? ofItsPage : stayed || said.startsWith("Scheduled ") ? clicked : ""];
+      if (payload.wait) await sleep(payload.wait); // the caller asked for it
+      // A link has been waited for already. Anything else may send the tab on as well, by a form or a script.
+      let late = false;
+      if (!followed && !stayed && await _loadBegan(targetTab, since, payload.wait ? 0 : 150)) {
+        const came = await _pageArrives(tabId, { from: targetTab, since, timeout: payload.timeout || payload.wait || 10000 }).catch((error) => {
+          if (!/^NO_ANSWER_YET/.test(error.message)) throw error;
+          late = true;
+          return { more: { note: "The click sent the tab on, and the next page has not come yet: this is still the page from before." } };
+        });
+        notes.push(came.more?.note);
       }
-
-      const maxLen = payload.maxLength || 50000;
-      const results = await _withInjectionDeadline(browser.scripting.executeScript({
-        target: { tabId },
-        world: "MAIN",
-        func: (ml) => JSON.stringify({ title: document.title, url: location.href, text: document.body.innerText.substring(0, ml) }),
-        args: [maxLen],
-      }), 10000, "the page did not hand over its text within 10s; read it with safari_read_page");
-      return results[0]?.result;
+      const what = payload._clicked || /^Clicked(?: \([a-z ]+\))?: ([^]+)/.exec(clicked)?.[1];
+      const note = notes.filter(Boolean).join(" ");
+      return await _textOf(tabId, payload.maxLength, { ...(what && { clicked: what }), ...(note && { note }), ...(late && { late }) });
     }
 
     case "fill": {
@@ -3200,22 +3205,43 @@ async function handleCommand(type, payload) {
     // --- Wait ---
     case "wait_for": {
       const timeout = payload.timeout || 10000;
-      const deadline = Date.now() + timeout;
+      const deadline = payload._until ??= Date.now() + timeout;
+      let refusals = 0;
+      let refused = null; // what the last look heard, when there was no page that it could go into
+      let silentSince = 0;
       // Looks at least once, and once more when the time is up, and never sleeps past it.
       for (;;) {
-        const found = await execInAllFrames((selector, text) => {
+        const asked = Date.now();
+        const found = await _withInjectionDeadline(execInAllFrames((selector, text) => {
           const dq = window.__mcpDeepQuery || document.querySelector.bind(document);
           if (selector && dq(selector)) return "Found: " + selector;
           const bodyText = document.body?.innerText || document.body?.textContent || "";
           if (text && bodyText.includes(text)) return "Found text: " + text;
           return null;
-        }, [payload.selector, payload.text], tabId);
+        }, [payload.selector, payload.text], tabId), Math.max(1000, deadline - asked)).then((answer) => {
+          silentSince = 0;
+          refused = null;
+          return answer;
+        }, (error) => {
+          // A page at work on something says nothing for a while. It is asked again as long as there is time.
+          if (/stalled/.test(error.message)) {
+            silentSince ||= asked;
+            return null;
+          }
+          // The next page is just coming in, or there is none that a script may go into (_untilItMayRun).
+          if (!_REFUSED.test(error.message) || ++refusals > 3) throw error;
+          refused = error;
+          return null;
+        });
         if (found) return found;
         const left = deadline - Date.now();
         if (left <= 0) break;
         await sleep(Math.min(200, left));
       }
-      return "TIMEOUT after " + timeout + "ms waiting for " + (payload.selector ? "selector: " + payload.selector : "text: " + payload.text);
+      if (refused) throw refused;
+      return "TIMEOUT after " + timeout + "ms waiting for " + (payload.selector ? "selector: " + payload.selector : "text: " + payload.text) +
+        (silentSince ? `. The page has given no answer for ${Math.round((Date.now() - silentSince) / 1000)} s, so it may be there: ` +
+          "the page is busy, or a dialog of its own is open. Wait once more, or close the tab with safari_close_tab" : "");
     }
 
     // --- Hover ---
@@ -3240,30 +3266,8 @@ async function handleCommand(type, payload) {
 
     // --- Navigate + Read (combo — saves 2 round-trips) ---
     case "navigate_and_read": {
-      // Suppress onbeforeunload dialogs (same as navigate case)
-      await _withInjectionDeadline(browser.scripting.executeScript({
-        target: { tabId },
-        world: "MAIN",
-        func: () => { window.onbeforeunload = null; },
-      })).catch(() => {});
-      const since = Date.now();
-      await browser.tabs.update(tabId, { url: payload.url });
-      const still = await waitForTabLoad(tabId, payload.timeout || 30000, since);
-      // Update the session cache like every other navigation command — without this,
-      // the next command within TAB_CACHE_MS resolved against the PRE-navigation URL
-      // and could fall through to the user's active tab.
-      try {
-        const updated = await _ask(() => browser.tabs.get(tabId));
-        _setSessionTab(sessionId, updated.id, updated.url, payload._turn);
-      } catch {}
-      const maxLen = payload.maxLength || 50000;
-      const results = await _withInjectionDeadline(browser.scripting.executeScript({
-        target: { tabId },
-        world: "MAIN",
-        func: (ml, more) => JSON.stringify({ title: document.title, url: location.href, text: document.body.innerText.substring(0, ml), ...more }),
-        args: [maxLen, still || {}],
-      }), 10000, "the page did not hand over its text within 10s; read it with safari_read_page");
-      return results[0]?.result;
+      const more = await _sendTab(targetTab, payload);
+      return await _textOf(tabId, payload.maxLength, more);
     }
 
     // --- Snapshot (accessibility tree with ref IDs) ---
@@ -3598,7 +3602,13 @@ async function handleCommand(type, payload) {
             }
           }
         }
-        if (!root) return "Element not found: " + rootSelector;
+        if (!root && rootSelector) return "Element not found: " + rootSelector;
+        if (document.contentType === "application/pdf") return window === top ? "[This tab shows a PDF, not a page, and its text cannot be read here. safari_screenshot with exact: true takes a picture of the part in view.]" : "";
+        if (!root) {
+          return window !== top ? "" : document.documentElement instanceof HTMLElement
+            ? "[The page is still coming and has no content yet. Take the snapshot again in a moment.]"
+            : "[This is a file of data (XML), not a page with elements. safari_read_page gives its text.]";
+        }
 
         // TOP-LAYER MODAL DETECTION: when a modal/dialog is open, user intent is almost always
         // to interact with it, not the page behind. Pages like Google Business Profile, Drive,
@@ -4476,7 +4486,7 @@ function _receiptForOwnedTab(sessionId, tab) {
   const token = _tokenByTabId.get(tab.id) || "";
   const record = _receiptByToken.get(token);
   if (!record || record.tabId !== tab.id) return "";
-  return _receiptOrigin(tab.url) === record.receiptOrigin ? token : "";
+  return !tab.url || _receiptOrigin(tab.url) === record.receiptOrigin ? token : "";
 }
 
 function _mintMcpTabMarker() {
@@ -4642,7 +4652,8 @@ async function _resolveReceiptTab(token, { allowOriginChange = false } = {}) {
 
     const currentOrigin = _receiptOrigin(direct.url);
     // index.js keys its getReceipt advice on "not valid for this origin"; keep that phrase here only.
-    if (!allowOriginChange && currentOrigin !== record.receiptOrigin) {
+    // A tab without an address has no page, so there is nothing yet that it could be wrong for.
+    if (!allowOriginChange && direct.url && currentOrigin !== record.receiptOrigin) {
       throw new Error("Tab safety: receipt is not valid for this origin.");
     }
     return direct;
@@ -4778,6 +4789,8 @@ function _watchTabs() {
 }
 
 function _onTabRemoved(tabId) {
+  _statusSeen.delete(tabId);
+  _ownPages.delete(tabId);
   _helpersInjected.delete(tabId);
   _injectionBlockedTabs.delete(tabId);
   _withReceiptMutationLock(async () => {
@@ -4803,8 +4816,16 @@ function _onTabRemoved(tabId) {
   }).catch(() => {});
 }
 
+// When Safari last said that a tab loads or has loaded. It tells several events in one, so a quick load
+// is a single event with the status "complete" (measured in Safari 27.3).
+const _statusSeen = new Map(); // tab id -> time
+// The tabs that show a page of Safari's own, with its address. Such a page does nothing and falls asleep, and on a
+// busy Mac every question to it then takes seconds. What is known of it holds until Safari loads something there.
+const _ownPages = new Map();
 function _onTabUpdated(tabId, changeInfo, tab) {
-  if (changeInfo.status === "loading") {
+  if (changeInfo.status) {
+    _statusSeen.set(tabId, Date.now());
+    _ownPages.delete(tabId);
     _helpersInjected.delete(tabId);
     // A new page may well allow injection — never keep a tab downgraded across
     // navigations, or one hardened page would permanently slow that tab.
@@ -5288,7 +5309,7 @@ function _scriptArgs(args) {
   return Array.from(args || [], (value) => (value === undefined ? null : value));
 }
 
-async function execInTab(func, args = [], tabId = null) {
+async function execInTab(func, args = [], tabId = null, patience = MAIN_WORLD_INJECT_MS) {
   const id = tabId || (await getActiveTab()).id;
   try {
     // Auto-inject deep query helpers — skip if already injected for this tab+page
@@ -5323,7 +5344,7 @@ async function execInTab(func, args = [], tabId = null) {
         .then(() => sleep(250)); // room for MAIN's own answer to come through
       results = await _withInjectionDeadline(
         Promise.race([main, behind]),
-        MAIN_WORLD_INJECT_MS,
+        patience,
         // Both worlds wait on the page's main thread, so this names a page that answers no
         // injection at all (a saturated web process), not just a MAIN-world problem.
         "injection stalled in both MAIN and ISOLATED worlds (the page is not answering). What was sent " +
@@ -5341,7 +5362,15 @@ async function execInTab(func, args = [], tabId = null) {
       // generic left to try — execInTab relays a FUNCTION, which the content bridge
       // cannot accept. evaluate handles that case itself (Strategy 0) with raw source.
     }
-    const first = results[0];
+    let first = results[0];
+    // A page that was served sealed (Content-Security-Policy: sandbox) lets nothing into its own world, so
+    // func has not run. Beside the page it works.
+    if (first?.error && !_REFUSED.test(first.error) && await _scriptsGoIn(id, "MAIN") === "sealed") {
+      const beside = (what, its) => _withInjectionDeadline(
+        browser.scripting.executeScript({ target: { tabId: id }, world: "ISOLATED", func: what, args: its }));
+      await beside(_deepQueryScript, []).catch(() => {});
+      [first] = await beside(func, _scriptArgs(args));
+    }
     // Safari can report an injection exception on the result item instead of
     // rejecting executeScript(). Treating that as a successful `null` hid the
     // real click failure and triggered an unrelated AppleScript fallback.
@@ -5402,8 +5431,8 @@ let _keptOut = [];
 
 // Runs in a frame, beside its page. A frame without an address of its own (srcdoc, about:blank, blob:)
 // belongs to the page that made it, and what a listed site shows inside itself belongs to that site.
-// Safari lets no script into such a frame, nor into one that its page sealed (sandbox=""), and those do
-// not answer for themselves. `holds` is what the page around them says: the addresses it gave its frames.
+// Safari lets no script into such a frame, so it does not answer for itself. `holds` is what the page
+// around it says: the addresses it gave its frames.
 const _whoseFrame = () => ({
   addresses: [location.href, self.origin, ...(location.ancestorOrigins || [])],
   shown: innerWidth > 1 && innerHeight > 1,
@@ -5450,7 +5479,14 @@ async function _runInFrames(target, world, func, args = []) {
 // extension look disconnected.
 async function _executeInFrames(target, func, args) {
   try {
-    return await _runInFrames(target, "MAIN", func, args);
+    const answers = await _runInFrames(target, "MAIN", func, args);
+    // Into the own world of a page or a frame that is sealed (sandbox) Safari lets nothing, and beside it
+    // it does. The messages of a webmail are shown in such frames.
+    const sealed = answers.filter(({ frameId, error }) => error && Number.isInteger(frameId) && !_REFUSED.test(error));
+    if (!sealed.length) return answers;
+    const beside = await _runInFrames({ tabId: target.tabId, frameIds: sealed.map(({ frameId }) => frameId) }, "ISOLATED", func, args)
+      .catch(() => []);
+    return answers.map((one) => beside.find(({ frameId, error }) => frameId === one.frameId && !error) || one);
   } catch (mainError) {
     console.warn("Safari MCP: all-frame MAIN injection failed, retrying ISOLATED on tabId=" + target.tabId + ": " + (mainError?.message || String(mainError)));
     try {
@@ -5465,7 +5501,15 @@ async function _executeInFrames(target, func, args) {
 // first whose it is, and one of such a site gets no function: its answer is an error that says why.
 async function _executeAllFrames(func, args = [], tabId = null) {
   const id = tabId || (await getActiveTab()).id;
-  if (!_keptOut.length) return await _executeInFrames({ tabId: id, allFrames: true }, func, args);
+  const answers = _keptOut.length
+    ? await _executeWhereAllowed(id, func, args)
+    : await _executeInFrames({ tabId: id, allFrames: true }, func, args);
+  // Safari let nobody into the page itself: "nothing was found" would be no answer about it.
+  const own = answers.find(({ frameId }) => !frameId);
+  if (own?.error && _REFUSED.test(own.error)) throw new Error(own.error);
+  return answers;
+}
+async function _executeWhereAllowed(id, func, args) {
   const answers = await Promise.all((await _askWhoseFrames(id)).map(async ({ frameId, site, error }) => {
     if (site) {
       return [{ frameId, error: `BLOCKED: nothing ran there. The person at this Mac keeps agents out of ${site}. Do not look for another way in. ` +
@@ -6079,17 +6123,22 @@ async function _evaluateOnce(tabId, pageUrl, script) {
   });
   const mainReply = main.then((reply) => reply, (err) => ({ failed: String((err && err.message) || err) }));
 
-  const early = await Promise.race([mainReply, sleep(MAIN_WORLD_INJECT_MS).then(() => null)]);
-  if (early && early.failed !== undefined) {
-    throw new Error((_EVAL_NOT_STARTED.test(early.failed)
+  const refused = async (why) => {
+    // The runner reports what the script throws, so an error of Safari's own can also mean that a sealed
+    // page lets nothing into its world.
+    if (!_EVAL_NOT_STARTED.test(why) && await _scriptsGoIn(tabId, "MAIN") === "sealed") return _SCRIPTS_REFUSED;
+    throw new Error((_EVAL_NOT_STARTED.test(why)
       ? "evaluate did not start: "
-      : "evaluate failed after the script may have started (it was not run again): ") + early.failed);
-  }
+      : "evaluate failed after the script may have started (it was not run again): ") + why);
+  };
+  const early = await Promise.race([mainReply, sleep(MAIN_WORLD_INJECT_MS).then(() => null)]);
+  if (early && early.failed !== undefined) return refused(early.failed);
   if (early && !early.notRun) return _evalOutcome(early);
 
   // Slow, answered into the void (business.facebook.com), or never started: the bridge
   // tells these apart by runId - it joins a run that started and starts one that did not.
   const bridge = _bridgeEval(tabId, runId, script, deadline);
+  const said = {};
   const outcome = await new Promise((resolve) => {
     let open = 2;
     const timer = setTimeout(() => resolve(null), Math.max(0, deadline - Date.now()));
@@ -6102,8 +6151,8 @@ async function _evaluateOnce(tabId, pageUrl, script) {
         resolve(null);
       }
     };
-    mainReply.then((reply) => take(reply, false));
-    bridge.then((reply) => take(reply, true));
+    mainReply.then((reply) => { said.main = reply; take(reply, false); });
+    bridge.then((reply) => { said.bridge = reply; take(reply, true); });
   });
   if (outcome && outcome.fromBridge && !mainAnswered) {
     // Filed as blocked so the next evaluate here goes bridge-first - unless the injection
@@ -6112,6 +6161,8 @@ async function _evaluateOnce(tabId, pageUrl, script) {
     main.then(() => setBlocked(false), () => {});
   }
   if (outcome) return _evalOutcome(outcome.reply);
+  // Safari refused, and took its time to say so. Nobody was at the bridge to take the script either.
+  if (said.main?.failed !== undefined && said.bridge?.unavailable && !said.bridge.error) return refused(said.main.failed);
   throw new Error("evaluate: the page gave no result within " + EVAL_BUDGET_MS / 1000 + "s. The script was " +
     "started at most once and may still be running there; it was not run again - check the page before retrying.");
 }
@@ -6290,7 +6341,10 @@ async function _evaluateIn(world, tabId, frameId, script, budgetMs = EVAL_BUDGET
   }), budgetMs, "evaluate: no result within " + budgetMs / 1000 +
     "s - the script may still be running; it was not run again");
   const first = results[0];
-  if (first && first.error) throw new Error(first.error);
+  if (first && first.error) {
+    if (world === "MAIN" && await _scriptsGoIn(tabId, world, frameId) === "sealed") return { refused: true };
+    throw new Error(first.error);
+  }
   return (first && first.result) || { value: null };
 }
 
@@ -6324,7 +6378,8 @@ async function execAcrossFrames(func, args = [], tabId = null) {
       } catch { /* frame returned a non-array payload \u2014 ignore it */ }
     }
     return merged.length ? JSON.stringify(merged) : null;
-  } catch {
+  } catch (error) {
+    if (_REFUSED.test(error.message)) throw error;
     return null;
   }
 }
@@ -6354,6 +6409,8 @@ const _USABLE_AFTER_MS = 5000;
 const _STILL_LOADING = {
   note: "The page can be read and used, but part of it, such as a picture or an advert, has not finished loading.",
 };
+// And it is over when nothing in the tab gives an answer, twice in a row: see _pageArrives.
+const _HELD = {};
 
 async function waitForTabLoad(tabId, timeout = 30000, since = 0) {
   // Check if already complete BEFORE registering listeners (prevents missing instant-complete events)
@@ -6364,6 +6421,7 @@ async function waitForTabLoad(tabId, timeout = 30000, since = 0) {
 
   return new Promise((resolve) => {
     let nextLook = since ? setTimeout(look, _USABLE_AFTER_MS) : null;
+    let silent = 0;
     const timer = setTimeout(finish, timeout);
 
     function finish(how) {
@@ -6384,9 +6442,10 @@ async function waitForTabLoad(tabId, timeout = 30000, since = 0) {
     }
 
     async function look() {
-      const page = await _withInjectionDeadline(browser.scripting.executeScript({ target: { tabId }, func: _lookAtPage }))
-        .then((results) => results[0]?.result, () => null);
+      const page = await _look(tabId);
       if (!nextLook) return; // it has loaded meanwhile
+      silent = page === null ? silent + 1 : 0;
+      if (silent > 1) return finish(_HELD);
       // Until the new site answers, the tab still shows the page that was there before.
       const usableMs = page?.born >= since ? page.readyMs : 0;
       if (usableMs >= _USABLE_AFTER_MS && page.shows === "content") return finish(_STILL_LOADING);
@@ -6419,21 +6478,277 @@ function _lookAtPage() {
 // that stays empty is loaded once more, past the cache. Little text is not empty: a form, a picture
 // or a short answer is a whole page. An address that carries the answer of a sign-in (code=, token=,
 // state=) is never loaded again: that would lose the data it was posted with.
+// `page`: what _look said of it a moment ago. One that gives no answer is busy, not empty.
 const _DRAWS_ITSELF_MS = 2500;
-async function _untilPageShows(tabId, url) {
+async function _untilPageShows(tabId, url, page) {
   const end = Date.now() + _DRAWS_ITSELF_MS;
   let shows;
   for (;;) {
-    shows = await execInTab(_lookAtPage, [], tabId).then((page) => page.shows, () => "content");
+    shows = page?.shows || "content";
     const left = end - Date.now();
     if (shows === "content" || left <= 0) break;
     await sleep(Math.min(250, left));
+    page = await _look(tabId);
   }
   const again = /^https?:/i.test(url || "") &&
     !/[?&#](code|token|access_token|id_token|state|session_state)=/i.test(url || "");
   if (shows !== "nothing" || !again) return;
   await browser.tabs.reload(tabId, { bypassCache: true });
   await waitForTabLoad(tabId, 12000);
+}
+
+// ========== WHEN THERE IS NO PAGE ==========
+// A tab can be without a page that a script may go into, and all that Safari says then is "does not have
+// access to this tab". Which of these it is shows in the tab itself (measured in Safari 27.3):
+//   - a blank tab has no address;
+//   - one whose site has not answered yet has none either, or still the page from before, and it "loads";
+//   - one that was sent to a file, or to an empty answer, is as it was before;
+//   - one at a site that the person does not allow in Safari's list has no address;
+//   - one at an address that Safari could not open has that address, and shows a page of Safari's own.
+// A command that meets one of these says which. One that comes before its page waits for it.
+const _REFUSED = /does not have access|Invalid call to scripting\.executeScript/i;
+const _NO_PAGE_YET = "This extension does not have access to this tab: it has no page yet";
+const _PAGE_COMES_MS = 15000; // how long a command waits for the page of its tab
+const _LINK_WAIT_MS = 25000; // and for the page of a link, or of the way back
+const _NOTHING_CAME_MS = 1000; // Safari has stopped loading for so long, and there is no new page
+const _OWN_PAGE_ANSWERS_MS = 7000; // a page of Safari's own does nothing, falls asleep, and can take so long to refuse a script
+// These find their tab without its page, or bring the page themselves.
+const _NEEDS_NO_PAGE = new Set([
+  "new_tab", "list_tabs", "switch_tab", "close_tab", "show_tab", "pointer",
+  "get_tab_receipt", "get_tab_locus", "get_url", "get_title",
+  "navigate", "navigate_and_read", "go_back", "go_forward",
+]);
+const _NOT_COMPLETE = { note: "The page has begun to load and is not complete yet." };
+const _GAVE_NO_PAGE = {
+  note: "That address gave no page: it may be a file that Safari downloads, or an empty answer. The tab still shows the page from before.",
+};
+const _WHY_NO_PAGE = "Its address gave a file that Safari downloads, or an empty answer, or the person at this Mac " +
+  "does not allow Safari MCP on that site (in Safari's settings, under Extensions).";
+
+const _hasPage = (tab) => Boolean(tab?.url) && tab.url !== "about:blank";
+
+function _notOpened(tab) {
+  const title = String(tab.title || "").trim().slice(0, 80);
+  return `Safari could not open ${_safeTabUrl(tab.url)} and shows a page of its own there${title ? ` ("${title}")` : ""}. ` +
+    "The site may be down, the address wrong, its certificate bad, or this Mac offline. Check the address, or try again with safari_reload.";
+}
+
+/** Whether Safari lets a script into the page: true, false when it refuses, "sealed" when only this world is closed, null without an answer. */
+async function _scriptsGoIn(tabId, world = "ISOLATED", frameId = 0, patience = MAIN_WORLD_INJECT_MS) {
+  try {
+    const [first] = await _withInjectionDeadline(
+      browser.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, world, func: () => true }), patience);
+    if (first?.result === true) return true;
+    if (!first?.error) return null;
+    return _REFUSED.test(first.error) ? false : "sealed";
+  } catch (error) {
+    return _REFUSED.test(error?.message || "") ? false : null;
+  }
+}
+
+/** Whether the tab shows a page of Safari's own, such as "Failed to open page", or null without an answer. Between two pages it can look like that for a moment. */
+async function _isSafarisOwn(tab, patience) {
+  if (_isKnownAsSafarisOwn(tab)) return true;
+  const goIn = await _scriptsGoIn(tab.id, "ISOLATED", 0, patience);
+  if (goIn !== false) return goIn === null ? null : false;
+  await sleep(250);
+  const seen = _statusSeen.get(tab.id);
+  const now = await _ask(() => browser.tabs.get(tab.id)).catch(() => null);
+  if (now?.status !== "complete" || !_hasPage(now) || await _scriptsGoIn(tab.id, "ISOLATED", 0, patience) !== false) return false;
+  if (_statusSeen.get(tab.id) === seen) _ownPages.set(tab.id, now.url);
+  return true;
+}
+const _isKnownAsSafarisOwn = (tab) => tab.status === "complete" && _ownPages.get(tab.id) === tab.url;
+
+/** What _lookAtPage says of the page in a tab: false when Safari lets no script in, null without an answer. */
+async function _look(tabId) {
+  try {
+    const [first] = await _withInjectionDeadline(browser.scripting.executeScript({ target: { tabId }, func: _lookAtPage }));
+    return first?.result || (_REFUSED.test(first?.error || "") ? false : null);
+  } catch (error) {
+    return _REFUSED.test(error?.message || "") ? false : null;
+  }
+}
+
+// Every command from the bridge runs in here. One that Safari kept out of its tab ends with the reason, or
+// is run again once the page is there.
+async function _inItsPage(type, payload) {
+  const began = Date.now();
+  for (let round = 1; ; round++) {
+    try {
+      return await handleCommand(type, payload);
+    } catch (error) {
+      const why = error?.message || "";
+      // What Safari says of a frame inside the page says nothing of the page.
+      const ofAFrame = !["", "0"].includes(String(payload.frame ?? "")) && why !== _NO_PAGE_YET;
+      if (!_REFUSED.test(why) || ofAFrame || !Number.isInteger(payload._tabId)) throw error;
+      await _untilItMayRun(type, payload, error, { began, last: round > 3 });
+    }
+  }
+}
+
+/** Returns when the refused command may be given once more, or throws what its caller should hear. */
+async function _untilItMayRun(type, payload, refusal, { began, last }) {
+  const tabId = payload._tabId;
+  const tab = await _ask(() => browser.tabs.get(tabId)).catch(() => null);
+  if (!tab) throw new Error("NO_PAGE: the tab was closed while this was at work, or Safari gives no answer for it any more.");
+  const shows = _hasPage(tab);
+  if (shows && tab.status === "complete") {
+    const own = await _isSafarisOwn(tab, _OWN_PAGE_ANSWERS_MS);
+    if (own || (last && own === null)) throw new Error("PAGE_NOT_OPENED: " + _notOpened(tab));
+    if (last) throw refusal;
+  }
+
+  const waits = type === "wait_for";
+  const untouched = refusal.message === _NO_PAGE_YET; // it was stopped before its first step
+  if (!untouched && !waits && type !== "list_frames" && !_readOnlyCommands.has(type) && !/evaluate did not start/.test(refusal.message)) {
+    // What may have been done in part is not done again.
+    throw new Error("NO_PAGE: " + (shows
+      ? "the tab was going from one page to another while this was at work, so it may have been done in part. Look at the page before you repeat it."
+      : "the tab left its page while this was at work, and shows none now. " + _WHY_NO_PAGE));
+  }
+  if (shows && tab.status !== "loading") return;
+
+  const sentTo = shows ? "" : _receiptByToken.get(_tokenByTabId.get(tabId))?.receiptOrigin || "";
+  const site = /^http/.test(sentTo) ? sentTo : "the site";
+  if (!shows && tab.status !== "loading" && site !== sentTo) {
+    throw new Error("NO_PAGE: nothing ran. This tab is blank. Give it an address with safari_navigate.");
+  }
+  // A page is on its way. A wait looks for what it waits for by itself, and has only the rest of its time.
+  const end = began + (waits ? payload.timeout || 10000 : _PAGE_COMES_MS);
+  if (!last && Date.now() < end && (shows || await _waitForNavigatedTab(tabId, end - Date.now()))) {
+    if (waits) payload._until ??= end;
+    if (shows || !waits) await waitForTabLoad(tabId, waits ? end - Date.now() : _PAGE_COMES_MS, began);
+    return;
+  }
+  const now = shows ? tab : await _ask(() => browser.tabs.get(tabId)).catch(() => null);
+  if (now?.status !== "loading") throw new Error("NO_PAGE: nothing ran. This tab shows no page. " + _WHY_NO_PAGE);
+  throw new Error(`NO_ANSWER_YET: nothing ran. No page has come from ${site} yet. ` +
+    "Safari waits about a minute for one: repeat the call to wait longer, or close the tab with safari_close_tab.");
+}
+
+/** What an agent should know about the tab it has just opened: nothing, once its page has come. */
+async function _whatANewTabShows(tabId, arrived) {
+  const look = () => _ask(() => browser.tabs.get(tabId)).catch(() => null);
+  let tab = arrived || await look();
+  if (!tab) return "";
+  if (_hasPage(tab)) {
+    // Safari gives a tab the address that it could not open a moment before it says that it is done.
+    if (tab.status !== "complete" && await _scriptsGoIn(tabId) === false) {
+      await waitForTabLoad(tabId, 1000);
+      tab = await look();
+    }
+    return tab?.status === "complete" && await _isSafarisOwn(tab) ? _notOpened(tab) : "";
+  }
+  if (tab.status !== "loading") return "This tab shows no page. " + _WHY_NO_PAGE;
+  return "The site has not answered yet. The next call on this tab waits for it.";
+}
+
+// Waits for the page of a tab that was sent somewhere. `from` is the tab as it was before, `since` the moment
+// before it was sent, `to` the address where one is known. Returns the page (what _look says of it) and
+// `more`, a note when there is something to tell; or `nothing`: Safari is done, and no new page has come.
+async function _pageArrives(tabId, { from, since, to = "", timeout = 30000 }) {
+  const end = since + timeout;
+  let quietSince = 0;
+  for (;;) {
+    const more = await waitForTabLoad(tabId, Math.max(0, end - Date.now()), since);
+    const tab = await _ask(() => browser.tabs.get(tabId)).catch(() => null);
+    if (!tab) throw new Error("The tab was closed before its page came");
+    const loading = tab.status === "loading";
+    if (more === _HELD && loading && tab.url === from.url && _hasPage(tab)) {
+      throw new Error(`NO_ANSWER_YET: the page at ${_safeTabUrl(tab.url)} in this tab does not answer, and Safari does not leave it before it does. ` +
+        "Open the address you need in another tab with safari_new_tab, and close this one with safari_close_tab.");
+    }
+    if (more && more !== _HELD) return { tab, more };
+    const late = Date.now() >= end;
+    if (_hasPage(tab)) {
+      const page = await _look(tabId);
+      if (page === false && !loading && await _isSafarisOwn(tab)) throw new Error("PAGE_NOT_OPENED: " + _notOpened(tab));
+      // A new page is born after the tab was sent (1 to 30 ms, and the two clocks are the same but for their
+      // last digit). One that gives no answer cannot say so. Safari can, once it has loaded.
+      const isNew = page ? page.born >= since - 2 : !loading && (_statusSeen.get(tabId) || 0) >= since;
+      if (tab.url !== from.url || isNew) return { tab, page, ...(loading ? { more: _NOT_COMPLETE } : {}) };
+    } else if (to === "about:blank") {
+      return { tab };
+    }
+    if (loading && !late) continue;
+    if (loading) {
+      throw new Error(`NO_ANSWER_YET: the tab was sent to ${to ? _safeTabUrl(to) : "another page"}, and no page has come from there yet. ` +
+        (_hasPage(tab) ? `It still shows ${_safeTabUrl(tab.url)}. ` : "") +
+        "Safari waits about a minute for one: safari_wait_for waits longer, safari_close_tab gives up.");
+    }
+    quietSince ||= Date.now();
+    if (late || Date.now() - quietSince >= _NOTHING_CAME_MS) return { tab, nothing: true };
+    await sleep(100);
+  }
+}
+
+/** Sends a tab to an address and waits for the page. Returns a note when there is something to tell about it. */
+async function _sendTab(from, { url, timeout, sessionId, _turn }) {
+  const tabId = from.id;
+  // A page that asks whether to leave it would hold the tab.
+  await _withInjectionDeadline(browser.scripting.executeScript({
+    target: { tabId },
+    world: "MAIN",
+    func: () => { window.onbeforeunload = null; },
+  })).catch(() => {});
+  const since = Date.now();
+  await browser.tabs.update(tabId, { url });
+  _setSessionTab(sessionId, tabId, "", _turn);
+  const came = await _pageArrives(tabId, { from, since, to: url, timeout: timeout || 30000 });
+  if (!came.nothing) {
+    if (!came.more) await _untilPageShows(tabId, url, came.page);
+    return came.more;
+  }
+  if (_hasPage(came.tab)) return _GAVE_NO_PAGE;
+  // An empty answer or a file leaves the page from before in the tab. This took it away.
+  throw new Error("NO_PAGE: " + (_hasPage(from)
+    ? `Safari does not let Safari MCP see the page at ${_safeTabUrl(url)}. The person at this Mac can allow that site in Safari's settings, under Extensions.`
+    : "this tab shows no page. " + _WHY_NO_PAGE));
+}
+
+/** Whether Safari has begun to load something in the tab since then. */
+async function _loadBegan(from, since, ms) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const tab = await _ask(() => browser.tabs.get(from.id)).catch(() => null);
+    if (!tab || tab.status === "loading" || tab.url !== from.url || (_statusSeen.get(from.id) || 0) >= since) return true;
+    if (Date.now() >= end) return false;
+    await sleep(50);
+  }
+}
+
+// After a click on a link. Safari follows the link by itself, so this only waits for the page. The tab was
+// once sent to the address of the link as well: the site was asked twice, a link that works once (to sign
+// in, to confirm an address) was used up by the first of the two, and a file came twice.
+const _LINK_BEGINS_MS = 3000;
+async function _followed(from, { to, since }, { sessionId, timeout, _turn }) {
+  const clicked = `Clicked the link to ${_safeTabUrl(to)}. `;
+  if (!await _loadBegan(from, since, _LINK_BEGINS_MS)) return clicked + `The tab is still at ${_safeTabUrl(from.url)}.`;
+  const came = await _pageArrives(from.id, { from, since, to, timeout: timeout || _LINK_WAIT_MS });
+  _setSessionTab(sessionId, from.id, came.tab.url, _turn);
+  if (came.nothing) return clicked + _GAVE_NO_PAGE.note;
+  return "Navigated to: " + came.tab.url + (came.more ? "\n" + came.more.note : "");
+}
+
+/**
+ * Runs in the page: its title, its address and its text. A document that is only data (XML, a picture in SVG) has
+ * its source for a text. Safari shows a PDF in a document of its own, which holds none of its words, only its style.
+ */
+function _pageText(maxLength, more) {
+  const text = document.contentType === "application/pdf"
+    ? "[This tab shows a PDF, not a page, and its text cannot be read here. safari_screenshot with exact: true takes a picture of the part in view.]"
+    : document.body || document.documentElement instanceof HTMLElement
+    ? document.body?.innerText || document.body?.textContent || ""
+    : new XMLSerializer().serializeToString(document);
+  return JSON.stringify({ title: document.title, url: location.href, ...more, text: text.substring(0, maxLength) });
+}
+const _TEXT_COMES_MS = 7000;
+async function _textOf(tabId, maxLength, more) {
+  return await execInTab(_pageText, [maxLength || 50000, more || {}], tabId, _TEXT_COMES_MS).catch((error) => {
+    if (!/stalled/.test(error.message)) throw error;
+    throw new Error("The page has not given its text: it is busy, or a dialog of its own is open. safari_read_page asks it once more");
+  });
 }
 
 // captureVisibleTab only sees the window's selected tab, so ours must be selected for
@@ -6633,18 +6948,6 @@ function _deepQueryScript() {
     });
     return results;
   };
-}
-
-// Smart wait for navigation: checks if tab starts loading, waits for complete
-// Much faster than fixed 500ms sleep for SPAs (no navigation = ~50ms)
-async function waitForTabSettled(tabId, timeout = 3000) {
-  // Brief pause to let navigation start
-  await sleep(50);
-  const tab = await _ask(() => browser.tabs.get(tabId)).catch(() => null);
-  if (tab?.status === "loading") {
-    await waitForTabLoad(tabId, timeout);
-  }
-  // No else needed — if not loading, page is already settled
 }
 
 // ========== THE ALARM, AND STAYING LOADED FOR AN OLDER SERVER ==========

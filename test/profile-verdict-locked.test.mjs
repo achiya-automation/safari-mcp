@@ -63,5 +63,5 @@ test("a Mac too busy to say in time whether Safari runs still proves the profile
 
   // pgrep ends with 1 when there is no Safari, and asking for its windows would open it.
   answers("pgrep", "exit 1");
-  assert.deepEqual(await verdict(), { match: false, error: "Safari is not running" });
+  assert.deepEqual(await verdict(), { match: false, error: "Safari is closed" });
 });

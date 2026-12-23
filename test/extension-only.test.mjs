@@ -31,7 +31,7 @@ function extensionWithPage(port, key) {
       if (type === "read_page") return { result: { title: "Example", url: PAGE, text: "Words of the page" } };
       if (type !== "evaluate") return { result: `${type} done` };
       if (/\.take\(\)/.test(payload.script)) return { result: JSON.stringify({ state: "done", data: PICTURE }) };
-      if (/^(\/\*window\*\/)?\(function\(\)\{return !!window\[/.test(payload.script)) return { result: "true" };
+      if (/\?!!window\[/.test(payload.script)) return { result: "true" }; // it has the code to draw itself with
       return { result: /el\.files/.test(payload.script) ? "Upload attempted: note.txt (1 KB)" : "{}" };
     },
   });

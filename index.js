@@ -44,7 +44,7 @@ import { safariSessionHint } from "./safari-session-hint.js";
 import { createStaleWorkerPolicy, leaseBuildVerdict, LEASE_BUILD_PREFERENCE_MS, HOME_CONTEXT_ALIVE_MS } from "./worker-upgrade.js";
 import {
   LINE_TICK_MS, MAX_LANES, MAX_WAIT_MS, WAKE_WAIT_MS,
-  createLine, emptyAnswer, failureLine, lineError, lineReport, noAnswer, patience, pausedAnswer, withAnswer,
+  createLine, emptyAnswer, failureLine, hasNoPage, isFinal, lineError, lineReport, noAnswer, patience, pausedAnswer, withAnswer,
 } from "./lane.js";
 import {
   createLedger as createWorkerLedger,
@@ -368,14 +368,15 @@ async function _endSession(sessionId, why) {
 }
 
 // What safari_new_tab tells the caller about the tab the cap closed. The receipt is how the
-// caller knows which of its tabs is gone; the position it had is meaningless by now.
-function _evictionReport(info) {
+// caller knows which of its tabs is gone; the position it had is meaningless by now. `said` is
+// what the new tab has to say for itself.
+function _evictionReport(info, said = "") {
   const receipt = _receiptToken(info.receipt);
   const safeUrl = _safeUrlForOutput(info.url);
   const opened = safeUrl === "unknown" ? "" : ` (opened on ${safeUrl})`;
   return {
     evictedTab: { ...(receipt ? { receipt } : {}), ...(opened ? { safeUrl } : {}) },
-    note: `Tab cap ${MAX_TABS}/session reached — your oldest tab${opened} was closed, and its receipt no longer works. Close tabs you are done with (safari_close_tab).`,
+    note: `${said && `${said} `}Tab cap ${MAX_TABS}/session reached — your oldest tab${opened} was closed, and its receipt no longer works. Close tabs you are done with (safari_close_tab).`,
   };
 }
 
@@ -2051,7 +2052,7 @@ try {
             // its extension asks this.
             if (err.code === 1) {
               res.writeHead(200, { "Content-Type": "application/json" });
-              res.end(JSON.stringify({ match: false, error: "Safari is not running" }));
+              res.end(JSON.stringify({ match: false, error: "Safari is closed" }));
               return;
             }
           }
@@ -3090,6 +3091,7 @@ function _sanitizeTabResult(value) {
     ...(normalized.owned !== undefined ? { owned: !!normalized.owned } : {}),
     ...(normalized.clicked !== undefined ? { clicked: !!normalized.clicked } : {}),
     ...(normalized.popupOpened !== undefined ? { popupOpened: !!normalized.popupOpened } : {}),
+    ...(normalized.note ? { note: String(normalized.note) } : {}),
   };
 }
 
@@ -3214,7 +3216,7 @@ async function _runExtensionBatchAction(action, args = {}) {
       // would go back there.
       if (!viaAppleScript) safari.setActiveTabFromExtension(value?.tabIndex, trackUrl);
       // Name the tab the cap closed, as safari_new_tab does.
-      return evicted && value && typeof value === "object" ? { ...value, ..._evictionReport(evicted) } : value;
+      return evicted && value && typeof value === "object" ? { ...value, ..._evictionReport(evicted, value.note) } : value;
     }
 
     case "switchTab": {
@@ -3648,8 +3650,15 @@ function _howItClosed(receipt) {
 }
 
 // Whether the caller has heard what a tab shows, asked by _followTab. A tool that opens a page tells an address and a
-// title at most; every other reply is about the page itself. An error tells nothing.
-const _SENDS_ITS_TAB_ON = new Set(["new_tab", "wait_for_new_tab", "click_and_open_popup", "navigate", "go_back", "go_forward", "reload"]);
+// title at most; every other reply is about the page itself. An error tells nothing, except that there is no page yet
+// or none at all: what comes there next is new to the caller.
+const _SENDS_ITS_TAB_ON = new Set([
+  "new_tab", "wait_for_new_tab", "click_and_open_popup", "click_and_wait", "navigate", "go_back", "go_forward", "reload",
+]);
+function _notSeenYet(receipt) {
+  if (receipt) _unseenTabs.add(receipt);
+  if (_unseenTabs.size > 500) _unseenTabs.delete(_unseenTabs.values().next().value);
+}
 function _noteWhatWasSeen(name, args, reply) {
   const op = name.replace(/^safari_/, "");
   if (op !== "new_tab" && ACTS_ON_NO_TAB.has(name)) return;
@@ -3663,8 +3672,7 @@ function _noteWhatWasSeen(name, args, reply) {
   if (!receipt) return;
   for (const one of _namesOf(_unseenTabs, receipt)) _unseenTabs.delete(one);
   // A click that followed a link answers "Navigated to: <address>".
-  if (_SENDS_ITS_TAB_ON.has(op) || text.startsWith("Navigated to: ")) _unseenTabs.add(receipt);
-  if (_unseenTabs.size > 500) _unseenTabs.delete(_unseenTabs.values().next().value);
+  if (_SENDS_ITS_TAB_ON.has(op) || text.startsWith("Navigated to: ")) _notSeenYet(receipt);
 }
 
 // One call of a tool: what the wrapper in buildServer runs around every handler.
@@ -3686,6 +3694,7 @@ async function _runTool(name, handler, args, extra) {
     // A tool that finds its tab through AppleScript says that the tab is lost; the extension said why.
     const lost = call.refused && /Tab tracking lost/.test(String(err?.message || err));
     const error = lost ? call.refused : await _explainScriptError(err);
+    if (hasNoPage(error)) _notSeenYet(_receiptToken(args?.receipt) || _getActiveReceipt());
     if (call.moved && error?.message && error.code !== "TAB") error.message += ` ${itMoved()}${itsReceipt}.`;
     throw error;
   }
@@ -3857,7 +3866,8 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
         // Without a profile AppleScript does what surely did not run, and reads again what was only
         // read. What may have run is not done a second time, and nothing goes around the person: not
         // around a pause, a site they keep agents out of, or the websites Safari asks them about.
-        if (err.ran && (_preferAppleScript || err.ran !== "no" || /^(?:PAUSED_BY_USER|SITE_ACCESS|BLOCKED)$/.test(err.code))) throw err;
+        // A tab without a page has none for AppleScript either.
+        if (err.ran && (_preferAppleScript || err.ran !== "no" || isFinal(err))) throw err;
         // The extension answered, and this is what it said.
         if (_preferAppleScript) throw new Error(`safari_${extensionType}: ${err.message}`, { cause: err });
         // evaluate runs arbitrary side effects. Once the extension may have started the
@@ -4069,7 +4079,7 @@ const _PAGE_TOOLS = new Map(Object.entries({
   extract_tables: {}, extract_meta: {}, extract_images: {},
   list_indexed_dbs: {}, get_indexed_db: {},
   drag: { point: "press" }, select_option: {}, upload_file: { point: "write" }, paste_image: { point: "write" },
-  click_and_wait: { moves: true, point: "press" }, fill_and_submit: { moves: true, point: "write" },
+  fill_and_submit: { moves: true, point: "write" },
   get_cookies: { raw: true }, local_storage: { raw: true }, session_storage: { raw: true }, export_storage: { raw: true },
   set_cookie: {}, delete_cookies: {}, import_storage: {},
   set_local_storage: {}, delete_local_storage: {}, set_session_storage: {}, delete_session_storage: {},
@@ -4214,7 +4224,7 @@ async function _runPageScript(script, viaAppleScript, route) {
       }
       if (message.includes("Tab safety:")) throw err;
       // An answer goes on as it is, as in extensionOrFallback.
-      if (err.ran && (_preferAppleScript || err.ran !== "no" || /^(?:PAUSED_BY_USER|SITE_ACCESS|BLOCKED)$/.test(err.code) || await safari.appleScriptJSAllowed() === false)) throw err;
+      if (err.ran && (_preferAppleScript || err.ran !== "no" || isFinal(err) || await safari.appleScriptJSAllowed() === false)) throw err;
       // Run again only what surely did not run, or only reads. A page that does not answer keeps the
       // script in line and runs it when it frees up; AppleScript would wait in that same line.
       const repeatable = err?.ran === "no" || err?.dispatched === false || /evaluate did not start/.test(message) || _noOwnershipCheck.has(op);
@@ -4224,7 +4234,7 @@ async function _runPageScript(script, viaAppleScript, route) {
   } else {
     reason = "the Safari extension is not connected";
   }
-  if (await safari.appleScriptJSAllowed() === false) throw _noWayIn(op, reason);
+  if (await safari.appleScriptJSAllowed() === false) throw _noWayIn(op, reason, route.ran > 0);
   console.error(`[Safari MCP] ${op}: ${reason === "csp" ? "the page refuses scripts" : reason} — falling back to AppleScript`);
   await _control.beforeAppleScript();
   return viaAppleScript();
@@ -4243,15 +4253,16 @@ function _withReceipt(reply, receipt) {
   }
 }
 
-function _noWayIn(op, reason) {
+function _noWayIn(op, reason, ranInPart) {
+  const so = ranInPart ? "so it stopped part-way. Look at the page before you repeat the call." : "so nothing was done.";
   if (reason === "csp") {
     return new Error(
       `safari_${op}: this page's Content-Security-Policy refuses every script but its own, and this tool works on the ` +
-      "page's own JavaScript, so nothing was done. Reading and acting on the page still works here: safari_snapshot, " +
+      `page's own JavaScript, ${so} Reading and acting on the page still works here: safari_snapshot, ` +
       "safari_read_page, safari_click, safari_fill, and safari_evaluate for its DOM, cookies and storage."
     );
   }
-  return new Error(`safari_${op}: the page could not be reached through the Safari extension (${reason}), so nothing was done. ` +
+  return new Error(`safari_${op}: the page could not be reached through the Safari extension (${reason}), ${so} ` +
     (/not connected/i.test(reason) ? "safari_setup says the next step." : "safari_doctor says what is wrong."));
 }
 
@@ -4608,9 +4619,32 @@ server.tool(
   }
 );
 
+// What the click says when it pressed nothing.
+const _NOT_CLICKED = /^(?:Element (?:not found|not visible|is DISABLED)|No (?:click target|element at)|Content click failed|rel=dialog click failed)/;
+
+// One click and the page after it, for the two tools that do both: the page as an object, with the moment the click
+// `began`, or the words of a click that pressed nothing.
+async function _clickForPage(args, payload, viaAppleScript) {
+  const oldUrl = safari.getActiveTabURL();
+  const usedReceipt = _receiptToken(args.receipt || _getActiveReceipt());
+  const target = { selector: args.selector, text: args.text };
+  let began;
+  const result = await _autoWait(target, () => {
+    began = Date.now();
+    return extensionOrFallback("click_and_read", { ...target, ...payload, ..._explicitReceipt({ receipt: usedReceipt }) }, viaAppleScript);
+  });
+  if (_NOT_CLICKED.test(result)) return result;
+  // The click may have led to another site, where the receipt has to be renewed as after safari_navigate.
+  return { ..._asPage(await _rotateReceiptAfterNavigate(result, usedReceipt, oldUrl)), began };
+}
+function _asPage(result) {
+  if (typeof result !== "string") return result;
+  try { return JSON.parse(result); } catch { return { text: result }; }
+}
+
 server.tool(
   "safari_click_and_read",
-  "Click an element and return the page's text: when the page that follows has loaded, or a moment later when none does. An app that is slow to change needs `wait`.",
+  "Click an element and return {title, url, clicked, text}: the page's text when the page that follows has loaded, or a moment later when none does. An app that is slow to change needs `wait`.",
   {
     receipt: _RECEIPT_PARAM,
     text: z.string().optional().describe("Visible text of the element to click"),
@@ -4621,11 +4655,11 @@ server.tool(
     maxLength: z.coerce.number().optional().describe(`Max chars to return (default: ${READ_DEFAULT_CHARS}; read the rest with safari_read_page offset)`),
   },
   async (args) => {
-    const result = await extensionOrFallback(
-      "click_and_read",
-      { selector: args.selector, text: args.text, x: args.x, y: args.y, wait: args.wait, maxLength: READ_FETCH_CHARS, ..._explicitReceipt(args) },
+    const page = await _clickForPage(
+      args, { x: args.x, y: args.y, wait: args.wait, maxLength: READ_FETCH_CHARS },
       async () => {
-        await safari.click(args);
+        const said = String(await safari.click(args));
+        if (_NOT_CLICKED.test(said)) return said;
         if (args.wait) {
           await new Promise(r => setTimeout(r, args.wait));
         } else {
@@ -4639,10 +4673,13 @@ server.tool(
             await new Promise(r => setTimeout(r, 100)); // SPA settle time
           }
         }
-        return safari.readPage({ maxLength: READ_FETCH_CHARS });
+        const clicked = /^Clicked(?: \([^)]*\))?: ([^]+)/.exec(said)?.[1];
+        return { ..._asPage(await safari.readPage({ maxLength: READ_FETCH_CHARS })), clicked };
       }
     );
-    return textResult(pageTextWindow(redactUrlFields(result), { maxLength: args.maxLength }));
+    if (typeof page === "string") return textResult(page);
+    const { title, url, clicked, note, receipt, text } = page;
+    return textResult(pageTextWindow(redactUrlFields({ title, url, clicked, note, receipt, text }), { maxLength: args.maxLength }));
   }
 );
 
@@ -5209,7 +5246,7 @@ server.tool(
     // The eviction used to be stderr-only, so a session learned about its closed tab from
     // the next "receipt … stale" error. Say it in the response instead.
     let out = evicted && safeResult && typeof safeResult === "object"
-      ? { ...safeResult, ..._evictionReport(evicted) }
+      ? { ...safeResult, ..._evictionReport(evicted, safeResult.note) }
       : safeResult;
     // Nothing in an AppleScript tab's result said it had no receipt; the caller learned it
     // from the next refusal.
@@ -6580,14 +6617,40 @@ server.tool(
   "safari_click_and_wait",
   "Click an element, then wait until `waitFor` is there or, without it, until the page has loaded. Returns {title, url, clicked}, and `error` when that did not come in time.",
   {
+    receipt: _RECEIPT_PARAM,
     selector: z.string().optional().describe("CSS selector to click"),
     text: z.string().optional().describe("Visible text to click"),
     waitFor: z.string().optional().describe("CSS selector to wait for after click"),
     timeout: z.coerce.number().optional().describe("Wait timeout in ms (default: 10000)"),
   },
   async (args) => {
-    const result = await safari.clickAndWait(args);
-    return textResult(redactUrlFields(result));
+    const limit = Number(args.timeout ?? 10000);
+    const tab = _explicitReceipt({ receipt: _receiptToken(args.receipt || _getActiveReceipt()) });
+    let waited = false; // AppleScript does both by itself
+    const page = await _clickForPage(args, { timeout: limit, maxLength: 1 }, async () => {
+      waited = true;
+      const result = _asPage(await safari.clickAndWait({ ...args, timeout: limit }));
+      return result.url ? result : String(result.error || result.text);
+    });
+    if (typeof page === "string") return textResult({ error: page });
+    if (page.late) page.error = `TIMEOUT after ${limit}ms waiting for the page to load. The click was done.`;
+    if (args.waitFor && !waited) {
+      _notSeenYet(_receiptToken(tab.receipt)); // the page after the click may go on to another site: so does the wait
+      const rest = Math.max(1, page.began + limit - Date.now());
+      const found = String(await extensionOrFallback(
+        "wait_for", { selector: args.waitFor, timeout: rest, ...tab }, () => safari.waitFor({ selector: args.waitFor, timeout: rest })
+      ).catch((error) => {
+        error.message += " The click was done.";
+        if (error.ran === "no") error.ran = "yes";
+        throw error;
+      }));
+      page.error = found.startsWith("TIMEOUT") ? `TIMEOUT after ${limit}ms waiting for selector: ${args.waitFor}. The click was done.` : undefined;
+      // Where the tab is by now. The click and the wait are done, so a page that does not say it takes nothing from them.
+      const now = await extensionOrFallback("read_page", { maxLength: 1, ...tab }, () => safari.readPage({ maxLength: 1 })).catch(() => null);
+      Object.assign(page, _asPage(now));
+    }
+    const { error, title, url, clicked, note, receipt } = page;
+    return textResult(redactUrlFields({ error, title, url, clicked, note, receipt }));
   }
 );
 

@@ -22,6 +22,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import vm from "node:vm";
 import "./no-pause.mjs";
+import { isFinal } from "../lane.js";
 
 // A stand-in osascript that records that it was called, and answers as Safari does while the
 // switch is off. In place before safari.js loads.
@@ -81,7 +82,6 @@ const CALLS = {
   select_option: () => safari.selectOption({ selector: "select", value: "x'y" }),
   upload_file: () => safari.uploadFile({ selector: "input[type=file]", filePath: picture }),
   paste_image: () => safari.pasteImageFromFile({ filePath: picture }),
-  click_and_wait: () => safari.clickAndWait({ selector: "#go", timeout: 50 }),
   fill_and_submit: () => safari.fillAndSubmit({ fields: [{ selector: "#q", value: "it's \"x\"" }], submitSelector: "#go" }),
   get_cookies: () => safari.getCookies(),
   local_storage: () => safari.getLocalStorage({ key: "k'1" }),
@@ -228,6 +228,7 @@ function routing({ replies, allowed = false, connected = true, profile = true, o
       return answer;
     },
     extensionOrFallback: {},
+    isFinal,
     console: { error() {} },
   };
   const { _pageTool, _PAGE_TOOLS, _WINDOW_TOOLS, _asPageTool } = new Function(...Object.keys(env), ROUTING)(...Object.values(env));
@@ -262,7 +263,6 @@ test("the agent's pointer hears once what a tool acts on, and never what it writ
   for (const [op, args, expected] of [
     ["drag", { sourceSelector: "#card", targetSelector: "#done" }, { how: "press", selector: "#card" }],
     ["drag", { sourceX: 10, sourceY: 20, targetX: 30, targetY: 40 }, { how: "press", x: 10, y: 20 }],
-    ["click_and_wait", { text: "Buy", waitFor: "#thanks" }, { how: "press", text: "Buy" }],
     ["fill_and_submit", { fields, submitSelector: "#go" }, { how: "write", fields: ["#a", "#b"] }],
     ["upload_file", { ref: "4_7", filePath: "/tmp/SECRET.png" }, { how: "write", ref: "4_7" }],
     ["react_select_set", { selector: "#size", value: "SECRET" }, { how: "write", selector: "#size" }],
@@ -303,8 +303,8 @@ test("a script that may have run is never run again; one that only reads may be"
   assert.equal((await routing({ replies: [lost()], allowed: true }).call("extract_meta")).content[0].text, "AppleScript ran document.title");
 });
 
-test("what the person does not allow, or has stopped, is not done another way", async () => {
-  for (const code of ["SITE_ACCESS", "PAUSED_BY_USER", "BLOCKED"]) {
+test("what the person does not allow or has stopped, and a tab without a page, are not tried another way", async () => {
+  for (const code of ["SITE_ACCESS", "PAUSED_BY_USER", "BLOCKED", "PAGE_NOT_OPENED", "NO_ANSWER_YET", "NO_PAGE"]) {
     for (const profile of [true, false]) {
       const refused = Object.assign(new Error("ask the person"), { code, ran: "no", dispatched: false });
       await assert.rejects(routing({ profile, replies: [refused], allowed: true }).call("extract_meta"), { code, message: "ask the person" });
@@ -317,7 +317,7 @@ const RENEWED = { receipt: "fresh", safeUrl: "https://b.test/" };
 
 test("a tool that sends the tab to another site returns the tab's new receipt", async () => {
   const h = routing({ replies: ["clicked", MOVED(), RENEWED, "{\"title\":\"B\"}"] });
-  const reply = await h.call("click_and_wait", ["click", "read"], { receipt: "old" });
+  const reply = await h.call("fill_and_submit", ["submit", "read"], { receipt: "old" });
   assert.deepEqual(JSON.parse(reply.content[0].text), { title: "B", receipt: "fresh" });
   assert.deepEqual(h.sent.map((c) => [c.type, c.receipt]), [["evaluate", "old"], ["evaluate", "old"], ["get_tab_receipt", "old"], ["evaluate", "fresh"]]);
   assert.deepEqual([...h.aliases], [["old", "fresh"]]);

@@ -361,7 +361,7 @@ test("a capture the extension is refused is taken by macOS, or else drawn", asyn
     drawn.window(11).tabs[1].page.cannotDraw = "a broken style"; // with the tab on show there is no other way
     await assert.rejects(take(drawn, "safari_screenshot"), options.profile
       ? { message: "the page could not draw itself: a broken style" }
-      : /^Error: the page could not draw itself: a broken style\. Its window was not captured either: screencapture failed — Screen Recording permission/);
+      : /^Error: the page could not draw itself: a broken style\. Its window was not captured either: screencapture failed — macOS may not allow Safari MCP to record the screen\./);
   }
 });
 

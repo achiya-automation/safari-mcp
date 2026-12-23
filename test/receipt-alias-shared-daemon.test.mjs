@@ -109,13 +109,16 @@ const extensionParts = [
   between(background, "async function _resolveReceiptTab(", "\nfunction _addOwnedTab("),
   between(background, "function _hasTabReceiptAuthority(", "\n// The browser-run epoch lives"),
   between(background, "const _readOnlyCommands = new Set([", "\n]);") + "\n]);",
+  between(background, "const _NO_PAGE_YET = ", "\nconst _PAGE_COMES_MS"),
+  between(background, "const _NEEDS_NO_PAGE = new Set([", "\n]);") + "\n]);",
+  "const _isKnownAsSafarisOwn = () => false;", // test/extension-no-page.test.mjs
   between(background, "async function _getReceiptTargetTab(", "\nasync function getTargetTab("),
 ].join("\n");
 // handleCommand from resolving its target tab through its write guard, and the get_tab_receipt
 // handler: which tab a command acts on, and whether its receipt lets it.
 const preflight = between(background, "  // Receipt-based targeting depends on durable ownership state", "\n  switch (type) {");
 const getTabReceiptCase = between(background, '    case "get_tab_receipt": {', "\n\n    // Which WINDOW holds");
-const historyCases = between(background, '    case "go_back": {', "\n\n    // --- Page Info ---");
+const historyCases = between(background, '    case "go_back":\n', "\n\n    // --- Page Info ---");
 
 function makeExtension() {
   const tabs = [{ id: 1, windowId: WINDOW, url: USER_URL, title: "", active: true }];
@@ -164,7 +167,7 @@ function makeExtension() {
     "_withReceiptMutationLock", "_ensureBrowserSessionEpoch", "_isTabOwnedByAnySession",
     "_isTabOwnedBySession", "_addOwnedTab", "_sessionOwnedTabs", "_getSessionCache", "_setSessionTab",
     "_adoptWindowForSession", "_windowForSession", "getTargetTab", "_hydrateOwnedTabs",
-    "_extractMcpTabMarker", "_DEFAULT_SESSION", "waitForTabSettled", "waitForTabLoad",
+    "_extractMcpTabMarker", "_DEFAULT_SESSION", "_pageArrives", "_LINK_WAIT_MS", "_GAVE_NO_PAGE",
     `${extensionParts}
     return {
       _issueTabReceipt,
@@ -185,7 +188,7 @@ function makeExtension() {
     () => {}, () => WINDOW,
     // getTargetTab without a receipt: the session's cached tab, else the tab in front.
     async (_receipt, session) => live(cache(session).tabId) || tabs.find((tab) => tab.active),
-    async () => {}, () => "", "_default", async () => {}, async () => {}
+    async () => {}, () => "", "_default", async (id) => ({ tab: live(id) }), 25000, {}
   );
 
   // What the commands this test does not model through the real handlers do.

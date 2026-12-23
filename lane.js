@@ -14,7 +14,7 @@
  * @typedef {{ command: Command, as: string, at: number, over: boolean, worker?: string, lane?: string }} Run
  *   A command a worker took and has not finished. `as` is the tool's name for it, `at` when it
  *   started, `over` that its caller was answered already: the worker may never finish it.
- * @typedef {{ code: "BUSY" | "ASLEEP" | "MAYBE_RAN" | "PAUSED_BY_USER" | "SITE_ACCESS" | "BLOCKED", ran: "no" | "yes" | "maybe", message: string }} Answer
+ * @typedef {{ code: "BUSY" | "ASLEEP" | "MAYBE_RAN" | "PAUSED_BY_USER" | "SITE_ACCESS" | "BLOCKED" | "PAGE_NOT_OPENED" | "NO_ANSWER_YET" | "NO_PAGE", ran: "no" | "yes" | "maybe", message: string }} Answer
  */
 
 import { pauseText, untilWords } from "./control.js";
@@ -415,7 +415,8 @@ export function lineError({ code, ran, message }, dispatched = false) {
  * An error that says only what broke, with the answer in it. Three senders have no codes: a server
  * from before them that holds the bridge port, the steps of a reload, and an extension that did not
  * start a command, because another one holds its tab, because Safari does not let it work on websites
- * or because the person keeps agents out of the site it was for. Any other error comes back as it is.
+ * or because the person keeps agents out of the site it was for, or that found no page in the tab.
+ * Any other error comes back as it is.
  */
 export function withAnswer(error, { type, reads = false }) {
   if (error?.ran) return error;
@@ -435,6 +436,8 @@ export function withAnswer(error, { type, reads = false }) {
   if (/^Not run: /.test(text)) return lineError({ code: "BUSY", ran: "no", message: text });
   if (/^SITE_ACCESS_NEEDED: /.test(text)) return lineError({ code: "SITE_ACCESS", ran: "no", message: `${text} safari_setup tells when it is done.` });
   if (/^BLOCKED: nothing ran/.test(text)) return lineError({ code: "BLOCKED", ran: "no", message: text });
+  const [, noPage, nothing] = /^(PAGE_NOT_OPENED|NO_ANSWER_YET|NO_PAGE): (nothing ran)?/.exec(text) || [];
+  if (noPage) return lineError({ code: noPage, ran: nothing ? "no" : "yes", message: text }, took);
   if (/reload is already in progress|reload handoff is unavailable/.test(text)) {
     return lineError({ code: "BUSY", ran: "no", message: "Nothing ran. The Safari extension is already restarting. Wait a few seconds, then run safari_doctor." });
   }
@@ -443,6 +446,14 @@ export function withAnswer(error, { type, reads = false }) {
   }
   return error;
 }
+
+/** Whether an answer says that the tab has no page: Safari could not open it, it has not come yet, or the address gave none. */
+export const hasNoPage = (error) => /^(?:PAGE_NOT_OPENED|NO_ANSWER_YET|NO_PAGE)$/.test(error?.code || "");
+/**
+ * Whether an answer is the last word, so that nobody tries the same thing through AppleScript: the person
+ * stopped it, or the tab has no page, for AppleScript either.
+ */
+export const isFinal = (error) => hasNoPage(error) || /^(?:PAUSED_BY_USER|SITE_ACCESS|BLOCKED)$/.test(error?.code || "");
 
 // ---------- what the log and safari_doctor say ----------
 

@@ -35,7 +35,7 @@ const CALL = z.object({
 
 const CODES = new Set([
   "USAGE", "BUSY", "ASLEEP", "TAB", "MISS", "TIMEOUT", "THREW", "SYNTAX", "CSP", "MAYBE_RAN", "SCRIPT_RUNNING", "PAUSED_BY_USER", "BLOCKED",
-  "SITE_ACCESS",
+  "SITE_ACCESS", "PAGE_NOT_OPENED", "NO_ANSWER_YET", "NO_PAGE",
 ]);
 // Where an error has none of these, its words say which it is. FAILED is everything else.
 const BY_ITS_WORDS = [

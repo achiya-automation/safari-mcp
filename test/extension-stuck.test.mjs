@@ -197,14 +197,14 @@ test("an attempt that stands still gives its place away, and what it does later 
   await lab.connected();
   await unload(lab);
   let late = 0;
-  safari.loses = (call) => (call === "windows.getAll" && !late++ ? 1500 : undefined);
+  safari.loses = (call) => (call === "windows.getAll" && !late++ ? 4000 : undefined);
   bridge.state.ringsAgain = 60;
   const connects = bridge.state.connects.length;
   const started = Date.now();
   assert.equal((await done(bridge.send("list_tabs"), "a command")).error, null);
-  assert.ok(Date.now() - started < 1400, "the command waited for the late answer");
+  assert.ok(Date.now() - started < 3900, "the command waited for the late answer");
   assert.equal(bridge.state.connects.length, connects + 2);
-  await sleep(1800 - (Date.now() - started)); // the old attempt has its answer now
+  await sleep(4300 - (Date.now() - started)); // the old attempt has its answer now
   assert.equal(bridge.state.connects.length, connects + 2, "the old attempt began again");
   assert.equal(bridge.state.requests.filter(({ path }) => path === "/extension-verified").length, 2, "the old attempt went on");
   assert.equal((await done(bridge.send("list_tabs"), "the next command")).error, null);

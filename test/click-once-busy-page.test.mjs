@@ -129,10 +129,10 @@ test("busy page: one fill, and the reply is the bridge's own", () => withPage({}
   assert.deepEqual(reply, { ok: true, result: "Filled INPUT: 4 chars" });
 }));
 
-test("busy page: a link clicked late still tells the background where to go", () => withPage({}, async (page) => {
+test("busy page: a link clicked late still tells the background where it leads, and what was clicked", () => withPage({}, async (page) => {
   const reply = await page.run(...click("#link"));
   assert.deepEqual(page.seen, ["link click"]);
-  assert.equal(reply.result, "__MCP_NAVIGATE__:http://localhost/next");
+  assert.equal(reply.result, `__MCP_NAVIGATE__:http://localhost/next\nA "${page.window.document.getElementById("link").textContent}"`);
 }));
 
 test("busy page: a disabled button is refused, not clicked by the fallback", () => withPage({}, async (page) => {

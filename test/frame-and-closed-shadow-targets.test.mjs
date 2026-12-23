@@ -151,7 +151,7 @@ function harness({ bridge = "live", frameOf = ["about:blank", "http://127.0.0.1:
 
   const helpers = [
     "_scriptArgs", "_withInjectionDeadline", "sendContentCommand", "execInTab", "execInTabIsolated",
-    "_listedSite", "_askWhoseFrames", "_runInFrames", "_executeInFrames", "_executeAllFrames", "execInFirstMatchingFrameMutating", "_clickFrameAction",
+    "_listedSite", "_askWhoseFrames", "_runInFrames", "_executeInFrames", "_executeAllFrames", "_executeWhereAllowed", "execInFirstMatchingFrameMutating", "_clickFrameAction",
     "_isFrameMiss", "execInAllFrames", "_deepQueryScript",
   ].map(fnSource).join("\n");
   const cases = [
@@ -170,6 +170,7 @@ function harness({ bridge = "live", frameOf = ["about:blank", "http://127.0.0.1:
     _PAGE_SILENT: "the page is not answering",
     _helpersInjected: new Set(),
     _keptOut: keptOut,
+    _REFUSED: /does not have access/,
     _whoseFrame: function _whoseFrame() {},
     waitForTabLoad: async () => {},
     _setSessionTab() {},

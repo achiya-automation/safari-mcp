@@ -334,6 +334,7 @@ test("tab management stays inside each session's window, including last-tab prot
     "_issueTabReceipt",
     "_isTabOwnedBySession",
     "_removeOwnedTab",
+    "_whatANewTabShows",
     `${helpers}
      return {
        list: _listTabsForSession,
@@ -359,6 +360,7 @@ test("tab management stays inside each session's window, including last-tab prot
     async (tab) => `Receipt_${String(tab.id).padEnd(24, "0")}`,
     (sessionId, tabId) => owned.get(sessionId)?.has(tabId) || false,
     async (sessionId, tabId) => owned.get(sessionId)?.delete(tabId),
+    async () => "",
   );
 
   assert.deepEqual((await api.list("session-a")).map((tab) => tab.title), ["A one", "A two"]);

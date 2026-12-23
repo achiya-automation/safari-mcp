@@ -43,6 +43,9 @@ const FAILS = {
   MAYBE_RAN: { ran: "maybe", message: "The page took the script and did not answer." },
   PAUSED_BY_USER: { ran: "no", message: "PAUSED_BY_USER until 14:30. Do not retry." },
   SITE_ACCESS: { ran: "no", message: "SITE_ACCESS_NEEDED: click did not start. Ask the person at this Mac." },
+  PAGE_NOT_OPENED: { ran: "yes", message: "PAGE_NOT_OPENED: Safari could not open https://shop.test/ and shows a page of its own there." },
+  NO_ANSWER_YET: { ran: "no", message: "NO_ANSWER_YET: nothing ran. No page has come from https://shop.test yet." },
+  NO_PAGE: { ran: "no", message: "NO_PAGE: nothing ran. This tab is blank." },
   THREW: { ran: "yes", message: "The script threw Error: no" },
   TIMEOUT: { ran: "yes", message: "The text did not come." },
 };

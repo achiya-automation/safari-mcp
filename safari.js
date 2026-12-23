@@ -29,7 +29,7 @@ import { allowUserTabs } from "./ownership-state.js";
 import { safariWindows, oneAtATime, sayWhatHappened, unproven, behind } from "./native-window.js";
 import { blockedBy, shownInside } from "./blocked-hosts.js";
 import { doctorReport } from "./doctor.js";
-import { EXTENSION_ONLY, needsMacPermission } from "./extension-only.js";
+import { EXTENSION_ONLY, needsMacPermission, STARTER } from "./extension-only.js";
 export { EXTENSION_ONLY, needsMacPermission };
 // Extension bridge is handled by index.js (WebSocket server on port 9223)
 
@@ -238,7 +238,7 @@ async function isSafariRunning() {
 }
 
 function safariNotRunningError() {
-  return new Error("Safari is not running. Open Safari manually before using Safari MCP tools.");
+  return new Error("Safari is closed, and this step does not open it. Open Safari, then repeat the call.");
 }
 
 // ========== CLIPBOARD LOCK ==========
@@ -2599,6 +2599,13 @@ function _injectHelpersAfterLoad(idx, win) {
     .catch((err) => console.error(`[Safari MCP] background helper injection skipped: ${err.message}`));
 }
 
+// In a page: what is to be told of a document without elements, or null. Safari shows a PDF in a document of its
+// own, which holds none of its words, only its style. One that is only data (XML, a picture in SVG) has its source.
+const _SHOWS_PDF = "[This tab shows a PDF, not a page, and its text cannot be read here. safari_screenshot with exact: true takes a picture of the part in view.]";
+const _SHOWS_DATA = "[This is a file of data (XML), not a page with elements. safari_read_page gives its text.]";
+const _SHOWS_NOTHING_YET = "[The page is still coming and has no content yet. Take the snapshot again in a moment.]";
+const _NO_ELEMENTS_JS = `(document.contentType==='application/pdf'?'${_SHOWS_PDF}':document.body||document.documentElement instanceof HTMLElement?null:new XMLSerializer().serializeToString(document))`;
+
 // Poll document.readyState from the Node side and return {title,url[,text]} once the
 // page settles. `do JavaScript` returns immediately and never awaits an async IIFE
 // (see _evaluateAsync), so any in-page `await` loop is fire-and-forget — page-load
@@ -2608,7 +2615,7 @@ function _injectHelpersAfterLoad(idx, win) {
 // and the window's fingerprint stands in for the marker for one poll at most.
 async function _pollReadyAndRead(tab, { maxLength } = {}) {
   const readExpr = maxLength != null
-    ? `JSON.stringify({title:document.title,url:location.href,text:document.body?document.body.innerText.substring(0,${Number(maxLength)}):''})`
+    ? `JSON.stringify({title:document.title,url:location.href,text:(${_NO_ELEMENTS_JS}||(document.body?document.body.innerText:'')).substring(0,${Number(maxLength)})})`
     : `JSON.stringify({title:document.title,url:location.href})`;
   let result = '{}';
   for (let poll = 0; poll < 60; poll++) {
@@ -2695,8 +2702,9 @@ export async function readPage({ selector, maxLength = 50000 } = {}) {
   const readOnce = () => runJS(
     `(function(){
       var max=${Number(maxLength)};
-      var t=document.body.innerText||'';
-      if(t.replace(/\\s/g,'').length<20){
+      var whole=${_NO_ELEMENTS_JS};
+      var t=whole||(document.body?document.body.innerText:'')||'';
+      if(!whole&&document.body&&t.replace(/\\s/g,'').length<20){
         var parts=[];
         var w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,null);
         var n;
@@ -4682,7 +4690,7 @@ export function domShotScript({ fullPage = false, selector = null, most = 8000, 
 
 // The page was asked and could not: asking it once more, another way, would only take as long again.
 function _notDrawn(message, how) {
-  const instead = _orShown(how);
+  const instead = _orShown(how) || (how.drawn === "locked" ? " Safari can take the picture once the screen is unlocked." : "");
   return Object.assign(new Error(instead ? `${message}.${instead}` : message), { notDrawn: true });
 }
 
@@ -4696,8 +4704,9 @@ function _notDrawn(message, how) {
 // `most` is how much of a long page is drawn. `how` says why the page is drawn (see _pictured), and
 // hears when that was not all of it.
 export async function domScreenshot({ fullPage = false, selector = null, most = 8000, how = {}, timeoutMs = 45000, run = runJS, runLarge = runJSLarge } = {}) {
-  const ready = await run(`(function(){return !!window[${JSON.stringify(_SHOT_KEY)}]})()`);
-  if (String(ready) !== "true") {
+  const ready = String(await run(`(function(){var d=document;return d.contentType==='application/pdf'?'a PDF':d.body||d.documentElement instanceof HTMLElement?!!window[${JSON.stringify(_SHOT_KEY)}]:'a file'})()`));
+  if (ready.startsWith("a ")) throw _notDrawn(`this tab shows ${ready}, not a page, and only a page can draw itself`, how);
+  if (ready !== "true") {
     if (!_html2canvasSource) {
       const require = createRequire(import.meta.url);
       // The package exports only its module entries; the browser build sits beside them.
@@ -4728,6 +4737,8 @@ export async function domScreenshot({ fullPage = false, selector = null, most = 
     }
     if (shot.state === "empty" && selector) return `Element has no visible area: ${selector}`;
     if (shot.state === "empty") throw _notDrawn("the page could not draw itself: it has no size", how);
+    // Its site serves it in a sandbox, where it may not even read the copy of itself that it draws from.
+    if (shot.state === "error" && /^Sandbox access violation/.test(shot.error)) throw _notDrawn("this page is sealed by its site (sandbox), and a sealed page cannot draw itself", how);
     if (shot.state === "error") throw _notDrawn(`the page could not draw itself: ${shot.error}`, how);
   }
   throw _notDrawn("the page did not finish drawing itself in time", how);
@@ -4880,7 +4891,7 @@ async function _screenshotFronted({ fullPage }) {
       }
     }
 
-    throw new Error("screencapture failed — Screen Recording permission may have been lost. Grant permission in System Settings → Privacy & Security → Screen & System Audio Recording, then restart Safari.");
+    throw new Error("screencapture failed — macOS may not allow Safari MCP to record the screen. The person at the Mac can allow it in System Settings > Privacy & Security > Screen & System Audio Recording: " + STARTER + ". Then quit that program and open it again.");
   } finally {
     await unlink(tmpFile).catch(() => {});
   }
@@ -6494,6 +6505,8 @@ export async function takeSnapshot({ selector, _gen } = {}) {
   const result = await runJS(
     `(function(){
       ${PAGE_FIELD_JS}
+      if (document.contentType === 'application/pdf') return '${_SHOWS_PDF}';
+      if (!document.body && !(document.documentElement instanceof HTMLElement)) return '${_SHOWS_DATA}';
       var gen = ${gen};
       var id = 0;
       var lines = [];
@@ -6636,7 +6649,7 @@ export async function takeSnapshot({ selector, _gen } = {}) {
       }
 
       var root = ${root};
-      if (!root) return 'Element not found';
+      if (!root) return '${selector ? `Element not found: ${escJsSingleQuote(selector)}` : _SHOWS_NOTHING_YET}';
       walk(root, 0);
       return lines.join('\\n');
     })()`
@@ -7208,7 +7221,7 @@ export async function extractMeta() {
       meta.canonical = (document.querySelector('link[rel="canonical"]') || {}).href || '';
       meta.robots = (document.querySelector('meta[name="robots"]') || {}).content || '';
       meta.viewport = (document.querySelector('meta[name="viewport"]') || {}).content || '';
-      meta.charset = (document.querySelector('meta[charset]') || {}).getAttribute('charset') || document.characterSet;
+      meta.charset = document.querySelector('meta[charset]')?.getAttribute('charset') || document.characterSet;
       meta.language = document.documentElement.lang || '';
       meta.og = {};
       document.querySelectorAll('meta[property^="og:"]').forEach(function(m) {
@@ -7656,12 +7669,14 @@ export async function navigateAndRead(url, { maxLength = 50000 } = {}) {
   return navResult;
 }
 
-// Click + wait for navigation or element — common after clicking a link/button
+// Click, then wait for the page or for an element of it. AppleScript's way: with the extension, index.js clicks and
+// waits as safari_click_and_read and safari_wait_for do.
 export async function clickAndWait({ selector, text, waitFor: waitSelector, timeout = 10000 }) {
   const esc = (s) => escJsSingleQuote(s);
   const safeSel = selector ? esc(selector) : "";
   const safeText = text ? esc(text) : "";
   const safeWait = waitSelector ? esc(waitSelector) : "";
+  if (text && !selector) await ensureHelpers();
   const tab = await _sessionTab('clickAndWait');
   // Step 1: find + click — fully synchronous, so it runs inside one `do JavaScript`, which runs it
   // only in a page that still carries the session's marker (_inTab).
@@ -7671,11 +7686,9 @@ export async function clickAndWait({ selector, text, waitFor: waitSelector, time
     `(function(){
       var el;
       ${safeSel ? `el = document.querySelector('${safeSel}');` : ""}
-      ${safeText && !safeSel ? `
-        el = [...document.querySelectorAll('a,button,[role=button],label,[onclick]')].find(function(e){return e.textContent.trim().includes('${safeText}');});
-        if(!el) el = [...document.querySelectorAll('*')].filter(function(e){var r=e.getBoundingClientRect();return r.width>0&&r.height>0&&e.textContent.trim().includes('${safeText}');}).sort(function(a,b){return a.textContent.length-b.textContent.length;})[0];
-      ` : ""}
-      if(!el) return JSON.stringify({error:'Element not found'});
+      ${safeText && !safeSel ? `el = mcpFindText('${safeText}',true)||mcpFindText('${safeText}',false);` : ""}
+      if(!el) return JSON.stringify({error:'Element not found: ${safeSel || safeText}'});
+      if(el.disabled) return JSON.stringify({error:'Element is DISABLED \u2014 cannot click: ${safeSel || safeText}'});
       el.scrollIntoView({block:'center'});
       el.click();
       return JSON.stringify({clicked:el.tagName+' "'+el.textContent.trim().substring(0,50)+'"'});

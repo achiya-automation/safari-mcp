@@ -47,6 +47,8 @@ const extensionParts = [
   // _resolveReceiptTab, _addOwnedTab, _removeOwnedTab and the ownership predicates.
   between(background, "async function _resolveReceiptTab(", "\n// The browser-run epoch lives"),
   between(background, "const _readOnlyCommands = new Set([", "\n]);") + "\n]);",
+  between(background, "const _NO_PAGE_YET = ", "\nconst _PAGE_COMES_MS"),
+  between(background, "const _NEEDS_NO_PAGE = new Set([", "\n]);") + "\n]);",
 ].join("\n");
 const preflight = between(background, "  // Receipt-based targeting depends on durable ownership state", "\n  switch (type) {");
 const getTabReceiptCase = between(background, '    case "get_tab_receipt": {', "\n\n    // Which WINDOW holds");
@@ -120,8 +122,8 @@ for (const [where, movedTo] of [
     const { id, receipt } = await ext.open("geo", "https://claude.ai/new");
     ext.live(id).url = movedTo;
 
-    // The tab still takes no page command on its new origin.
-    await assert.rejects(ext.send("click", { receipt, sessionId: "geo" }), /not valid for this origin/);
+    // The tab still takes no page command there: where it is, or as it has no page to give it to.
+    await assert.rejects(ext.send("click", { receipt, sessionId: "geo" }), movedTo ? /not valid for this origin/ : /it has no page yet/);
     assert.deepEqual(ext.ran, []);
 
     assert.equal(await ext.send("close_tab", { receipt, sessionId: "geo" }), "Tab closed");
@@ -169,6 +171,6 @@ test("a receipt minted on a web origin still takes no page command once its tab 
   const ext = makeExtension();
   const { id, receipt } = await ext.open("geo", "https://shop.example/cart");
   ext.live(id).url = undefined;
-  await assert.rejects(ext.send("click", { receipt, sessionId: "geo" }), /not valid for this origin/);
+  await assert.rejects(ext.send("click", { receipt, sessionId: "geo" }), /it has no page yet/);
   assert.deepEqual(ext.ran, []);
 });
