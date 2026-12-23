@@ -10,7 +10,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,6 +17,7 @@ import vm from "node:vm";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { freePort } from "./free-port.mjs";
 
 const CHECKOUT = fileURLToPath(new URL("..", import.meta.url));
 const background = readFileSync(join(CHECKOUT, "extension/background.js"), "utf8");
@@ -397,14 +397,6 @@ async function evaluateFor(safari, payload) {
 }
 
 // ---------- the server ----------
-
-async function freePort() {
-  const probe = createServer();
-  await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
-  const { port } = probe.address();
-  await new Promise((resolve) => probe.close(resolve));
-  return port;
-}
 
 const STAND_INS = ["osascript", "pgrep", "open", "ioreg", "screencapture", "ps", "pbcopy", "pbpaste", "codesign", "sqlite3"];
 

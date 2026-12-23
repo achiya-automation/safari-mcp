@@ -17,8 +17,8 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { readdirSync, readFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { test } from "node:test";
+import { freePort } from "./free-port.mjs";
 
 test("no test starts a server on the production bridge ports", () => {
   // `npm test` in any session could otherwise take 9224 while the LaunchAgent daemon
@@ -32,16 +32,6 @@ test("no test starts a server on the production bridge ports", () => {
     assert.match(source, /SAFARI_MCP_BRIDGE_WS_PORT/, `test/${name} spawns index.js on the default WebSocket port`);
   }
 });
-
-async function freePort() {
-  const server = createServer();
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const { port } = /** @type {import("node:net").AddressInfo} */ (server.address());
-  server.close();
-  await once(server, "close");
-  return port;
-}
 
 /** Starts `node index.js` (stdio mode) and collects its stderr. */
 function startServer(env) {

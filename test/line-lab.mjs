@@ -8,13 +8,15 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import * as lane from "../lane.js";
+import { freePort } from "./free-port.mjs";
+
+export { freePort };
 
 const CHECKOUT = fileURLToPath(new URL("..", import.meta.url));
 const STAND_INS = ["osascript", "pgrep", "open", "ps", "ioreg", "screencapture", "pbcopy", "pbpaste", "sqlite3"];
@@ -55,14 +57,6 @@ function call(port, method, path, headers = {}, body = undefined) {
     gone = () => req.destroy();
   });
   return Object.assign(reply, { gone });
-}
-
-export async function freePort() {
-  const probe = createServer();
-  await new Promise((resolve) => { probe.listen(0, "127.0.0.1", resolve); });
-  const { port } = /** @type {import("node:net").AddressInfo} */ (probe.address());
-  await new Promise((resolve) => { probe.close(resolve); });
-  return port;
 }
 
 /** A copy of the server and its stand-ins, made once for all the tests of a file. */

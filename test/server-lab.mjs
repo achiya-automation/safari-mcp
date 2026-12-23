@@ -5,9 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -15,18 +13,11 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { hmacHex, requestProofMessage, serverProofMessage } from "../bridge-challenge.js";
 import { EXTENSION_ID } from "../setup.js";
 import { SAFARI_EXTENSION_STORAGE_GLOB } from "../worker-ledger.js";
+import { freePort } from "./free-port.mjs";
+
+export { freePort };
 
 const PROTOCOL = readFileSync(new URL("../index.js", import.meta.url), "utf8").match(/EXTENSION_BRIDGE_PROTOCOL = "([^"]+)"/)[1];
-
-export async function freePort() {
-  const server = createServer();
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const { port } = /** @type {import("node:net").AddressInfo} */ (server.address());
-  server.close();
-  await once(server, "close");
-  return port;
-}
 
 export async function until(what, condition, timeoutMs = 15_000) {
   const deadline = Date.now() + timeoutMs;

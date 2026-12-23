@@ -11,12 +11,12 @@ import {
   copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { request } from "node:http";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { freePort } from "./free-port.mjs";
 
 const CHECKOUT = fileURLToPath(new URL("..", import.meta.url));
 const PROTOCOL = readFileSync(join(CHECKOUT, "index.js"), "utf8").match(/EXTENSION_BRIDGE_PROTOCOL = "([^"]+)"/)[1];
@@ -149,14 +149,6 @@ function call(port, method, path, headers = {}, body = undefined) {
     gone = () => req.destroy();
   });
   return Object.assign(reply, { gone });
-}
-
-async function freePort() {
-  const probe = createServer();
-  await new Promise((resolve) => { probe.listen(0, "127.0.0.1", resolve); });
-  const { port } = /** @type {import("node:net").AddressInfo} */ (probe.address());
-  await new Promise((resolve) => { probe.close(resolve); });
-  return port;
 }
 
 function runs(pid) {

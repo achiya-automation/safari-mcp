@@ -5,7 +5,6 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +12,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { hmacHex, requestProofMessage, serverProofMessage } from "../bridge-challenge.js";
 import { controlKey } from "../control.js";
+import { freePort } from "./free-port.mjs";
+
+export { freePort };
 
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
@@ -90,14 +92,6 @@ export function makeMac() {
     called: () => (existsSync(join(root, "called")) ? readFileSync(join(root, "called"), "utf8").split("\x1e").slice(0, -1) : []),
     remove: () => rmSync(root, { recursive: true, force: true, maxRetries: 3 }),
   };
-}
-
-export async function freePort() {
-  const probe = createServer();
-  await new Promise((resolve) => { probe.listen(0, "127.0.0.1", resolve); });
-  const { port } = /** @type {import("node:net").AddressInfo} */ (probe.address());
-  await new Promise((resolve) => { probe.close(resolve); });
-  return port;
 }
 
 /**

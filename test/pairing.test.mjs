@@ -12,7 +12,6 @@ import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, statSync, existsSync, writeFileSync, rmSync, chmodSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -22,6 +21,7 @@ import {
   PAIRING_TTL_MS,
 } from "../pairing.js";
 import { fakeBrowser, fakeServer, popover } from "./face-harness.mjs";
+import { freePort } from "./free-port.mjs";
 import "./ask-once.mjs";
 
 const tempFile = () => join(mkdtempSync(join(tmpdir(), "safari-mcp-pairing-")), "pairing");
@@ -482,16 +482,6 @@ test("a local build embeds this Mac's token; a release build embeds none", () =>
   });
   assert.equal(existsSync(local.resource), false);
 });
-
-async function freePort() {
-  const server = createServer();
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const { port } = /** @type {import("node:net").AddressInfo} */ (server.address());
-  server.close();
-  await once(server, "close");
-  return port;
-}
 
 test("the CLI's code buys the bridge token once, and only from an extension origin", { timeout: 45_000 }, async () => {
   const home = mkdtempSync(join(tmpdir(), "safari-mcp-pair-home-"));
