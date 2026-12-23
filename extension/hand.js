@@ -222,6 +222,25 @@ function mcpHand(order) {
     return () => press(el);
   }
 
+  // Where a person's click leaves the caret: behind the text. focus() by itself puts it before the text of a text area and
+  // of an editor, and marks all of a field that nobody has been in, so the next key wiped it. A caret or a selection that
+  // the page or the agent has put there stays. (type_text in background.js does the same.)
+  function takeFocus(el) {
+    let field = el;
+    while (field.isContentEditable && field.parentElement?.isContentEditable) field = field.parentElement;
+    const caret = el.ownerDocument.defaultView.getSelection(), editor = field.isContentEditable;
+    let held = el.ownerDocument.activeElement;
+    for (let within; (within = held && shadowOf(held)?.activeElement);) held = within;
+    if (held !== field) {
+      const fresh = editor ? !field.contains(caret.focusNode) : field.selectionEnd === 0;
+      if (fresh && !editor) field.setSelectionRange(field.value.length, field.value.length);
+      field.focus({ preventScroll: true });
+      // These two do not tell where their caret is.
+      if (editor ? fresh : /^(?:email|number)$/.test(field.type)) caret.modify("move", "forward", "documentboundary");
+    }
+    if (field !== el && !el.contains(caret.focusNode)) { caret.selectAllChildren(el); caret.collapseToEnd(); }
+  }
+
   function press(el) {
     const page = el.ownerDocument, view = page.defaultView;
     const rect = reach(el);
@@ -254,7 +273,7 @@ function mcpHand(order) {
     mouse("mousemove");
     pointer("pointerdown", 1, 0.5);
     mouse("mousedown", 1);
-    try { el.focus({ preventScroll: true }); } catch (_) {}
+    try { takeFocus(el); } catch (_) {}
     pointer("pointerup");
     mouse("mouseup");
 
@@ -297,6 +316,7 @@ function mcpHand(order) {
 
   if (order.do === "find") return { el: find() };
   if (order.do === "reach") return { rect: reach(order.el) };
+  if (order.do === "focus") return takeFocus(order.el);
   if (order.probe) {
     const el = find();
     if (!el) return false;

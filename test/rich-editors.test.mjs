@@ -95,6 +95,8 @@ function extension(html, { url = "https://social.example/", frame = "", bridge =
   const open = (body, at) => new JSDOM(`<!doctype html><body>${body}</body>`, { url: at, runScripts: "outside-only", pretendToBeVisual: true }).window;
   const top = open(html, url), inner = open(frame, "https://frame.example/");
   for (const window of [top, inner]) editable(window);
+  // To the end of the text: the only move of the caret that is asked for here, and jsdom knows none.
+  for (const { Selection, document } of [top, inner]) Selection.prototype.modify = function () { this.collapse(document.activeElement, document.activeElement.childNodes.length); };
   top.browser = {
     runtime: { connect: () => ({ postMessage() {}, disconnect() {}, onDisconnect: { addListener() {} } }), onMessage: { addListener() {}, removeListener() {} }, sendMessage: async () => ({}) },
     storage: { local: { get: async () => ({ mcpEnabled: false }), set: async () => {} }, onChanged: { addListener() {}, removeListener() {} } },

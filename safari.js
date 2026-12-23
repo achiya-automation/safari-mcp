@@ -4013,8 +4013,18 @@ export async function typeText({ text, selector, ref }) {
     const sel = escJsSingleQuote(selector);
     // A field that is not there must not pass the text to whatever has focus: that could be
     // a chat box or another form. The extension's type_text refuses the same way.
-    const focused = await runJS(`(function(){var el=document.querySelector('${sel}');if(!el)return 'missing';el.focus();return 'ok';})()`);
+    // The caret goes behind the text, and one that is there stays: takeFocus in extension/hand.js.
+    const focused = await runJS(`(function(){var el=document.querySelector('${sel}');if(!el)return 'missing';` +
+      `var f=el;while(f.isContentEditable&&f.parentElement&&f.parentElement.isContentEditable)f=f.parentElement;` +
+      `var c=getSelection(),ed=f.isContentEditable,was=document.activeElement;` +
+      `if(was!==f){var fresh=ed?!f.contains(c.focusNode):f.selectionEnd===0;if(fresh&&!ed)f.setSelectionRange(f.value.length,f.value.length);` +
+      `f.focus();if(ed?fresh:/^(email|number)$/.test(f.type))c.modify('move','forward','documentboundary');}` +
+      `if(f!==el&&!el.contains(c.focusNode)){c.selectAllChildren(el);c.collapseToEnd();}` +
+      `var now=document.activeElement;return now===was&&now!==f&&!el.contains(now)?'elsewhere':'ok';})()`);
     if (focused === 'missing') return `Element not found: ${selector}`;
+    if (focused === 'elsewhere') {
+      return `Nothing was typed: ${selector} is not a field and has none that got the caret. Name the field itself, or press what opens it with safari_click`;
+    }
     // Quick poll for focus to settle (was 200ms fixed sleep)
     await new Promise((r) => setTimeout(r, 30));
   }

@@ -5659,6 +5659,19 @@ function _typeText(text, selector, probe) {
     for (let within; (within = shadowOf(it)?.activeElement);) it = within;
     return it;
   };
+  // As a click does it: takeFocus in hand.js, where it says why.
+  const takeFocus = (el) => {
+    let field = el;
+    while (field.isContentEditable && field.parentElement?.isContentEditable) field = field.parentElement;
+    const caret = getSelection(), editor = field.isContentEditable;
+    if (held() !== field) {
+      const fresh = editor ? !field.contains(caret.focusNode) : field.selectionEnd === 0;
+      if (fresh && !editor) field.setSelectionRange(field.value.length, field.value.length);
+      field.focus();
+      if (editor ? fresh : /^(?:email|number)$/.test(field.type)) caret.modify("move", "forward", "documentboundary");
+    }
+    if (field !== el && !el.contains(caret.focusNode)) { caret.selectAllChildren(el); caret.collapseToEnd(); }
+  };
   if (selector) document.dispatchEvent(new InputEvent("__mcp_ref", { data: selector, cancelable: true }));
   let at = selector ? inside(document) : held();
   if (probe) {
@@ -5670,8 +5683,17 @@ function _typeText(text, selector, probe) {
   }
   if (!at) return "Element not found: " + selector;
   if (selector) {
-    at.focus();
+    const named = at, was = held();
+    takeFocus(named);
     at = held();
+    const has = (whole, part) => {
+      for (; part; part = part.parentElement || part.getRootNode().host) if (part === whole) return true;
+      return false;
+    };
+    // The focus stayed where it was: what is typed would go into a field that nobody named.
+    if (at === was && !has(named, at) && !(at.isContentEditable && has(at, named))) {
+      return `Nothing was typed: ${selector} is not a field and has none that got the caret. Name the field itself, or press what opens it with safari_click`;
+    }
   } else if (/^I?FRAME$/.test(at.tagName)) return "__MCP_FOCUS_IN_FRAME__"; // nothing that is typed here goes in there
 
   // macOS makes curly quotes and long dashes out of what somebody types, wherever the spelling is checked. A search,
