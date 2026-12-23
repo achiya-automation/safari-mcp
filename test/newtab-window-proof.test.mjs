@@ -43,6 +43,7 @@ import * as extensionOnly from "../extension-only.js";
 import { escAppleScriptString } from "../injected-escape.js";
 import { PAGE_SUBMIT_JS } from "../submit-form.js";
 import { fillFields } from "../fill-fields.js";
+import { goToText, lookForText } from "../scroll-to-text.js";
 import {
   answerCreationScript, answerMarkerScan, answerTabScript, isMarkerScan, isTabScript, scriptWindowRef,
 } from "./fake-safari-scripts.mjs";
@@ -261,7 +262,7 @@ function loadSafari(app, { fast = app.run } = {}) {
     execFileAsync: async (_cmd, [path]) => ({ stdout: await app.run(files.get(path)) }),
     tmpdir: () => "/tmp", join: (...parts) => parts.join("/"),
     _focusGuardActive: true, _helperGetFrontApp: async () => null, restoreFocusIfStolen: async () => {},
-    _mayAct: async () => {}, ...extensionOnly, PAGE_SUBMIT_JS, fillFields, _editorOfOurs: null,
+    _mayAct: async () => {}, ...extensionOnly, PAGE_SUBMIT_JS, fillFields, goToText, lookForText, _editorOfOurs: null,
   };
   return new Function(
     "AsyncLocalStorage", "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
@@ -422,7 +423,7 @@ const LOADS = [
   { name: "clickAndWait", when: "while it waits for an element", after: /set wid to/, run: (s) => s.clickAndWait({ selector: "#go", waitFor: "#go" }), lands: NEXT, ran: /document\.querySelector\('#go'\)\?'1':''/ },
   { name: "fillAndSubmit", when: "right after it submits", after: /__mcpSubmitFields\(/, run: (s) => s.fillAndSubmit({ fields: {}, submitSelector: "#go" }), lands: NEXT },
   { name: "fillAndSubmit", when: "right after the marker scan", after: /set wid to/, run: (s) => s.fillAndSubmit({ fields: {}, submitSelector: "#go" }), lands: NEXT },
-  { name: "scrollToElement", when: "right after the marker scan", after: /set wid to/, run: (s) => s.scrollToElement({ text: "nowhere" }), lands: DEST, ran: /SCROLL:/, loads: false },
+  { name: "scrollToElement", when: "right after the marker scan", after: /set wid to/, run: (s) => s.scrollToElement({ text: "nowhere", timeout: 1 }), lands: DEST, ran: /function lookForText\(/, loads: false },
 ];
 for (const step of LOADS) {
   test(`${step.name} keeps its steps in the session's tab when another window comes to the front ${step.when}`, async () => {
@@ -925,7 +926,7 @@ const STEPS = [
   { name: "goForward", write: /history\.forward\(\)/, run: (s) => s.goForward(), lands: NEXT, extra: { forward: [NEXT] } },
   { name: "clickAndWait", write: /el\.click\(\);/, run: (s) => s.clickAndWait({ selector: "#go" }), lands: NEXT },
   { name: "fillAndSubmit", write: /__mcpSubmitFields\(/, run: (s) => s.fillAndSubmit({ fields: {}, submitSelector: "#go" }), lands: NEXT },
-  { name: "scrollToElement", write: null, run: (s) => s.scrollToElement({ text: "nowhere" }), lands: DEST },
+  { name: "scrollToElement", write: null, run: (s) => s.scrollToElement({ text: "nowhere", timeout: 1 }), lands: DEST },
 ];
 for (const step of STEPS) {
   test(`${step.name} follows the session's tab by the marker when the user opens a tab before it right after the scan`, async () => {
@@ -1079,7 +1080,7 @@ test("navigateAndRead sets no URL in a tab that took the session's place before 
 
 test("scrollToElement scrolls no tab that took the session's place after its first step", async () => {
   const { app, s, ours, before } = withOwnTab();
-  once(app, /SCROLL:/, () => {
+  once(app, /function lookForText\(/, () => {
     tabsOf(app, MINE).pop();
     tabsOf(app, MINE).push(userTab(app, "https://other.example.org/"));
   });
