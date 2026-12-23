@@ -7700,6 +7700,7 @@ export async function fillAndSubmit({ fields, submitSelector }) {
   tab.since = since;
   const selectors = Array.from(fields, (field) => field.selector);
   const press = async () => {
+    await _mayAct(); // the fields are filled by now: a pause that began meanwhile keeps them from being sent
     const answer = await _inTab(tab,
       `(function(){${PAGE_SUBMIT_JS}return __mcpSubmitFields(${JSON.stringify(selectors)},${JSON.stringify(submitSelector || "")});})()`,
       { markerOnly: true, timeout: 15000 }

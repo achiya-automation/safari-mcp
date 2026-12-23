@@ -202,3 +202,14 @@ test("fields inside a web component are sent by the form around it, or by the bu
   const outside = await submit(`${HEADER}<div><my-part></my-part><button id="next">Next</button></div>`, ["#inner"], withInside(`<input id="inner">`));
   assert.deepEqual(outside.pressed, ["next"]);
 });
+
+test("a pause that begins while the fields are filled keeps the form from being sent", async () => {
+  const { document, tools } = pageLab(LOGIN, ["fillAndSubmit", "setPauseCheck"]);
+  const sent = [];
+  let paused = false;
+  document.addEventListener("submit", (event) => { event.preventDefault(); sent.push(event.target.id); });
+  document.getElementById("pass").addEventListener("change", () => { paused = true; });
+  await tools.setPauseCheck(async () => { if (paused) throw new Error("paused"); });
+  await assert.rejects(tools.fillAndSubmit({ fields: ["#user", "#pass"].map((selector) => ({ selector, value: "x" })) }), /^Error: paused$/);
+  assert.deepEqual([document.getElementById("pass").value, sent], ["x", []]);
+});
