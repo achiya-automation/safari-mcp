@@ -61,3 +61,16 @@ test("a double click is two presses, and the pointer enters what is around the e
       "mouseenter #menu", "mouseenter #item", "mouseenter #link"]);
   });
 });
+
+test("a double click leaves the field before, as a press does, and one that the page cancels does not", async () => {
+  await inEveryWay(`<input id="mail"><div id="cell" tabindex="-1">Total</div><button id="bold">B</button>`, async (lab) => {
+    lab.$("#bold").addEventListener("mousedown", (event) => event.preventDefault());
+    const { activeElement } = Object.getOwnPropertyDescriptors(lab.window.Document.prototype);
+    const held = () => (lab.$("#mail").getRootNode().activeElement || activeElement.get.call(lab.window.document)).id;
+    for (const [pressed, wanted] of [["#bold", "mail"], ["#cell", "cell"]]) {
+      await lab.run("fill", { selector: "#mail", value: "x" });
+      await lab.run("double_click", { selector: pressed });
+      assert.equal(held(), wanted, pressed);
+    }
+  });
+});

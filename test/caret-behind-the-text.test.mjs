@@ -46,6 +46,20 @@ test("a caret and a selection that the page has set stay, and a paragraph gets t
   }, ["the bridge", "a frame", "AppleScript"]);
 });
 
+// The press lands on the word in the middle of the text. What is typed next belongs behind what the agent has named.
+test("a press that lands on a word leaves the caret behind the text of what was named", async () => {
+  const text = `<input id="mail"><div id="doc" contenteditable tabindex="0" data-box="0 0 300 100"><p id="first" data-box="0 0 300 100">One <b id="word" data-box="100 40 100 20">dear</b> day.</p> <p>Two.</p></div>`;
+  for (const [named, wanted] of [["#doc", "One dear day. Two.!"], ["#first", "One dear day.! Two."], ["#word", "One dear! day. Two."]]) {
+    await inEveryWay(text, async (lab, way) => {
+      likeAMac(lab.window);
+      await lab.run("fill", { selector: "#mail", value: "x" });
+      await lab.run("click", { selector: named });
+      await lab.run("type_text", { text: "!" });
+      assert.equal(holds(lab, "#doc"), wanted, `${named}, ${way}`);
+    }, ["the bridge", "AppleScript"]);
+  }
+});
+
 test("an editor that is the whole of its frame is typed into, by its name and where the caret is", async () => {
   await inEveryWay("<p>Hello</p>", async (lab) => {
     likeAMac(lab.window);

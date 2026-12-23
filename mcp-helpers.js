@@ -83,6 +83,11 @@ if (window.__mcpVersion !== 12) {
   window.mcpResolveTarget = function(el) {
     var base = window.mcpPickActionable(el) || el;
     if (!base) return null;
+    // In an editor the press goes to what was named, one paragraph of it, and not to the middle of the whole text.
+    if (base !== el && el.isContentEditable && base.isContentEditable) {
+      try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
+      return el;
+    }
     // A form control stays the target. A consent checkbox's label often wraps a policy link,
     // and the probe points below can land on that link (or on the label around a hidden
     // input), so the click would follow the link instead of toggling the box.
