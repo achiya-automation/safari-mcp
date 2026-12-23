@@ -16,7 +16,8 @@ import { PAGE_WORDS_JS, buttonMeans } from "./button-words.js";
 
 /**
  * Presses the button that sends the fields of `selectors`, or the one that is `named`. The answer has `clicked`, what was
- * pressed, with `held` when the browser holds the form back; or `no`, why nothing was, with `off` when the button is disabled.
+ * pressed, with `held` when the browser holds the form back and `left` for the fields that stand in another form; or `no`,
+ * why nothing was, with `off` when the button is disabled, and `turned` when it was on before the fields were filled.
  */
 export function submitFields(selectors, named) {
   const told = (el) => `${el.tagName} "${buttonWords(el)}"`;
@@ -78,7 +79,7 @@ export function submitFields(selectors, named) {
     if (group.length > 1 && !among.length) return no(`the submitSelector ${named} fits more than one: ${list(group)}`);
     if (among.length < 2) return pressNamed(among[0] || oneMatch(named));
   }
-  if (!last) return no(selectors.length ? "the filled fields are in a frame of another site, or gone from the page" : "no field was given");
+  if (!last) return no(selectors.length ? "the filled fields are gone from the page" : "no field was given");
 
   /* The words that stand on it. A picture is none, drawn or as a letter of an icon font, nor is what only a screen reader
      gets. Of the fonts only the first counts: "Segoe UI Symbol" stands at the end of many lists. */

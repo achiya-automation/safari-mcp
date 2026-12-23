@@ -535,6 +535,17 @@ test("both of the server's ways to a snapshot step over the numbers that a page 
   assert.equal(await asked("safari_snapshot"), first + 6);
 });
 
+test("a call that names no field is told so, and nothing is sent", async (t) => {
+  const s = await startSafari({ sites: { "https://app.example/": { title: "App", text: "Hello" } } });
+  t.after(() => s.close());
+  const { receipt } = JSON.parse((await s.call("safari_new_tab", { url: "https://app.example/" })).text);
+  for (const [tool, type] of [["safari_fill", "fill"], ["safari_select_option", "select_option"]]) {
+    const { text } = await s.call(tool, { receipt, value: "Dana" });
+    assert.match(text, new RegExp(`Nothing ran\\. ${tool} needs a ref from safari_snapshot, or a selector\\.`));
+    assert.equal(s.safari.sent(type).length, 0);
+  }
+});
+
 test("a snapshot by AppleScript and one by the extension give an element the same ref", async () => {
   const page = open('<button id="a">Save</button><a href="/1">One</a>');
   const { takeSnapshot } = serverOver(page.window);

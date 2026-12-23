@@ -3190,6 +3190,12 @@ function _explicitReceipt(args) {
   return { receipt: token };
 }
 
+/** The selector of what a call names, for a tool that cannot do without. */
+function _aim(tool, args) {
+  if (!args.ref && !args.selector) throw new Error(`Nothing ran. ${tool} needs a ref from safari_snapshot, or a selector.`);
+  return args.ref ? safari.refSelector(args.ref) : args.selector;
+}
+
 // The session's current tab: its receipt, or "" for a tab picked without one (an index
 // switch, a tab opened without a receipt), which the extension resolves from its own
 // cache. No entry means the session has no current tab — it was closed.
@@ -5116,7 +5122,7 @@ server.tool(
     timeout: _AUTO_WAIT_PARAM,
   },
   async (args) => {
-    const selector = args.ref ? safari.refSelector(args.ref) : args.selector;
+    const selector = _aim("safari_fill", args);
     const result = await _autoWait(args, () => extensionOrFallback(
       "fill", { selector, value: args.value, ..._explicitReceipt(args) },
       () => safari.fill(args)
@@ -5162,7 +5168,7 @@ server.tool(
     value: z.string().describe("Option value or visible label to select"),
   },
   async (args) => {
-    const selector = args.ref ? safari.refSelector(args.ref) : args.selector;
+    const selector = _aim("safari_select_option", args);
     return textResult(await extensionOrFallback(
       "select_option", { selector, value: args.value, ..._explicitReceipt(args) },
       () => safari.selectOption(args)
