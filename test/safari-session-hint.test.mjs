@@ -14,7 +14,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   formatSafariSessionHint,
   readSafariSessionHintSync,
@@ -49,6 +49,22 @@ test("Safari not running is no hint, not an error", () => {
   const notRunning = () => { throw Object.assign(new Error("exit 1"), { status: 1 }); };
   assert.equal(readSafariSessionHintSync(notRunning), "");
   assert.equal(readSafariSessionHintSync(() => ""), "", "an empty pgrep answer is no pid");
+});
+
+test("Safari has the same name whatever language the terminal is in", () => {
+  // The real ps, about this process. Every stand-in for it speaks English, so only this one can tell.
+  const run = (file, args, options) => (file.endsWith("pgrep") ? String(process.pid) : execFileSync(file, args, options));
+  const { LC_ALL } = process.env;
+  try {
+    const names = ["C", "he_IL.UTF-8", "fr_FR.UTF-8", "de_DE.UTF-8", "ru_RU.UTF-8", "ja_JP.UTF-8", "zh_CN.UTF-8", "ar_SA.UTF-8"].map((language) => {
+      process.env.LC_ALL = language;
+      return readSafariSessionHintSync(run);
+    });
+    assert.match(names[0], new RegExp(`^${process.pid}:[A-Z][a-z]{2} `), "it is running, so it has a name");
+    assert.deepEqual([...new Set(names)], [names[0]]);
+  } finally {
+    if (LC_ALL === undefined) delete process.env.LC_ALL; else process.env.LC_ALL = LC_ALL;
+  }
 });
 
 const FIRST = "10:Mon Oct 12 07:51:21 2026";
@@ -128,6 +144,26 @@ test("a Mac too busy to answer does not make a running Safari look closed", () =
   mac.alive = new Set();
   mac.t += 60_000;
   assert.equal(mac.current(), "", "and once the process is gone, it is gone");
+});
+
+test("a Mac that did not answer at the very first look has a Safari without a name, not a closed one", () => {
+  const mac = reader({ safari: null });
+  assert.equal(mac.current(), "", "the extension gets no name");
+  assert.equal(mac.current.closed(), false, "and nothing that is under way is given up");
+  mac.t += 1000;
+  mac.safari = FIRST;
+  assert.equal(mac.current(), FIRST);
+  assert.equal(mac.current.closed(), false);
+  mac.alive = new Set();
+  mac.safari = null; // it quits, and the Mac does not say so
+  assert.equal(mac.current.closed(), true, "the process is gone");
+  mac.t += 1000;
+  mac.safari = "";
+  assert.equal(mac.current.closed(), true);
+  mac.t += 1000;
+  mac.safari = SECOND;
+  mac.alive = new Set([77]);
+  assert.equal(mac.current.closed(), false);
 });
 
 test("and no tool takes that Mac for one whose Safari is closed", async () => {

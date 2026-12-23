@@ -203,3 +203,14 @@ test("Safari quits in the middle of a click: the caller hears that, and Safari i
   assert.equal(ran, "maybe");
   assert.deepEqual(mac.done(), []);
 });
+
+test("on a Mac in another language a command that takes a while is not given up, and nobody opens the Safari that is open", async (t) => {
+  const mac = makeMac(t);
+  const { server, worker } = await connected(t, { mac, env: { LC_ALL: "he_IL.UTF-8" } }); // ps writes its dates in Hebrew
+  const click = server.send("click", { selector: "#buy" });
+  const command = await worker.take();
+  await server.secs(3); // long enough for the server to look whether Safari is still there
+  await worker.answer(command, "Clicked");
+  assert.deepEqual(await click, { result: "Clicked" }, server.log());
+  assert.deepEqual(mac.done(), []);
+});

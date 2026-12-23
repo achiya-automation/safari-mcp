@@ -89,7 +89,9 @@ function send(port, call, seconds) {
  */
 function startedBy(pid = process.ppid) {
   try {
-    const line = execFileSync("/bin/ps", ["-o", "ppid=", "-o", "pgid=", "-o", "lstart=", "-p", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    const line = execFileSync("/bin/ps", ["-o", "ppid=", "-o", "pgid=", "-o", "lstart=", "-p", String(pid)], {
+      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, LC_ALL: "C" }, // a script that changes its language is still the same script
+    });
     const [, parent, leader, since] = line.match(/(\d+)\s+(\d+)\s+(.*)/);
     return Number(leader) === pid || Number(parent) <= 1 ? `${pid} since ${since}` : startedBy(Number(parent));
   } catch { return String(pid); }

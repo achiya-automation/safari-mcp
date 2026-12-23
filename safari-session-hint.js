@@ -17,6 +17,10 @@ import { execFileSync } from "node:child_process";
 
 const HINT_RE = /^\d{1,8}:[ -~]{8,40}$/;
 
+// ps writes the start time in the language of the terminal the server was started from. Only the English one fits
+// HINT_RE, and two servers that were started in different languages have to give one Safari one name.
+const IN_ENGLISH = { encoding: "utf8", timeout: 2000, env: { ...process.env, LC_ALL: "C" } };
+
 /**
  * "<pid>:<lstart>" when both are well formed, otherwise "" (the caller sends no hint).
  * @param {unknown} pid
@@ -36,10 +40,10 @@ export function formatSafariSessionHint(pid, lstart) {
  */
 export function readSafariSessionHintSync(run = /** @type {any} */ (execFileSync)) {
   try {
-    const pid = String(run("/usr/bin/pgrep", ["-o", "-x", "Safari"], { encoding: "utf8", timeout: 2000 }))
+    const pid = String(run("/usr/bin/pgrep", ["-o", "-x", "Safari"], IN_ENGLISH))
       .trim().split("\n")[0];
     if (!/^\d+$/.test(pid)) return "";
-    const lstart = run("/bin/ps", ["-o", "lstart=", "-p", pid], { encoding: "utf8", timeout: 2000 });
+    const lstart = run("/bin/ps", ["-o", "lstart=", "-p", pid], IN_ENGLISH);
     return formatSafariSessionHint(pid, lstart);
   } catch (err) {
     return /** @type {any} */ (err)?.status === 1 ? "" : null; // pgrep exits 1 when Safari is not running
@@ -63,6 +67,9 @@ export function processExists(pid) {
  * after Safari relaunches already carries the new identity, and once in `refreshMs` in case its
  * id was handed to another program. With no process to check (Safari is closed, or the id cannot
  * be asked about) they run at most once in `ttlMs`.
+ *
+ * No identity does not mean that Safari is closed: the Mac may not have said, at a first look too.
+ * `closed()` is for whoever has to know that.
  */
 export function createSafariSessionHintReader({
   ttlMs = 1000,
@@ -74,17 +81,25 @@ export function createSafariSessionHintReader({
   let value = "";
   let at = -Infinity;
   let checkable = false; // the process of `value` answered when it was read
+  let closed = false; // the Mac said so, or the process of `value` is gone
   const running = () => value !== "" && exists(value.split(":")[0]);
-  return function currentSafariSessionHint() {
+  function currentSafariSessionHint() {
     const t = now();
     if (checkable ? t - at < refreshMs && running() : t - at < ttlMs) return value;
     const found = read();
-    if (found !== null) value = found;
-    else if (!running()) value = "";
+    if (found !== null) {
+      value = found;
+      closed = found === "";
+    } else if (value !== "" && !running()) {
+      value = "";
+      closed = true;
+    }
     at = t;
     checkable = running();
     return value;
-  };
+  }
+  currentSafariSessionHint.closed = () => currentSafariSessionHint() === "" && closed;
+  return currentSafariSessionHint;
 }
 
 /** The identity as this server reads it, with one memory for everything that asks. */

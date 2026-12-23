@@ -143,7 +143,7 @@ function loadServer(safari, opened) {
   const deps = {
     safari, _openedTabs, process: { env: {} }, console: { error() {} }, _receiptToken: (r) => r || "",
     _extensionConnected: false, _preferAppleScript: false, _profileExtensionVerified: false,
-    sendToExtension: async () => assert.fail("no extension"), _commandTimeouts: {}, _safariSessionHint: () => "501:now",
+    sendToExtension: async () => assert.fail("no extension"), _commandTimeouts: {}, _safariSessionHint: { closed: () => false },
   };
   return new Function(...Object.keys(deps), `${indexParts}\nreturn { _closeTrackedTab, _cleanupTabs };`)(...Object.values(deps));
 }
