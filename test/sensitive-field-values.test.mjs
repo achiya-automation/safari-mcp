@@ -18,6 +18,7 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import { escJsSingleQuote } from "../injected-escape.js";
+import { PAGE_EDITOR_TEXT_JS } from "../editor-text.js";
 import { PAGE_HOLDS_JS } from "../fill-fields.js";
 import { PAGE_FORMS_JS } from "../list-forms.js";
 import { openRefBook } from "../snapshot-refs.js";
@@ -118,7 +119,7 @@ function safariFn(name, deps) {
   const at = SAFARI.search(new RegExp(`\\n(?:export )?(?:async )?function ${name}\\(`));
   assert.ok(at >= 0, `safari.js declares ${name}`);
   const src = SAFARI.slice(at + 1, SAFARI.indexOf("\n}\n", at) + 2).replace(/^export /, "");
-  const all = { escJsSingleQuote, openRefBook, refSelector: (ref) => `[data-mcp-ref="${ref}"]`, ...fields, ...deps };
+  const all = { escJsSingleQuote, openRefBook, PAGE_EDITOR_TEXT_JS, refSelector: (ref) => `[data-mcp-ref="${ref}"]`, ...fields, ...deps };
   return new Function(...Object.keys(all), `${src}\nreturn ${name};`)(...Object.values(all));
 }
 
