@@ -19,6 +19,7 @@ import { safariSessionHint } from "./safari-session-hint.js";
 import { openWakePageScript, closeWakePageScript } from "./wake-page.js";
 import { PAGE_FIELD_JS, redactMarkupFieldValues } from "./sensitive-fields.js";
 import { PAGE_CHOOSE_JS } from "./choose-option.js";
+import { fillFields } from "./fill-fields.js";
 import { PAGE_SUBMIT_JS } from "./submit-form.js";
 import { PAGE_EDITOR_TEXT_JS } from "./editor-text.js";
 import { holdClipboard } from "./clipboard.js";
@@ -3634,57 +3635,12 @@ export async function reactSelectListOptions({ selector, ref }) {
   return runJS(js);
 }
 
-export async function fillForm({ fields }) {
-  // Single JS call for ALL fields (instead of N separate osascript calls).
-  // Same React-state-sync logic as `fill`: _valueTracker reset, prototype-correct setter,
-  // InputEvent with inputType, composed events for shadow DOM, dialog-aware blur.
-  const fieldsJSON = JSON.stringify(fields.map(f => ({ s: f.selector, v: f.value })));
-  return runJS(
-    `(function(){
-      ${PAGE_CHOOSE_JS}
-      var fields = ${fieldsJSON};
-      var results = [];
-      fields.forEach(function(f) {
-        var el = document.querySelector(f.s);
-        if (!el) {
-          var roots = window.mcpCollectRoots ? window.mcpCollectRoots() : [document];
-          for (var ri = 0; ri < roots.length && !el; ri++) {
-            try { el = roots[ri].querySelector(f.s); } catch (_e) {}
-          }
-        }
-        if (!el) { results.push('Not found: ' + f.s); return; }
-        if (el.tagName === 'SELECT') { results.push(__mcpChooseOption(el, f.v)); return; }
-        el.focus();
-        var inDlg = !!(el.closest && el.closest('[role="dialog"]'));
-        if (el.isContentEditable) {
-          try {
-            var sel = window.getSelection();
-            if (sel) { var rng = document.createRange(); rng.selectNodeContents(el); sel.removeAllRanges(); sel.addRange(rng); }
-            document.execCommand('delete');
-          } catch (_seE) {}
-          document.execCommand('insertText', false, f.v);
-          el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-        } else {
-          var t = el._valueTracker; if (t) t.setValue('');
-          var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
-          var setter = Object.getOwnPropertyDescriptor(proto, 'value');
-          if (setter && setter.set) setter.set.call(el, f.v);
-          else el.value = f.v;
-          try { el.dispatchEvent(new InputEvent('input', { inputType: 'insertReplacementText', data: f.v, bubbles: true, composed: true, cancelable: true })); }
-          catch (_iE) { el.dispatchEvent(new Event('input', { bubbles: true, composed: true })); }
-          el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-          if (!inDlg) {
-            el.dispatchEvent(new Event('blur', { bubbles: true, composed: true }));
-            el.dispatchEvent(new Event('focusout', { bubbles: true, composed: true }));
-          }
-        }
-        var actual = el.value !== undefined ? String(el.value) : (el.textContent || '');
-        var match = actual === f.v || actual.indexOf(f.v.substring(0, 20)) >= 0;
-        results.push((match ? 'Filled' : 'PARTIAL') + ': ' + el.tagName + ' with "' + f.v.substring(0, 30) + '"');
-      });
-      return results.join('\\n');
-    })()`
-  );
+// Every field in one script, instead of one call for each, and a second one that sees what they hold
+// (fill-fields.js). `editor` fills a rich text editor: the extension knows more of them than fill().
+const _editorOfOurs = (selector, value) => fill({ selector, value });
+export async function fillForm({ fields }, editor = _editorOfOurs) {
+  const filled = await fillFields(fields, { run: runJS, editor, wait: (ms) => new Promise(r => setTimeout(r, ms)) });
+  return filled.fields.map(({ line }) => line).join("\n");
 }
 
 // ========== KEYBOARD ==========
@@ -7706,32 +7662,28 @@ export async function clickAndWait({ selector, text, waitFor: waitSelector, time
 }
 
 // Fill form + submit — common for login, search, etc.
-export async function fillAndSubmit({ fields, submitSelector }) {
-  // A load the form's own change or blur events start is the step's own load too.
-  const since = Date.now();
-  const filled = String(await fillForm({ fields }));
-  if (/^(?:Not found|Nothing was chosen):/m.test(filled)) {
-    throw new Error(`The form was not submitted, because a field did not take its value:\n${filled}\nThe other fields are filled. Correct that one and call again.`);
-  }
+export async function fillAndSubmit({ fields, submitSelector }, editor = _editorOfOurs) {
   const tab = await _sessionTab('fillAndSubmit');
+  // A load the form's own change or blur events start is the step's own load too.
+  tab.since = Date.now();
+  const selectors = Array.from(fields, (field) => field.selector);
   // The submit click runs in the tab the polls below watch, in a page that still carries the
   // session's marker (_inTab). A click that proved its tab by a scan of its own could submit in the
-  // tab at one index while the polls read the tab at another.
-  tab.since = since;
-  const selectors = Array.from(fields, (field) => field.selector);
-  const press = async () => {
-    await _mayAct(); // the fields are filled by now: a pause that began meanwhile keeps them from being sent
-    const answer = await _inTab(tab,
-      `(function(){${PAGE_SUBMIT_JS}return __mcpSubmitFields(${JSON.stringify(selectors)},${JSON.stringify(submitSelector || "")});})()`,
-      { markerOnly: true, timeout: 15000 }
-    );
-    try { return JSON.parse(answer) || {}; } catch { return {}; /* the page left before it could say which button it was */ }
-  };
-  let sent = await press();
-  // A page that checks what was typed switches its button on only then.
-  if (sent.off) {
-    await new Promise(r => setTimeout(r, 700));
-    sent = await press();
+  // tab at one index while the polls read the tab at another. It is in one script with the look
+  // that saw every field hold its value: nothing can change one in between.
+  const { fields: told, sent } = await fillFields(fields, {
+    run: async (script) => {
+      await _mayAct(); // a pause that begins while the fields are filled keeps them from being sent
+      return _inTab(tab, script, { markerOnly: true, timeout: 15000 });
+    },
+    editor,
+    wait: (ms) => new Promise(r => setTimeout(r, ms)),
+    last: `${PAGE_SUBMIT_JS}return JSON.stringify({told:told,sent:JSON.parse(__mcpSubmitFields(${JSON.stringify(selectors)},${JSON.stringify(submitSelector || "")}))});`,
+  });
+  if (!sent) {
+    const others = told.some(({ state }) => /^(kept|shown|gone|done)$/.test(state));
+    throw new Error(`The form was not submitted, because a field did not take its value:\n${told.map(({ line }) => line).join("\n")}\n` +
+      `${others ? "The other fields are filled. " : ""}Correct what is not and call again, or press the button with safari_click if the form is right as it is.`);
   }
   const written = `Filled: ${selectors.join(", ")}`;
   if (sent.no) {
@@ -7745,7 +7697,8 @@ export async function fillAndSubmit({ fields, submitSelector }) {
   // Wait for navigation/reload — polled from Node (`do JavaScript` can't await).
   await new Promise(r => setTimeout(r, 300));
   const page = await _pollReadyAndRead(tab);
-  try { return JSON.stringify({ ...JSON.parse(page), clicked: sent.clicked }); } catch { return page; }
+  const shown = told.filter(({ state }) => state === "shown").map(({ line }) => line.replace(/^Filled: /, ""));
+  try { return JSON.stringify({ ...JSON.parse(page), clicked: sent.clicked, ...(shown.length ? { filled: shown } : {}) }); } catch { return page; }
 }
 
 // Full page analysis — extracts everything in ONE call

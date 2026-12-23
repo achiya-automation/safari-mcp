@@ -55,7 +55,9 @@ Before filling, discover what forms exist and get the right selectors.
 }
 ```
 
-**Expected output:** Confirmation that all fields were filled successfully.
+**Expected output:** One line for each field, such as `Filled: #name`. A field that did not keep its value is named with what it holds now.
+
+A check box takes `true` or `false`, a radio button or a list the words you see beside it, a date something like `2026-12-25`.
 
 ## 4. Select a dropdown option
 
@@ -91,7 +93,7 @@ Fill all fields and submit the form in a single operation.
 }
 ```
 
-**Expected output:** All fields filled, form submitted. If `submitSelector` is omitted, Safari MCP presses the submit button of the form that holds these fields, as Enter would. When it cannot tell which button that is, it submits nothing and says so.
+**Expected output:** All fields filled, form submitted. When a field did not keep its value, nothing is submitted and the reply says what the field holds. If `submitSelector` is omitted, Safari MCP presses the submit button of the form that holds these fields, as Enter would. When it cannot tell which button that is, it submits nothing and says so.
 
 ## 6. Use snapshot refs for framework-heavy forms
 

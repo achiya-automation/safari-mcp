@@ -4,13 +4,16 @@
 // They run in the page, as one line, so they have no comment that ends with its line.
 /* global window, document -- the page's own. */
 
-/** Every element that a selector means: in the document or, when it has none, in the web components and frames of the page. */
-export function everyMatch(selector) {
-  const found = Array.from(document.querySelectorAll(selector));
+/**
+ * Every element that a selector means: in the document or, when it has none, in the web components and frames of the page.
+ * With `from`, in that element only.
+ */
+export function everyMatch(selector, from = document) {
+  const found = Array.from(from.querySelectorAll(selector));
   if (found.length) return found;
   const shadowOf = window.__mcpGetShadowRoot || ((el) => el.shadowRoot);
   const inside = (root) => {
-    for (const el of root.querySelectorAll("*")) {
+    for (const el of [root, ...root.querySelectorAll("*")]) {
       let part = shadowOf(el);
       if (!part && /^I?FRAME$/.test(el.tagName)) { try { part = el.contentDocument; } catch { part = null; } }
       if (!part) continue;
@@ -18,7 +21,7 @@ export function everyMatch(selector) {
       inside(part);
     }
   };
-  inside(document);
+  inside(from);
   return found;
 }
 
@@ -38,10 +41,17 @@ export function isShown(el) {
   return styleOf(el).visibility !== "hidden";
 }
 
-/** The one element that a selector means. A page often keeps a second copy, for a phone, that nobody sees: that is not it. */
+/**
+ * The one that is meant when a selector has several. A page often keeps a second copy, for a phone, that nobody sees, and a
+ * hidden field in front of a check box, so that "off" is sent as well: those are not it.
+ */
+export function bestOf(all) {
+  return all.find(isShown) || all.find((el) => el.type !== "hidden") || all[0] || null;
+}
+
+/** The one element that a selector means. */
 export function oneMatch(selector) {
-  const all = everyMatch(selector);
-  return all.find(isShown) || all[0] || null;
+  return bestOf(everyMatch(selector));
 }
 
 /**
@@ -78,4 +88,7 @@ export function selectorOf(el) {
   return null;
 }
 
-export const PAGE_FIND_JS = [everyMatch, outOf, styleOf, isShown, oneMatch, selectorOf].join("\n") + "\n";
+/** Functions as the text of a page script, each under its own name. */
+export const forPage = (...parts) => `${parts.join("\n").replace(/\n\s+/g, "\n")}\n`;
+
+export const PAGE_FIND_JS = forPage(everyMatch, outOf, styleOf, isShown, bestOf, oneMatch, selectorOf);

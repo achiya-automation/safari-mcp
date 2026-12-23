@@ -15,6 +15,7 @@ import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import { chooseOption, PAGE_CHOOSE_JS } from "../choose-option.js";
 import { escJsSingleQuote } from "../injected-escape.js";
+import { pageLab } from "./page-lab.mjs";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const BACKGROUND = read("../extension/background.js");
@@ -210,30 +211,27 @@ test("the same without the extension, by selector and by ref", async () => {
   assert.equal(window.document.getElementById("land").value, "IL");
 });
 
-test("without the extension safari_fill_form writes what it was given", async () => {
-  const window = page();
-  const reply = await safariFn("fillForm", window)({ fields: [
+test("safari_fill_form chooses from a list and says so beside its other fields", async () => {
+  const { document, tools } = pageLab(PAGE, ["fillForm"], { asOneLine: true });
+  const reply = await tools.fillForm({ fields: [
     { selector: "[id='name']", value: "don't \\ stop" }, { selector: "#note", value: "one\ntwo \"three\"" }, { selector: "#land", value: "Israel" },
+    { selector: "#dose", value: "100" },
   ] });
-  assert.equal(window.document.getElementById("name").value, "don't \\ stop");
-  assert.equal(window.document.getElementById("note").value, "one\ntwo \"three\"");
-  assert.equal(window.document.getElementById("land").value, "IL");
-  assert.deepEqual(reply.split("\n").map((l) => l.split(":")[0]).filter((w) => /^(Filled|Selected|PARTIAL|Not found)$/.test(w)), ["Filled", "Filled", "Selected"]);
+  assert.deepEqual(["name", "note", "land", "dose"].map((id) => document.getElementById(id).value), ["don't \\ stop", "one\ntwo \"three\"", "IL", "10"]);
+  assert.equal(reply, `Filled: [id='name']\nFilled: #note\nSelected in #land: "Israel" (value IL, index 1)\nNothing was chosen in #dose: this list has no "100". It has: 10 | 20 | 500`);
 });
 
-test("a form is not submitted when one of its fields did not take its value", async () => {
-  const window = page();
+test("a form is not submitted when one of its lists has no such option", async () => {
+  const { document, tools } = pageLab(`<form>${PAGE}<button>Send</button></form>`, ["fillAndSubmit"]);
   let submitted = 0;
-  const fillAndSubmit = new Function("fillForm", "_sessionTab", `${fnSource(SAFARI, "fillAndSubmit")}\nreturn fillAndSubmit;`)(
-    safariFn("fillForm", window), async () => { submitted++; throw new Error("on to the submit button"); }
-  );
+  document.addEventListener("submit", (event) => { event.preventDefault(); submitted++; });
   const name = { selector: "#name", value: "Dana" };
-  await assert.rejects(fillAndSubmit({ fields: [name, { selector: "#land", value: "Atlantis" }] }), ({ message }) => {
-    assert.match(message, /^The form was not submitted, .*:\nFilled: .*\nNothing was chosen: this list has no "Atlantis"\. It has: .*\nThe other fields are filled\./);
+  await assert.rejects(tools.fillAndSubmit({ fields: [name, { selector: "#land", value: "Atlantis" }] }), ({ message }) => {
+    assert.match(message, /^The form was not submitted, .*:\nFilled: #name\nNothing was chosen in #land: this list has no "Atlantis"\. It has: .*\nThe other fields are filled\./);
     return true;
   });
-  await assert.rejects(fillAndSubmit({ fields: [name, { selector: "#nowhere", value: "x" }] }), /^Error: The form was not submitted, .*:\nFilled: .*\nNot found: #nowhere\n/);
+  await assert.rejects(tools.fillAndSubmit({ fields: [name, { selector: "#nowhere", value: "x" }] }), /^Error: The form was not submitted, .*:\nFilled: #name\nNot found: #nowhere\n/);
   assert.equal(submitted, 0);
-  await assert.rejects(fillAndSubmit({ fields: [name, { selector: "#land", value: "Israel" }] }), /on to the submit button/);
+  await tools.fillAndSubmit({ fields: [name, { selector: "#land", value: "Israel" }] });
   assert.equal(submitted, 1);
 });

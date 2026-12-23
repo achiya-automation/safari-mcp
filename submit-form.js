@@ -11,7 +11,7 @@
 //
 // It runs in the page, as one line, so it has no comment that ends with its line. page-find.js and button-words.js go with it.
 /* global Node -- the page's own. */
-import { PAGE_FIND_JS, isShown, oneMatch, outOf, selectorOf, styleOf } from "./page-find.js";
+import { forPage, isShown, oneMatch, outOf, selectorOf, styleOf } from "./page-find.js";
 import { PAGE_WORDS_JS, buttonMeans } from "./button-words.js";
 
 export function submitFields(selectors, named) {
@@ -190,4 +190,4 @@ export function submitFields(selectors, named) {
   return could(form).length ? nearest("the form has no submit button") : no("the form has no submit button");
 }
 
-export const PAGE_SUBMIT_JS = `${PAGE_FIND_JS}${PAGE_WORDS_JS}var __mcpSubmitFields=${submitFields};`;
+export const PAGE_SUBMIT_JS = `${PAGE_WORDS_JS}${forPage(`var __mcpSubmitFields=${submitFields};`)}`;
