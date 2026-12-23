@@ -111,7 +111,7 @@ describe("with a profile and the extension", () => {
     const receipt = await open(s, "https://stuck.test/");
     const reply = await run(receipt, "document.title");
     assert.equal(reply.isError, true);
-    assert.match(reply.text, /^The script has not begun: the page is stuck and did not get to it in 0\.9 s\. It waits there and still runs if the page comes free\. Close the tab with safari_close_tab, then it never runs,/);
+    assert.match(reply.text, /^The script has not begun: the page gave no answer for 0\.9 s\. .+ The script waits there and still runs if the page comes free\. Close the tab with safari_close_tab, then it never runs,/);
     assert.equal(s.safari.sent("evaluate").filter((sent) => sent.payload.receipt === receipt).length, 1, "it was sent once");
   });
 
