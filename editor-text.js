@@ -6,13 +6,17 @@
 /**
  * The text a page shows inside an element, with a break wherever the page puts one: `textContent` has none between two
  * paragraphs or at a <br>, so "First line" and "Second line" read as "First lineSecond line". `innerText` has them, but not
- * in a tab that Safari has never drawn. An emoji drawn as a picture carries the character as its `alt`.
+ * in a tab that Safari has never drawn. An emoji drawn as a picture carries the character as its `alt`, in some chats its
+ * name (:tada:). Any other picture is no text.
  */
 export function shownText(node) {
   if (node.nodeType === 3) return node.nodeValue;
   if (node.nodeType !== 1 || /^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT)$/.test(node.nodeName)) return "";
   if (node.nodeName === "BR") return "\n";
-  if (node.nodeName === "IMG") return /\p{Extended_Pictographic}/u.test(node.alt) ? node.alt : "\n";
+  if (node.nodeName === "IMG") {
+    /* The digits belong to emoji like 1\uFE0F\u20E3, and are none by themselves. */
+    return /^(?![\d#*]+$)[\p{Extended_Pictographic}\p{Emoji_Component}]+$|^:[\w+-]+:$/u.test(node.alt) ? node.alt : "\n";
+  }
   const { display } = getComputedStyle(node);
   if (display === "none") return "";
   let text = "";
@@ -20,13 +24,24 @@ export function shownText(node) {
   return /^(inline|contents|ruby)/.test(display) ? text : `\n${text}\n`;
 }
 
-/** The text of a ProseMirror document: what the editor will send, whatever its page shows. */
-export function docText(node) {
-  if (node.isText) return node.text;
-  if (node.isLeaf) return node.type.spec.leafText ? node.type.spec.leafText(node) : "\n";
-  let text = "";
-  node.forEach((child) => { text += docText(child); });
-  return node.isBlock ? `\n${text}\n` : text;
+/**
+ * The text of a ProseMirror document: what the editor will send, whatever its page shows. Only what stands inside a line
+ * and is no text, like a mention or a date, is read from `page`, the editor's element: its words are in attributes, and
+ * every app has other names for those.
+ */
+export function docText(doc, page) {
+  const drawn = new Map(Array.from(page.querySelectorAll("*"), (el) => [el.pmViewDesc && el.pmViewDesc.node, el]));
+  const read = (node) => {
+    if (node.isText) return node.text;
+    if (node.isLeaf) {
+      if (node.type.spec.leafText) return node.type.spec.leafText(node);
+      return node.isInline && drawn.has(node) ? shownText(drawn.get(node)) : "\n";
+    }
+    let text = "";
+    node.forEach((child) => { text += read(child); });
+    return node.isBlock ? `\n${text}\n` : text;
+  };
+  return read(doc);
 }
 
 /**
