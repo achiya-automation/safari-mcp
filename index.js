@@ -4021,9 +4021,10 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
         } else if (hardCspBlock) {
           console.error(`[Safari MCP] ${extensionType} CSP blocked: ${result?.substring(0, 100)} (${Date.now() - t0}ms) — falling back to AppleScript`);
         } else if (isFailed && _nullMeansFailure.has(extensionType)) {
-          if (isElementMiss && (_preferAppleScript || await safari.appleScriptJSAllowed() === false)) {
+          if (isElementMiss && (_preferAppleScript || await safari.appleScriptJSAllowed() !== true)) {
             // In a profile-scoped session AppleScript is intentionally forbidden, and on a Mac
-            // whose Safari refuses it page scripts it cannot look for the element either. An
+            // whose Safari refuses it page scripts it cannot look for the element either. Nor where
+            // macOS does not let this server control Safari: it said there that the tab is lost. An
             // exhaustive DOM lookup returning no element is a semantic miss from a
             // healthy extension, not evidence that its backend disconnected. Preserve
             // the exact result so callers can correct their selector instead of hearing

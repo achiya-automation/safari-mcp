@@ -679,6 +679,20 @@ describe("the line to Safari", TOGETHER, () => {
       assert.doesNotMatch(server.log(), /falling back to AppleScript/, "it is not run a second time");
     });
 
+    // The stand-in for osascript says nothing at all, as where macOS does not let the server control Safari.
+    test("what is not on the page is told as that, where AppleScript cannot look for it: the tab is not lost", async (t) => {
+      const { server, worker } = await ready(t, { profile: "" });
+      const agent = await withTab(server, worker);
+      for (const [tool, args] of [["click", { selector: "#nope", timeout: 0 }], ["fill", { selector: "#nope", value: "x", timeout: 0 }], ["read_page", { selector: "#nope" }]]) {
+        const call = agent(`safari_${tool}`, args);
+        const command = await worker.take();
+        assert.equal(command.type, tool);
+        await worker.answer(command, "Element not found: #nope");
+        assert.match((await call).text, /^Element not found: #nope/, tool);
+      }
+      assert.doesNotMatch(server.log(), /falling back to AppleScript/);
+    });
+
     test("without a profile AppleScript still does what surely did not run", async (t) => {
       const { server, worker } = await ready(t, { profile: "" });
       const agent = await withTab(server, worker);

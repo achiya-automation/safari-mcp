@@ -121,7 +121,7 @@ test("a semantic element miss is not reported as an unavailable profile extensio
     index.indexOf("// Read version from package.json")
   );
   assert.match(routing, /const isElementMiss/);
-  assert.match(routing, /isElementMiss && \(_preferAppleScript \|\| await safari\.appleScriptJSAllowed\(\) === false\)/);
+  assert.match(routing, /isElementMiss && \(_preferAppleScript \|\| await safari\.appleScriptJSAllowed\(\) !== true\)/);
   assert.match(routing, /semantic miss/);
   assert.match(routing, /usedExtension = true/);
 });
