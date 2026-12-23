@@ -281,7 +281,10 @@ test("an extension that draws the agent's pointer hears what the agent waits for
       await sleep(300); // the other server looks at the record four times a second
       // The name beside every other command comes with the line that hands them out (lane.js).
       if (/_agentName\(command/.test(readFileSync(join(mac.app, "index.js"), "utf8"))) assert.equal(drawing.sent("new_tab").at(-1).agent, name);
+      // And with it what the status calls the page, for the popover: a site can be open in more than one tab.
+      const { jobs } = await host.status();
       await by("safari_close_tab", { receipt });
+      assert.equal(drawing.sent("close_tab").at(-1).job, jobs.find((job) => job.host === "bank.example").id);
     }
     assert.deepEqual([off.sent("pointer"), extension.sent("pointer")], [[], []], "switched off, and an extension from before");
   } finally {

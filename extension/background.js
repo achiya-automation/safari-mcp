@@ -1980,6 +1980,7 @@ async function executeAndReply(msg, bridgeUrl = HTTP_URL, run = handleCommand) {
   _watchTabs();
   // Who acts, for the pointer on the page. It is not part of what the tool asked for.
   if (typeof msg.agent === "string" && msg.payload) msg.payload._agent = msg.agent.slice(0, 24);
+  if (typeof msg.job === "string" && msg.payload) msg.payload._job = msg.job;
   _keptOut = Array.isArray(msg.payload?.keptOut) ? msg.payload.keptOut : [];
 
   let response;
@@ -6760,7 +6761,7 @@ const _POINTER_WAIT_MS = 900; // longer than its longest way
 const _POINTER_NOTE_MS = 5000;
 const _POINTER_LIFE_MS = 75000; // as in presence.js
 
-// tabId -> { agent, state, says, askedAt, at: {x, y}, workedAt, toldAt, silent }
+// tabId -> { agent, job, state, says, askedAt, at: {x, y}, workedAt, toldAt, silent }. job: the tab's page in the status.
 const _pointers = new Map();
 let _pointerOff = false;
 
@@ -6805,6 +6806,7 @@ async function _pointTo(type, payload, tab) {
   if (!payload._agent || _pointerOff || !Number.isInteger(tab?.id) || _POINTER_NEVER.has(type)) return;
   const entry = _pointerOf(tab.id);
   entry.agent = payload._agent;
+  entry.job = payload._job;
   entry.workedAt = Date.now();
   if (entry.state === "stopped") entry.state = "working"; // no command comes while the person has stopped the agents
   if (entry.silent) return;

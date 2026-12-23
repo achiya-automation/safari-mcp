@@ -89,12 +89,12 @@
     return Promise.resolve(browser.storage.session?.set({ [LAST]: { status, at: seenAt }, [VISITED]: connection.shown })).catch(() => {});
   }
 
-  let asked = "";
+  let known = "";
   function learn(next) {
-    // A question that is asked while the popover is open may stand on the page in front.
-    const asks = (next.asks || []).map((one) => one?.id).join();
-    if (asks && asks !== asked) void lookAround().catch(() => {});
-    asked = asks;
+    // A question that is asked while the popover is open may stand on the page in front, and an agent may begin there.
+    const listed = [...(next.asks || []), ...(next.jobs || [])].map((one) => one?.id).sort().join();
+    if (listed && listed !== known) void lookAround().catch(() => {});
+    known = listed;
     status = next;
     seenAt = Date.now();
     connection.link = "live";
@@ -143,7 +143,7 @@
     if (allowed) {
       const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
       const reply = await ask({ type: "mcpFacePage", tabId: tab?.id });
-      page = tab?.url ? { host: new URL(tab.url).hostname, owned: reply?.owned === true, asks: reply?.asks } : null;
+      page = tab?.url ? { host: new URL(tab.url).hostname, owned: reply?.owned === true, asks: reply?.asks, jobs: reply?.jobs } : null;
     }
     draw();
   }

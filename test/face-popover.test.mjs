@@ -689,6 +689,28 @@ test("on the person's own page of the site the popover shows the way to the ques
   assert.equal(page.buttons()[0], "let Claude go on");
 });
 
+test("with two pages of one site the popover knows which one it is opened on, and looks again when an agent begins in one", async () => {
+  const [job] = at("working in one page").jobs;
+  const jobs = { [job.id]: false }; // what the background knows of the tabs
+  const browser = fakeBrowser({
+    local: { ...LOCAL }, tabs: [{ id: 7, url: `https://${job.host}/first` }],
+    background: background({ connected: true, enabled: true, auth: "" }, (message) => (message.type === "mcpFacePage" ? { owned: true, jobs } : undefined)),
+  });
+  const page = await popover({ browser, server: fakeServer({ status: at("working in one page") }) });
+  assert.equal(page.sentence(), `Claude is filling in a form on ${job.host}.`);
+  assert.equal(page.buttons()[1], "go there");
+
+  jobs.j9 = true;
+  page.server.change({ jobs: [{ ...job, id: "j9", doing: "reading" }, { ...job, at: NOW - 90_000 }] });
+  await settle();
+  assert.equal(page.sentence(), "Claude is reading this page.");
+  const looks = () => browser.sent.filter((one) => one.type === "mcpFacePage").length;
+  const before = looks();
+  page.server.change({ jobs: [{ ...job, doing: "clicking" }, { ...job, id: "j9", doing: "reading" }] });
+  await settle();
+  assert.equal(looks(), before, "the same pages in another order are nothing new");
+});
+
 // ---------- the look ----------
 
 test("nothing in the popover moves by itself", () => {

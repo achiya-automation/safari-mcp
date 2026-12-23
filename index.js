@@ -1257,9 +1257,10 @@ function _dequeueHttpCommand(workerId) {
   });
   if (!command) return null;
   _startRun(_pendingRequests.get(command.id), workerId, now);
-  // The pointer on the page carries the name of the agent it belongs to.
+  // The pointer on the page carries the name of the agent it belongs to, and the popover tells the tab in front from
+  // another one of the same site by the name that the status has for its page.
   const agent = _line.isNamed(workerId) ? _agentName(command.payload.sessionId) : "";
-  return agent ? { ...command, agent } : command;
+  return agent ? { ...command, agent, job: _control.jobOf(command.payload.sessionId, command.payload.receipt) } : command;
 }
 
 /** A worker has the command now. Until here it waited, from here on it runs, on a clock of its own. */

@@ -53,6 +53,22 @@ test("a server that does not say who acts gets the extension as it was", async (
   assert.equal(safari.pages.get(tab.id).clicks, 1);
 });
 
+test("the popover hears which of the server's pages a tab is, by the last command that came for it", async (t) => {
+  const { work, orders, extension, bridge } = await lab(t);
+  const about = async (tabId) => plain(await extension.message({ type: "mcpFacePage", tabId }, {})).jobs;
+  const [first, second] = [await work("https://shop.example/first"), await work("https://shop.example/second")];
+  assert.deepEqual(await about(first.id), {}, "nothing was done in it yet");
+  bridge.state.job = "j1";
+  await first.send("click", { selector: "#buy" });
+  bridge.state.job = "j2";
+  await second.send("snapshot");
+  assert.deepEqual([await about(first.id), await about(second.id), await about(999)], [{ j1: true, j2: false }, { j1: false, j2: true }, { j1: false, j2: false }]);
+  assert.doesNotMatch(JSON.stringify([orders(first.id), orders(second.id)]), /j1|j2/, "a page does not");
+  delete bridge.state.job; // a server from before, or one that has lost its list
+  await second.send("snapshot");
+  assert.deepEqual(await about(second.id), { j1: false });
+});
+
 test("what is written never travels with the pointer", async (t) => {
   const { work, orders } = await lab(t);
   const tab = await work("https://shop.example/");

@@ -318,6 +318,25 @@ test("a question belongs to one page, and on every other one the panel shows the
   assert.equal(see(two, { page: null }).primary.id, "a1");
 });
 
+test("of two pages of one site the panel says what happens in the one in front, and shows the way to the other", () => {
+  const job = (id, at = NOW) => ({ id, agent: "Claude", host: "shop.example", task: null, doing: "clicking", since: NOW - 90_000, at });
+  const status = (...jobs) => ({ ...sample("working in one page").status, jobs });
+  const shown = (list, known) => {
+    const view = see(status(...list), { page: { host: "shop.example", owned: true, jobs: known } });
+    return [bare(view.sentence), bare(view.here), view.secondary?.id];
+  };
+  const here = ["Claude is clicking on this page.", "", undefined], elsewhere = ["Claude is clicking on shop.example.", "Claude opened this page", "j2"];
+  const rests = [job("j2"), job("j1", NOW - 80_000)]; // j1 was used last more than a minute ago
+  assert.deepEqual(shown(rests, { j1: true, j2: false }), elsewhere);
+  assert.deepEqual(shown(rests, { j1: false, j2: true }), here);
+  assert.deepEqual(shown(rests, { j1: true }), elsewhere, "it is the other page, although the extension has not seen that one yet");
+  assert.deepEqual(shown(rests, { j2: false }), elsewhere, "a page that was only opened so far");
+  assert.deepEqual([shown(rests, {}), shown(rests, undefined)], [here, here], "where nobody knows better, the site decides");
+  assert.deepEqual(shown([job("j2"), { ...job("j1"), doing: "reading" }], { j1: true, j2: false })[1], "Claude is reading this page", "and of two that are used, the one in front");
+  // An agent can be told to act in a tab of the person's own.
+  assert.equal(bare(see(status(job("j2")), { page: { host: "shop.example", owned: false, jobs: { j2: true } } }).sentence), "Claude is clicking on shop.example.");
+});
+
 test("a status with parts missing or of the wrong kind still makes a calm view", () => {
   for (const status of [{}, { state: "working" }, { state: "waiting", asks: [] }, { state: "waiting", asks: [null, {}] }, { state: "trouble" }, { state: "paused" }, { state: "left", left: { tabs: "2" } }, { state: "something new", jobs: "no" }]) {
     const view = see(status);

@@ -95,8 +95,9 @@
    * @param {string} [options.locale]    how the person writes a time, for example "en-GB"
    * @param {number} [options.now]       the time now
    * @param {number} [options.seenAt]    when the status was true, for one drawn from memory
-   * @param {{host: string, owned: boolean, asks?: Record<string, boolean>}|null} [options.page]  the page in front, when
-   *   it is known. asks: of each question that the extension has put on a page, whether it is this one
+   * @param {{host: string, owned: boolean, asks?: Record<string, boolean>, jobs?: Record<string, boolean>}|null} [options.page]
+   *   the page in front, when it is known. asks: of each question that the extension has put on a page, whether it is
+   *   this one. jobs: of each page in the status whose tab the extension knows, whether it is this one
    * @param {object} [options.connection]
    *   link     "live" | "old" | "none" | "code" | "connecting" | "moment"
    *   enabled  false when the switch of an earlier version is still off
@@ -169,6 +170,13 @@
     return names.size === 1 ? [...names][0] : "";
   }
 
+  // Whether a question, or a page of the list, is the one in front. The server knows no tabs, so the extension keeps what
+  // it was told about a tab. Where it knows nothing the site decides, and a page known as another one is not this one.
+  function isHere(page, known, one) {
+    return known?.[one.id] ?? (Boolean(page?.owned && host(one.host)) && host(page.host) === host(one.host)
+      && !Object.values(known || {}).includes(true));
+  }
+
   function describeLive(status, kit) {
     const { say, agent, tagged, button, goOn, tell, view, connection, page, seenAt } = kit;
     const jobs = (Array.isArray(status.jobs) ? status.jobs : []).filter((job) => job && typeof job === "object");
@@ -182,10 +190,9 @@
 
     if (status.state === "waiting" && asks.length) {
       // A question belongs to one tab. Another one can show the same site, also one of the person's own.
-      const isHere = (one) => page?.asks?.[one.id] ?? (Boolean(page?.owned && host(one.host)) && host(page.host) === host(one.host));
-      const ask = asks.find(isHere) || asks[0];
+      const ask = asks.find((one) => isHere(page, page?.asks, one)) || asks[0];
       const where = site(ask.host);
-      const near = isHere(ask);
+      const near = isHere(page, page?.asks, ask);
       tell("waiting", near ? say("ask_here", tagged) : where ? say("ask_on", tagged, apart(where)) : say("ask", tagged),
         apart(plain(ask.what, 160)));
       // On the page itself the next thing to press is that it is done; from anywhere else it is the way there.
@@ -261,7 +268,7 @@
 
   function describeWork(active, { say, agent, tagged, button, tell, view, page, lang }) {
     const names = new Set(active.map((job) => job.agent || ""));
-    const here = page?.owned ? active.find((job) => host(job.host) === host(page.host)) : null;
+    const here = page?.owned ? active.find((job) => isHere(page, page.jobs, job)) : null;
     const hereSentence = (name) => (!page?.owned ? ""
       : !here ? say("here_held", name)
         : say(["reading", "looking", "clicking", "filling"].includes(here.doing) ? `here_${here.doing}` : "here_working", name));

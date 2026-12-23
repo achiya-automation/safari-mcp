@@ -654,8 +654,8 @@ export async function startBridge({ lanes = 3, wake = "bell", profile = null, to
     const started = Date.now();
     const reply = new Promise((resolve) => { waiting.set(id, resolve); }).then((answer) => ({ ...answer, ms: answer.at - started }));
     setTimeout(() => waiting.get(id)?.({ error: `the lab: nobody answered ${type} within a minute`, at: Date.now() }), 60000).unref();
-    const { agent } = state; // who acts, as a server from the time of the pointer says it
-    queue.push({ id, type, payload: { sessionId: "S", ...payload }, ...(lane === undefined ? {} : { lane }), ...(agent ? { agent } : {}) });
+    const { agent, job } = state; // who acts, as a server from the time of the pointer says it, and in which page of its list
+    queue.push({ id, type, payload: { sessionId: "S", ...payload }, ...(lane === undefined ? {} : { lane }), ...(agent ? { agent, job } : {}) });
     for (const done of [...open]) done();
     const call = () => { if (unheard()) ring(1, "automation"); };
     setTimeout(call, 50);

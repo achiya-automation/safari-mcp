@@ -557,6 +557,8 @@ export function createJobs({
     ask, openAsk, openAsks, answer, collect,
     // Whether a session has a question that is open, or answered while no call waited for it.
     hasAsk: (key) => [...asks.values()].some((entry) => entry.session === key),
+    // What the status calls the page that a call works on.
+    jobOf: (session, receipt) => pageFor(session, receipt)?.id,
     // The question nobody answered yet about one page, or null.
     askAbout: (receipt) => openAsks().find((entry) => sameTarget(entry, { receipt })) || null,
     // Whether a question is open about a tab the server tracks, by its key in openedTabs(), wherever it is shown. One

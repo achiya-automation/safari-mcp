@@ -1045,7 +1045,7 @@ export function createControl(deps) {
     gate, refuseCommand, whileWaiting, beforeStep, beforeAppleScript, askPerson, aboutCall, proxied, status,
     // The name to show for the agent of a session, or "" when it gave none.
     agentOf: (session) => jobs.agentOf(session) || "",
-    hasAsk: jobs.hasAsk,
+    hasAsk: jobs.hasAsk, jobOf: jobs.jobOf,
     // Whether a call runs in the tab of a receipt, or ran there a moment ago.
     inUse: jobs.inUse,
     extensionIsBack,

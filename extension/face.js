@@ -256,11 +256,16 @@
     if (note?.type === "mcpFacePage") return pageOf(note.tabId).catch(() => ({ owned: false }));
     return undefined;
   });
-  /** Whether an agent opened the page, and of each question that stands on a page, whether it stands on this one. */
+  /**
+   * Whether an agent opened the page. And of each question and of each page in the status whose tab is known here,
+   * whether it is this one.
+   */
   async function pageOf(tabId) {
     const owned = await ownsTab(tabId);
     const asks = typeof _asksOnPages === "function" ? [...await _asksOnPages()] : []; // in background.js
-    return { owned, asks: Object.fromEntries(asks.map(([on, { ask }]) => [ask, on === tabId])) };
+    const tabs = typeof _pointers === "object" ? [..._pointers].filter(([, { job }]) => job) : [];
+    const here = (known) => Object.fromEntries(known.map(([on, id]) => [id, on === tabId]));
+    return { owned, asks: here(asks.map(([on, { ask }]) => [on, ask])), jobs: here(tabs.map(([on, { job }]) => [on, job])) };
   }
   async function ownsTab(tabId) {
     if (!Number.isInteger(tabId)) return false;

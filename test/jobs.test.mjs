@@ -278,6 +278,17 @@ test("another process renews receipts on its own: only its replies tell, and the
   assert.deepEqual(list().map((job) => job.host), ["three.example"]);
 });
 
+test("a command can be told which page of the list it is for, also when the call names no tab", () => {
+  const w = world();
+  w.newTab(RECEIPT_A, "https://one.example/");
+  w.t += 1000;
+  w.newTab(RECEIPT_B, "https://two.example/");
+  const hosts = new Map(w.jobs.status().jobs.map((job) => [job.id, job.host]));
+  const host = (...call) => hosts.get(w.jobs.jobOf(...call));
+  assert.deepEqual([host("s1", RECEIPT_A), host("s1", RECEIPT_B), host("s1", "")], ["one.example", "two.example", "two.example"]);
+  assert.deepEqual([w.jobs.jobOf("s1", "receipt_unknown"), w.jobs.jobOf("s9", "")], [undefined, undefined]);
+});
+
 test("what the server asks a page around a tool's own work is not what the agent is doing", () => {
   const w = world();
   w.newTab(RECEIPT_A, "https://one.example/");
