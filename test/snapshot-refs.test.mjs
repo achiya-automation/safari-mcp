@@ -365,6 +365,40 @@ test("fields that only what stands in them tells apart keep their refs while an 
   refs.forEach((ref, i) => assert.deepEqual(carries(ref), [all[i]]));
 });
 
+/** A control that is used again and again by the ref of one look: the page, the control, and what stands beside it, time after time. */
+const DRAWN = '<svg viewBox="0 0 9 9"><path d="M0 0h9"/></svg>';
+const AGAIN = {
+  "the + of a quantity": ['<div><button>-</button><span>1</span><button id="it">+</button></div><button>Add to cart</button>', "span", ["2", "3", "12"]],
+  "the - of a quantity": ['<div><button id="it">-</button><span>1</span><button>+</button></div>', "span", ["2", "3", "12"]],
+  "the arrow of a calendar": ['<div><button>\u2039</button><span>November 2026</span><button id="it">\u203a</button></div>', "span", ["December 2026", "January 2027"]],
+  "the drawn arrow of a carousel": [`<div><button>${DRAWN}</button><div><h2>Summer sale</h2></div><button id="it">${DRAWN}</button></div>`, "h2", ["Free delivery", "Gift cards"]],
+  "the star beside the state of a document": [`<header><span>Saved</span><button id="it">${DRAWN}</button><button>${DRAWN}</button></header>`, "span", ["Saving", "Synced", "Offline"]],
+  "the button beside the name of a song": [`<footer><p>Yesterday</p><button id="it">${DRAWN}</button><button>${DRAWN}</button><button>${DRAWN}</button></footer>`, "p", ["Imagine", "Hallelujah"]],
+};
+
+for (const [name, [html, beside, words]] of Object.entries(AGAIN)) {
+  test(`${name}: one ref for every press, whatever stands beside it`, () => {
+    const { document, look, carries } = open(`<main>${html}</main>`);
+    look(3);
+    const it = document.getElementById("it");
+    const ref = it.getAttribute("data-mcp-ref");
+    for (const [i, said] of words.entries()) {
+      document.querySelector(beside).textContent = said;
+      assert.deepEqual(carries(ref), [it], `beside "${said}", without a look`);
+      look(4 + i);
+      assert.deepEqual(carries(ref), [it], `beside "${said}", after a look`);
+    }
+  });
+}
+
+test("a button that says how many liked it keeps its ref when one more does", () => {
+  const { document, look, carries } = open(`<div><p>Hello all</p>${[3, 5, 8].map((n) => `<button>${DRAWN} ${n}</button>`).join("")}</div>`);
+  look(3);
+  const like = document.querySelector("button");
+  like.lastChild.data = " 4";
+  assert.deepEqual(carries(like.getAttribute("data-mcp-ref")), [like]);
+});
+
 test("when a line changes in every list of a long page, the next look reads each list once, not once for each of its buttons", () => {
   const tasks = (project) => rows(({ name, id }) => `<li>Call ${name} about ${project * 1000 + id} <button>Edit</button><button>Done</button></li>`, ["<ul>", "</ul>"])(PEOPLE);
   const { window, document } = open(Array.from({ length: 30 }, (_, i) => `<section class="project"><h2>Project ${i}</h2><p class="who">Changed by Ada</p>${tasks(i)}</section>`).join(""));

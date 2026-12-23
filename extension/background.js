@@ -3099,8 +3099,8 @@ async function handleCommand(type, payload) {
                   const listed = others.some((other) => isTwin(part, other));
                   if (!listed && part !== line && !(isCard && part === el)) continue;
                   const bare = part === el ? !whole : textOf(part) === own;
-                  const found = !bare ? [{ el, part, side: "", others }] : listed ? besides(part, others) : [];
-                  if (!bare || isBeside(found)) {
+                  const found = !bare ? [{ el, part, side: "", others }] : listed ? besides(part, others).filter((place) => place.side) : [];
+                  if (found.length) {
                     places.push(...found);
                     rows++;
                   } else if (listed) silent = besides(part, others, 2);
@@ -3109,7 +3109,7 @@ async function handleCommand(type, payload) {
                 for (let [part, twin] = [el, neighbours[0]]; twin && !places.length;) {
                   const [up, itsUp] = [part.parentElement, twin.parentElement];
                   if (!up || !itsUp || up === itsUp || !isLike(up, itsUp)) break;
-                  if (isBeside(besides(part, neighbours))) places = besides(part, neighbours);
+                  if (isBeside(besides(part, neighbours))) places = besides(part, neighbours).map((place) => ({ ...place, nested: true }));
                   [part, twin] = [up, itsUp];
                 }
                 return places.length || isField(el) ? places : silent;
@@ -3117,6 +3117,12 @@ async function handleCommand(type, payload) {
               /* The places of all elements that nothing else tells apart. */
               const listOf = (alike, whole) => once(lists, alike, () => {
                 const rows = new Map(alike.map((el, i) => [el, placesOf(alike, i, whole)]));
+                /* Words beside a part name its row only where another part beside it has words on the same side. The number in
+                   "- 1 +" names neither button, nor does the month between two arrows, or the title beside the buttons of a head. */
+                const sides = new Map();
+                const partsAt = ({ part, side }) => once(once(sides, part.parentNode, () => new Map()), side, () => new Set());
+                for (const place of [...rows.values()].flat()) if (place.side) partsAt(place).add(place.part);
+                for (const [el, places] of rows) rows.set(el, places.filter((place) => !place.side || place.nested || partsAt(place).size > 1));
                 const list = [...rows.values()].flat();
                 const saidBy = new Map();
                 for (const place of list) {
