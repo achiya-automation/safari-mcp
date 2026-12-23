@@ -17,6 +17,8 @@
  * @typedef {{ code: "BUSY" | "ASLEEP" | "MAYBE_RAN" | "PAUSED_BY_USER" | "SITE_ACCESS" | "BLOCKED", ran: "no" | "yes" | "maybe", message: string }} Answer
  */
 
+import { pauseText, untilWords } from "./control.js";
+
 /** A command that has held Safari for longer than this is not waited for in silence. */
 export const HOLDER_OLD_MS = 20_000;
 /** Behind such a command a call is answered after this long, so the agent can do something else. */
@@ -401,14 +403,7 @@ export function emptyAnswer({ type, reads = false }) {
 
 /** What every call is told while the person at the Mac has paused the agents. */
 export function pausedAnswer(hold) {
-  const until = hold.until
-    ? new Date(hold.until).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })
-    : "the user resumes";
-  return {
-    code: "PAUSED_BY_USER", ran: "no",
-    message: `PAUSED_BY_USER until ${until}. The user paused browser agents; nothing was done. Do not retry, do not use another way ` +
-      "into the browser, and do not resume it yourself. Continue with work that needs no browser, or tell the user and stop.",
-  };
+  return { code: "PAUSED_BY_USER", ran: "no", message: pauseText(untilWords(hold)) };
 }
 
 /** The answer as the error a command ends with. `dispatched` is whether a worker took the command. */

@@ -65,7 +65,7 @@ import { WAKE_PAGE_PATH, WAKE_PAGE_HTML, wakePageUrl } from "./wake-page.js";
 import { BELL_PATH, createBells, createWaker, wakeMode } from "./wake.js";
 import { provesHolderGone, settleCommands } from "./worker-replaced.js";
 import { redactFieldValues, redactReadPage } from "./sensitive-fields.js";
-import { createControl, idleMinutes } from "./control.js";
+import { createControl, HARMLESS, idleMinutes } from "./control.js";
 import { noteTask } from "./jobs.js";
 
 // Before the first fetch: a secondary's /proxy-check to a primary that just went away
@@ -1216,9 +1216,6 @@ const _commandQueue = [];
 // lane.js. This part keeps the queue and the clock, and does what was decided.
 const _line = createLine();
 
-// Closing its own tab, asking whose tab it is and drawing the pointer go on while the agents are paused.
-const _RUNS_WHILE_PAUSED = new Set(["close_tab", "get_tab_receipt", "get_tab_locus", "show_tab", "reload_extension", "pointer"]);
-
 /** How long ago the extension asked for work: null when it never did, undefined when only the primary knows. */
 function _pollAgo(now = Date.now()) {
   if (!_isExtensionHost) return undefined;
@@ -1329,13 +1326,13 @@ function _loseRunningCommands() {
 
 /** For a call that waits before it has a command in the line: throws when the person paused the agents. */
 function _endIfPaused(type) {
-  if (!_RUNS_WHILE_PAUSED.has(type)) _control.whileWaiting();
+  if (!HARMLESS.has(type)) _control.whileWaiting();
 }
 
 /** Waiting ends at once when the person pauses the agents. What runs already is not taken back. */
 function _heedThePause() {
   const hold = _commandQueue.length ? _pauseHold() : null;
-  if (hold) _dropQueuedCommands((type) => !_RUNS_WHILE_PAUSED.has(type), () => lineError(pausedAnswer(hold)));
+  if (hold) _dropQueuedCommands((type) => !HARMLESS.has(type), () => lineError(pausedAnswer(hold)));
 }
 
 // Looks at the calls that wait: once a second, and only while any do. What ends a wait is its own

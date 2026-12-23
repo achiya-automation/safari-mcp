@@ -161,7 +161,7 @@ export function clock(time) {
   return `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
 }
 
-const untilWords = (hold) => (hold.until === null ? "until the user resumes" : `until ${clock(hold.until)}`);
+export const untilWords = (hold) => (hold.until === null ? "until the user resumes" : `until ${clock(hold.until)}`);
 
 // `started`: this call had already done something when the pause began, so "nothing was done" would be untrue.
 export function pauseText(until, { started = false } = {}) {
@@ -249,9 +249,9 @@ export function createControlRoutes({ key, port, status, watch: watchFor, act })
 // These answer during a pause: what tells an agent or a person how things stand, closing one's own page, and
 // asking the person, which waits for the person anyway.
 const EXEMPT = new Set(["safari_doctor", "safari_close_tab", "safari_setup", "safari_ask_person"]);
-// Commands of the extension that do no work in a page: closing one, finding the one to close, showing one to
-// the person who asked for it, drawing the agent's pointer, and replacing the extension's own worker.
-const HARMLESS = new Set(["close_tab", "get_tab_receipt", "get_tab_locus", "show_tab", "pointer", "reload_extension"]);
+// Commands of the extension that do no work in a page, so they go on during a pause: closing one, finding the one to
+// close, showing one to the person who asked for it, drawing the agent's pointer, and replacing the extension's own worker.
+export const HARMLESS = new Set(["close_tab", "get_tab_receipt", "get_tab_locus", "show_tab", "pointer", "reload_extension"]);
 
 const ASK_HOLD_MS = 50_000; // clients commonly give up on a call after 60 s
 const PEER_PATH = "/control/peer";
