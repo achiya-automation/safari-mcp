@@ -4097,8 +4097,7 @@ async function _hydrateOwnedTabs() {
       if (!resolved) {
         // Safari counts on: after a renewal every tab and every window has a higher number than any before it. One that is
         // there from before says that this script has only slept, and a tab that is gone then was closed.
-        const { tabId, windowId } = record;
-        if (!liveTabsById.has(tabId) && liveTabs.some((tab) => tab.id < tabId || tab.windowId === windowId)) continue;
+        if (!liveTabsById.has(record.tabId) && liveTabs.some((tab) => tab.id < record.tabId || tab.windowId === record.windowId)) continue;
         const missedSince = Number(storedRecord.missedSince) || Date.now(); // one that never answers is not looked for forever
         if (!record.documentId || record.browserEpoch !== browserEpoch || Date.now() - missedSince > _LOOKED_FOR_MS) continue;
         newlyMissed ||= !storedRecord.missedSince;
