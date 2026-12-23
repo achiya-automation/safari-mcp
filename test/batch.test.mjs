@@ -104,6 +104,29 @@ test("what a page or a script says is never taken for a failure", async () => {
   assert.equal(answer.content.length, 2);
 });
 
+test("a step whose tool did nothing ends the call, in whatever way the tool says it", async () => {
+  const tool = (name) => [`safari_${name}`, { description: `About ${name}.`, shape: {}, handler: async () => says[name] }];
+  const json = (value) => text(JSON.stringify(value));
+  const says = {
+    click: text("Paid"),
+    click_and_read: text("Element not visible"),
+    screenshot_element: text("Element has no visible area: #card"),
+    react_select_set: json({ ok: false, error: "option not found" }),
+    react_select_list_options: json({ ok: false, error: "element not found" }),
+    get_indexed_db: json({ error: "Store not found: orders", stores: ["carts"] }),
+    // The second text says where the tab is now, and the first is still the answer.
+    verify_state: { content: [...json({ match: false, actual: "12" }).content, ...text("The tab is on https://shop.test/ now.").content] },
+  };
+  const tools = new Map(Object.keys(says).map(tool));
+  for (const name of Object.keys(says).slice(1)) {
+    const { text: said, answer } = await reply({ steps: [{ do: name }, { do: "click" }] }, { tools });
+    assert.equal(answer.isError, true, name);
+    assert.ok(said.startsWith(`Step 1 of 2 (${name}): `) && said.endsWith(" Step 2 did not run."), said);
+  }
+  Object.assign(says, { react_select_set: json({ ok: true, selected: "Blue" }), get_indexed_db: json([{ error: "of an order" }]), verify_state: json({ match: true }) });
+  assert.equal((await reply({ steps: [{ do: "react_select_set" }, { do: "get_indexed_db" }, { do: "verify_state" }, { do: "click" }] }, { tools })).answer.isError, undefined);
+});
+
 test("every step but a switch gets the receipt of the tab it is to work in", async () => {
   const { log } = await reply({ receipt: "MINE", steps: [{ do: "click", selector: "#a" }, { do: "switch_tab", index: 2 }, { do: "read" }, { do: "click", receipt: "OTHER" }] });
   assert.deepEqual(log.map(({ name, args }) => [name, args]), [

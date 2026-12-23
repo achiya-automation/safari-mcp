@@ -3152,14 +3152,30 @@ async function _historyNavigation(extensionType, payload, receipt, fallbackFn) {
   return _rotateReceiptAfterNavigate(result, usedReceipt, oldUrl);
 }
 
-function _isBatchSemanticFailure(result) {
-  if (Array.isArray(result)) return result.some(_isBatchSemanticFailure);
+/**
+ * Whether the answer of `tool` says that it did nothing, or not all that it was asked. No step after that may run: it was
+ * meant for a page on which this one was done. The words are those of the extension and of the page scripts.
+ */
+function _isBatchSemanticFailure(result, tool) {
+  if (Array.isArray(result)) return result.some((part) => _isBatchSemanticFailure(part, tool));
   if (result && typeof result === "object") return result.ok === false;
   if (typeof result !== "string") return false;
-  // What is not there, what does not take it, and an editor that does not show what it was given.
-  return /(?:^|\n)\s*(?:\{"error":")?(?:(?:Element|Tab|Text|Source|Target) not found|Not found|No click target|TIMEOUT)\b/i.test(result) ||
-    /(?:^|\n)\s*(?:Typed 0 chars|Not filled|Nothing was chosen|Element is DISABLED|The field took nothing|The text was given to the editor|ERROR: Closure)\b/i.test(result) ||
-    /(?:^|\n)\s*Selected:\s*(?:\(index -1\))?\s*$/im.test(result);
+  // A form answers with a line for each of its fields. In any other answer a later line is the page's own, such as the text
+  // of the button that was pressed.
+  const lines = /^(?:safari_fill_form|fillForm)$/.test(tool) ? result.split("\n") : [result.trimStart().split("\n")[0]];
+  const words = [
+    // What it was to work on is not there.
+    /^\s*(?:\{"error":")?(?:(?:Element|Tab|Text|Source|Target) not found|Not found|No click target|No (?:focused )?element|No code editor found|TIMEOUT)\b/i,
+    // It is there, and cannot be used.
+    /^\s*(?:Element (?:not visible|is DISABLED|is not fillable)|ERROR: Closure)\b/i,
+    // It took nothing, or shows something else than it was given.
+    /^\s*(?:Not filled|Typed 0 chars|The field took nothing|The text was given to the editor|NO PREVIEW|Deleted \d+ of \d+)\b/i,
+    /^\s*Selected:\s*(?:\(index -1\))?\s*$/i,
+    /^\s*(?:(?:Content|rel=dialog) click failed|rel=dialog handler did not claim)\b/i,
+    // Where there is no record and no cookie yet, a call that clears all of them has what it wants.
+    /^\s*Nothing was (?!recorded\b|deleted: the page's scripts see no cookie\.)/i,
+  ];
+  return lines.some((line) => words.some((word) => word.test(line)));
 }
 
 async function _runExtensionBatchAction(action, args = {}) {
@@ -5980,7 +5996,7 @@ server.tool(
         const asked = extra?.wall?.tool(step.action, step.args);
         if (asked) await asked;
         const result = await _runExtensionBatchAction(step.action, step.args || {});
-        const semanticFailure = _isBatchSemanticFailure(result);
+        const semanticFailure = _isBatchSemanticFailure(result, step.action);
         if (semanticFailure && stopOnSemanticMiss.has(step.action)) {
           results.push({ action: step.action, error: result });
           break;
