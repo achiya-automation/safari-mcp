@@ -472,3 +472,25 @@ test("the whole server: true and 5 need no quotes, and an editor in the form is 
   const { fields: param } = (await safari.tools()).find(({ name }) => name === "safari_fill_form").inputSchema.properties;
   assert.deepEqual([param.items.properties.value.type, param.items.required], ["string", ["selector", "value"]]);
 });
+
+test("the whole server: a text in lines keeps them, also with an extension that writes them as one", async (t) => {
+  const { window } = new JSDOM('<form><div id="note" contenteditable></div></form>');
+  const { document, Event, InputEvent, Node, navigator } = window;
+  const editor = { tag: "editor" };
+  const note = document.getElementById("note");
+  let shows = () => editor.value.replace(/\n+/g, " "); // as that extension leaves it
+  const own = [];
+  Object.defineProperties(note, { isContentEditable: { value: true }, innerText: { get: () => shows() } });
+  document.execCommand = (name, _, text) => { if (name === "insertText") own.push(text); };
+  const safari = await startSafari({ sites: { "https://mail.test/new": { vars: { document, window, Event, InputEvent, Node, navigator, location: { hostname: "mail.test" } }, elements: { "#note": editor } } } });
+  t.after(() => safari.close());
+  const { receipt } = JSON.parse((await safari.call("safari_new_tab", { url: "https://mail.test/new" })).text);
+  const fill = async (value) => (await safari.call("safari_fill_form", { receipt, fields: [{ selector: "#note", value }] })).text;
+  assert.match(await fill("Dear Ann,\n\nuntil Monday."), /^Filled: #note/);
+  assert.deepEqual(own, ["Dear Ann,\n\nuntil Monday."]);
+  // One line needs no second look, and an editor that shows the lines has them.
+  await fill("Dear Ann");
+  shows = () => editor.value;
+  await fill("Dear Ann,\nuntil Monday.");
+  assert.equal(own.length, 1);
+});

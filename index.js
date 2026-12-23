@@ -4516,13 +4516,15 @@ const _FIELDS_PARAM = z.array(z.object({
   value: z.preprocess((given) => (/^(?:number|boolean)$/.test(typeof given) ? String(given) : given), z.string())
     .describe("Text; true or false for a check box; the words beside a radio button or of an option; a date as 2026-12-25"),
 })).describe("Fields to fill, in this order");
-// A rich text editor in a form is filled as safari_fill fills it.
+// A rich text editor in a form is filled as safari_fill fills it. An extension of an earlier version writes a text of several
+// lines as one, and says "Filled": then the server writes it in its own way, which keeps the lines. Not in ProseMirror, where
+// that way adds the text to what is there.
 const _fillerOfEditors = (args) => async (selector, value) => {
   const said = await extensionOrFallback("fill", { selector, value, ..._explicitReceipt(args) }, () => safari.fill({ selector, value }));
-  // The extension of an earlier version writes the line breaks as text, and the editor shows one line.
-  if (!/\n./.test(value)) return said;
-  const lines = Number(await safari.runJSQuick(`(function(){var el=document.querySelector(${JSON.stringify(selector)});return el&&el.isContentEditable?String(el.innerText.split("\\n").filter(function(one){return one.trim();}).length):"0";})()`));
-  return lines === 1 && value.split("\n").filter((one) => one.trim()).length > 1 ? safari.fill({ selector, value }) : said;
+  const lines = /\S\s*\n\s*\S/;
+  if (!lines.test(value) || !/^Filled/.test(said)) return said;
+  const one = await safari.runJSQuick(`(function(){var el=document.querySelector(${JSON.stringify(selector)});return String(Boolean(el&&el.isContentEditable&&!el.closest('.ProseMirror')&&!${lines}.test(el.innerText)));})()`);
+  return one === "true" ? safari.fill({ selector, value }) : said;
 };
 // The gate around every tool keeps it (control.js).
 const _TASK_PARAM = z.string().optional().describe("What this is for, in a few plain words (at most 80 characters, no addresses or secrets): the person at the Mac sees it");
