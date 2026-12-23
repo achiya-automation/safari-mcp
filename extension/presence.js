@@ -446,7 +446,7 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     }
     if (!sent?.ok) {
       word.disabled = false;
-      if (!ui.line.contains(word.sorry)) word.before(word.sorry = sentence(says.failed), " ");
+      if (!word.sorry) ui.line.append(make("br"), word.sorry = sentence(says.failed)); // the words and what to press stay one sentence
       return measure();
     }
     ui.line.replaceChildren(sentence(says.going));

@@ -293,7 +293,7 @@ test("a press that did not arrive says so once, and can be tried again", async (
     await sleep(5);
   }
   assert.equal(page.sent.length, 2);
-  assert.equal(text(page.find(".line")).split("That didn\u2019t work.").length, 2);
+  assert.match(text(page.find(".line")), /When it\u2019s done, let Claude go on ?That didn\u2019t work\.$/, "the sentence with the word to press stays whole");
   assert.equal(word.disabled, false);
 });
 
