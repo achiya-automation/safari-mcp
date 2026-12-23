@@ -6,7 +6,8 @@
 // its own. Only ASCII outside comments.
 //
 // order.do      "click" or "fill". "find" and "reach" are for the agent's pointer (presence.js), which arrives where the
-//               click will: they give the element, or bring one into the window.
+//               click will: they give the element, or bring one into the window. "focus" is for the click by AppleScript:
+//               it takes the focus where a press takes it. order.lands is what the press lands on.
 // order.probe   only says whether this frame has the thing: true, "MAIN" when it stands in a closed shadow root, which
 //               opens in the page's own world alone, "WITHIN" when it stands in a frame of this one, or false
 // order.near    for words: not the thing with exactly these, but the nearest with these among others
@@ -218,10 +219,66 @@ function mcpHand(order) {
     return to.href.includes("#") && page(to.href) === page(location.href) ? "" : to.href;
   }
 
+  // In a tab behind others Safari tells the page by "focusin" and "focusout" alone that the focus moves, and many pages
+  // check or save a field on "blur". From the first click or fill on, such a page hears all four, in the order of a
+  // press in the tab in front: blur, focusout, focus, focusin. What Safari sends by itself is not sent again.
+  function feel(el) {
+    // One listener in each place, whichever way it came by. A move inside a web component is not heard around it.
+    for (let place = el.getRootNode(); place; place = place.host?.getRootNode()) {
+      if (!place.dispatchEvent(new Event("__mcp_feels", { cancelable: true }))) continue;
+      place.addEventListener("__mcp_feels", (event) => event.preventDefault());
+      const told = { blur: new WeakSet(), focus: new WeakSet() };
+      const hear = (event) => {
+        const { type, isTrusted, relatedTarget } = event, at = event.composedPath()[0];
+        const twin = { focusout: "blur", focusin: "focus" }[type];
+        if (type === "input") told.blur.delete(at);
+        else if (!twin) {
+          // Some tools write and send a "blur" at once: it counts until the next change. The one for a tab that the person
+          // leaves does not, for its field keeps the focus.
+          if (type === "focus" || !isTrusted || at.getRootNode().activeElement !== at) told[type].add(at);
+        } else if (isTrusted) {
+          // Around a closed web component its host has been told by the listener out there.
+          if (!told[twin].has(at)) tell(at, new FocusEvent(twin, { composed: !place.host, relatedTarget }));
+          told[twin].delete(at);
+          if (twin === "blur") told.focus.delete(at);
+        }
+      };
+      for (const type of ["blur", "focusout", "focus", "focusin", "input"]) place.addEventListener(type, hear, true);
+    }
+  }
+
+  // The element that has the focus, inside web components too.
+  function focused(page) {
+    let el = page.activeElement;
+    while (el && shadowOf(el)?.activeElement) el = shadowOf(el).activeElement;
+    return el;
+  }
+
+  // A press takes the focus to the nearest thing around it that can have it, and to nothing when there is none. The words
+  // that say what goes into an editor lie under it, or over it and let the press through: it lands on the editor.
+  function takeFocus(el, lands = el) {
+    const page = el.ownerDocument, before = focused(page), chosen = page.getSelection();
+    if (before === el) return;
+    const { anchorNode, anchorOffset, focusNode, focusOffset, isCollapsed } = chosen;
+    const give = (to) => { try { to.focus({ preventScroll: true }); } catch (_) {} };
+    if (lands !== el) give(el);
+    let at = lands;
+    for (; at && at !== before && focused(page) === before; at = at.parentElement || at.getRootNode().host) give(at);
+    if (!at) before?.blur();
+    // What is selected in an editor stays so when a person presses a button beside it. After a script has moved the focus
+    // Safari has let go of it. In the tab in front this gives the editor its focus back, so a caret alone is not worth it.
+    if (before?.isContentEditable && anchorNode?.isConnected && !chosen.rangeCount && !(isCollapsed && page.hasFocus())) {
+      chosen.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+    }
+  }
+
   function click(el) {
     if (!(ref || selector ? isDrawn(el) : isSeen(el))) return refused("Element not visible");
-    if (el.disabled || el.getAttribute("aria-disabled") === "true") return refused("Element is DISABLED \u2014 cannot click");
-    return () => press(el);
+    const isOff = () => el.disabled || el.getAttribute("aria-disabled") === "true";
+    // A press leaves the field before also when it lands on a button that is switched off, and a page that checks the
+    // field then may switch the button on. A person needs one press for that.
+    if (isOff()) takeFocus(el);
+    return isOff() ? refused("Element is DISABLED \u2014 cannot click") : () => press(el);
   }
 
   // Each row of a list has a "Delete", and between a look and a click the page may have put another row there. So where
@@ -263,8 +320,8 @@ function mcpHand(order) {
       + (order.near ? ` (nothing here is called just "${plain(text).substring(0, 50)}")` : "");
     // A real click comes from the deepest thing under the pointer, the label inside the button. Pages that look at where
     // it comes from (Meta's rel=dialog links, the routers of some apps) refuse one that comes from the button itself.
-    let from = topmost(clientX, clientY, page);
-    if (!from || !(from === el || el.contains(from))) from = el;
+    const hit = topmost(clientX, clientY, page);
+    const from = hit && (hit === el || el.contains(hit)) ? hit : el;
     // The link that this click is on, also from inside of it.
     const link = from.closest("a, area") || el.closest("a, area");
 
@@ -287,11 +344,13 @@ function mcpHand(order) {
     mouse("mouseenter");
     pointer("pointermove");
     mouse("mousemove");
-    pointer("pointerdown", 1, 0.5);
-    mouse("mousedown", 1);
-    try { el.focus({ preventScroll: true }); } catch (_) {}
+    // A page that cancels the press keeps the focus where it is: the "Bold" of an editor does, and a menu that opens when
+    // its button goes down. After a cancelled "pointerdown" Safari sends the click, but nothing else of the mouse.
+    const pressed = pointer("pointerdown", 1, 0.5);
+    // What has no size lies nowhere: a box that is not drawn, which safari_fill presses all the same.
+    if (pressed && mouse("mousedown", 1)) takeFocus(from, (rect.width && rect.height && hit) || from);
     pointer("pointerup");
-    mouse("mouseup");
+    if (pressed) mouse("mouseup");
 
     // One click, and nothing after it. By the time it returns, a submit button has sent its form (or the page has stopped
     // it), as after a person's press. The form was once sent by hand as well when no submit event was seen. But a form in
@@ -307,22 +366,66 @@ function mcpHand(order) {
 
   // ---------- filling ----------
 
+  const cannot = (why) => refused("Element is not fillable" + why);
+
   function fill(el) {
     // Both are for background.js, which has one way for every tool: it chooses from a list, and it writes into an editor
     // in more than one step.
     if (el.tagName === "SELECT") return { list: true };
-    if (el.disabled || el.getAttribute("aria-disabled") === "true") return refused("Element is DISABLED \u2014 cannot fill");
+    const type = el.tagName === "INPUT" ? el.type : "";
+    // A person's press comes first: it leaves the field before, which may switch this one on, and many pages keep a field
+    // read-only until it has the focus. What is locked even then takes nothing that no person could write.
+    const isOff = () => el.matches(":disabled") || el.getAttribute("aria-disabled") === "true";
+    const isLocked = () => el.readOnly && !/^(?:checkbox|radio|range|color|hidden)$/.test(type);
+    if (isOff() || isLocked()) takeFocus(el);
+    if (isOff()) return refused("Element is DISABLED \u2014 cannot fill: the page has locked it");
+    if (isLocked()) return cannot(": the page has locked it (read-only). If it opens a calendar or a list, press it with safari_click and choose there");
     if (el.isContentEditable) return { editor: true };
-    if (!("value" in el)) return refused("Element is not fillable");
+    if (!("value" in el)) return cannot("");
+    const given = String(order.value ?? "");
+    if (type === "checkbox" || type === "radio") return tick(el, given);
+
+    // These take a value in one form only. What has another one Safari drops, and says nothing: a copy of the field shows it.
+    const form = {
+      date: "a date is written 2026-12-25", time: "a time is written 14:30", "datetime-local": "a date with its time is written 2026-12-25T14:30",
+      number: "a number is written 1000 or 12.5", range: `it goes from ${el.min || 0} to ${el.max || 100}${el.step === "any" ? "" : " in steps of " + (el.step || 1)}`, color: "a colour is written #ff8800",
+    }[type];
+    const value = form ? given.trim() : given;
+    // The setter of the page's own fields is behind any that a framework has put over it.
+    const kind = el.tagName === "TEXTAREA" ? HTMLTextAreaElement : HTMLInputElement;
+    const write = (field) => Object.getOwnPropertyDescriptor(kind.prototype, "value").set.call(field, value);
+    const alike = (text) => (/^(?:number|range)$/.test(type) && text ? String(Number(text)) : text.replace(" ", "T").replace(/(:\d\d):00(?:\.0+)?$/, "$1"));
+    // Safari reads any name of a colour, and makes black of what is none.
+    const holds = (field) => (type === "color" ? field.value !== "#000000" || /^(?:#0+|black)$/i.test(value) : alike(field.value) === alike(value));
+    // The number of a payment card is told to nobody (sensitive-fields.js).
+    const told = (text) => (/\b(?:cc-|one-time-code)/i.test(el.getAttribute("autocomplete")) ? `[redacted ${text.length} chars]` : JSON.stringify(text));
+    const now = () => (el.value ? "holds " + told(el.value) : "is empty") + " now";
+    if (form) {
+      const copy = el.cloneNode();
+      write(copy);
+      if (!holds(copy)) return cannot(` with ${told(given)}. It was left alone and ${now()}: ${form}`);
+    }
     return () => {
-      const value = String(order.value ?? "");
       el.focus();
-      // The setter of the page's own fields is behind any that a framework has put over it.
-      const kind = el.tagName === "TEXTAREA" ? HTMLTextAreaElement : HTMLInputElement;
-      Object.getOwnPropertyDescriptor(kind.prototype, "value").set.call(el, value);
+      write(el);
       tell(el, new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText", data: value }));
       tell(el, new Event("change", { bubbles: true, composed: true }));
+      if (form && !holds(el)) return cannot(` with ${told(given)}. The page made something else of it, and it ${now()}`);
       return said("Filled " + el.tagName + ": " + value.length + " chars");
+    };
+  }
+
+  // A check box or a radio button is pressed, as a person does it, and only when it stands otherwise.
+  function tick(box, word) {
+    const radio = box.type === "radio", name = radio ? "a radio button" : "a check box";
+    const [known, yes] = /^\s*(?:(true|yes|on|1|checked)|false|no|off|0|unchecked|)\s*$/i.exec(word) || [];
+    if (known === undefined) return cannot(` with ${JSON.stringify(word)}: it is ${name} and takes true or false. It was left as it is`);
+    if (radio && !yes && box.checked) return cannot(` with ${JSON.stringify(word)}: a radio button goes off only when another one is chosen. Choose that one`);
+    return () => {
+      const done = `${yes ? "Checked" : "Unchecked"}: INPUT`;
+      if (box.checked === Boolean(yes)) return said(done + ", as it was before");
+      press(box);
+      return box.checked === Boolean(yes) ? said(done) : cannot(`: ${name} was pressed, and it is still ${yes ? "unchecked" : "checked"}. Look at the page before you press it again`);
     };
   }
 
@@ -330,6 +433,7 @@ function mcpHand(order) {
 
   if (order.do === "find") return { el: find() };
   if (order.do === "reach") return { rect: reach(order.el) };
+  if (order.do === "focus") return void (feel(order.el), takeFocus(order.el, order.lands));
   if (order.probe) {
     const el = find();
     if (!el) return false;
@@ -349,6 +453,7 @@ function mcpHand(order) {
     if (!order.bridge && !claimed()) return { taken: true };
     const el = find();
     if (!el) return refused("Element not found");
+    feel(el);
     const act = order.do === "fill" ? fill(el) : click(el);
     if (act.list || act.editor) return act;
     if (order.bridge && !claimed()) return { taken: true };

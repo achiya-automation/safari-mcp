@@ -3,8 +3,8 @@
 // It is also used by the extension's execInTab for the AppleScript fallback path.
 // IMPORTANT: Keep compatible with all browsers — no ES6+ modules, use var where possible.
 
-if (window.__mcpVersion !== 11) {
-  window.__mcpVersion = 11;
+if (window.__mcpVersion !== 12) {
+  window.__mcpVersion = 12;
   window.__mcpCachedRoots = null;
   window.__mcpRootsDirty = true;
   if (!window.__mcpRootsObserver) {
@@ -138,8 +138,8 @@ if (window.__mcpVersion !== 11) {
     // rel="dialog" links, most SPA routers) see a target they never expected when the event
     // is fired straight at the <a>, bail out, and the click silently degrades into a plain
     // navigation. Firing from the leaf reproduces the real bubble path exactly.
-    var from = window.mcpElementFromPoint(x, y);
-    if (!from || !(target === from || target.contains(from))) from = target;
+    var hit = window.mcpElementFromPoint(x, y);
+    var from = hit && (target === hit || target.contains(hit)) ? hit : target;
     // A leaf inside a link nested in the target (the policy link in a checkbox's label)
     // would carry the click into that link.
     var leafLink = from.closest ? from.closest('a[href]') : null;
@@ -152,12 +152,12 @@ if (window.__mcpVersion !== 11) {
     from.dispatchEvent(new MouseEvent('mouseenter', { ...s, buttons: 0 }));
     from.dispatchEvent(new PointerEvent('pointermove', { ...p, buttons: 0 }));
     from.dispatchEvent(new MouseEvent('mousemove', { ...s, buttons: 0 }));
-    from.dispatchEvent(new PointerEvent('pointerdown', { ...p, buttons: 1 }));
-    from.dispatchEvent(new MouseEvent('mousedown', { ...s, buttons: 1 }));
-    // Focus the actionable element, not the leaf — a <span> inside a button isn't focusable.
-    if (target.focus) { try { target.focus({ preventScroll: true }); } catch (e) { try { target.focus(); } catch (_) {} } }
+    // As in extension/hand.js: the focus goes to the nearest thing around the leaf that can have it, unless the page
+    // has cancelled the press, and after a cancelled 'pointerdown' the mouse is not heard before the click.
+    var pressed = from.dispatchEvent(new PointerEvent('pointerdown', { ...p, buttons: 1 }));
+    if (pressed && from.dispatchEvent(new MouseEvent('mousedown', { ...s, buttons: 1 }))) mcpHand({ do: 'focus', el: from, lands: hit || from });
     from.dispatchEvent(new PointerEvent('pointerup', { ...p, buttons: 0, pressure: 0 }));
-    from.dispatchEvent(new MouseEvent('mouseup', { ...s, buttons: 0 }));
+    if (pressed) from.dispatchEvent(new MouseEvent('mouseup', { ...s, buttons: 0 }));
     // Exactly one click (#208), and nothing by hand after it. A dispatched click runs the element's
     // own activation behaviour, as a real click does: it follows a link, toggles a checkbox with one
     // `input` and one `change`, and submits the form of a submit button; preventDefault cancels all

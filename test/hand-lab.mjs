@@ -81,7 +81,7 @@ function layOut(view) {
   const topmost = function (x, y) {
     return [...this.querySelectorAll("*")].reverse().find((el) => {
       const box = boxOf(el);
-      return x >= box.left && x < box.left + box.width && y >= box.top && y < box.top + box.height;
+      return el.style?.pointerEvents !== "none" && x >= box.left && x < box.left + box.width && y >= box.top && y < box.top + box.height;
     }) || null;
   };
   view.Document.prototype.elementFromPoint = topmost;
@@ -211,6 +211,13 @@ export function handLab(way, html) {
     hears(selector, ...types) {
       for (const el of place.querySelectorAll(selector)) {
         for (const type of types) el.addEventListener(type, () => seen.push(`${type} ${el.id ? `#${el.id}` : el.localName}`));
+      }
+    },
+    /** The tab stands behind another one from now on. Safari tells of a focus that moves there by focusin and focusout alone. */
+    behind() {
+      for (const { view } of frames) {
+        view.document.hasFocus = () => false;
+        for (const type of ["focus", "blur"]) view.addEventListener(type, (event) => { if (event.isTrusted) event.stopImmediatePropagation(); }, true);
       }
     },
     run: way === "AppleScript" ? appleScript(top) : extension(top, frames, way !== "the bridge is gone"),
