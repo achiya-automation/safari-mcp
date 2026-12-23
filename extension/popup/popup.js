@@ -31,7 +31,7 @@
   let seenAt = 0;
   let page = null;
   const connection = {
-    link: "moment", enabled: true, here: false, perhaps: false, idle: false, sites: true, auth: "", agent: "",
+    link: "moment", enabled: true, here: false, perhaps: false, idle: false, sites: true, shut: false, auth: "", agent: "",
     shown: [], repair: "", refused: false, failed: false,
   };
 
@@ -42,7 +42,8 @@
   let at = null;
   function draw() {
     const view = FaceState.describe(status, {
-      lang, locale: root.navigator.language || lang, now: Date.now(), seenAt, page, connection, message,
+      lang, locale: root.navigator.language || lang, now: Date.now(), seenAt, page, message,
+      connection: connection.shut ? { ...connection, sites: false, refused: true } : connection,
     });
     // A button that has just turned into another one is not pressed by the click that was meant for the first:
     // two quick clicks on Stop would otherwise stop and continue.
@@ -100,6 +101,7 @@
     connection.enabled = reply.enabled !== false;
     connection.here = reply.connected === true;
     connection.perhaps = reply.perhaps === true;
+    connection.shut = reply.shut === true; // Safari counts the permission as given, and shows no page all the same
     connection.auth = String(reply.auth || "");
   }
 
@@ -217,6 +219,7 @@
       await browser.permissions.request(ALL_SITES);
       connection.sites = await browser.permissions.contains(EVERY_SITE);
       connection.refused = !connection.sites;
+      if (connection.shut) await askBackground();
       if (connection.sites) {
         void lookAround().catch(() => {}); // the page in front can be asked about now
         await setSwitch(true);

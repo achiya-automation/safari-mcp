@@ -989,7 +989,8 @@ async function _sitesAllowed() {
 
 // The server knows a script that never ran by the words "evaluate did not start".
 async function _requireSites(type) {
-  if (await _sitesAllowed()) return;
+  // list_tabs is what safari_setup and safari_doctor ask with.
+  if (await _sitesAllowed() && !(type === "list_tabs" && await _allShut())) return;
   throw new Error(`SITE_ACCESS_NEEDED: ${type} did not start, because Safari does not let Safari MCP work on websites. ` +
     "Ask the person at this Mac to click the Safari MCP button in Safari's toolbar and allow it on every website. " +
     "Do not try again before they have.");
@@ -998,6 +999,41 @@ async function _requireSites(type) {
 browser.permissions?.onAdded?.addListener(() => {
   _lookNow(); // a profile that could not be told apart without it can be now
 });
+
+// The person can also take it back in other words than they gave it: for one website, or for every one of them in
+// Safari's settings. `contains` goes on saying yes then, and no event comes. Safari only shows nothing of those pages
+// any more: the tab has no address, and no script gets in. That was read as another address, and the agent heard that
+// its tab had moved to another site. An empty tab looks the same, so what the agent hears now names both.
+const _shutTabs = new Set(); // where a command has met such a page
+const _LEAVES_ITS_PAGE = new Set(["navigate", "navigate_and_read", "go_back", "go_forward", "reload", "switch_tab"]);
+
+async function _errorFor(error, type, payload) {
+  const text = error?.message || String(error);
+  const moved = /not valid for this origin/.test(text);
+  if (moved ? _LEAVES_ITS_PAGE.has(type) : !/does not have access to this tab/.test(text)) return text;
+  try {
+    const tabId = await _tabOfCommand(type, payload);
+    for (const pause of [250, 0]) { // right after a tab has moved, Safari can take a moment to let the extension in
+      const tab = await _ask(() => browser.tabs.get(tabId));
+      if (tab.url || tab.status === "loading") return text;
+      await sleep(pause);
+    }
+    _shutTabs.add(tabId);
+  } catch {
+    return text;
+  }
+  const why = "Safari shows Safari MCP nothing of the page in this tab: the person at this Mac does not allow it on that website, or the tab is empty. " +
+    "Do not look for another way in. If you need the page, ask them to allow it in Safari's settings, under Extensions, Safari MCP. " +
+    "Otherwise go on elsewhere with safari_navigate.";
+  return moved || _readOnlyCommands.has(type) ? `BLOCKED: nothing ran. ${why}` : `${text} ${why}`;
+}
+
+/** Whether every website is shut, as far as a command has met one and no tab shows an address. */
+async function _allShut() {
+  if (!_shutTabs.size) return false;
+  const tabs = await _ask(() => browser.tabs.query({}));
+  return tabs.some((tab) => _shutTabs.has(tab.id)) && !tabs.some((tab) => /^https?:/.test(tab.url || ""));
+}
 
 // ========== WHO WAKES THIS SCRIPT ==========
 // Safari unloads this script about 30 seconds after the last event that it was given, and that is as it
@@ -1190,7 +1226,8 @@ async function _statusForPopup() {
     await Promise.race([_lookNow(), sleep(1500)]);
   }
   while (!isConnected && _isConnecting() && Date.now() < until) await sleep(25); // the attempt of somebody else
-  return { connected: isConnected, enabled: _enabled, auth: _bridgeAuthProblem, role: _role, perhaps: !isConnected && _perhapsMeant };
+  const shut = _shutTabs.size > 0 && await _sitesAllowed() && await _allShut();
+  return { connected: isConnected, enabled: _enabled, auth: _bridgeAuthProblem, role: _role, perhaps: !isConnected && _perhapsMeant, shut };
 }
 
 // Safari counts the events it gives this script, not its requests, timers, answers or storage writes. With
@@ -1951,7 +1988,7 @@ async function executeAndReply(msg, bridgeUrl = HTTP_URL, run = handleCommand) {
     const result = await run(msg.type, msg.payload || {});
     response = { type: "response", id: msg.id, result, error: null };
   } catch (err) {
-    response = { type: "response", id: msg.id, result: null, error: err.message || String(err) };
+    response = { type: "response", id: msg.id, result: null, error: await _errorFor(err, msg.type, msg.payload || {}) };
   }
 
   try {

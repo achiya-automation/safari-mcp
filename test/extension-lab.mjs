@@ -138,6 +138,7 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
     calls: {}, // how often each function of tabs and windows was called, by the extension or by a test
   };
   let access = sites;
+  let takenBack = () => false; // see safari.takeBack
   let nextTab = 100;
   let nextWindow = 1;
   let person = false; // true while a test acts as the person, for `seen`
@@ -147,7 +148,7 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
   // Without access Safari hands over a tab without its address and title.
   const copy = (tab) => ({
     ...tab, index: inWindow(tab.windowId).indexOf(tab),
-    ...(access === "granted" || tab.own ? {} : { url: "", title: "" }),
+    ...((access === "granted" && !takenBack(tab.url)) || tab.own ? {} : { url: "", title: "" }),
   });
   const need = (id) => {
     const tab = tabs.get(id);
@@ -337,6 +338,7 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
         await wait();
         need(target.tabId);
         await asks("scripting.executeScript");
+        if (takenBack(need(target.tabId).url)) throw new Error("Invalid call to scripting.executeScript(). This extension does not have access to this tab.");
         seen.injected.push({ tab: target.tabId, world, args, files });
         return onPage(target.tabId, async (page) => {
           if (files) {
@@ -462,6 +464,8 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
     asPerson: (act) => { person = true; try { return act({ select, removeTab }); } finally { person = false; } },
     // The page changes its own address without a load, as single-page apps do. Safari says so later, or never.
     moveQuietly: (id, url) => { need(id).url = url; pages.get(id).world.location.href = url; },
+    /** The person closes these websites to the extension in other words than they opened them: Safari goes on counting them as open. */
+    takeBack: (which = () => false) => { takenBack = which; },
     decide: (answer) => {
       access = answer;
       const change = { origins: ["*://*/*"], permissions: [] };

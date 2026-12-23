@@ -243,6 +243,17 @@ test("what Safari has written down counts, not what it answers", async () => {
   assert.equal(page.sentence(), "Claude isn\u2019t using Safari now.");
 });
 
+test("a permission that Safari counts as given while it shows no page is not one", async () => {
+  const state = { connected: true, enabled: true, auth: "", shut: true };
+  const page = await popover({ browser: fakeBrowser({ local: { ...LOCAL }, background: (note) => (note.action === "getStatus" ? state : undefined) }) });
+  assert.equal(page.sentence(), "Safari didn\u2019t allow it.");
+  await page.press("Try again");
+  assert.equal(page.sentence(), "Safari didn\u2019t allow it.");
+  state.shut = false; // the person has been to its settings
+  await page.press("Try again");
+  assert.equal(page.sentence(), "Claude isn\u2019t using Safari now.");
+});
+
 test("without the permission Safari is not even asked which page is in front, since that would make it ask the person", async () => {
   let asked = 0;
   const browser = fakeBrowser({ local: { ...LOCAL }, sites: false });
