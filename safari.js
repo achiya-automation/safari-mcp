@@ -22,6 +22,7 @@ import { PAGE_CHOOSE_JS } from "./choose-option.js";
 import { PAGE_SUBMIT_JS } from "./submit-form.js";
 import { PAGE_EDITOR_TEXT_JS } from "./editor-text.js";
 import { holdClipboard } from "./clipboard.js";
+import { answerLeft, leaveAnswerJS } from "./dialogs.js";
 import { openRefBook } from "./snapshot-refs.js";
 import { currentSessionId } from "./session-context.js";
 import { parses } from "./script-repair.js";
@@ -5672,22 +5673,7 @@ export async function hover({ selector, x, y, ref }) {
 // ========== DIALOG HANDLING ==========
 
 export async function handleDialog({ action = "accept", text }) {
-  if (text !== undefined) {
-    const safeText = escJsSingleQuote(text);
-    await runJS(
-      `(function(){window.__mcp_dialog_response='${safeText}';window.__origPrompt=window.prompt;window.prompt=function(){var r=window.__mcp_dialog_response;window.prompt=window.__origPrompt;return r;}})()`
-    );
-  }
-  if (action === "accept") {
-    await runJS(
-      "(function(){window.__origConfirm=window.__origConfirm||window.confirm;window.confirm=function(){window.confirm=window.__origConfirm;return true;};window.__origAlert=window.__origAlert||window.alert;window.alert=function(){window.alert=window.__origAlert;};})()"
-    );
-  } else {
-    await runJS(
-      "(function(){window.__origConfirm=window.__origConfirm||window.confirm;window.confirm=function(){window.confirm=window.__origConfirm;return false;};})()"
-    );
-  }
-  return `Dialog handler set: ${action}${text ? ' with "' + text + '"' : ""}`;
+  return answerLeft({ action, text }, JSON.parse(await runJS(leaveAnswerJS({ action, text }))));
 }
 
 // ========== WINDOW ==========

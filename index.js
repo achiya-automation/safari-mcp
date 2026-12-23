@@ -33,6 +33,7 @@ import { saveOutput, pageAsText } from "./output-file.js";
 import { SERVER_INSTRUCTIONS, annotationsFor } from "./agent-guide.js";
 import { ACTS_ON_NO_TAB, toolName, withReceipt } from "./registry.js";
 import { createWall, shownInside } from "./blocked-hosts.js";
+import { createDialogs } from "./dialogs.js";
 import { holdFormer, runBatch } from "./batch.js";
 import { createBatchHost } from "./host.js";
 import { announce, createCommandLine } from "./endpoint.js";
@@ -4346,6 +4347,19 @@ function _addressOf(named) {
     .then((page) => (typeof page === "string" ? JSON.parse(page) : page).url);
 }
 
+// ========== THE NEXT DIALOG OF A PAGE ==========
+// The answer that safari_handle_dialog left there, and what it met, which the reply of that call then says (dialogs.js).
+const _dialogs = createDialogs({
+  tabOf: (receipt) => _receiptToken(receipt) || _getActiveReceipt() || _receiptSessionKey(),
+  fresh: (tab) => _receiptToken(tab) || tab,
+  look: async (tab, script) => {
+    const receipt = _receiptToken(tab);
+    if (!_extensionReaches(receipt)) return safari.runJSQuick(script);
+    const target = { ...(receipt ? { receipt } : {}), sessionId: `${SESSION_ID}:${currentSessionId()}` };
+    return sendToExtension("evaluate", { script: `/*window*/${script}`, ...target }, _commandTimeouts.evaluate, { as: "handle_dialog", reads: true });
+  },
+});
+
 // ========== SEVERAL STEPS IN ONE CALL ==========
 // safari_run_script (batch.js) with what it needs of this file: the way to the extension, the tabs and their receipts.
 
@@ -4397,7 +4411,7 @@ const finish = (name, definition) => {
   const [description, shape, handler] = withReceipt(name, definition, { param: _RECEIPT_PARAM, useTab: (receipt) => _explicitReceipt({ receipt }) });
   // A pause comes first: while the person has stopped the agents nothing happens, not even the wall's look at where the tab is.
   const guarded = _control.gate(name, server, _wall.guard(name, handler));
-  const tool = { description, shape, handler: (args, extra) => _runTool(name, guarded, args, extra) };
+  const tool = { description, shape, handler: (args, extra) => _dialogs.around(name, args, () => _runTool(name, guarded, args, extra)) };
   tools.set(name, tool);
   return tool;
 };
@@ -5689,14 +5703,15 @@ server.tool(
 
 server.tool(
   "safari_handle_dialog",
-  "Answer the page's next confirm or alert in advance, or its next prompt with `text`, so that no dialog opens. Call it before the click that brings one up.",
+  "Answer the page's next dialog (alert, confirm or prompt) in advance, right before the click that brings it up. One that opens stops the page until the person at the Mac answers it. It holds for one dialog and for two minutes; the reply of the call that meets the dialog says what the page asked and what it got.",
   {
     receipt: _RECEIPT_PARAM,
-    action: z.enum(["accept", "dismiss"]).optional().describe("Accept or dismiss (default: accept)"),
-    text: z.string().optional().describe("Text to enter for prompt dialogs"),
+    action: z.enum(["accept", "dismiss"]).optional().describe("OK or Cancel (default: accept)"),
+    text: z.string().optional().describe("What to enter if the dialog asks for a text (default: what it suggests itself)"),
   },
   async (args) => {
     const result = await safari.handleDialog(args);
+    _dialogs.set(args.receipt);
     return textResult(result);
   }
 );
