@@ -24,6 +24,7 @@ for (const asOneLine of [false, true]) {
     for (const level of ["log", "warn", "error", "info"]) window.console[level] = () => {};
     window.fetch = async (url) => {
       if (url === "/gone") throw new Error("Load failed");
+      if (url === "/stub") return { status: 200 }; // what a page's own stand-in may answer
       return { status: 201, statusText: "Created", headers: new Map([["content-type", "application/json"]]), url };
     };
     return { window, tools, says: () => window.eval("console.log('ready'); console.error('no such user', 7)") };
@@ -58,6 +59,33 @@ for (const asOneLine of [false, true]) {
     assert.deepEqual(asked(await tools.getNetworkDetails({})),
       ["fetch POST /api/users 201", "fetch GET /gone Load failed", "xhr PUT /api/photo Network error"]);
     assert.deepEqual(asked(await tools.getNetworkDetails({ filter: "/api", limit: 1 })), ["xhr PUT /api/photo Network error"]);
+  });
+
+  // Whoever only looks sets the hook now, so the page has to go on as it would without one.
+  test(`a page that logs what has no text goes on (${way})`, async () => {
+    const { window, tools } = page();
+    await tools.getConsoleMessages({});
+    window.eval("console.log('answer', Object.create(null)); console.log('next')");
+    assert.deepEqual(said(await tools.getConsoleMessages({})), ["log: answer [object Object]", "log: next"]);
+  });
+
+  test(`a request is recorded whichever way the page makes it (${way})`, async () => {
+    const { window, tools } = page();
+    const errors = [];
+    window.addEventListener("error", (event) => { errors.push(event.message); event.preventDefault(); });
+    await tools.getNetworkDetails({});
+    await window.eval("fetch(new URL('/api/users?page=2', location.href))");
+    await window.eval("fetch({ url: 'https://example.com/api/order', method: 'POST' })"); // as a Request is
+    assert.equal((await window.eval("fetch('/stub')")).status, 200);
+    window.eval(`for (const type of ["", "json", "blob", "arraybuffer"]) {
+      const request = new XMLHttpRequest();
+      request.open("GET", new URL("/api/file." + type, location.href));
+      request.responseType = type;
+      request.dispatchEvent(new Event("load"));
+    }`);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(asked(await tools.getNetworkDetails({ filter: "/" })).map((line) => line.replace("https://example.com", "")),
+      ["fetch GET /api/users?page=2 201", "fetch POST /api/order 201", "fetch GET /stub 200", ...["", "json", "blob", "arraybuffer"].map((type) => `xhr GET /api/file.${type} undefined`)]);
   });
 
   test(`a page that is recorded and silent gives an empty list (${way})`, async () => {
