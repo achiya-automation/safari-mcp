@@ -7,8 +7,8 @@
 // keeps its ref by its name. Short numbers count only where no word tells the rows apart, so a clock,
 // a price or "3 minutes ago" changes no ref; one like 1042 counts as a word. A ref that is used
 // without another look is refused only when the page shows that it filled its rows anew: this row says
-// now what another one said, another says what this one said, or nothing is left of what only this one
-// said.
+// now what another one said, another says what this one said, or it is one of several and nothing is
+// left of what only this one said.
 //
 // Why the element alone is not enough: a page that fills a list by place (React without keys, a
 // table that uses its rows again) keeps the button that was Alice's and writes Carol beside it. A
@@ -330,6 +330,14 @@ export function openRefBook(first, frame) {
         return !isSwapped(said(place), again, among, theirs) && leftOf(said(place), again, among) > 0.5;
       });
     };
+    /* Whether a row is the only one: none beside it is built like it and has one of the same kind. What it says may
+       change as a whole, and it is still that row: "Off" becomes "On", and "December 2026" becomes "January 2027". */
+    const isAlone = ({ el, part }) => {
+      for (let one = part.parentNode && part.parentNode.firstElementChild; one; one = one.nextElementSibling) {
+        if (one !== part && isLike(part, one) && (one.localName === el.localName || one.querySelector(el.localName))) return false;
+      }
+      return true;
+    };
     /* Whether an element stands for something else than it did. A word that changed is no reason: it takes
        a sign that the page filled its rows anew. */
     const hasMoved = (el, was) => {
@@ -353,7 +361,7 @@ export function openRefBook(first, frame) {
         if (isSwapped(said(place), again, among, theirs)) return true;
         if (isTyped(place, page)) continue;
         const left = leftOf(said(place), again, among);
-        if (!left && (place.side !== "=" || !isToggle || isSomeGone(among, theirs))) return true;
+        if (!left && (place.side !== "=" ? among.texts().length > 0 || !isAlone(place) : !isToggle || isSomeGone(among, theirs))) return true;
         /* Little is left, and none of the others is as it was. */
         if (place.told && left < 0.5 && areAllGone(among, theirs)) return true;
       }

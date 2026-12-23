@@ -3235,6 +3235,14 @@ async function handleCommand(type, payload) {
                 return !isSwapped(said(place), again, among, theirs) && leftOf(said(place), again, among) > 0.5;
               });
             };
+            /* Whether a row is the only one: none beside it is built like it and has one of the same kind. What it says may
+               change as a whole, and it is still that row: "Off" becomes "On", and "December 2026" becomes "January 2027". */
+            const isAlone = ({ el, part }) => {
+              for (let one = part.parentNode && part.parentNode.firstElementChild; one; one = one.nextElementSibling) {
+                if (one !== part && isLike(part, one) && (one.localName === el.localName || one.querySelector(el.localName))) return false;
+              }
+              return true;
+            };
             /* Whether an element stands for something else than it did. A word that changed is no reason: it takes
                a sign that the page filled its rows anew. */
             const hasMoved = (el, was) => {
@@ -3258,7 +3266,7 @@ async function handleCommand(type, payload) {
                 if (isSwapped(said(place), again, among, theirs)) return true;
                 if (isTyped(place, page)) continue;
                 const left = leftOf(said(place), again, among);
-                if (!left && (place.side !== "=" || !isToggle || isSomeGone(among, theirs))) return true;
+                if (!left && (place.side !== "=" ? among.texts().length > 0 || !isAlone(place) : !isToggle || isSomeGone(among, theirs))) return true;
                 /* Little is left, and none of the others is as it was. */
                 if (place.told && left < 0.5 && areAllGone(among, theirs)) return true;
               }

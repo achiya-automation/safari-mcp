@@ -391,6 +391,36 @@ for (const [name, [html, beside, words]] of Object.entries(AGAIN)) {
   });
 }
 
+test("the only row of a list may say something else as a whole, and is still that row", () => {
+  const month = (second = "") => `<table><thead><tr><th><button aria-label="Previous month">\u2039</button></th><th class="says">December 2026</th><th><button class="it" aria-label="Next month">\u203a</button></th></tr>${second}</thead></table>`;
+  for (const [html, words] of [
+    ['<ul><li><b class="says">Off</b> <button class="it">Switch</button></li></ul>', ["On", "Off", "Not reachable"]],
+    [month(), ["January 2027", "February 2028"]],
+    [month("<tr><th>Su</th><th>Mo</th><th>Tu</th></tr>"), ["January 2027", "February 2028"]],
+    ['<article><p class="says">hello</p><button class="it">Next</button></article>', ["goodbye", "please"]],
+  ]) {
+    const { document, look, carries } = open(html);
+    look(3);
+    const it = document.querySelector(".it");
+    const ref = it.getAttribute("data-mcp-ref");
+    for (const said of words) {
+      document.querySelector(".says").textContent = said;
+      assert.deepEqual(carries(ref), [it], `"${said}" in ${html}`);
+    }
+  }
+});
+
+test("one of several rows that says something else as a whole is another row, also when its button is the only one of its name", () => {
+  for (const button of [(name) => `<button aria-label="Delete ${name}">x</button>`, (name) => `<button>${name === "Bob" ? "Following" : "Follow"}</button>`]) {
+    const { document, look, carries } = open(`<ul>${["Ada", "Bob", "Cy"].map((name) => `<li><span>${name}</span> ${button(name)}</li>`).join("")}</ul>`);
+    look(3);
+    const it = document.querySelectorAll("button")[1];
+    document.querySelectorAll("span")[1].textContent = "Dee";
+    if (it.getAttribute("aria-label")) it.setAttribute("aria-label", "Delete Dee");
+    assert.deepEqual(carries(it.getAttribute("data-mcp-ref")), []);
+  }
+});
+
 test("a button that says how many liked it keeps its ref when one more does", () => {
   const { document, look, carries } = open(`<div><p>Hello all</p>${[3, 5, 8].map((n) => `<button>${DRAWN} ${n}</button>`).join("")}</div>`);
   look(3);
