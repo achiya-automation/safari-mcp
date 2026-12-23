@@ -14,10 +14,10 @@
  * @typedef {{ command: Command, as: string, at: number, over: boolean, worker?: string, lane?: string }} Run
  *   A command a worker took and has not finished. `as` is the tool's name for it, `at` when it
  *   started, `over` that its caller was answered already: the worker may never finish it.
- * @typedef {{ code: "BUSY" | "ASLEEP" | "MAYBE_RAN" | "PAUSED_BY_USER" | "SITE_ACCESS" | "BLOCKED" | "PAGE_NOT_OPENED" | "NO_ANSWER_YET" | "NO_PAGE", ran: "no" | "yes" | "maybe", message: string }} Answer
+ * @typedef {{ code: "BUSY" | "ASLEEP" | "MAYBE_RAN" | "PAUSED_BY_USER" | "SITE_ACCESS" | "BLOCKED" | "PAGE_NOT_OPENED" | "NO_ANSWER_YET" | "NO_PAGE" | "ENDING", ran: "no" | "yes" | "maybe", message: string }} Answer
  */
 
-import { pauseText, untilWords } from "./control.js";
+import { endingText, pauseText, untilWords } from "./control.js";
 
 /** A command that has held Safari for longer than this is not waited for in silence. */
 export const HOLDER_OLD_MS = 20_000;
@@ -57,6 +57,11 @@ const LONG_SILENCE_MS = 180_000;
 
 const sessionOf = (command) => command.payload?.sessionId ?? "";
 const receiptOf = (command) => command.payload?.receipt ?? "";
+/**
+ * The close of a page whose agent is gone: its app has quit, or its session has ended. Nobody waits any more for what still
+ * runs in that page, and the server that sends the close may have only seconds left, so it goes before everything else.
+ */
+const agentIsGone = (command) => command.type === "close_tab" && command.payload?.agentGone === true;
 
 // ---------- who is next ----------
 
@@ -65,6 +70,8 @@ const receiptOf = (command) => command.payload?.receipt ?? "";
  * Inside one session the order never changes: a click still runs before the snapshot sent after it.
  */
 export function nextInLine(queue, servedAt) {
+  const farewell = queue.findIndex(agentIsGone);
+  if (farewell >= 0) return farewell;
   const seen = new Set();
   let best = -1;
   let bestAt = Infinity;
@@ -131,6 +138,7 @@ const youngest = (runs) => first(runs, (a, b) => a.at >= b.at);
  * @returns {Run | null}
  */
 export function inTheWay(command, runs, { lanes, atOnce = lanes, now, servedAt = new Map() }) {
+  if (agentIsGone(command)) return oldest(runs.filter((run) => laneOf(run.command) === "*")); // a reload, and nothing else
   // One at a time: the command handed out last is the one the worker is on.
   if (lanes <= 1) return youngest(runs);
   const blocking = runs.filter((run) => blocks(run, command, now));
@@ -158,6 +166,8 @@ export function inTheWay(command, runs, { lanes, atOnce = lanes, now, servedAt =
  * @param {{ lanes: number, atOnce?: number, now: number }} state
  */
 export function nextAmongLanes(queue, servedAt, runs, state) {
+  const farewell = queue.findIndex((command) => agentIsGone(command) && !inTheWay(command, runs, { ...state, servedAt }));
+  if (farewell >= 0) return farewell;
   const inOrder = queue
     .map((command, i) => ({ command, i, at: servedAt.get(sessionOf(command)) ?? 0 }))
     .sort((a, b) => a.at - b.at || a.i - b.i);
@@ -406,6 +416,11 @@ export function pausedAnswer(hold) {
   return { code: "PAUSED_BY_USER", ran: "no", message: pauseText(untilWords(hold)) };
 }
 
+/** What a call is told whose command was still in the line when the server ended. */
+export function endingAnswer() {
+  return { code: "ENDING", ran: "no", message: endingText() };
+}
+
 /** The answer as the error a command ends with. `dispatched` is whether a worker took the command. */
 export function lineError({ code, ran, message }, dispatched = false) {
   return Object.assign(new Error(message), { code, ran, dispatched });
@@ -451,9 +466,9 @@ export function withAnswer(error, { type, reads = false }) {
 export const hasNoPage = (error) => /^(?:PAGE_NOT_OPENED|NO_ANSWER_YET|NO_PAGE)$/.test(error?.code || "");
 /**
  * Whether an answer is the last word, so that nobody tries the same thing through AppleScript: the person
- * stopped it, or the tab has no page, for AppleScript either.
+ * stopped it, the server ends, or the tab has no page, for AppleScript either.
  */
-export const isFinal = (error) => hasNoPage(error) || /^(?:PAUSED_BY_USER|SITE_ACCESS|BLOCKED)$/.test(error?.code || "");
+export const isFinal = (error) => hasNoPage(error) || /^(?:PAUSED_BY_USER|SITE_ACCESS|BLOCKED|ENDING)$/.test(error?.code || "");
 
 // ---------- what the log and safari_doctor say ----------
 

@@ -56,6 +56,14 @@ describe("one command at a time", () => {
     assert.equal(nextInLine([], new Map()), -1);
     assert.equal(nextInLine([{ id: "x", type: "click" }], new Map()), 0);
   });
+
+  test("the close of a page whose agent is gone goes first, any other close keeps its place", () => {
+    const queue = () => [cmd("A", "a1"), cmd("B", "b1"), cmd("A", "close", { type: "close_tab", receipt: "r1" })];
+    assert.deepEqual(drain(queue()), ["a1", "b1", "close"]);
+    const farewell = queue();
+    farewell[2].payload.agentGone = true;
+    assert.deepEqual(drain(farewell), ["close", "b1", "a1"]);
+  });
 });
 
 describe("several commands at once", () => {
@@ -139,6 +147,15 @@ describe("several commands at once", () => {
     const full = [...stuck, run(tab("B", "b1", "r2")), run(tab("C", "c1", "r3"))];
     assert.equal(next(close, full, { now: STUCK_AFTER_MS }), "close", "it frees a lane, so it does not need one");
     assert.equal(next([tab("D", "d1", "r4", "close_tab")], full, { now: STUCK_AFTER_MS }), null, "closing another tab does");
+  });
+
+  test("closing a page whose agent is gone waits for nothing but a reload", () => {
+    const close = tab("A", "close", "r1", "close_tab");
+    close.payload.agentGone = true;
+    const full = [run(tab("A", "a1", "r1")), run(tab("B", "b1", "r2")), run(tab("C", "c1", "r3"))];
+    assert.equal(next([tab("D", "d1", "r4"), close], full), "close");
+    assert.equal(next([tab("D", "d1", "r4"), close], full.slice(0, 1), { atOnce: 1 }), "close", "on a hot Mac as well");
+    assert.equal(next([close], [run(cmd("B", "reload", { type: "reload_extension" }))]), null);
   });
 
   test("a command whose caller was already answered keeps its own tab and nothing else", () => {

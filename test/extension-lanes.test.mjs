@@ -122,6 +122,19 @@ test("a dialog holds its own tab only, and closing that tab still gets through",
   await click;
 });
 
+test("the close of a page whose agent is gone waits a moment for what runs there, and no longer", async (t) => {
+  const { bridge, safari } = await lab(t);
+  const a = await bridge.open("A", "https://a.example/");
+  let isDone = false;
+  const slow = a.send("navigate", { url: "https://a.example/slow?load=6000" }).finally(() => { isDone = true; });
+  await sleep(20);
+  const close = await a.send("close_tab", { agentGone: true });
+  assert.equal(close.result, "Tab closed");
+  assert.equal(isDone, false, `the close waited ${close.ms}ms, until the slow page was there`);
+  assert.equal([...safari.tabs.values()].some((tab) => tab.url.startsWith("https://a.example/")), false);
+  await slow;
+});
+
 test("a click that opens a dialog is answered as sent, and nothing clicks a second time", async (t) => {
   const { bridge, safari } = await lab(t, { tune: { _PAGE_ANSWER_MS: 300 } });
   const a = await bridge.open("A", "https://a.example/");

@@ -331,7 +331,8 @@ test("AppleScript never re-runs an evaluate the extension may have started", () 
   const send = index.slice(index.indexOf("function _sendToExtension("), index.indexOf("const _commandTimeouts"));
   assert.match(send, /if \(!_extensionConnected\) \{\s*reject\(lineError\(noAnswer\(\{ [^}]*dispatched: false/);
   const ends = index.slice(index.indexOf("function _loseRunningCommands("), index.indexOf("// ========== WEBSOCKET SERVER"));
-  assert.match(ends, /if \(startedAt\) _failCommand\(id, lineError\(noAnswer\(\{ [^}]*dispatched: true, gone: true/);
+  assert.match(ends, /if \(pending\.startedAt\) _failCommand\(id, _lostError\(pending\)\)/);
+  assert.match(index, /const _lostError = [^;]*lineError\(noAnswer\(\{ [^}]*dispatched: true, gone: true[^;]*\), true\);/);
   assert.match(send, /const expire = \(\) => \{[\s\S]*?noAnswer\(\{ [^}]*dispatched: true/, "its time is up only once a worker has it");
   assert.match(ends, /_failCommand\(command\.id, lineError\(noAnswer\(\{[^}]*dispatched: false/, "in line, nothing ran");
 });

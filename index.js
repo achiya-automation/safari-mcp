@@ -44,7 +44,7 @@ import { safariSessionHint } from "./safari-session-hint.js";
 import { createStaleWorkerPolicy, leaseBuildVerdict, LEASE_BUILD_PREFERENCE_MS, HOME_CONTEXT_ALIVE_MS } from "./worker-upgrade.js";
 import {
   LINE_TICK_MS, MAX_LANES, MAX_WAIT_MS, WAKE_WAIT_MS,
-  createLine, emptyAnswer, failureLine, hasNoPage, isFinal, lineError, lineReport, noAnswer, patience, pausedAnswer, withAnswer,
+  createLine, emptyAnswer, endingAnswer, failureLine, hasNoPage, isFinal, lineError, lineReport, noAnswer, patience, pausedAnswer, withAnswer,
 } from "./lane.js";
 import {
   createLedger as createWorkerLedger,
@@ -251,12 +251,13 @@ const WEBKIT_MEMORY_LIMIT_MB = parseInt(process.env.MCP_WEBKIT_LIMIT_MB || "3000
 // Returns "closed"; "lost" when the tab is gone or can no longer be shown to be ours (the
 // extension forgets a receipt when its tab closes; an unprovable tab is left open, as #112
 // leaves it); or "failed" when the close itself failed and the tab may still be open.
+// `info.agentGone`: nobody waits any more for what still runs in the tab, so the close goes past it (lane.js).
 async function _closeTrackedTab(info) {
   const receipt = _receiptToken(info?.receipt);
   if (receipt) {
     if (!_extensionConnected || (_preferAppleScript && !_profileExtensionVerified)) return "failed";
     const send = (type, token) =>
-      sendToExtension(type, { receipt: token, sessionId: info.sessionId }, _commandTimeouts.close_tab);
+      sendToExtension(type, { receipt: token, sessionId: info.sessionId, ...(info.agentGone && { agentGone: true }) }, _commandTimeouts.close_tab);
     try {
       await send("close_tab", receipt);
       return "closed";
@@ -348,7 +349,7 @@ async function _closeSessionTabs(sessionId, why, asked = []) {
       info.sessionId = holder;
       continue;
     }
-    const outcome = await _oneCloseAtATime(() => _closeTrackedTab(info));
+    const outcome = await _oneCloseAtATime(() => _closeTrackedTab({ ...info, agentGone: true }));
     if (outcome === "failed") continue;
     _untrackTab(tabKey, outcome === "closed" ? why : "");
     if (outcome === "closed") closed++;
@@ -396,7 +397,7 @@ function _untrackClosedTab({ receipt = "", marker = "" }) {
 // safari_close_tab. An extension close goes by tab id, but it renumbers the window all the same.
 // ponytail: this orders the closes of one server process (every session of an HTTP daemon); a close
 // by another MCP process can still land between those two events. A slow extension close holds up
-// the rest, shutdown cleanup included, which then leaves the tabs open after its 3s.
+// the rest. At its end a server closes the tabs with a receipt all at once (_cleanupTabs).
 let _closeQueue = Promise.resolve();
 function _oneCloseAtATime(close) {
   const run = _closeQueue.then(() => close());
@@ -474,7 +475,7 @@ async function _cleanupTabs() {
   }
   let closed = 0;
   const close = async ([key, info]) => {
-    const outcome = await _closeTrackedTab(info);
+    const outcome = await _closeTrackedTab({ ...info, agentGone: true });
     if (outcome === "closed") closed++;
     if (outcome !== "failed") _openedTabs.delete(key);
   };
@@ -638,15 +639,35 @@ function _noteWork() {
 }
 
 // Cleanup on exit
+const END_MS = 3000;
+const END_UNHEARD_MS = 45_000;
 let _cleaningUp = false;
+let _signalled = false; // whoever sends a signal may end this process by force a moment later
 async function _shutdown() {
   if (_cleaningUp) return;
   _cleaningUp = true;
+  const from = Date.now();
+  const nap = () => new Promise((r) => setTimeout(r, 50));
+  let most = END_MS;
+  let done = false;
   // The user's clipboard needs nothing here: whoever holds it gives it back when this process ends (clipboard.js).
+  const closing = (async () => {
+    // An app that is gone takes no answer any more. That must not end this process before its pages are closed.
+    process.stdout.on("error", () => {});
+    // An extension that sleeps, or that takes one command at a time and is on one now, hears of the closes later.
+    if (_isExtensionHost && _extensionConnected && !_extensionWs && !_httpPollWaiters.size) most = END_UNHEARD_MS;
+    const lateBefore = new Set(_nobodysTabs.keys());
+    _control.end();
+    if (!_IS_DAEMON) _endOwnCommands();
+    await _cleanupTabs();
+    // A page that such a command still opens. The answer that names it comes when the page has.
+    while ([..._nobodysTabs.keys()].some((id) => !lateBefore.has(id))) { most = END_UNHEARD_MS; await nap(); }
+    await _leaveLast();
+  })().catch(() => {}).finally(() => { done = true; });
   // Cap tab cleanup — if the daemon/Safari is wedged at shutdown (exactly when a SIGTERM
   // tends to arrive), listTabs/closeTab can each block for their full timeout; never let
   // that hang the exit past 3s.
-  await Promise.race([_cleanupTabs().then(_leaveLast).catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
+  while (!done && Date.now() - from < (_signalled ? END_MS : most)) await Promise.race([closing, nap()]);
   process.exit(0);
 }
 
@@ -667,6 +688,7 @@ for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
     // mid-task. Name the signal so the cause of a restart is visible in the log
     // instead of appearing as a bare "Cleanup:" line.
     console.error(`[Safari MCP] Shutdown on ${sig} (ppid=${process.ppid}, uptime=${Math.round(process.uptime())}s)`);
+    _signalled = true;
     _shutdown();
   });
 }
@@ -1303,13 +1325,13 @@ function _expectNobodysTab(id, session) {
 function _closeNobodysTab({ id, result }) {
   if (!_nobodysTabs.has(id)) return false;
   const sessionId = _nobodysTabs.get(id);
-  _nobodysTabs.delete(id);
   const receipt = _receiptToken(result?.receipt);
   // The agent may have found it in the list of tabs, and work in it.
-  if (receipt && !_control.inUse(receipt)) {
-    void _closeTrackedTab({ receipt, sessionId })
-      .then((outcome) => console.error(`[Safari MCP] A tab opened after its call had ended: ${outcome === "closed" ? "closed it again" : `not closed (${outcome})`}`));
-  }
+  if (!receipt || _control.inUse(receipt)) return _nobodysTabs.delete(id);
+  // It stays on the list until it is closed: this process does not end before that (_shutdown).
+  void _closeTrackedTab({ receipt, sessionId, agentGone: true })
+    .then((outcome) => console.error(`[Safari MCP] A tab opened after its call had ended: ${outcome === "closed" ? "closed it again" : `not closed (${outcome})`}`))
+    .finally(() => _nobodysTabs.delete(id));
   return true;
 }
 
@@ -1318,13 +1340,26 @@ function _dropQueuedCommands(matches, error) {
   for (const { id, type } of [..._commandQueue]) if (matches(type)) _failCommand(id, error());
 }
 
+/** For a command that a worker had: the worker is gone, or this server ends before the answer comes. */
+const _lostError = ({ as, reads, startedAt }) =>
+  lineError(noAnswer({ type: as, reads, dispatched: true, gone: true, waited: Date.now() - startedAt }), true);
+
 /** The worker is gone, and with it whatever it had in its hands. */
 function _loseRunningCommands() {
-  const now = Date.now();
-  for (const [id, { startedAt, as, reads }] of [..._pendingRequests]) {
-    if (startedAt) _failCommand(id, lineError(noAnswer({ type: as, reads, dispatched: true, gone: true, waited: now - startedAt }), true));
-  }
+  for (const [id, pending] of [..._pendingRequests]) if (pending.startedAt) _failCommand(id, _lostError(pending));
   _line.clear();
+}
+
+/**
+ * The app of this server has quit. What its agents still wait for ends now, or the closes of their pages would wait for it too.
+ * Commands of other servers go on, and so does the close of a page that has no agent.
+ */
+function _endOwnCommands() {
+  for (const [id, pending] of [..._pendingRequests]) {
+    if (!pending.session.startsWith(`${SESSION_ID}:`) || pending.command.payload.agentGone) continue;
+    _line.abandon(id);
+    _failCommand(id, pending.startedAt ? _lostError(pending) : lineError(endingAnswer()));
+  }
 }
 
 /** For a call that waits before it has a command in the line: throws when the person paused the agents. */
