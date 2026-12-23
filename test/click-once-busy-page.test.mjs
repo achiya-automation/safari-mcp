@@ -17,7 +17,8 @@ import { JSDOM } from "jsdom";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const BACKGROUND = read("../extension/background.js");
-const COMMAND_CONTENT = read("../extension/command-content.js");
+const HAND = read("../extension/hand.js");
+const COMMAND_CONTENT = HAND + read("../extension/command-content.js");
 const WAIT_MS = 20; // stands in for the 1.5 s
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -73,9 +74,10 @@ function busyPage({ first = "message", reply = "arrives", busy = true } = {}) {
     const start = BACKGROUND.indexOf(opening);
     return BACKGROUND.slice(start, BACKGROUND.indexOf("\n}\n", start) + 2);
   };
-  const send = new Function("browser", "sleep", "crypto", "_PAGE_ANSWER_MS", "_PAGE_SILENT",
-    `${cut("function _withInjectionDeadline(")} return ${cut("async function sendContentCommand(")};`
-  )(browser, sleep, globalThis.crypto, 10000, "the page is not answering");
+  const send = new Function("browser", "sleep", "crypto", "_PAGE_ANSWER_MS", "_PAGE_SILENT", [
+    HAND, cut("function _scriptArgs("), cut("function _withInjectionDeadline("), cut("async function execInTabIsolated("),
+    "return " + cut("async function sendContentCommand("),
+  ].join("\n"))(browser, sleep, globalThis.crypto, 10000, "the page is not answering");
 
   return {
     window, seen,
@@ -87,7 +89,10 @@ function busyPage({ first = "message", reply = "arrives", busy = true } = {}) {
         assert.equal(line.length, 2, "both the message and the fallback wait for the page");
         busy = false;
         line.sort((a, b) => (a.from === first ? -1 : 0) - (b.from === first ? -1 : 0));
-        for (const { run } of line.splice(0)) run();
+        for (const { run } of line.splice(0)) {
+          run();
+          this.between?.();
+        }
       }
       const answer = await result;
       await sleep(10); // the fallback acts on a timer
@@ -168,10 +173,11 @@ for (const first of ["message", "fallback"]) {
 }
 
 test("the fallback's miss sends the caller to the frames, so a late bridge must not act on its own find", () => withPage({ first: "fallback" }, async (page) => {
-  const { document } = page.window;
-  document.body.append(document.createElement("div"));
-  document.querySelector("div").attachShadow({ mode: "open" }).innerHTML = '<button id="deep">Deep</button>';
-  document.querySelector("div").shadowRoot.getElementById("deep").addEventListener("click", () => page.seen.push("deep click"));
-  assert.deepEqual(await page.run(...click("#deep")), { ok: false, result: "Element not found" });
+  const late = page.window.document.createElement("button");
+  late.id = "late";
+  late.addEventListener("click", () => page.seen.push("late click"));
+  // It comes into the page between the two.
+  page.between = () => page.window.document.body.append(late);
+  assert.deepEqual(await page.run(...click("#late")), { ok: false, result: "Element not found" });
   assert.deepEqual(page.seen, []);
 }));

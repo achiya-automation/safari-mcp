@@ -25,7 +25,7 @@ test("every file and every text the manifest names is there", () => {
 });
 
 test("the background's scripts come in the order they need, and it still sleeps", () => {
-  assert.deepEqual(manifest.background, { scripts: ["native.js", "popup/state.js", "popup/control.js", "face.js", "background.js"], persistent: false });
+  assert.deepEqual(manifest.background, { scripts: ["native.js", "popup/state.js", "popup/control.js", "face.js", "hand.js", "background.js"], persistent: false });
 });
 
 test("the shortcuts are few, different from each other, and written the way Safari reads them", () => {

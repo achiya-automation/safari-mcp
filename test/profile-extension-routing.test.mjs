@@ -16,6 +16,7 @@ import "./ask-once.mjs";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
+const hand = readFileSync(new URL("../extension/hand.js", import.meta.url), "utf8");
 const BROWSER_EPOCH = "e".repeat(36);
 const manifest = JSON.parse(
   readFileSync(new URL("../extension/manifest.json", import.meta.url), "utf8")
@@ -931,17 +932,14 @@ test("a click on a link is answered by the worker, which waits for the page and 
     background.indexOf('case "click":'),
     background.indexOf('case "click_open_popup":')
   );
-  assert.match(clickCase, /if \(to\) return "__MCP_NAVIGATE__:" \+ to \+ "\\n" \+ words/);
-  assert.match(clickCase, /execInTabIsolated/);
   assert.match(clickCase, /result\.startsWith\("__MCP_NAVIGATE__:"\)/);
   // Safari follows the link by itself (behaviour: test/extension-no-page.test.mjs).
   assert.match(clickCase, /_followed\(targetTab, \{ to, since \}, payload\)/);
   assert.doesNotMatch(clickCase, /tabs\.update\(/);
-  assert.match(clickCase, /let from = document\.elementFromPoint\(cx, cy\)/);
   // One click from the leaf; its result gates navigation (behaviour: test/click-once.test.mjs).
-  assert.match(clickCase, /notPrevented = from\.dispatchEvent\(new MouseEvent\("click", \{ \.\.\.s, buttons: 0 \}\)\)/);
-  assert.match(clickCase, /const to = notPrevented \? leavesFor\(link\) : ""/);
-  assert.doesNotMatch(clickCase, /location\.href = href/);
+  assert.match(hand, /const allowed = mouse\("click"\)/);
+  assert.match(hand, /const to = allowed \? leavesFor\(link\) : ""/);
+  assert.doesNotMatch(clickCase + hand, /location\.href = /);
   assert.match(background, /world: "ISOLATED"/);
 });
 

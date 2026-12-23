@@ -594,265 +594,34 @@ function handleEval(payload) {
   });
 }
 
-// A click or fill acts once (#270). When this bridge is slow to answer, sendContentCommand
-// in background.js has the page do the same action through its own fallback. Whoever has
-// the target first claims the command's id, with the claim handleEval makes above: DOM
-// events reach every world, so it holds whichever world the fallback runs in. A miss
-// claims nothing, which leaves the fallback and the frames free to look.
-function claimCommand(id) {
-  if (!id) return true;
-  const claim = "__mcp_claim_" + id;
-  if (!document.dispatchEvent(new Event(claim, { cancelable: true }))) return false;
-  document.addEventListener(claim, (e) => e.preventDefault());
-  return true;
-}
-
-// For a ref, the page's book first sets right which element carries it: the page may have copied the
-// mark to another element since the snapshot, or dropped it. The book is in the page's own world
-// (snapshot-refs.js) and hears this event.
-function askForRef(refOrSelector) {
-  document.dispatchEvent(new InputEvent("__mcp_ref", { data: refOrSelector, cancelable: true }));
+// What a hand does on a page is written once for every way into it (hand.js). A miss is answered as one: background.js
+// then asks the frames and the closed shadow roots, which this world does not see.
+function byHand(what, payload) {
+  const answer = mcpHand({ ...payload, do: what, bridge: true });
+  return answer.taken ? { ok: false, result: "Already done by the fallback" } : answer;
 }
 
 function handleFill(payload) {
-  try {
-    let el = null;
-    askForRef(payload.ref || payload.selector);
-    if (payload.ref) {
-      el = document.querySelector('[data-mcp-ref="' + cssString(payload.ref) + '"]');
-    } else if (payload.selector) {
-      try { el = document.querySelector(payload.selector); } catch (_) {}
-    }
-    if (!el) return { ok: false, result: "Element not found" };
-    // The background chooses from a list (chooseInTab), one way for every tool.
-    if (el.tagName === "SELECT") return { ok: false, list: true };
-    const disabled = el.disabled || el.getAttribute("aria-disabled") === "true";
-    // It also writes into an editor (fillEditorInTab), which takes more than one step and some time.
-    if (el.isContentEditable && !disabled) return { ok: false, editor: true };
-    if (!claimCommand(payload.commandId)) return { ok: false, result: "Already done by the fallback" };
-    if (disabled) return { ok: false, result: "Element is DISABLED \u2014 cannot fill" };
-    const value = String(payload.value ?? "");
-    el.focus();
-    if (!("value" in el)) return { ok: false, result: "Element is not fillable" };
-    const prototype = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    const setter = Object.getOwnPropertyDescriptor(prototype, "value")?.set;
-    if (setter) setter.call(el, value);
-    else el.value = value;
-    try {
-      if (el._valueTracker && typeof el._valueTracker.setValue === "function") {
-        el._valueTracker.setValue("");
-      }
-    } catch (_) {}
-    safeDispatch(el, new InputEvent("input", {
-      bubbles: true, composed: true, inputType: "insertText", data: value,
-    }));
-    safeDispatch(el, new Event("change", { bubbles: true, composed: true }));
-    return { ok: true, result: "Filled " + el.tagName + ": " + value.length + " chars" };
-  } catch (error) {
-    return { ok: false, result: "Content fill failed: " + (error && error.message ? error.message : String(error)) };
-  }
-}
-
-// What a click with these words or numbers lands on. The agent's pointer asks too (presence.js), to arrive where the click will.
-function clickTarget({ selector, text, x, y, ref }) {
-  askForRef(ref || selector);
-  if (ref) return deepQuery('[data-mcp-ref="' + cssString(ref) + '"]');
-  if (selector) return deepQuery(selector);
-  if (text) {
-    const named = deepFind(
-      "button,a,[role='button'],[role='link'],[role='tab'],[role='combobox'],input[type='submit'],input[type='button']",
-      (candidate) => isVisible(candidate) && (candidate.innerText || candidate.textContent || "").trim() === text
-    );
-    if (named) return named;
-    for (const root of rootsIncludingOpenShadow()) {
-      const treeRoot = root === document ? document.body : root;
-      if (!treeRoot) continue;
-      const walker = document.createTreeWalker(treeRoot, NodeFilter.SHOW_TEXT);
-      while (walker.nextNode()) {
-        const value = (walker.currentNode.textContent || "").trim();
-        if (value === text && isVisible(walker.currentNode.parentElement)) return walker.currentNode.parentElement;
-      }
-    }
-    return null;
-  }
-  return x !== undefined && y !== undefined ? deepElementFromPoint(Number(x), Number(y)) : null;
-}
-
-// Scrolls only when the middle of the element cannot be reached where it is. A page that jumps at every step is hard to
-// follow for the person who watches it. At once, not gliding: the click comes right after.
-function bringIntoReach(el) {
-  const rect = el.getBoundingClientRect();
-  if (rect.top >= 0 && rect.left >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth) {
-    const hit = deepElementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-    if (hit && (hit === el || el.contains(hit))) return rect;
-  }
-  el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-  return el.getBoundingClientRect();
-}
-
-// The address for which Safari leaves the page after a click on this link that nobody prevented, "" when it
-// stays on it: the link leads to another place in the page, to another tab, a file or another app, or it
-// is part of a text that is being edited. The click in background.js has a copy.
-function leavesFor(link) {
-  const read = (value) => (value && typeof value === "object" ? value.baseVal : value) || ""; // SVG keeps them in objects
-  const address = link && !link.isContentEditable ? read(link.href) : "";
-  const frame = address && (read(link.target) || document.querySelector("base[target]")?.target || "");
-  if (!address || !/^(?:_self|_top|_parent)?$/i.test(frame)) return "";
-  let to;
-  try { to = new URL(address, document.baseURI); } catch { return ""; }
-  if (!/^https?:$/.test(to.protocol) || (link.hasAttribute("download") && to.origin === location.origin)) return "";
-  const page = (url) => url.split("#")[0];
-  return to.href.includes("#") && page(to.href) === page(location.href) ? "" : to.href;
+  return byHand("fill", payload);
 }
 
 function handleClick(payload) {
-  try {
-    const el = clickTarget(payload);
-    if (!el) return { ok: false, result: "Element not found" };
-    if (!claimCommand(payload.commandId)) return { ok: false, result: "Already done by the fallback" };
-    if (!(payload.ref || payload.selector ? isDrawn(el) : isVisible(el))) return { ok: false, result: "Element not visible" };
-    if (el.disabled || el.getAttribute("aria-disabled") === "true") {
-      return { ok: false, result: "Element is DISABLED \u2014 cannot click" };
-    }
-    const rect = bringIntoReach(el);
-    const cx = rect.left + rect.width / 2;
-    const cy = rect.top + rect.height / 2;
-    let from = deepElementFromPoint(cx, cy);
-    if (!from || !(from === el || el.contains(from))) from = el;
-
-    const anchor = el.closest("a[href]");
-    const link = from.closest("a, area") || el.closest("a, area"); // the one that this click is on
-    const common = {
-      bubbles: true, cancelable: true, composed: true, view: window,
-      clientX: cx, clientY: cy, button: 0, detail: 1,
-    };
-
-    // Meta's rel=dialog handler specifically validates a leaf event.target. It does
-    // not need (and on Safari is harmed by) a synthetic pointer prelude.
-    if (anchor && anchor.getAttribute("rel") === "dialog") {
-      const notPrevented = from.dispatchEvent(new MouseEvent("click", { ...common, buttons: 0 }));
-      return {
-        ok: true,
-        result: notPrevented ? "rel=dialog handler did not claim click" : "Clicked rel=dialog link",
-      };
-    }
-
-    const pointer = {
-      ...common, pointerId: 1, pointerType: "mouse", isPrimary: true,
-      width: 1, height: 1, pressure: 0.5,
-    };
-    safeDispatch(from, new PointerEvent("pointerover", { ...pointer, buttons: 0 }));
-    safeDispatch(from, new MouseEvent("mouseover", { ...common, buttons: 0 }));
-    safeDispatch(from, new PointerEvent("pointerenter", { ...pointer, buttons: 0 }));
-    safeDispatch(from, new MouseEvent("mouseenter", { ...common, buttons: 0 }));
-    safeDispatch(from, new PointerEvent("pointermove", { ...pointer, buttons: 0 }));
-    safeDispatch(from, new MouseEvent("mousemove", { ...common, buttons: 0 }));
-    safeDispatch(from, new PointerEvent("pointerdown", { ...pointer, buttons: 1 }));
-    safeDispatch(from, new MouseEvent("mousedown", { ...common, buttons: 1 }));
-    try { el.focus({ preventScroll: true }); } catch (_) { try { el.focus(); } catch (_) {} }
-    safeDispatch(from, new PointerEvent("pointerup", { ...pointer, buttons: 0, pressure: 0 }));
-    safeDispatch(from, new MouseEvent("mouseup", { ...common, buttons: 0 }));
-
-    // One click, and nothing after it. By the time it returns, a submit button has sent its form (or the page has
-    // stopped it), as after a person's press. The form was once sent by hand as well when no submit event was
-    // seen. But a form in a shadow root keeps that event to itself, and a button that switches itself off in its own
-    // click sends nothing on purpose: both ordered twice.
-    const notPrevented = from.dispatchEvent(new MouseEvent("click", { ...common, buttons: 0 }));
-    // Safari follows the link by itself. The address is asked for only now: what listens to the click may
-    // have given the link another one.
-    const words = el.tagName + (el.textContent ? ' "' + el.textContent.trim().substring(0, 50) + '"' : "");
-    const to = notPrevented ? leavesFor(link) : "";
-    if (to) return { ok: true, result: "__MCP_NAVIGATE__:" + to + "\n" + words };
-
-    return {
-      ok: true,
-      result: "Clicked: " + words,
-    };
-  } catch (error) {
-    return { ok: false, result: "Content click failed: " + (error && error.message ? error.message : String(error)) };
-  }
+  return byHand("click", payload);
 }
 
-function cssString(value) {
-  return String(value).replace(/["\\]/g, "\\$&");
-}
-
-function rootsIncludingOpenShadow(root = document, roots = []) {
-  roots.push(root);
-  let descendants = [];
-  try { descendants = root.querySelectorAll("*"); } catch (_) {}
-  for (const descendant of descendants) {
-    let shadow = null;
-    try { shadow = descendant.shadowRoot; } catch (_) {}
-    if (shadow) rootsIncludingOpenShadow(shadow, roots);
-  }
-  return roots;
+// The agent's pointer asks these (presence.js), to arrive where the click will.
+function clickTarget(target) {
+  return mcpHand({ ...target, do: "find" }).el;
 }
 
 function deepQuery(selector) {
-  return deepFind(selector, () => true);
+  return clickTarget({ selector });
 }
 
-function deepFind(selector, predicate, root = document) {
-  let candidates;
-  try { candidates = root.querySelectorAll(selector); }
-  catch (_) { return null; }
-  for (const candidate of candidates) {
-    if (predicate(candidate)) return candidate;
-  }
-  let descendants = [];
-  try { descendants = root.querySelectorAll("*"); } catch (_) {}
-  for (const descendant of descendants) {
-    let shadow = null;
-    try { shadow = descendant.shadowRoot; } catch (_) {}
-    if (!shadow) continue;
-    const nested = deepFind(selector, predicate, shadow);
-    if (nested) return nested;
-  }
-  return null;
+function bringIntoReach(el) {
+  return mcpHand({ do: "reach", el }).rect;
 }
 
-function deepElementFromPoint(x, y) {
-  let root = document;
-  let deepest = null;
-  for (let depth = 0; depth < 32; depth += 1) {
-    let hit = null;
-    try { hit = root.elementFromPoint(x, y); } catch (_) {}
-    if (!hit || hit === deepest) break;
-    deepest = hit;
-    let shadow = null;
-    try { shadow = hit.shadowRoot; } catch (_) {}
-    if (!shadow || typeof shadow.elementFromPoint !== "function") break;
-    root = shadow;
-  }
-  return deepest;
-}
-
-function isVisible(el) {
-  if (!el) return false;
-  const style = getComputedStyle(el);
-  const rect = el.getBoundingClientRect();
-  return style.display !== "none" && style.visibility !== "hidden" && parseFloat(style.opacity || "1") !== 0 && rect.width > 0 && rect.height > 0;
-}
-
-// For an element that was named by ref or selector. The snapshot gives a ref to a transparent tick
-// box that lies on a drawn one, to what stands at opacity 0 in a tab nobody looks at because no
-// fade-in plays there, and to a link that has a size only through what floats in it.
-function isDrawn(el) {
-  const style = getComputedStyle(el);
-  if (style.display === "none" || style.visibility === "hidden") return false;
-  const rect = el.getBoundingClientRect();
-  if (rect.width > 0 && rect.height > 0) return true;
-  return el.childElementCount > 0 && el.getClientRects().length > 0 && style.overflowX === "visible" && style.overflowY === "visible";
-}
-
-function safeDispatch(el, event) {
-  try { return el.dispatchEvent(event); } catch (_) { return true; }
-}
-
-// Expose only to this extension's isolated world. The background worker uses these
-// after an extension update when Safari refuses to return a response from a listener
-// added to an already-open tab; it schedules the call after executeScript has returned.
 globalThis.__mcpHandleContentClick = handleClick;
 globalThis.__mcpHandleContentFill = handleFill;
 

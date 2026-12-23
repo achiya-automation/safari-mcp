@@ -38,10 +38,16 @@ import { readFileSync } from "node:fs";
 import { wholeSafari } from "./whole-safari.mjs";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
-const HELPERS = read("../mcp-helpers.js");
-const COMMAND_CONTENT = read("../extension/command-content.js");
+const HAND = read("../extension/hand.js");
+const HELPERS = HAND + read("../mcp-helpers.js");
+const COMMAND_CONTENT = HAND + read("../extension/command-content.js");
 const BACKGROUND = read("../extension/background.js");
 const moment = () => new Promise((resolve) => setTimeout(resolve, 10));
+/** A function of background.js. */
+const cut = (opening) => {
+  const start = BACKGROUND.indexOf(opening);
+  return BACKGROUND.slice(start, BACKGROUND.indexOf("\n}\n", start) + 2);
+};
 
 const PAGE = `
   <button id="counter"><span id="counterLabel">Counter</span></button>
@@ -315,7 +321,7 @@ test("safari_click through AppleScript presses once, also when nothing changes o
 });
 
 // ---------------------------------------------------------------------------------------
-// extension/command-content.js: the persistent click bridge (safari_click with the extension)
+// extension/hand.js in the persistent click bridge (safari_click with the extension)
 // ---------------------------------------------------------------------------------------
 
 function bridgePage() {
@@ -422,93 +428,76 @@ test("extension bridge: a toggle button stays on and a checkbox fires one change
 });
 
 // ---------------------------------------------------------------------------------------
-// extension/background.js: the scripting fallback of the "click" command (pages loaded
-// before the bridge was installed, and excluded domains)
+// extension/hand.js in a page whose bridge is gone, as in every tab that was open when the
+// extension was updated: sendContentCommand has the page do the click itself
 // ---------------------------------------------------------------------------------------
 
-/** The function the "click" case hands to execInTabIsolated, as shipped. */
-function backgroundFallbackClick() {
-  const caseStart = BACKGROUND.indexOf('case "click":');
-  const start = BACKGROUND.indexOf("execInTabIsolated((selector, text, x, y, ref) => {", caseStart);
-  const end = BACKGROUND.indexOf("}, [payload.selector, payload.text, payload.x, payload.y, payload.ref], tabId);", start);
-  assert.ok(caseStart >= 0 && start > caseStart && end > start, "the click case's scripting fallback should exist");
-  return BACKGROUND.slice(start + "execInTabIsolated(".length, end + 1);
-}
-
-function fallbackPage() {
+function scheduledPage() {
   const p = page();
-  const fn = p.window.eval(`(${backgroundFallbackClick()})`);
-  p.click = (selector) => fn(selector, undefined, undefined, undefined, undefined);
+  const browser = {
+    tabs: { sendMessage: async () => { throw new Error("Receiving end does not exist."); } },
+    scripting: { executeScript: async ({ func, args }) => [{ result: p.window.eval(`(${func})`)(...args) }] },
+  };
+  const send = new Function("browser", "sleep", "crypto", "_PAGE_ANSWER_MS", "_PAGE_SILENT", [
+    HAND, cut("function _scriptArgs("), cut("function _withInjectionDeadline("), cut("async function execInTabIsolated("),
+    "return " + cut("async function sendContentCommand("),
+  ].join("\n"))(browser, moment, globalThis.crypto, 10000, "the page is not answering");
+  p.click = async (selector) => {
+    const { result } = await send(1, "mcp-content-click", { selector });
+    await moment(); // it comes right behind the answer
+    return result;
+  };
   return p;
 }
 
-test("extension fallback: a counter runs once and a submit button sends its form once", () => {
-  const p = fallbackPage();
+test("extension fallback: a counter runs once and a submit button sends its form once", async () => {
+  const p = scheduledPage();
   try {
     p.hit(p.$("counterLabel"));
-    p.click("#counter");
+    await p.click("#counter");
     assert.equal(p.counts.counter, 1);
     p.hit(p.$("sendLabel"));
-    p.click("#send");
+    await p.click("#send");
     assert.equal(p.counts.form1, 1, "the dispatched click submitted, then requestSubmit submitted again");
     p.hit(p.$("outside"));
-    p.click("#outside");
+    await p.click("#outside");
     assert.equal(p.counts.form5, 1);
   } finally { p.close(); }
 });
 
-test("extension fallback: an invalid form is validated once", () => {
-  const p = fallbackPage();
+test("extension fallback: an invalid form is validated once", async () => {
+  const p = scheduledPage();
   try {
     p.hit(p.$("needsField"));
-    p.click("#needsField");
+    await p.click("#needsField");
     assert.equal(p.counts.form7, 0);
     assert.equal(p.counts.invalid, 1);
   } finally { p.close(); }
 });
 
-test("extension fallback: a cancelled submit is not sent, a disabled one is refused", () => {
-  const p = fallbackPage();
+test("extension fallback: a cancelled submit is not sent, a disabled one is refused", async () => {
+  const p = scheduledPage();
   try {
     p.hit(p.$("cancelled"));
-    p.click("#cancelled");
+    await p.click("#cancelled");
     assert.equal(p.counts.cancelledClick, 1);
     assert.equal(p.counts.form3, 0);
     p.hit(p.$("disabledSend"));
-    assert.match(String(p.click("#disabledSend")), /DISABLED/);
+    assert.match(await p.click("#disabledSend"), /DISABLED/);
     assert.equal(p.counts.disabledSend, 0);
     assert.equal(p.counts.form4, 0);
   } finally { p.close(); }
 });
 
 // ---------------------------------------------------------------------------------------
-// The same pages through every copy of the click
+// The same pages through every way of the click
 // ---------------------------------------------------------------------------------------
-
-/** What the extension runs in a page whose bridge is gone: the click that sendContentCommand has the page do itself. */
-function scheduledPage() {
-  const p = page();
-  const cut = (opening) => {
-    const start = BACKGROUND.indexOf(opening);
-    return BACKGROUND.slice(start, BACKGROUND.indexOf("\n}\n", start) + 2);
-  };
-  const browser = {
-    tabs: { sendMessage: async () => { throw new Error("Receiving end does not exist."); } },
-    scripting: { executeScript: async ({ func, args }) => [{ result: p.window.eval(`(${func})`)(...args) }] },
-  };
-  const send = new Function("browser", "sleep", "crypto", "_PAGE_ANSWER_MS", "_PAGE_SILENT",
-    `${cut("function _withInjectionDeadline(")} return ${cut("async function sendContentCommand(")};`
-  )(browser, moment, globalThis.crypto, 10000, "the page is not answering");
-  p.click = (selector) => send(1, "mcp-content-click", { selector });
-  return p;
-}
 
 /** The click in a frame of the page, or in a part of it that is closed to the bridge. */
 function framePage() {
   const p = page();
-  const start = BACKGROUND.indexOf("function _clickFrameAction(");
-  const fn = p.window.eval(`(${BACKGROUND.slice(start, BACKGROUND.indexOf("\n}\n", start) + 2)})`);
-  p.click = (selector) => fn(selector, undefined, undefined, "click");
+  const hand = p.window.eval(`(${HAND.slice(HAND.indexOf("function mcpHand("))})`);
+  p.click = (selector) => hand({ do: "click", selector });
   return p;
 }
 
@@ -518,18 +507,13 @@ function appleScriptPage() {
   return p;
 }
 
-// Two of them see no shadow root, and leave what stands in one to the way that a frame is worked in.
-const WAYS = [
-  ["the bridge", bridgePage, 1], ["the bridge is gone", scheduledPage, 0], ["the scripting fallback", fallbackPage, 0],
-  ["a frame", framePage, 1], ["AppleScript", appleScriptPage, 1],
-];
-for (const [way, make, inTheBox] of WAYS) {
+for (const [way, make] of [["the bridge", bridgePage], ["the bridge is gone", scheduledPage], ["a frame", framePage], ["AppleScript", appleScriptPage]]) {
   test(`one click, one order: ${way}`, async () => {
     const p = make();
     try {
       // The button switches itself off in its own click, and the page has sent the order by then.
       await p.click("#locksItself");
-      if (inTheBox) await p.click("#sendInside");
+      await p.click("#sendInside");
       // A custom submit button that sends its form a moment later, and one that sends nothing at all.
       await p.click("#customSubmit");
       await p.click("#idle");
@@ -537,7 +521,7 @@ for (const [way, make, inTheBox] of WAYS) {
       for (let i = 0; i < 100 && !(p.counts.form6 && p.counts.form1); i++) await moment();
       await moment(); // a second one would be right behind
       const got = Object.fromEntries(["locksItself", "form8", "inTheBox", "form6", "form9", "form1"].map((id) => [id, p.counts[id]]));
-      assert.deepEqual(got, { locksItself: 1, form8: 0, inTheBox, form6: 1, form9: 0, form1: 1 });
+      assert.deepEqual(got, { locksItself: 1, form8: 0, inTheBox: 1, form6: 1, form9: 0, form1: 1 });
     } finally { p.close(); }
   });
 }

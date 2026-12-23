@@ -45,7 +45,7 @@ function extractCanonicalizer(source) {
 }
 
 test("every script of the extension is looked at", () => {
-  for (const name of ["background.js", "content.js", "command-content.js", "face.js", "native.js", "popup/popup.js"]) assert.ok(SCRIPTS.includes(name), name);
+  for (const name of ["background.js", "content.js", "command-content.js", "hand.js", "face.js", "native.js", "popup/popup.js"]) assert.ok(SCRIPTS.includes(name), name);
 });
 
 for (const name of SCRIPTS) {

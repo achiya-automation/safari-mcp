@@ -1,0 +1,324 @@
+// What a person's hand does on a page: it finds a thing, presses it, fills it in. One definition for every way into a
+// page, so that all of them do the same. The bridge in the page calls it (command-content.js), and background.js sends it
+// into a tab, into one frame of it, or into the page's own world, where closed shadow roots open. Safari takes a function
+// for that as its text alone, so everything it needs stands inside it. The server finds things with it too where there is
+// no extension (mcp-helpers.js): it sends this file as one line and without its comments, so each of them has lines of
+// its own. Only ASCII outside comments.
+//
+// order.do      "click" or "fill". "find" and "reach" are for the agent's pointer (presence.js), which arrives where the
+//               click will: they give the element, or bring one into the window.
+// order.probe   only says whether this frame has the thing: true, "MAIN" when it stands in a closed shadow root, which
+//               opens in the page's own world alone, "WITHIN" when it stands in a frame of this one, or false
+// order.near    for words: not the thing with exactly these, but the nearest with these among others
+// order.frames  looks into the frames of this page as well, as far as they are of its own site
+// order.later   answers first and acts right behind the answer
+// order.commandId, order.bridge   one order can come by two ways, and only one of them acts: see claimed()
+//
+// The answer is { ok, result } with words for the agent, or else { taken: true } when another way has done it,
+// { scheduled: true } for later, and { list: true } or { editor: true } for a fill that has a way of its own in background.js.
+function mcpHand(order) {
+  const { ref, selector, text, x, y } = order;
+
+  // ---------- finding ----------
+
+  const shadowOf = window.__mcpGetShadowRoot || ((host) => host.shadowRoot);
+
+  // The page, and then what its web components hold, each place when its turn comes.
+  function* places(root = document) {
+    yield root;
+    const frames = [];
+    for (const host of root.querySelectorAll("*")) {
+      const inside = shadowOf(host);
+      if (inside) yield* places(inside);
+      else if (order.frames && /^i?frame$/.test(host.localName) && host.contentDocument) frames.push(host.contentDocument);
+    }
+    for (const page of frames) yield* places(page);
+  }
+
+  // Whether an element has a place on the page. The snapshot gives a ref to a transparent tick box that lies on a drawn
+  // one, to what stands at opacity 0 in a tab nobody looks at because no fade-in plays there, and to a link that has a
+  // size only through what floats in it.
+  function isDrawn(el) {
+    const style = getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden") return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) return true;
+    return el.childElementCount > 0 && el.getClientRects().length > 0 && style.overflowX === "visible" && style.overflowY === "visible";
+  }
+
+  // The words of something can be read only where it shows.
+  const isSeen = (el) => isDrawn(el) && parseFloat(getComputedStyle(el).opacity || "1") !== 0;
+
+  // The first one that a person could see. A page often has a thing twice, and the copy that comes first belongs to a
+  // menu for the telephone that is shut. When none of them shows it is the first, if there is one before a hidden input,
+  // which nobody ever sees.
+  function firstShown(query) {
+    let hidden = null;
+    for (const place of places()) {
+      for (const el of place.querySelectorAll(query)) {
+        if (isDrawn(el)) return el;
+        if (!hidden || (hidden.type === "hidden" && el.type !== "hidden")) hidden = el;
+      }
+    }
+    return hidden;
+  }
+
+  const CONTROLS = "button, a, summary, input[type=submit], input[type=button], input[type=reset], input[type=image], " +
+    ["button", "link", "tab", "option", "menuitem", "menuitemcheckbox", "menuitemradio", "treeitem", "combobox", "switch", "checkbox", "radio"]
+      .map((role) => `[role=${role}]`).join();
+  const NAMES = ["aria-label", "title", "alt", "placeholder", "data-testid"];
+
+  // Words as they are read: "Next&nbsp;step" and "Pay<br>now" have a space, and nobody sees a direction mark.
+  const plain = (words) => String(words ?? "").replace(/[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g, "").replace(/\s+/g, " ").trim();
+  // A button that is an <input> has its words as its value.
+  const wordsOn = (el) => (el.localName !== "input" ? [el.innerText, el.textContent]
+    : /^(?:submit|button|reset)$/.test(el.type) ? [el.value] : []).map(plain);
+  const namesOf = (el) => NAMES.map((name) => plain(el.getAttribute(name)));
+
+  // The smallest element with these words, a control or not. They can stand in several parts of it, "<b>Pay</b> now".
+  // `loose`: with the same letters, whatever space there is between them.
+  function byText(all, want, loose) {
+    const letters = (words) => plain(words).replace(/ /g, "");
+    const wanted = letters(want);
+    for (const place of all) {
+      const page = place.ownerDocument || place;
+      const walker = page.createTreeWalker(place.body || place, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const part = letters(walker.currentNode.data);
+        if (!part || !wanted.startsWith(part)) continue;
+        let el = walker.currentNode.parentElement;
+        let words = walker.currentNode.data;
+        while (el && letters(words) !== wanted) {
+          words = el.textContent;
+          if (letters(words) === wanted) words = el.innerText ?? words;
+          else el = wanted.startsWith(letters(words)) ? el.parentElement : null;
+        }
+        if (el && (loose || plain(words) === plain(want)) && isSeen(el) && isName(el, want)) return el;
+      }
+    }
+    return null;
+  }
+
+  // Part of what a button says is not its name, as the "Save" in "<b>Save</b> draft". A line of its own is, in a card
+  // that is one link, and a number beside the words ("Inbox 3") does not change them.
+  function isName(el, want) {
+    const letters = (words) => plain(words).replace(/[^\p{L}]/gu, "").toLowerCase();
+    const control = el.closest(CONTROLS);
+    return !control || String(control.innerText ?? control.textContent).split("\n").some((line) => letters(line) === letters(want));
+  }
+
+  function byWords(want) {
+    if (!want) return null;
+    const all = [...places()];
+    const every = (query) => all.flatMap((place) => [...place.querySelectorAll(query)]);
+    const named = NAMES.map((name) => `[${name}]`).join();
+    if (!order.near) {
+      // As they are drawn, and then as they are written: a style can make capitals of them.
+      const controls = every(CONTROLS);
+      return controls.find((el) => wordsOn(el)[0] === want && isSeen(el)) || controls.find((el) => wordsOn(el)[1] === want && isSeen(el)) ||
+        byText(all, want) || every(named).find((el) => namesOf(el).includes(want) && isSeen(el)) || null;
+    }
+    const same = byText(all, want, true);
+    if (same) return same;
+    // The shortest text that has them, and whole words before a part of one: "Save" is nearer to "Save draft" than to
+    // "Saved", and to neither when there is "Save all". What is no control counts where it can be clicked: the page shows a
+    // hand over it, or it says so itself.
+    const apart = (words) => " " + words.replace(/[^\p{L}\p{N}]+/gu, " ").trim() + " ";
+    let nearest = null, least = Infinity;
+    const compare = (el, words) => {
+      if (!words.includes(want)) return;
+      const far = words.length + (apart(words).includes(apart(want)) ? 0 : 1e6);
+      if (far < least && isSeen(el)) [nearest, least] = [el, far];
+    };
+    for (const el of every(CONTROLS)) for (const words of [...wordsOn(el), ...namesOf(el)]) compare(el, words);
+    for (const place of all) {
+      const walker = (place.ownerDocument || place).createTreeWalker(place.body || place, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const [words, el] = [plain(walker.currentNode.data), walker.currentNode.parentElement];
+        if (el && words.includes(want) && (getComputedStyle(el).cursor === "pointer" || el.closest("[onclick]:not(body)"))) compare(el, words);
+      }
+    }
+    return nearest;
+  }
+
+  // What stands on top at a point of a page, inside web components too.
+  function topmost(atX, atY, root = document) {
+    let deepest = null;
+    for (let depth = 0; root && depth < 32; depth++) {
+      let hit = null;
+      try { hit = root.elementFromPoint(atX, atY); } catch (_) {}
+      if (!hit || hit === deepest) break;
+      deepest = hit;
+      root = shadowOf(hit);
+      if (typeof root?.elementFromPoint !== "function") break;
+    }
+    return deepest;
+  }
+
+  function find() {
+    const query = ref ? '[data-mcp-ref="' + String(ref).replace(/["\\]/g, "\\$&") + '"]' : selector;
+    if (query) {
+      // The page may have copied the mark of a ref to another element since the snapshot, or dropped it. Its book of refs
+      // (snapshot-refs.js) sets that right first, and hears this event in every world.
+      document.dispatchEvent(new InputEvent("__mcp_ref", { data: query, cancelable: true }));
+      try { return firstShown(query); } catch (_) { return null; }
+    }
+    if (text) return byWords(plain(text));
+    return x != null && y != null ? topmost(Number(x), Number(y)) : null;
+  }
+
+  // ---------- acting once ----------
+
+  // One order can come by two ways: the bridge is slow to answer, and background.js has the page do the same through
+  // another one (#270). Whoever comes first claims the order's id. DOM events reach every world, so it holds in all.
+  function claimed() {
+    if (!order.commandId) return true;
+    const claim = "__mcp_claim_" + order.commandId;
+    if (!document.dispatchEvent(new Event(claim, { cancelable: true }))) return false;
+    document.addEventListener(claim, (event) => event.preventDefault());
+    return true;
+  }
+
+  // ---------- pressing ----------
+
+  const tell = (el, event) => { try { return el.dispatchEvent(event); } catch (_) { return true; } };
+  const said = (words) => ({ ok: true, result: words });
+  const refused = (words) => ({ ok: false, result: words });
+
+  // Scrolls only when the middle of the element cannot be reached where it is. A page that jumps at every step is hard to
+  // follow for the person who watches it. At once, not gliding: the click comes right after.
+  function reach(el) {
+    const rect = el.getBoundingClientRect();
+    const { innerWidth, innerHeight } = el.ownerDocument.defaultView;
+    if (rect.top >= 0 && rect.left >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth) {
+      const hit = topmost(rect.left + rect.width / 2, rect.top + rect.height / 2, el.ownerDocument);
+      if (hit && (hit === el || el.contains(hit))) return rect;
+    }
+    el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+    return el.getBoundingClientRect();
+  }
+
+  // The address for which Safari leaves the page after a click on this link that nobody prevented, "" when it stays on it:
+  // the link leads to another place in the page, to another tab, a file or another app, or it is part of a text that is
+  // being edited.
+  function leavesFor(link) {
+    // SVG keeps them in objects.
+    const read = (value) => (value && typeof value === "object" ? value.baseVal : value) || "";
+    const address = link && !link.isContentEditable ? read(link.href) : "";
+    const frame = address && (read(link.target) || document.querySelector("base[target]")?.target || "");
+    if (!address || !/^(?:_self|_top|_parent)?$/i.test(frame)) return "";
+    let to;
+    try { to = new URL(address, document.baseURI); } catch { return ""; }
+    if (!/^https?:$/.test(to.protocol) || (link.hasAttribute("download") && to.origin === location.origin)) return "";
+    const page = (url) => url.split("#")[0];
+    return to.href.includes("#") && page(to.href) === page(location.href) ? "" : to.href;
+  }
+
+  function click(el) {
+    if (!(ref || selector ? isDrawn(el) : isSeen(el))) return refused("Element not visible");
+    if (el.disabled || el.getAttribute("aria-disabled") === "true") return refused("Element is DISABLED \u2014 cannot click");
+    return () => press(el);
+  }
+
+  function press(el) {
+    const page = el.ownerDocument, view = page.defaultView;
+    const rect = reach(el);
+    const clientX = rect.left + rect.width / 2, clientY = rect.top + rect.height / 2;
+    // A real click comes from the deepest thing under the pointer, the label inside the button. Pages that look at where
+    // it comes from (Meta's rel=dialog links, the routers of some apps) refuse one that comes from the button itself.
+    let from = topmost(clientX, clientY, page);
+    if (!from || !(from === el || el.contains(from))) from = el;
+    // The link that this click is on, also from inside of it.
+    const link = from.closest("a, area") || el.closest("a, area");
+
+    const mouse = (type, buttons = 0) => tell(from, new MouseEvent(type, {
+      bubbles: true, cancelable: true, composed: true, view, clientX, clientY, button: 0, buttons, detail: 1,
+    }));
+    const pointer = (type, buttons = 0, pressure = 0) => tell(from, new PointerEvent(type, {
+      bubbles: true, cancelable: true, composed: true, view, clientX, clientY, button: 0, buttons, detail: 1,
+      pointerId: 1, pointerType: "mouse", isPrimary: true, width: 1, height: 1, pressure,
+    }));
+
+    // Meta's rel=dialog handler looks at the click alone, and the pointer events before it harm it in Safari.
+    if (el.closest("a[href]")?.getAttribute("rel") === "dialog") {
+      return said(mouse("click") ? "rel=dialog handler did not claim click" : "Clicked rel=dialog link");
+    }
+
+    pointer("pointerover");
+    mouse("mouseover");
+    pointer("pointerenter");
+    mouse("mouseenter");
+    pointer("pointermove");
+    mouse("mousemove");
+    pointer("pointerdown", 1, 0.5);
+    mouse("mousedown", 1);
+    try { el.focus({ preventScroll: true }); } catch (_) {}
+    pointer("pointerup");
+    mouse("mouseup");
+
+    // One click, and nothing after it. By the time it returns, a submit button has sent its form (or the page has stopped
+    // it), as after a person's press. The form was once sent by hand as well when no submit event was seen. But a form in
+    // a shadow root keeps that event to itself, and a button that switches itself off in its own click sends nothing on
+    // purpose: both ordered twice.
+    const allowed = mouse("click");
+    // Safari follows the link by itself. The address is asked for only now: what listens to the click may have given the
+    // link another one.
+    const label = (wordsOn(el).find(Boolean) || "").substring(0, 50);
+    const words = el.tagName + (label && ` "${label}"`) + (order.near ? ` (nothing here is called just "${plain(text).substring(0, 50)}")` : "");
+    if (view !== top) return said("Clicked (iframe): " + words);
+    const to = allowed ? leavesFor(link) : "";
+    return said(to ? "__MCP_NAVIGATE__:" + to + "\n" + words : "Clicked: " + words);
+  }
+
+  // ---------- filling ----------
+
+  function fill(el) {
+    // Both are for background.js, which has one way for every tool: it chooses from a list, and it writes into an editor
+    // in more than one step.
+    if (el.tagName === "SELECT") return { list: true };
+    if (el.disabled || el.getAttribute("aria-disabled") === "true") return refused("Element is DISABLED \u2014 cannot fill");
+    if (el.isContentEditable) return { editor: true };
+    if (!("value" in el)) return refused("Element is not fillable");
+    return () => {
+      const value = String(order.value ?? "");
+      el.focus();
+      // The setter of the page's own fields is behind any that a framework has put over it.
+      const kind = el.tagName === "TEXTAREA" ? HTMLTextAreaElement : HTMLInputElement;
+      Object.getOwnPropertyDescriptor(kind.prototype, "value").set.call(el, value);
+      tell(el, new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText", data: value }));
+      tell(el, new Event("change", { bubbles: true, composed: true }));
+      return said("Filled " + el.tagName + ": " + value.length + " chars");
+    };
+  }
+
+  // ---------- the order ----------
+
+  if (order.do === "find") return { el: find() };
+  if (order.do === "reach") return { rect: reach(order.el) };
+  if (order.probe) {
+    const el = find();
+    if (!el) return false;
+    if (el.ownerDocument !== document) return "WITHIN";
+    for (let root = el.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) {
+      if (root.mode === "closed") return "MAIN";
+    }
+    return true;
+  }
+  try {
+    // The bridge claims what it has found, so that a miss leaves the others free to look. For them it is the other way
+    // round: after their miss background.js looks in the frames, and a bridge that takes the order only now must not act
+    // on what it finds.
+    if (!order.bridge && !claimed()) return { taken: true };
+    const el = find();
+    if (!el) return refused("Element not found");
+    const act = order.do === "fill" ? fill(el) : click(el);
+    if (act.list || act.editor) return act;
+    if (order.bridge && !claimed()) return { taken: true };
+    if (typeof act !== "function") return act;
+    if (!order.later) return act();
+    setTimeout(() => { try { act(); } catch (_) {} }, 0);
+    return { scheduled: true };
+  } catch (error) {
+    return refused(`Content ${order.do} failed: ${error?.message || error}`);
+  }
+}
