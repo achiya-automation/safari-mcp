@@ -89,12 +89,15 @@ export function openRefBook(first, frame) {
       const [labels, labelled, kinds, lists] = [new Map(), new Map(), new Map(), new Map()];
       const once = (map, key, make) => map.has(key) ? map.get(key) : map.set(key, make()).get(key);
 
+      /* What stands in a field, or in a text of the page that one can write in. */
+      const heldIn = (field) => !/^(?:input|select|textarea)$/.test(field.localName) ? field.textContent.trim().slice(0, 40)
+        : /^(?:password|checkbox|radio|file)$/.test(field.type) ? "" : String(field.value || "").slice(0, 40);
       /* The words of a node. With `more` also what is on buttons, and where links and pictures lead; with 2, what is in fields too. */
       const hear = (node, more = 0) => {
         if (node.nodeType === 3) return node.data.trim();
         if (node.nodeType !== 1 || /^(?:script|style|noscript|template|svg)$/.test(node.localName)) return "";
         if (!node.hasAttributes() && !/^(?:button|input|select|textarea)$/.test(node.localName)) return textOf(node, more);
-        if (isField(node)) return more > 1 && !/^(?:password|checkbox|radio|file)$/.test(node.type) ? String(node.value || "").slice(0, 40) : "";
+        if (isField(node)) return [node.getAttribute("aria-label"), more > 1 && heldIn(node)].filter(Boolean).join(" ");
         if (isButton(node) && !isLong(node)) return more ? labelOf(node) : "";
         const called = node.getAttribute("aria-label") || node.getAttribute("alt");
         const leads = more && (node.getAttribute("href") || node.getAttribute("src") || "").replace(/^\w+:\/\/[^/]+/, "").slice(0, 60);
@@ -159,7 +162,7 @@ export function openRefBook(first, frame) {
       /* What a place says: a part of the page, what stands on one side of it up to the next of `others`, or an element itself. */
       const read = ({ part, side, others }, more) => {
         if (side === "=") return isField(part) ? labelOf(part) : hear(part, 1);
-        if (!side) return textOf(part, more);
+        if (!side) return [part.getAttribute("aria-label") || part.getAttribute("title"), textOf(part, more)].filter(Boolean).join(" ");
         let text = "";
         for (let [node, i] = [part, 0]; i < 40 && text.length < LONGEST; i++) {
           node = side === "<" ? node.previousSibling : node.nextSibling;
@@ -193,7 +196,7 @@ export function openRefBook(first, frame) {
           const others = [alike[before], alike[after]].filter(Boolean);
           const listed = others.some((other) => isTwin(part, other));
           if (!listed && part !== line && !(isCard && part === el)) continue;
-          const bare = part === el ? !whole : textOf(part) === own;
+          const bare = part === el ? !whole : read({ part, side: "" }) === own;
           const found = !bare ? [{ el, part, side: "", others }] : listed ? besides(part, others).filter((place) => place.side) : [];
           if (found.length) {
             places.push(...found);

@@ -265,6 +265,9 @@ const LISTS = {
   "rows told by a number": rows(({ id }) => `<li>Invoice ${id} ${press("Pay", "pay", id)}</li>`, ["<ul>", "</ul>"]),
   "a form whose labels change": rows(({ name }, i) => `<div><label for="f${i}">${name}</label><input id="f${i}" data-does="ask ${name}"></div>`, ["<form>", "</form>"]),
   "rows of fields": rows(({ name }) => `<div class="line"><input placeholder="Item" value="${name}">${press("Remove", "remove", name)}</div>`),
+  "names that one can write over": rows(({ name }) => `<li><span contenteditable>${name}</span> ${press("Delete", "delete", name)}</li>`, ["<ul>", "</ul>"]),
+  "tick boxes called by the name": rows(({ name }) => `<div class="line"><input type="checkbox" aria-label="${name}" data-does="tick ${name}">${press("Delete", "delete", name)}</div>`),
+  "pictures called by the name": rows(({ name }) => `<figure aria-label="${name}"><img src="/i/portrait.jpg">${press("Delete", "delete", name)}</figure>`),
   "a menu": rows(({ name }) => press(name, "go to", name), ["<nav>", "</nav>"]),
   "rows to click, one chosen": rows(({ name, city }, i) => `<div class="row${i ? "" : " chosen"}" tabindex="0" data-does="open ${name}">${name} <i>${city}</i></div>`),
   "comments within comments": (people) => people.reduceRight((below, { name }) => `<div class="comment"><p>${name} says hello</p>${press("Reply", "reply", name)}${below}</div>`, ""),
@@ -280,6 +283,9 @@ const CHANGES = {
   "the next page": () => OTHERS,
 };
 
+/** What stands in a field may have been typed there: when every row says something else, nothing tells before the next look. */
+const TYPED = ["rows of fields", "names that one can write over"];
+
 for (const [name, html] of Object.entries(LISTS)) {
   test(`${name}: filled by place, and no ref leads to what another row shows now`, () => {
     const page = drawing(html);
@@ -289,8 +295,7 @@ for (const [name, html] of Object.entries(LISTS)) {
         const given = page.take();
         page.draw(next(PEOPLE));
         const later = looks ? page.take() : [];
-        // What stands in a field may have been typed there: before the next look nothing tells.
-        if (name === "rows of fields" && change === "the next page" && !looks) continue;
+        if (TYPED.includes(name) && change === "the next page" && !looks) continue;
         for (const [ref, does] of given) {
           assert.ok([does, undefined].includes(page.leadsTo(ref)), `${change}, ${looks ? "after" : "without"} a look: ${does} leads to ${page.leadsTo(ref)}`);
         }
@@ -299,7 +304,7 @@ for (const [name, html] of Object.entries(LISTS)) {
     }
     // One alone, and another comes on top of it.
     for (const looks of [false, true]) {
-      if (name === "rows of fields" && !looks) continue;
+      if (TYPED.includes(name) && !looks) continue;
       page.draw(PEOPLE.slice(0, 1));
       const given = page.take();
       page.draw([OTHERS[0], PEOPLE[0]]);
