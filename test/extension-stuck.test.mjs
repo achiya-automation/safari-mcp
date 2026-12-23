@@ -38,18 +38,17 @@ async function asleepWithATab(options = {}) {
 
 for (const lost of ["answer", "question"]) {
   test(`whichever ${lost} of Safari is lost, the next commands find their tab and are done`, async () => {
-    const names = [];
-    const one = async (nth) => {
+    const one = async (which) => { // the nth call, or the first one with that name
       const { lab, tab } = await asleepWithATab();
       let asked = 0;
       let name = "";
       lab.safari.loses = (call) => {
-        if (DOES.test(call) || ++asked !== nth) return undefined;
+        if (name || DOES.test(call) || (++asked !== which && call !== which)) return undefined;
         name = call;
         return lost;
       };
       try {
-        const said = (what) => () => `${what}, ${lost} ${nth} (${name || "none"}) lost`;
+        const said = (what) => () => `${what}, ${lost} ${which} (${name || "none"}) lost`;
         const first = await done(reads(tab), said("the first command"));
         assert.equal(first.error, null, said(first.error)());
         const opened = await done(lab.bridge.send("new_tab", { url: PAGE + "?second", sessionId: "T" }, "T"), said("a new tab"));
@@ -61,16 +60,18 @@ for (const lost of ["answer", "question"]) {
       } finally {
         await lab.stop();
       }
-      if (name) names[nth - 1] = name;
-      return Boolean(name);
+      return name;
     };
     // Some at a time, until there is no answer left to lose.
-    for (let from = 1, more = true; more; from += 8) {
-      more = (await Promise.all(Array.from({ length: 8 }, (_, n) => one(from + n)))).every(Boolean);
+    const names = [];
+    for (let from = 1; !names.includes(""); from += 8) {
+      names.push(...await Promise.all(Array.from({ length: 8 }, (_, n) => one(from + n))));
     }
-    assert.ok(names.length > 15, `only ${names.length} answers were lost: ${names.join(", ")}`);
+    const lostOnes = names.filter(Boolean);
+    assert.ok(lostOnes.length > 15, `only ${lostOnes.length} answers were lost: ${lostOnes.join(", ")}`);
+    // Two questions that go out together change places from run to run, so counting can pass one by.
     for (const name of ["storage.local.get", "windows.getAll", "tabs.query", "storage.local.set"]) {
-      assert.ok(names.includes(name), `${name} was never lost`);
+      if (!names.includes(name)) assert.equal(await one(name), name, `${name} was never lost`);
     }
   });
 }
