@@ -6485,7 +6485,8 @@ let _bannerShown = false;
 
 // ========== START SERVER ==========
 
-// One-time-per-day startup banner — visible CTA without spamming MCP logs.
+// One plain line in the log, once a day: which version runs, and with how many tools. Whoever reads
+// a log looks for a fault, so it asks for nothing and praises nothing.
 // Stderr only (stdout is reserved for MCP protocol). Skipped if SAFARI_MCP_QUIET=1.
 //
 // Takes the server it should count tools from: `server` is a local of buildServer(),
@@ -6501,16 +6502,9 @@ try {
     try { lastShown = parseInt(readFileSync(bannerStateFile, "utf8"), 10) || 0; } catch {}
     const ONE_DAY_MS = 24 * 60 * 60 * 1000;
     if (Date.now() - lastShown > ONE_DAY_MS) {
-      const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "package.json");
-      let version = "?";
-      try { version = JSON.parse(readFileSync(pkgPath, "utf8")).version; } catch {}
-      console.error("");
       // Count tools at runtime — a hardcoded number here drifted to 96 while the code had 97.
       const toolCount = Object.keys(server._registeredTools ?? {}).length;
-      const toolsPhrase = toolCount ? `${toolCount} tools, ` : "";
-      console.error(`[Safari MCP] 🦁 v${version} ready — ${toolsPhrase}native WebKit, zero Chrome.`);
-      console.error(`[Safari MCP] ⭐ Like it? Star: https://github.com/achiya-automation/safari-mcp`);
-      console.error("");
+      console.error(`[Safari MCP] v${_pkgVersion} is ready with ${toolCount} tool${toolCount === 1 ? "" : "s"}.`);
       try { writeFileSync(bannerStateFile, String(Date.now()), { mode: 0o600 }); } catch {}
     }
   }
