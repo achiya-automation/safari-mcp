@@ -17,8 +17,9 @@ import { find, nameOf, rest, roots, waitingScript } from "./in-page.js";
  */
 /* global window, requestAnimationFrame, browser -- the page's own, and beside it the extension's. */
 export async function dragInPage(from, to) {
-  /* Until the page has drawn itself, which one that nobody sees may never do. */
-  const drawn = () => Promise.race([new Promise((done) => { requestAnimationFrame(done); }), rest(60)]);
+  /* Until the page has drawn itself, which one that nobody sees may never do. The wait after it keeps the page out of a long
+     chain of timers: what a list asks for at the end of one comes up to a second later, and the drag would be over by then. */
+  const drawn = () => Promise.race([new Promise((done) => { requestAnimationFrame(done); }), rest(60)]).then(() => rest(0));
   const up = (node) => node.parentElement || node.getRootNode().host || null;
   const around = (node) => { const all = []; for (let at = node; at; at = up(at)) all.push(at); return all; };
   const inside = (node, outer) => Boolean(outer) && around(node).includes(outer);

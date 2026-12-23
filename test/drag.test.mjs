@@ -112,6 +112,16 @@ test("a list that waits for a moment of rest, a list that is drawn anew, and one
   assert.match(await ends.drag({ sourceSelector: "#Alpha", targetSelector: "#Delta" }), /is 4 of 4 there now/);
 });
 
+test("a list that looks for its place on the next frame is not let go before that frame", async () => {
+  // The way of react-beautiful-dnd: one frame at a time, and the place is the one that the last frame saw.
+  const names = Array.from({ length: 16 }, (_, i) => `row${i + 1}`);
+  const page = stage(`<ul id="list" style="${BOX.replace("40px", "640px")};left:0;top:0">${names.map((name) => `<li id="${name}">${name}</li>`).join("")}</ul>`, `let held=null;
+    window.addEventListener("mousedown",(e)=>{held={row:e.target,to:null,frame:0}},true);
+    window.addEventListener("mousemove",(e)=>{if(!held)return;held.y=e.clientY;held.frame||=requestAnimationFrame(()=>{if(!held)return;held.frame=0;held.to=list.children[Math.floor(held.y/40)]})},true);
+    window.addEventListener("mouseup",()=>{const {row,to}=held;held=null;if(to&&to!==row)to.after(row)},true)`);
+  assert.equal(await page.drag({ sourceSelector: "#row1", targetSelector: "#row15" }), 'Dragged LI#row1 "row1" to #row15: it was 1 of 16 in UL#list and is 15 of 16 there now.');
+});
+
 test("a slider of the browser's own gets its value, one change, and no press that it would hold on to", async () => {
   const page = stage(`<input id="loud" type="range" min="0" max="100" value="10" style="position:absolute;left:0;top:0;width:216px;height:20px">`, `loud.addEventListener("mousedown",(e)=>{window.held=!e.defaultPrevented});`);
   assert.equal(await page.drag({ sourceSelector: "#loud", targetX: 148, targetY: 10 }), "Dragged INPUT#loud to (148, 10): its value was 10 and is 70 now (safari_fill sets an exact one).");
