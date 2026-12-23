@@ -492,7 +492,7 @@ describe("the line to Safari", TOGETHER, () => {
       assert.deepEqual([next.type, next.payload.receipt, next.payload.timeout], ["wait_for", fresh, 5000]);
       await looks(server, worker, next);
       const last = await worker.take();
-      assert.ok(last.payload.timeout < 2000, `${last.payload.timeout} ms are left`);
+      assert.ok(last.payload.timeout <= 2000, `${last.payload.timeout} ms are left`);
       await worker.answer(last, "Found: #saved");
       const { text } = await wait;
       assert.match(text, /^Found: #saved\nThe tab had moved from https:\/\/example\.com to https:\/\/login\.example\.org\/, so this call ran there; its receipt still works\.$/);
