@@ -5736,10 +5736,10 @@ server.tool(
 
 server.tool(
   "safari_drag",
-  "Drag an element onto another one or to a position, by selectors or x/y",
+  "Drag an element onto another one or to a position: a card, a row, a slider's knob, a frame's corner. Each end is a selector or x/y in the window. The reply says where it stands afterwards, or that the page took nothing there.",
   {
-    sourceSelector: z.string().optional().describe("CSS selector of element to drag"),
-    targetSelector: z.string().optional().describe("CSS selector of drop target"),
+    sourceSelector: z.string().optional().describe("CSS selector of what to drag (its handle, if it has one)"),
+    targetSelector: z.string().optional().describe("CSS selector of where to drop it"),
     sourceX: z.coerce.number().optional().describe("Source X coordinate"),
     sourceY: z.coerce.number().optional().describe("Source Y coordinate"),
     targetX: z.coerce.number().optional().describe("Target X coordinate"),

@@ -23,6 +23,7 @@ import { PAGE_SUBMIT_JS } from "./submit-form.js";
 import { PAGE_EDITOR_TEXT_JS } from "./editor-text.js";
 import { holdClipboard } from "./clipboard.js";
 import { answerLeft, leaveAnswerJS } from "./dialogs.js";
+import { DRAGGED_JS, dragJS, toldDrag } from "./drag.js";
 import { openRefBook } from "./snapshot-refs.js";
 import { currentSessionId } from "./session-context.js";
 import { parses } from "./script-repair.js";
@@ -5731,40 +5732,20 @@ export async function getNetworkRequests({ limit = 50 } = {}) {
 // ========== DRAG ==========
 
 export async function drag({ sourceSelector, targetSelector, sourceX, sourceY, targetX, targetY }) {
-  if (sourceSelector && targetSelector) {
-    const srcSel = escJsSingleQuote(sourceSelector);
-    const tgtSel = escJsSingleQuote(targetSelector);
-    return runJS(
-      `(function(){` +
-      `var src=document.querySelector('${srcSel}');var tgt=document.querySelector('${tgtSel}');` +
-      `if(!src)return 'Source not found: ${srcSel}';if(!tgt)return 'Target not found: ${tgtSel}';` +
-      `var sr=src.getBoundingClientRect();var tr=tgt.getBoundingClientRect();` +
-      `var sx=sr.x+sr.width/2,sy=sr.y+sr.height/2,tx=tr.x+tr.width/2,ty=tr.y+tr.height/2;` +
-      `var dt=new DataTransfer();` +
-      `src.dispatchEvent(new DragEvent('dragstart',{clientX:sx,clientY:sy,bubbles:true,cancelable:true,dataTransfer:dt}));` +
-      `src.dispatchEvent(new MouseEvent('mousedown',{clientX:sx,clientY:sy,bubbles:true}));` +
-      `src.dispatchEvent(new MouseEvent('mousemove',{clientX:sx,clientY:sy,bubbles:true}));` +
-      `tgt.dispatchEvent(new DragEvent('dragover',{clientX:tx,clientY:ty,bubbles:true,cancelable:true,dataTransfer:dt}));` +
-      `tgt.dispatchEvent(new MouseEvent('mousemove',{clientX:tx,clientY:ty,bubbles:true}));` +
-      `tgt.dispatchEvent(new MouseEvent('mouseup',{clientX:tx,clientY:ty,bubbles:true}));` +
-      `tgt.dispatchEvent(new DragEvent('drop',{clientX:tx,clientY:ty,bubbles:true,cancelable:true,dataTransfer:dt}));` +
-      `src.dispatchEvent(new DragEvent('dragend',{bubbles:true}));` +
-      `return 'Dragged from '+src.tagName+' to '+tgt.tagName;})()`
-    );
+  const end = (selector, x, y) => (selector ? { selector } : x !== undefined && y !== undefined ? { x: Number(x), y: Number(y) } : null);
+  const from = end(sourceSelector, sourceX, sourceY);
+  const to = end(targetSelector, targetX, targetY);
+  if (!from || !to) throw new Error("safari_drag: nothing was dragged. Say both ends, each by its selector or by x and y: sourceSelector or sourceX and sourceY, and targetSelector or targetX and targetY.");
+  let facts = await runJS(dragJS(from, to));
+  for (const until = Date.now() + 20000; !String(facts).startsWith("{"); ) {
+    await new Promise((done) => { setTimeout(done, 150); });
+    const said = JSON.parse(await runJS(DRAGGED_JS));
+    if (said.failed) throw new Error(`safari_drag: ${said.failed}`);
+    if (said.gone) throw new Error("safari_drag: the page changed to another one while it was dragged, so what became of it is not known. Look at the page.");
+    if (Date.now() > until) throw new Error("safari_drag: the drag was sent and the page has not come to its end. It may still move something: look at the page before you drag again.");
+    facts = said.facts;
   }
-  if (sourceX !== undefined && sourceY !== undefined && targetX !== undefined && targetY !== undefined) {
-    return runJS(
-      `(function(){` +
-      `var src=document.elementFromPoint(${Number(sourceX)},${Number(sourceY)});` +
-      `if(!src)return 'No element at source';` +
-      `src.dispatchEvent(new MouseEvent('mousedown',{clientX:${Number(sourceX)},clientY:${Number(sourceY)},bubbles:true}));` +
-      `src.dispatchEvent(new MouseEvent('mousemove',{clientX:${Number(sourceX)},clientY:${Number(sourceY)},bubbles:true}));` +
-      `document.elementFromPoint(${Number(targetX)},${Number(targetY)})?.dispatchEvent(new MouseEvent('mousemove',{clientX:${Number(targetX)},clientY:${Number(targetY)},bubbles:true}));` +
-      `document.elementFromPoint(${Number(targetX)},${Number(targetY)})?.dispatchEvent(new MouseEvent('mouseup',{clientX:${Number(targetX)},clientY:${Number(targetY)},bubbles:true}));` +
-      `return 'Dragged from (${Number(sourceX)},${Number(sourceY)}) to (${Number(targetX)},${Number(targetY)})';})()`
-    );
-  }
-  throw new Error("drag requires sourceSelector+targetSelector or sourceX/Y+targetX/Y");
+  return toldDrag(JSON.parse(facts), from, to);
 }
 
 // ========== FILE PATH SAFETY ==========
