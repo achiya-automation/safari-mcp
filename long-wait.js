@@ -12,8 +12,6 @@
  *   When the call came, when a worker first had it (0 until then), and what the page answered last.
  */
 
-import { HOLDER_OLD_MS } from "./lane.js";
-
 /** What waits behind a wait has its turn after this long. */
 export const PIECE_MS = 5_000;
 /**
@@ -79,10 +77,10 @@ export async function waitInPieces({ payload, call, piece, send, now, sleep }) {
 }
 
 /**
- * Whether the next piece of a wait goes before a call for the same tab that came at `since`. An agent may send a wait and
- * what depends on it in one go, and then means the one after the other. It is so while a wait is young. Any later call has
- * its turn between two pieces, and so do they once the wait is as old as nobody is made to wait for in silence.
+ * Whether a call for the same tab that came at `since` stays behind the whole of a wait that is going on. An agent may send
+ * a wait and what depends on it in one go, and then means the one after the other: the button may be another one until what
+ * it waits for is there. Any later call has its turn between two pieces.
  *
- * @param {Wait} wait
+ * @param {Wait | undefined} wait
  */
-export const keepsItsPlace = (wait, since, now) => since - wait.since < TOGETHER_MS && now - wait.began < HOLDER_OLD_MS;
+export const staysBehind = (wait, since) => Boolean(wait?.began) && Math.abs(since - wait.since) < TOGETHER_MS;

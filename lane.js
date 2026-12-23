@@ -14,7 +14,8 @@
  * @typedef {{ command: Command, as: string, at: number, over: boolean, worker?: string, lane?: string }} Run
  *   A command a worker took and has not finished. `as` is the tool's name for it, `at` when it
  *   started, `over` that its caller was answered already: the worker may never finish it.
- * @typedef {{ code: "BUSY" | "ASLEEP" | "MAYBE_RAN" | "PAUSED_BY_USER" | "SITE_ACCESS" | "BLOCKED" | "TAKEN_BACK" | "PAGE_NOT_OPENED" | "NO_ANSWER_YET" | "NO_PAGE" | "ENDING", ran: "no" | "yes" | "maybe", message: string }} Answer
+ * @typedef {{ code: "BUSY" | "ASLEEP" | "MAYBE_RAN" | "PAUSED_BY_USER" | "SITE_ACCESS" | "BLOCKED" | "TAKEN_BACK" | "PAGE_NOT_OPENED" | "NO_ANSWER_YET" | "NO_PAGE" | "ENDING", ran: "no" | "yes" | "maybe", message: string, final?: boolean }} Answer
+ *   `final`: nobody may try the same thing another way, through AppleScript.
  */
 
 import { endingText, pauseText, untilWords } from "./control.js";
@@ -68,8 +69,9 @@ const agentIsGone = (command) => command.type === "close_tab" && command.payload
 /**
  * The oldest command of the session that was served longest ago, as an index into the queue, or -1.
  * Inside one session the order never changes: a click still runs before the snapshot sent after it.
+ * `held` names the commands that may not go yet, whatever is free. What stands behind one waits with it.
  */
-export function nextInLine(queue, servedAt) {
+export function nextInLine(queue, servedAt, held = (_command) => false) {
   const farewell = queue.findIndex(agentIsGone);
   if (farewell >= 0) return farewell;
   const seen = new Set();
@@ -79,6 +81,7 @@ export function nextInLine(queue, servedAt) {
     const session = sessionOf(queue[i]);
     if (seen.has(session)) continue;
     seen.add(session);
+    if (held(queue[i])) continue;
     const at = servedAt.get(session) ?? 0;
     if (at < bestAt) {
       best = i;
@@ -166,7 +169,7 @@ export function inTheWay(command, runs, { lanes, atOnce = lanes, now, servedAt =
  * @param {Command[]} queue
  * @param {Map<string, number>} servedAt
  * @param {Run[]} runs
- * @param {{ lanes: number, atOnce?: number, now: number }} state
+ * @param {{ lanes: number, atOnce?: number, now: number, held?: (command: Command) => boolean }} state
  */
 export function nextAmongLanes(queue, servedAt, runs, state) {
   const farewell = queue.findIndex((command) => agentIsGone(command) && !inTheWay(command, runs, { ...state, servedAt }));
@@ -176,7 +179,7 @@ export function nextAmongLanes(queue, servedAt, runs, state) {
     .sort((a, b) => a.at - b.at || a.i - b.i);
   for (const { command, i } of inOrder) {
     const behindItsOwn = queue.slice(0, i).some((earlier) => inOneRow(earlier, command));
-    if (behindItsOwn) continue;
+    if (behindItsOwn || state.held?.(command)) continue;
     if (!inTheWay(command, runs, { ...state, servedAt })) return i;
     // A command that runs alone would never find Safari empty if others kept passing it.
     if (laneOf(command) === "*") return -1;
@@ -235,12 +238,12 @@ export function createLine() {
      * Takes the next command for this worker out of the queue, or returns null when none may start.
      * Only a worker that runs several at once is told the command's lane.
      */
-    take(queue, worker, { now, atOnce, nameOf = (command) => command.type }) {
+    take(queue, worker, { now, atOnce, held, nameOf = (command) => command.type }) {
       const many = lanesOf(worker);
       const running = runsOf(worker, now);
       const next = many > 1
-        ? nextAmongLanes(queue, servedAt, running, { lanes: many, atOnce, now })
-        : nextInLine(queue, servedAt);
+        ? nextAmongLanes(queue, servedAt, running, { lanes: many, atOnce, now, held })
+        : nextInLine(queue, servedAt, held);
       if (next < 0) return null;
       const [command] = queue.splice(next, 1);
       const session = sessionOf(command);
@@ -442,8 +445,8 @@ export function endingAnswer() {
 }
 
 /** The answer as the error a command ends with. `dispatched` is whether a worker took the command. */
-export function lineError({ code, ran, message }, dispatched = false) {
-  return Object.assign(new Error(message), { code, ran, dispatched });
+export function lineError({ code, ran, message, final }, dispatched = false) {
+  return Object.assign(new Error(message), { code, ran, dispatched }, final && { final });
 }
 
 /**
@@ -486,9 +489,9 @@ export function withAnswer(error, { type, reads = false }) {
 export const hasNoPage = (error) => /^(?:PAGE_NOT_OPENED|NO_ANSWER_YET|NO_PAGE)$/.test(error?.code || "");
 /**
  * Whether an answer is the last word, so that nobody tries the same thing through AppleScript: the person
- * stopped it, the server ends, or the tab has no page, for AppleScript either.
+ * stopped it, the server ends, what it was to come after is not there yet, or the tab has no page, for AppleScript either.
  */
-export const isFinal = (error) => hasNoPage(error) || /^(?:PAUSED_BY_USER|SITE_ACCESS|BLOCKED|TAKEN_BACK|ENDING)$/.test(error?.code || "");
+export const isFinal = (error) => Boolean(error?.final) || hasNoPage(error) || /^(?:PAUSED_BY_USER|SITE_ACCESS|BLOCKED|TAKEN_BACK|ENDING)$/.test(error?.code || "");
 
 // ---------- what the log and safari_doctor say ----------
 

@@ -442,16 +442,64 @@ describe("the line to Safari", TOGETHER, () => {
       assert.match((await wait).text, /^TIMEOUT after 1[5-9]\d{3}ms/);
     });
 
-    test("what was sent together with it stays behind it, and has its turn when the wait is old", async (t) => {
+    // The button may be another one until what the wait waits for is there.
+    for (const can of ["", "lanes"]) {
+      test(`what was sent together with it stays behind the whole of it${can && ", side by side"}`, async (t) => {
+        const { server, worker } = await ready(t, { can });
+        const agent = await withTab(server, worker);
+        for (const [timeout, atLeast] of [[9000, 2], [35_000, 6]]) {
+          const both = [agent("safari_wait_for", { ...SAVED, timeout }), agent("safari_click", { selector: "#go" })];
+          const served = await serve(server, worker, Promise.all(both));
+          assert.deepEqual(served.slice(-2), ["wait_for", "click"], served.join(", ")); // after 20 s it went between two pieces
+          assert.ok(served.length > atLeast, served.join(", "));
+          assert.deepEqual([(await both[1]).text, (await both[1]).isError], ['{"ok":true}', false]);
+        }
+      });
+    }
+
+    test("also while the wait rests, because its page is busy or has not come yet", async (t) => {
       const { server, worker } = await ready(t);
       const agent = await withTab(server, worker);
-      const short = [agent("safari_wait_for", { ...SAVED, timeout: 9000 }), agent("safari_read_page")];
-      assert.deepEqual(await serve(server, worker, Promise.all(short)), ["wait_for", "wait_for", "read_page"]);
-      const long = [agent("safari_wait_for", { ...SAVED, timeout: 40_000 }), agent("safari_read_page")];
-      const served = await serve(server, worker, Promise.all(long));
-      const at = served.indexOf("read_page");
-      assert.ok(at >= 3 && at <= 4, served.join(", "));
-      assert.equal((await long[1]).isError, false, "it was told after 20 s that nothing ran");
+      const both = [agent("safari_wait_for", { ...SAVED, timeout: 40_000 }), agent("safari_click", { selector: "#go" })];
+      const types = [];
+      for (const answer of [
+        new Error("NO_ANSWER_YET: nothing ran. No page has come from https://example.com yet."),
+        new Error("execInTab failed: injection stalled in both MAIN and ISOLATED worlds (the page is not answering)"),
+        "Found: #saved", { ok: true },
+      ]) {
+        const command = await worker.take();
+        types.push(command.type);
+        await worker.answer(command, answer);
+      }
+      assert.deepEqual(types, ["wait_for", "wait_for", "wait_for", "click"]);
+      assert.deepEqual((await Promise.all(both)).map(({ text }) => text), ["Found: #saved", '{"ok":true}']);
+    });
+
+    test("and is not done through AppleScript either, when the wait takes longer than a call may wait", async (t) => {
+      const { server, worker } = await ready(t, { profile: "" });
+      const agent = await withTab(server, worker);
+      const wait = agent("safari_wait_for", { ...SAVED, timeout: 60_000 }, { patience: 400_000 });
+      const click = agent("safari_click", { selector: "#go" }, { patience: 400_000 });
+      assert.ok(!(await serve(server, worker, wait)).includes("click"));
+      const { text, isError, took } = await click;
+      about(50, took);
+      assert.equal(isError, true);
+      assert.match(text, /^Nothing ran\. Your own wait for has been running in that tab for 5\d s\. Repeat this call; if the tab is still busy, close it/);
+      assert.doesNotMatch(server.log(), /click: not done through the extension|click via AppleScript/);
+    });
+
+    test("two that were sent together go one after the other, and both find what they wait for", async (t) => {
+      const { server, worker } = await ready(t);
+      const agent = await withTab(server, worker);
+      const both = [agent("safari_wait_for", { ...SAVED, timeout: 12_000 }), agent("safari_wait_for", { text: "Done", timeout: 12_000 })];
+      const served = [];
+      while (served.length < 6) {
+        const command = await worker.take();
+        served.push(command.payload.text ?? "#saved");
+        await looks(server, worker, command);
+      }
+      assert.deepEqual(served, ["#saved", "#saved", "#saved", "Done", "Done", "Done"]);
+      for (const { text } of await Promise.all(both)) assert.match(text, /^TIMEOUT after 1[2-5]\d{3}ms/);
     });
 
     test("three of them leave room for the other calls of their agent", async (t) => {
