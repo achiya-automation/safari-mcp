@@ -3319,19 +3319,26 @@ async function handleCommand(type, payload) {
               const hear = (node, more = 0) => {
                 if (node.nodeType === 3) return node.data.trim();
                 if (node.nodeType !== 1 || /^(?:script|style|noscript|template|svg)$/.test(node.localName)) return "";
+                if (!node.hasAttributes() && !/^(?:button|input|select|textarea)$/.test(node.localName)) return textOf(node, more);
                 if (isField(node)) return more > 1 && !/^(?:password|checkbox|radio|file)$/.test(node.type) ? String(node.value || "").slice(0, 40) : "";
                 if (isButton(node) && !isLong(node)) return more ? labelOf(node) : "";
                 const called = node.getAttribute("aria-label") || node.getAttribute("alt");
                 const leads = more && (node.getAttribute("href") || node.getAttribute("src") || "").replace(/^\w+:\/\/[^/]+/, "").slice(0, 60);
                 return [called, leads, textOf(node, more)].filter(Boolean).join(" ");
               };
-              const textOf = (part, more = 0) => once(texts[more], part, () => {
+              const textOf = (part, more = 0) => {
+                let text = texts[more].get(part);
+                if (text !== undefined) return text;
                 const slotted = part.localName === "slot" ? part.assignedNodes() : [];
-                const nodes = slotted.length ? slotted : (shadowOf(part) || part).childNodes;
-                let text = "";
-                for (let i = 0; i < nodes.length && text.length < LONGEST; i++) text += " " + hear(nodes[i], more);
-                return text.trim().slice(0, 2 * LONGEST);
-              });
+                text = "";
+                for (let node = slotted[0] || (shadowOf(part) || part).firstChild, i = 0; node && text.length < LONGEST; node = slotted.length ? slotted[++i] : node.nextSibling) {
+                  const heard = hear(node, more);
+                  if (heard) text += text ? " " + heard : heard;
+                }
+                text = text.slice(0, 2 * LONGEST);
+                texts[more].set(part, text);
+                return text;
+              };
 
               /* What an element is called. A field is called by its label, never by what was typed into it. */
               const labelOf = (el) => once(labels, el, () => {
@@ -3507,10 +3514,12 @@ async function handleCommand(type, payload) {
               const told = was.places.some((place) => isFirst(place) && place.told);
               return was.places.every((place) => {
                 const again = page.readAgain(place);
-                if (isFirst(place) || !told) return again === said(place);
+                if (again === said(place)) return true;
+                if (isFirst(place) || !told) return false;
+                if (again === null) return true;
                 /* The list that a told row stands in may change, as long as it is the same list. */
                 const [among, theirs] = [othersOf(place, place.list), othersOf(place, now.list)];
-                return again === null || (!isSwapped(said(place), again, among, theirs) && leftOf(said(place), again, among) > 0.5);
+                return !isSwapped(said(place), again, among, theirs) && leftOf(said(place), again, among) > 0.5;
               });
             };
             /* Whether an element stands for something else than it did. A word that changed is no reason: it takes
