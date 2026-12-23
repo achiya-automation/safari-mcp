@@ -7079,12 +7079,15 @@ export async function extractTables({ selector, limit = 10 }) {
   const sel = selector ? `'${escJsSingleQuote(selector)}'` : "'table'";
   return runJS(
     `(function(){
+      ${PAGE_EDITOR_TEXT_JS}
       // A selector may name the box around a table. A set, because it may name the table as well.
       var tables = new Set();
       document.querySelectorAll(${sel}).forEach(function(el) {
         (/^(TABLE|THEAD|TBODY|TFOOT)$/.test(el.tagName) ? [el] : el.querySelectorAll('table')).forEach(function(table) { tables.add(table); });
       });
-      function cells(tr) { return [...tr.cells].map(function(cell){ return cell.textContent.trim(); }); }
+      // What a cell shows: a <br> parts two words, and a style sheet or a hidden key to sort by is none. The cell itself may
+      // be hidden, as a column that a narrow window leaves out.
+      function cells(tr) { return [...tr.cells].map(function(cell){ return [...cell.childNodes].map(shownText).join('').replace(/\\s+/g, ' ').trim(); }); }
       return JSON.stringify([...tables].slice(0, ${Number(limit)}).map(function(table, ti) {
         // The table's own rows, those of its head first, and not those of a table inside one of its cells.
         var rows = [...table.rows];

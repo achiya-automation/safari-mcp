@@ -1,4 +1,5 @@
 // What an editor holds, all of it, and where that parts from what it should hold: the two questions of safari_verify_state.
+// safari_extract_tables reads the cells of a table with shownText too.
 //
 // They run in the page, as one line, so they have no comment that ends with its line.
 /* global getComputedStyle -- the page's own. */

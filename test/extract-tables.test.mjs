@@ -50,6 +50,15 @@ test("a table inside a cell is a table of its own", async () => {
   assert.equal(more.length, 0);
 });
 
+test("a cell reads as it is seen: two lines of it are not one word, and no style sheet is in it", async () => {
+  const cells = ["616A120<br>616A124", "<p>9-12</p><p>14-17</p>", "<style>.sum { color: red }</style>Sum", '<span style="display: none">0007</span>7', "  two\n      words "];
+  assert.deepEqual(await tablesOf(`<table>${heads("Size<br>(GB)", ...cells.slice(1))}${row(...cells)}</table>`),
+    [{ headers: ["Size (GB)", "9-12 14-17", "Sum", "7", "two words"], rows: [["616A120 616A124", "9-12 14-17", "Sum", "7", "two words"]], rowCount: 1 }]);
+  // A column or a row that a narrow window leaves out is still in the table.
+  assert.deepEqual(await tablesOf('<table><tr><td>Dana</td><td style="display: none">31</td></tr><tr style="display: none"><td>Uri</td><td>40</td></tr></table>'),
+    [{ headers: [], rows: [["Dana", "31"], ["Uri", "40"]], rowCount: 2 }]);
+});
+
 test("the count is of all data rows, also where fewer are returned", async () => {
   const body = Array.from({ length: 130 }, (_, i) => row(i + 1, "x".repeat(300))).join("");
   const [table] = await tablesOf(`<table><thead>${heads("No.", "Text")}</thead><tbody>${body}</tbody></table>`);
