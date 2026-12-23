@@ -93,6 +93,7 @@ for (const [what, error] of [
   ["another command has the tab", busy()],
   ["the answer got lost", lineError({ code: "MAYBE_RAN", ran: "no", message: "The connection to the Safari extension was lost during safari_wait_for." }, true)],
   ["the page is busy", new Error("execInTab failed: injection stalled in both MAIN and ISOLATED worlds (the page is not answering)")],
+  ["the site has not answered", new Error("NO_ANSWER_YET: nothing ran. No page has come from https://example.com yet.")],
 ]) {
   test(`it goes on while there is time, although ${what} for a while`, async () => {
     const w = world(30_000, (ms, piece) => (piece === 2 ? { inLine: 9000, then: error } : ms < 20_000 ? NOT_THERE : "Found: #x"));

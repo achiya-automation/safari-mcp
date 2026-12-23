@@ -33,11 +33,12 @@ const TOGETHER_MS = 1_000;
 const TIMED_OUT = /^TIMEOUT after \d+ms/;
 
 /**
- * Whether a failed look leaves the wait as it was: another command had the tab, the page was busy, or an answer was lost.
- * Asking again is safe, because a wait changes nothing. A Safari that was closed took the tab with it.
+ * Whether a failed look leaves the wait as it was: another command had the tab, the page was busy or has not come yet, or
+ * an answer was lost. Asking again is safe, because a wait changes nothing. A Safari that was closed took the tab with it.
  */
 const mayLookAgain = ({ code, message }) =>
-  code === "BUSY" || (code === "MAYBE_RAN" && !/^Safari was closed/.test(message)) || /\(the page is not answering\)/.test(message);
+  code === "BUSY" || (code === "MAYBE_RAN" && !/^Safari was closed/.test(message)) ||
+  /^NO_ANSWER_YET: |\(the page is not answering\)/.test(message);
 
 /**
  * Sends the wait in pieces until what it waits for is there or its time is over, and answers once, as the extension does.
