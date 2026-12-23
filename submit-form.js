@@ -209,8 +209,7 @@ export function submitFields(selectors, named) {
   const free = stay.filter((el) => !foreign(el) && (!wide || below(el) || sends(el)));
   const pool = free.some(below) ? free.filter(below) : free;
   /* The one button of a page-wide form may empty the basket, while a link beside the fields saves them. */
-  const beside = nearestOf([...could(form), ...pool]);
-  if (pool.length === 1 && (!wide || sends(pool[0]) || (beside.includes(pool[0]) && !beside.some(sends)))) return press(pool[0], form);
+  if (pool.length === 1 && (!wide || sends(pool[0]) || nearestOf([...could(form), ...pool]).every((el) => el === pool[0]))) return press(pool[0], form);
   if (pool.length > 1) {
     const near = nearestOf(pool);
     const sure = near.filter((el) => sends(el) && forAll(el));
@@ -220,7 +219,7 @@ export function submitFields(selectors, named) {
     if (near.length > 1 && form.hasAttribute("action") && !/^(post|dialog)$/i.test(form.getAttribute("method"))) return press(sure[0] || near[0], form);
     return none("the form has more than one button that sends it", near.length > 1 ? near : pool);
   }
-  if (all.length) return nearest("no submit button of the form stands with the fields");
+  if (all.length) return nearest(wide ? "the fields are in one form with the whole page" : "no submit button of the form stands with the fields");
   /* Enter sends a form without a button only from its one text field. */
   const texts = Array.from(form.elements).filter((el) => el.tagName === "INPUT" && types.test(el.type));
   if (texts.length === 1 && texts[0] === last && !among) {

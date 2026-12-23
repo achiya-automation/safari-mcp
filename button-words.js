@@ -191,7 +191,7 @@ export function buttonMeans(text) {
   const first = words.split(/ (?:and|und|&) |\u3057\u3066/)[0];
   if (WORDS.leaves.test(first)) return "leaves";
   if (WORDS.opens.test(first)) return "opens";
-  if (WORDS.other.test(words)) return "";
+  if (WORDS.other.test(first)) return "";
   return WORDS.sends.test(first) ? "sends" : WORDS.agrees.test(first) ? "agrees" : "";
 }
 

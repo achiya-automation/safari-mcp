@@ -232,6 +232,36 @@ test("a page that submits the form by itself is not sent a second time", async (
   assert.match(wrong.said, /^No button was pressed: BUTTON "Verify" is disabled\.\nFilled: #a\n.*or it has sent them by itself/);
 });
 
+test("a page that leaves after a choice is waited for: the same form is filled to the end and sent once", async () => {
+  // ASP.NET's autopostback: the choice of a land loads the page anew, slowly, with its cities. A form that a script submits
+  // tells no listener, so only the Navigation API says that the page is on its way.
+  const form = (land, cities) => `<form id="f"><select id="land"><option>-</option><option${land ? " selected" : ""}>x</option></select><select id="city">${cities}</select><button id="go">Save</button></form>`;
+  const slowly = (body, ms) => (window) => {
+    const { document } = window;
+    window.navigation = new window.EventTarget();
+    let left = false;
+    document.addEventListener("change", () => {
+      if (left) return;
+      left = true;
+      setTimeout(() => window.navigation.dispatchEvent(Object.assign(new window.Event("navigate"), { destination: { sameDocument: false } })), 1);
+      setTimeout(() => {
+        document.body.innerHTML = body;
+        for (const name of ["__mcpHears", "__mcpSubmits", "__mcpLeaves", "__mcpOn"]) delete window[name];
+        delete document.__mcpFilled;
+        window.navigation = new window.EventTarget();
+      }, ms);
+    });
+  };
+  const go = (body, ms) => submit(form(false, "<option>-</option>"), ["#land", "#city"], { prepare: slowly(body, ms), setTimeout: (done, wait) => setTimeout(done, wait) });
+  const back = await go(form(true, "<option>-</option><option>x</option>"), 1500);
+  assert.deepEqual([back.pressed, back.sent, back.said.clicked], [["go"], ["f"], 'BUTTON "Save"']);
+
+  // The page that came is another one. Its button is not the one that was meant.
+  const gone = await go('<h1>Welcome</h1><form><button id="out">Log out</button></form>', 1500);
+  assert.deepEqual([gone.pressed, gone.sent], [[], []]);
+  assert.match(gone.said, /^No button was pressed: the page has loaded anew since they were filled\.\nFilled: #land, which is gone from the page now\n/);
+});
+
 test("a button that the page switches on a moment after the typing is waited for", async () => {
   const { pressed, said } = await submit(`<form><input id="a"><button id="send" disabled>Send</button></form>`, ["#a"], {
     prepare: ({ document }) => document.getElementById("a").addEventListener("input", () => setTimeout(() => { document.getElementById("send").disabled = false; }, 400)),

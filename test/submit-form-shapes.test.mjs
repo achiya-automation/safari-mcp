@@ -195,6 +195,56 @@ test("a submit button that nobody sees is pressed only when nothing on show coul
   assert.match(only.said, /^Nothing was submitted: nobody sees the form's submit button now: BUTTON "Delete project" \(#bad\)\./);
 });
 
+test("in a page-wide form a button that says nothing is pressed only when no link could be meant", async () => {
+  const state = '<input type="hidden" name="__VIEWSTATE" value="1">';
+  const link = `<a id="link" href="javascript:__doPostBack('a','')">Tallenna</a>`;
+  const both = await submit(`<form>${state}<div><input id="a">${link}${button("bad", "Tyhjenn\u00E4")}</div></form>`, ["#a"]);
+  assert.deepEqual(both.pressed, []);
+  assert.ok(both.said.startsWith('Nothing was submitted: the fields are in one form with the whole page, and it is not certain that a button near them sends them: A "Tallenna" (#link), BUTTON "Tyhjenn\u00E4" (#bad).'), both.said);
+  // One above the fields is the page's own.
+  const above = await submit(`<form>${state}<div>${button("bad", "Deutsch")}</div><input id="a">${link}</form>`, ["#a"]);
+  assert.deepEqual(above.pressed, []);
+  assert.ok(above.said.includes('BUTTON "Deutsch" (#bad), A "Tallenna" (#link)'), above.said);
+  // A link to another page, and one of an ordinary form that a script listens to, are links.
+  for (const other of ['href="/other"', 'href="#" onclick="return false"']) {
+    assert.deepEqual((await submit(`<form><input id="a"><a id="link" ${other}>${LABELS.English.save}</a>${button("go", "Tallenna")}</form>`, ["#a"])).pressed, ["go"], other);
+  }
+});
+
+test("a button counts by the words that stand on it, where it stands, and by what it is", async () => {
+  const loose = (inside, fields = ["#a"], more = {}) => submit(`<div><input id="a">${inside}</div>`, fields, more);
+  // The letters of an icon font are a picture, and what only a screen reader gets does not stand there.
+  assert.deepEqual((await loose(button("x", '<i style="font-family:\'Material Icons\'">add</i>Valikko', plain))).pressed, []);
+  assert.deepEqual((await loose(button("go", '<i style="font-family:\'Material Symbols Outlined\'">undo</i>Save', plain))).pressed, ["go"]);
+  assert.deepEqual((await loose(button("go", '<span style="position:absolute;width:1px">Close and</span>Save', plain))).pressed, ["go"]);
+  // What opens a menu or switches something, or empties the fields, sends nothing.
+  for (const kind of ['aria-expanded="false"', 'aria-haspopup="menu"', 'aria-pressed="false"', 'aria-checked="false"', 'aria-selected="false"', 'type="reset"']) {
+    const { pressed, said } = await loose(button("x", "Send", kind));
+    assert.deepEqual(pressed, [], kind);
+    assert.match(said, /^Nothing was submitted: the fields are in no form, and no button near them looks like the one that sends them\. There is only BUTTON "Send" \(#x\)\./);
+  }
+  // Of two that submit, the one below the fields is meant.
+  assert.deepEqual((await submit(`<form>${button("top", "Valikko")}<input id="a"><input id="b">${button("go", "Tallenna")}</form>`, ["#a", "#b"])).pressed, ["go"]);
+  // A dialog that only its class calls one: what stands behind it is not asked.
+  const dialog = await submit(`<div class="Modal__box"><div><input id="a"></div>${button("own", "Tallenna", plain)}</div>${button("behind", "Send", plain)}`, ["#a"]);
+  assert.deepEqual(dialog.pressed, []);
+  assert.ok(dialog.said.includes('BUTTON "Tallenna" (#own)') && !dialog.said.includes("#behind"), dialog.said);
+  // Beside the menu of the page, "OK" answers its cookies, and "Send" is one of several.
+  const page = (more) => submit(`<nav>Menu</nav><div><input id="a"></div><div>${more}</div>`, ["#a"]);
+  assert.deepEqual((await page(button("ok", "OK", plain))).pressed, []);
+  assert.deepEqual((await page(button("send", "Send", plain) + button("chat", "Valikko", plain))).pressed, []);
+  assert.deepEqual((await page(button("send", "Send", plain))).pressed, ["send"]);
+  // Enter in a list sends no form.
+  const list = await submit(`<form id="f"><input id="a"><select id="b"><option>x</option></select></form>`, ["#a", "#b"]);
+  assert.deepEqual([list.pressed, list.sent], [[], []]);
+  assert.match(list.said, /^Nothing was submitted: the form has no submit button\./);
+  assert.deepEqual((await submit(`<form id="f"><select id="b"><option>x</option></select><input id="a"></form>`, ["#b", "#a"])).sent, ["f"]);
+  // A component that is switched off as a whole, around a button that does not know it.
+  const off = await loose(`<my-button id="w" aria-disabled="true">${button("in", "Save", plain)}</my-button>`, ["#a"], { submitSelector: "my-button" });
+  assert.deepEqual(off.pressed, []);
+  assert.match(off.said, /^No button was pressed: BUTTON "Save" is disabled\./);
+});
+
 test("ASP.NET's own word for what Enter presses is taken", async () => {
   const login = `<div onkeypress="javascript:return WebForm_FireDefaultButton(event, 'ctl00_btnLogin')"><input id="user"><a id="ctl00_btnLogin" href="javascript:void(0)">Tunnusta</a></div>`;
   const { pressed } = await submit(`<form id="page"><header><input id="q">${button("find", "Search")}</header>${login}</form>`, ["#user"]);
