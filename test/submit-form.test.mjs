@@ -49,7 +49,11 @@ test("the form's button is the one that Enter would press", async () => {
 test("the field filled last says which form it is", async () => {
   const two = `<form id="one"><input id="a"><button>One</button></form><form id="two"><input id="b"><button>Two</button></form>`;
   assert.deepEqual((await submit(two, ["#a", "#b"])).sent, ["two"]);
-  assert.deepEqual((await submit(two, ["#b", "#a"])).sent, ["one"]);
+  const { sent, said } = await submit(two, ["#b", "#a"]);
+  assert.deepEqual(sent, ["one"]);
+  // The other form was filled too, and a success without a word about it was taken for both.
+  assert.equal(said.note, "#b: filled, but in another form, which was not submitted. Submit that one with a call of its own.");
+  assert.equal((await submit(two, ["#a"])).said.note, undefined);
 });
 
 test("a form without a submit button goes as Enter sends it, or by its one button", async () => {
@@ -211,12 +215,81 @@ test("a page that sends by itself at the last digit is not pressed once more, an
   assert.match(await ask(again, "#go"), /^No button was pressed: the page has emptied the fields again\.\nNot filled: #a was given "x" and is empty now\..*\nIt may have sent them by itself: /);
 });
 
+test("a page that submits the form by itself is not sent a second time", async () => {
+  const code = `<form id="f"><input id="a"><button id="go">Verify</button></form>`;
+  const { pressed, sent, said } = await submit(code, ["#a"], { prepare: ({ document }) => document.getElementById("a").addEventListener("input", () => document.getElementById("f").requestSubmit()) });
+  assert.deepEqual([pressed, sent], [[], ["f"]]);
+  assert.equal(said, "No button was pressed: the page has submitted the form by itself.\nFilled: #a\nLook at it with safari_snapshot before you send anything again.");
+
+  // An app that switches its button off while it checks, and on again with "That code is wrong": the first try was one.
+  const checks = ({ document }) => document.getElementById("a").addEventListener("input", () => {
+    const go = document.getElementById("go");
+    go.disabled = true;
+    setTimeout(() => { go.disabled = false; }, 200);
+  });
+  const wrong = await submit(code, ["#a"], { prepare: checks, setTimeout: (done, ms) => (ms <= 1000 ? setTimeout(done, ms) : 0) });
+  assert.deepEqual([wrong.pressed, wrong.sent], [[], []]);
+  assert.match(wrong.said, /^No button was pressed: BUTTON "Verify" is disabled\.\nFilled: #a\n.*or it has sent them by itself/);
+});
+
+test("a page that leaves after a choice is waited for: the same form is filled to the end and sent once", async () => {
+  // ASP.NET's autopostback: the choice of a land loads the page anew, slowly, with its cities. A form that a script submits
+  // tells no listener, so only the Navigation API says that the page is on its way.
+  const form = (land, cities) => `<form id="f"><select id="land"><option>-</option><option${land ? " selected" : ""}>x</option></select><select id="city">${cities}</select><button id="go">Save</button></form>`;
+  const slowly = (body, ms) => (window) => {
+    const { document } = window;
+    window.navigation = new window.EventTarget();
+    let left = false;
+    document.addEventListener("change", () => {
+      if (left) return;
+      left = true;
+      setTimeout(() => window.navigation.dispatchEvent(Object.assign(new window.Event("navigate"), { destination: { sameDocument: false } })), 1);
+      setTimeout(() => {
+        document.body.innerHTML = body;
+        for (const name of ["__mcpHears", "__mcpSubmits", "__mcpLeaves", "__mcpOn"]) delete window[name];
+        delete document.__mcpFilled;
+        window.navigation = new window.EventTarget();
+      }, ms);
+    });
+  };
+  const go = (body, ms) => submit(form(false, "<option>-</option>"), ["#land", "#city"], { prepare: slowly(body, ms), setTimeout: (done, wait) => setTimeout(done, wait) });
+  const back = await go(form(true, "<option>-</option><option>x</option>"), 1500);
+  assert.deepEqual([back.pressed, back.sent, back.said.clicked], [["go"], ["f"], 'BUTTON "Save"']);
+
+  // The page that came is another one. Its button is not the one that was meant.
+  const gone = await go('<h1>Welcome</h1><form><button id="out">Log out</button></form>', 1500);
+  assert.deepEqual([gone.pressed, gone.sent], [[], []]);
+  assert.match(gone.said, /^No button was pressed: the page has loaded anew since they were filled\.\nFilled: #land, which is gone from the page now\n/);
+
+  // An app that shows the other address in the same page has not left.
+  const app = await submit(form(false, "<option>x</option>"), ["#land", "#city"], {
+    setTimeout: (done, wait) => setTimeout(done, wait),
+    prepare: (window) => {
+      window.navigation = new window.EventTarget();
+      window.document.getElementById("land").addEventListener("change", () => {
+        window.navigation.dispatchEvent(Object.assign(new window.Event("navigate"), { destination: { sameDocument: false } }));
+        setTimeout(() => window.navigation.dispatchEvent(new window.Event("navigatesuccess")), 300);
+      });
+    },
+  });
+  assert.deepEqual([app.pressed, app.sent], [["go"], ["f"]]);
+  // Many a page calls its menu so.
+  const menu = await submit(LOGIN, ["#user", "#pass"], { prepare: (window) => { window.navigation = { open() {} }; } });
+  assert.deepEqual([menu.pressed, menu.sent], [["go"], ["login"]]);
+});
+
 test("a button that the page switches on a moment after the typing is waited for", async () => {
   const { pressed, said } = await submit(`<form><input id="a"><button id="send" disabled>Send</button></form>`, ["#a"], {
     prepare: ({ document }) => document.getElementById("a").addEventListener("input", () => setTimeout(() => { document.getElementById("send").disabled = false; }, 400)),
     setTimeout: (done, ms) => (ms <= 1000 ? setTimeout(done, ms) : 0), // in this test the tool's short waits last as long as they say
   });
   assert.deepEqual([pressed, said.clicked], [["send"], 'BUTTON "Send"']);
+  // Only a button that was on, and is off after the typing, may be sending already. This one was off, in the other way of saying so.
+  const aria = await submit(`<form><input id="a"><button id="send" aria-disabled="true">Send</button></form>`, ["#a"], {
+    prepare: ({ document }) => document.getElementById("a").addEventListener("input", () => setTimeout(() => document.getElementById("send").removeAttribute("aria-disabled"), 400)),
+    setTimeout: (done, ms) => (ms <= 1000 ? setTimeout(done, ms) : 0),
+  });
+  assert.deepEqual(aria.pressed, ["send"]);
 });
 
 test("a form that the browser holds back is not reported as sent", async () => {
@@ -240,6 +313,30 @@ test("submitSelector names the button, and one that names nothing is an error", 
   const gone = await submit(`${HEADER}${LOGIN}`, ["#user"], { submitSelector: "#login > .send" });
   assert.deepEqual([gone.pressed, gone.sent], [[], []]);
   assert.match(gone.said, /^Nothing was submitted: nothing on the page matches the submitSelector #login > \.send\.\nFilled: #user\n/);
+});
+
+test("a submitSelector that fits several buttons means the one that sends the fields", async () => {
+  // "button" is how an agent names the button of a login, and the search in the header fits it first.
+  for (const submitSelector of ["button", "form > button, header button"]) {
+    assert.deepEqual((await submit(`${HEADER}${LOGIN}`, ["#user", "#pass"], { submitSelector })).pressed, ["go"], submitSelector);
+  }
+  const form = (inside) => submit(`${HEADER}<form id="f"><input id="a"><input id="b">${inside}</form>`, ["#a", "#b"], { submitSelector: "button" });
+  assert.deepEqual((await form(`<button id="no">Cancel</button><button id="yes">Save</button>`)).pressed, ["yes"]);
+  assert.deepEqual((await form(`<button id="top">Save</button><p></p><button id="end">Save</button>`)).pressed, ["top"]);
+  // Only those it fits are chosen from, also among buttons that a script listens to, and before ASP.NET's own word.
+  const some = (inside) => submit(`<form id="f"><input id="a"><input id="b">${inside}</form>`, ["#a", "#b"], { submitSelector: ".b" });
+  assert.deepEqual((await some(`<button type="button" class="b" id="one">Save</button><button type="button" class="b" id="two">Valikko</button><button type="button" id="three">Send</button>`)).pressed, ["one"]);
+  assert.deepEqual((await some(`<button id="three">Send</button><button class="b" id="one">Save</button><button class="b" id="two">Valikko</button>`)).pressed, ["one"]);
+  assert.deepEqual((await submit(`<form><div onkeypress="javascript:return WebForm_FireDefaultButton(event, 'own')"><input id="a"></div><button class="b" id="one">Save</button><button class="b" id="two">Valikko</button><button id="own">Find</button></form>`, ["#a"], { submitSelector: ".b" })).pressed, ["one"]);
+  const unsure = await form(`<button id="one">Takaisin</button><button id="two">Seuraava</button>`);
+  assert.deepEqual(unsure.pressed, []);
+  assert.match(unsure.said, /^Nothing was submitted: the form has more than one button that sends it: BUTTON "Takaisin" \(#one\), BUTTON "Seuraava" \(#two\)\./);
+  // A box with the button in it that fits as well is no second one.
+  assert.deepEqual((await submit(`<form><input id="a"><p class="btn-row"><button class="btn" id="go">Go</button></p></form>`, ["#a"], { submitSelector: '[class*="btn"]' })).pressed, ["go"]);
+  // Where none of them stands with the fields, it is asked.
+  const away = await submit(`${HEADER}<form><button id="other">Vote</button></form><input id="a">`, ["#a"], { submitSelector: "form button" });
+  assert.deepEqual(away.pressed, []);
+  assert.match(away.said, /^Nothing was submitted: the submitSelector form button fits more than one: BUTTON "Search" \(.*\), BUTTON "Vote" \(#other\)\./);
 });
 
 test("fields inside a web component are sent by the form around it, or by the button beside them", async () => {

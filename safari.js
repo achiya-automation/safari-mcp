@@ -7011,7 +7011,7 @@ export async function extractTables({ selector, limit = 10 }) {
         var head = table.tHead ? table.tHead.rows.length : 0;
         if (!head && rows[0] && rows[0].cells.length && [...rows[0].cells].every(function(cell){ return cell.tagName === 'TH'; })) head = 1;
         return {
-          index: ti, headers: rows.slice(0, head).flatMap(function(tr) { return [...tr.cells].map(words); }),
+          index: ti, headers: head ? lines(rows.slice(0, head)).reduce(function(all, line) { line.forEach(function(text, at) { if (!(at in all)) all[at] = ''; if (text && !all[at].endsWith(text)) all[at] = (all[at] + ' ' + text).trim(); }); return all; }, []) : rows.slice(0, head).flatMap(function(tr) { return [...tr.cells].map(words); }),
           rows: lines(rows.slice(0, head + 100)).slice(head),
           rowCount: rows.length - head
         };
@@ -7506,7 +7506,7 @@ export async function fillAndSubmit({ fields, submitSelector }, editor = _editor
   if (!sent) {
     const lines = told.map(({ line }) => line).join("\n");
     if (went) {
-      throw new Error(`No button was pressed: ${went}.\n${lines}\nIt may have sent them by itself: look at it with safari_snapshot before you send anything again.`);
+      throw new Error(`No button was pressed: ${went}.\n${lines}\n${/submitted/.test(went) ? "Look" : "It may have sent them by itself: look"} at it with safari_snapshot before you send anything again.`);
     }
     const others = told.some(({ state }) => /^(kept|shown|done)$/.test(state));
     const why = told.every(({ state }) => /^(kept|shown|gone|done)$/.test(state)) ? "is gone from the page since it was filled" : "did not take its value";
@@ -7529,7 +7529,8 @@ export async function fillAndSubmit({ fields, submitSelector }, editor = _editor
   await new Promise(r => setTimeout(r, 300));
   const page = await _pollReadyAndRead(tab);
   const shown = told.filter(({ state }) => state === "shown").map(({ line }) => line.replace(/^Filled: /, ""));
-  try { return JSON.stringify({ ...JSON.parse(page), clicked: sent.clicked, ...(shown.length ? { filled: shown } : {}) }); } catch { return page; }
+  const note = sent.left && `${sent.left.join(", ")}: filled, but in another form, which was not submitted. Submit that one with a call of its own.`;
+  try { return JSON.stringify({ ...JSON.parse(page), clicked: sent.clicked, ...(note ? { note } : {}), ...(shown.length ? { filled: shown } : {}) }); } catch { return page; }
 }
 
 // Full page analysis — extracts everything in ONE call
