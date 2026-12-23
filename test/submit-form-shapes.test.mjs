@@ -164,6 +164,13 @@ test("the one button of a form is pressed, also when it only shows or fetches so
   assert.deepEqual((await submit(`<form><input id="a">${button("look", "Preview")}${button("go", "Tallenna")}</form>`, ["#a"])).pressed, ["go"]);
 });
 
+test("a button that saves and then does something more saves", async () => {
+  // The three of an older Django. Enter presses the first one.
+  const all = ["Save and add another", "Save and continue editing", "SAVE"].map((says, i) => button(`b${i}`, says)).join("");
+  assert.deepEqual((await submit(`<form><input id="a"><input id="b">${all}</form>`, ["#a", "#b"])).pressed, ["b0"]);
+  assert.deepEqual((await submit(`<div><input id="a">${button("x", "Add another", plain)}</div>`, ["#a"])).pressed, []);
+});
+
 test("a button beside the one field that was given has to say that it sends", async () => {
   // Each stands in a box with the field, and the button of the whole form below it.
   for (const helper of ["+", "Find address", "Disconnect", "Generate", "Check availability", "Swap origin and destination", "Redeem"]) {
@@ -179,7 +186,7 @@ test("a search goes as Enter sends it, whatever its buttons say", async () => {
   assert.deepEqual((await submit(google('action="/search" method="GET"', "Buscar con Google", "Voy a tener suerte"), ["#q"])).pressed, ["go"]);
   // What a form that posts does cannot be taken back, and a form without an address belongs to a script.
   assert.deepEqual((await submit(google('action="/search" method="post"'), ["#q"])).pressed, []);
-  assert.deepEqual((await submit(google(""), ["#q"])).pressed, []);
+  for (const none of ["", 'action=""', 'action="#"', 'action="javascript:void(0)"']) assert.deepEqual((await submit(google(none), ["#q"])).pressed, [], none);
 });
 
 test("a submit button that nobody sees is pressed only when nothing on show could be meant", async () => {
@@ -211,6 +218,9 @@ test("in a page-wide form a button that says nothing is pressed only when no lin
   // A link to another page, and one of an ordinary form that a script listens to, are links.
   for (const other of ['href="/other"', 'href="#" onclick="return false"']) {
     assert.deepEqual((await submit(`<form><input id="a"><a id="link" ${other}>${LABELS.English.save}</a>${button("go", "Tallenna")}</form>`, ["#a"])).pressed, ["go"], other);
+    const none = await submit(`<form><input id="a"><input id="b"><a id="link" ${other}>${LABELS.English.save}</a></form>`, ["#a", "#b"]);
+    assert.deepEqual(none.pressed, [], other);
+    assert.match(none.said, /^Nothing was submitted: the form has no submit button\./);
   }
 });
 

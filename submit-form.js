@@ -215,8 +215,9 @@ export function submitFields(selectors, named) {
     const sure = near.filter((el) => sends(el) && forAll(el));
     /* The first one is what Enter presses. */
     if (sure[0] === near[0] || sure.length === 1) return press(sure[0], form);
-    /* A form that only asks for a page changes nothing: it goes as Enter sends it, whatever its buttons say. */
-    if (near.length > 1 && form.hasAttribute("action") && !/^(post|dialog)$/i.test(form.getAttribute("method"))) return press(sure[0] || near[0], form);
+    /* A form that only asks for a page changes nothing: it goes as Enter sends it, whatever its buttons say. One without an
+       address belongs to a script. */
+    if (near.length > 1 && /^(?!#|javascript:)./i.test(form.getAttribute("action") || "") && !/^(post|dialog)$/i.test(form.getAttribute("method"))) return press(sure[0] || near[0], form);
     return none("the form has more than one button that sends it", near.length > 1 ? near : pool);
   }
   if (all.length) return nearest(wide ? "the fields are in one form with the whole page" : "no submit button of the form stands with the fields");
