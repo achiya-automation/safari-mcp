@@ -624,8 +624,11 @@ function handleClick(payload) {
 }
 
 // The agent's pointer asks these (presence.js), to arrive where the click will.
+let atPoint = null; // what stands at the point of the window that the last target named, and that point
 function clickTarget(target) {
-  return mcpHand({ ...target, do: "find" }).el;
+  const { el } = mcpHand({ ...target, do: "find" });
+  atPoint = el && !target.ref && !target.selector && !target.text ? [el, new DOMRect(target.x, target.y)] : null;
+  return el;
 }
 
 function deepQuery(selector) {
@@ -633,7 +636,8 @@ function deepQuery(selector) {
 }
 
 function bringIntoReach(el) {
-  return mcpHand({ do: "reach", el }).rect;
+  // The page stays as it is for a point: scrolled, something else would stand there when the click comes.
+  return atPoint?.[0] === el ? atPoint[1] : mcpHand({ do: "reach", el }).rect;
 }
 
 globalThis.__mcpHandleContentClick = handleClick;

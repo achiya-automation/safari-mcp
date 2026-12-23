@@ -29,6 +29,23 @@ test("quotes and dashes stand there as they were typed, and the page keeps its o
   });
 });
 
+test("a field that makes a tag of each word and is empty again has taken them", async () => {
+  await inEveryWay(`<input id="tags">`, async (lab) => {
+    likeAMac(lab.window);
+    const field = lab.$("#tags"), tags = [];
+    field.addEventListener("keydown", (event) => {
+      if (event.key !== ",") return;
+      event.preventDefault();
+      tags.push(field.value);
+      field.value = "";
+    });
+    assert.match(await lab.run("type_text", { selector: "#tags", text: "red,blue," }), /^Typed 9 chars/);
+    assert.deepEqual(tags, ["red", "blue"]);
+    field.addEventListener("input", () => { field.value = ""; }); // and one that refuses each letter has not
+    assert.match(await lab.run("type_text", { selector: "#tags", text: "abc" }), /^The field took nothing/);
+  }, ["the bridge", "a frame"]);
+});
+
 test("a paragraph that asks for the spelling check itself, and a key after the text", async () => {
   await inEveryWay(`<div id="editor" contenteditable tabindex="0"><p spellcheck="true"></p></div>`, async (lab) => {
     likeAMac(lab.window);

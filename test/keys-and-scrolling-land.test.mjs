@@ -52,8 +52,25 @@ test("Enter in a form that the browser holds back says which field is missing, a
   }, EXTENSION);
   await inEveryWay(`<p>no field</p>`, async (lab, way) => {
     if (way === "a frame") lab.window.frameElement.focus();
-    assert.match(await lab.run("press_key", { key: "x" }), way === "a frame" ? /^Nothing took the key x: a frame has the focus/ : /^Pressed: x \(no field has the caret, so nothing was typed\)$/);
+    assert.equal(await lab.run("press_key", { key: "x" }), "Pressed: x (no field has the caret, so nothing was typed)");
   }, ["the bridge", "a frame"]);
+});
+
+test("a key that nothing in a frame takes is heard by the page around it", async () => {
+  await inEveryWay(`<p>a film</p>`, async (lab) => {
+    const heard = [], frame = lab.window.frameElement;
+    frame.ownerDocument.addEventListener("keydown", (event) => heard.push(event.key));
+    frame.focus(); // as a light box gives it to the film
+    assert.equal(await lab.run("press_key", { key: "Escape" }), "Pressed: Escape (a frame has the focus, and only the page around it heard the key)");
+    assert.deepEqual(heard, ["Escape"]);
+  }, ["a frame"]);
+  await inEveryWay(`<iframe id="film"></iframe>`, async (lab) => {
+    const heard = [];
+    lab.window.document.addEventListener("keydown", (event) => heard.push(event.key));
+    lab.$("#film").focus();
+    assert.match(await lab.run("press_key", { key: "Escape" }), /^Pressed: escape \(a frame has the focus, and only the page around it heard the key\)$/i);
+    assert.deepEqual(heard, ["Escape"]);
+  }, ["the bridge", "AppleScript"]);
 });
 
 /** How high each element is, and how much it holds: { box: [700, 2000] }. */
@@ -77,6 +94,22 @@ test("an app that scrolls in a box is scrolled there, and the answer says what m
     assert.equal(await says("scroll"), "Nothing scrolled: main#box is at its end");
     assert.equal(await says("scroll_to", { x: 0, y: 100 }), "Scrolled to (0, 100) inside main#box");
     if (way !== "AppleScript") assert.equal(await says("press_key", { key: "PageDown" }), "Pressed: PageDown (scrolled down 613px inside main#box)");
+  }, ["the bridge", "AppleScript"]);
+});
+
+test("a page that is held still leaves the wheel to its box, and one that stops at its sections is not at its end", async () => {
+  await inEveryWay(PAGE, async (lab) => {
+    heights(lab.window, { html: [768, 798], box: [700, 2000] });
+    lab.window.document.body.style.overflowY = "hidden";
+    assert.equal(await answers(lab)("scroll"), "Scrolled down 500px inside main#box");
+    assert.equal(lab.window.document.documentElement.scrollTop, 0);
+  }, ["the bridge", "AppleScript"]);
+  await inEveryWay("<section>One</section>", async (lab) => {
+    heights(lab.window, { html: [768, 3072] });
+    lab.window.Element.prototype.scrollTo = function ({ top }) { this.scrollTop = Math.round(top / 768) * 768; };
+    const says = answers(lab);
+    assert.equal(await says("scroll"), "Scrolled down 768px");
+    assert.match(await says("scroll", { amount: 100 }), /^Nothing scrolled: the page went back to where it was\./);
   }, ["the bridge", "AppleScript"]);
 });
 

@@ -46,6 +46,39 @@ test("a caret and a selection that the page has set stay, and a paragraph gets t
   }, ["the bridge", "a frame", "AppleScript"]);
 });
 
+test("an editor that is the whole of its frame is typed into, by its name and where the caret is", async () => {
+  await inEveryWay("<p>Hello</p>", async (lab) => {
+    likeAMac(lab.window);
+    const { body } = lab.window.document;
+    Object.assign(body, { id: "rich", tabIndex: 0 }).setAttribute("contenteditable", "true");
+    assert.equal(await lab.run("type_text", { selector: "#rich", text: " there" }), "Typed 6 chars");
+    lab.window.frameElement.focus(); // which a browser does by itself
+    assert.equal(await lab.run("type_text", { text: ", Dana" }), "Typed 6 chars");
+    assert.equal(await lab.run("press_key", { key: "!" }), "Pressed: ! (typed)");
+    assert.equal(body.textContent, "Hello there, Dana!");
+  }, ["a frame"]);
+});
+
+test("an editor keeps its caret while a button of its tool bar has the focus, and a field beside it gets its own text", async () => {
+  await inEveryWay(`<button id="bold">Bold</button><input id="title"><div id="text" class="ProseMirror" contenteditable>Hello</div>`, async (lab) => {
+    likeAMac(lab.window);
+    const text = lab.$("#text"), view = { state: { tr: { insertText: (words) => words } }, dispatch: (words) => text.append(words), focus() {} };
+    text.pmViewDesc = { view };
+    await lab.run("click", { selector: "#bold" });
+    assert.equal(await lab.run("type_text", { text: " world" }), "Typed 6 chars (ProseMirror API)");
+    await lab.run("type_text", { selector: "#title", text: "News" });
+    assert.deepEqual([text.textContent, lab.$("#title").value], ["Hello world", "News"]);
+  }, ["the bridge", "the bridge is gone"]);
+});
+
+test("a field that does not show is told apart from what is no field", async () => {
+  await inEveryWay(`<div hidden><textarea id="code"></textarea></div>`, async (lab) => {
+    likeAMac(lab.window);
+    lab.$("#code").focus = () => {}; // Safari gives no focus to what it does not draw
+    assert.match(await lab.run("type_text", { selector: "#code", text: "x" }), /^Nothing was typed: #code does not show, .*safari_fill$/);
+  }, ["the bridge", "a frame"]);
+});
+
 test("what is no field gets nothing, and neither does the field that had the caret", async () => {
   await inEveryWay(PAGE, async (lab) => {
     likeAMac(lab.window);

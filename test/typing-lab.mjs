@@ -40,7 +40,7 @@ export function likeAMac(view) {
   });
   const focus = HTMLElement.prototype.focus;
   HTMLElement.prototype.focus = function (how) {
-    if (held() === this) return;
+    if (held() === this && this !== document.body) return; // activeElement is the body as well when nothing has the focus
     const { focusNode, focusOffset } = view.getSelection();
     focus.call(this, how); // jsdom puts the caret at the start each time
     if (held() !== this) return;

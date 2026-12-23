@@ -284,7 +284,7 @@ function mcpHand(order) {
     const caret = el.ownerDocument.defaultView.getSelection(), editor = field.isContentEditable;
     let held = el.ownerDocument.activeElement;
     for (let within; (within = held && shadowOf(held)?.activeElement);) held = within;
-    if (held !== field) {
+    if (held !== field || field === el.ownerDocument.body) {
       const fresh = editor ? !field.contains(caret.focusNode) : field.selectionEnd === 0;
       if (fresh && !editor) field.setSelectionRange(field.value.length, field.value.length);
       field.focus({ preventScroll: true });
@@ -376,8 +376,10 @@ function mcpHand(order) {
     for (let at = middle; at && at !== page; at = at.parentElement || at.getRootNode().host) {
       if (longer(at) && /auto|scroll/.test(getComputedStyle(at).overflowY)) boxes.push(at);
     }
+    // A page that is held still behind a dialog, or that shows all it has in one box, moves for no wheel.
+    const still = [page, document.body].some((el) => el && /hidden|clip/.test(getComputedStyle(el).overflowY));
     // At the end of a page that does scroll, a small list that happens to stand in the middle is not what is meant.
-    if (longer(page)) boxes = order.to ? [] : boxes.filter((box) => box.clientHeight > innerHeight / 2);
+    if (longer(page) && !still) boxes = order.to ? [] : boxes.filter((box) => box.clientHeight > innerHeight / 2);
     let box, from, asked;
     const moves = (it) => {
       box = it;
@@ -388,15 +390,17 @@ function mcpHand(order) {
       it.scrollTo({ left: order.to ? order.to[0] : left, top: asked, behavior: "instant" });
       return Math.abs(it.scrollTop - from) >= 1 || it.scrollLeft !== left;
     };
-    const moved = [page, ...boxes].some(moves);
+    const moved = (still ? [...boxes, page] : [page, ...boxes]).some(moves);
     const down = asked >= from, at = Math.round(box.scrollTop), short = Math.abs(box.scrollTop - asked) > 1;
+    // A page that goes from section to section stops elsewhere too.
+    const over = down ? box.scrollHeight - box.clientHeight - box.scrollTop <= 1 : box.scrollTop <= 1;
     const name = box === page || box === document.body ? "the page" : box.ownerDocument !== document ? "the frame in the middle" : box.localName + (box.id ? "#" + box.id : box.classList[0] ? "." + box.classList[0] : "");
     if (!moved && short) {
-      return "Nothing scrolled: " + (boxes.length || longer(page) ? name + " is at its " + (down ? "end" : "top")
+      return "Nothing scrolled: " + (boxes.length || longer(page) ? name + (over ? " is at its " + (down ? "end" : "top") : " went back to where it was. It stops only at its sections, so ask for more px")
         : /^I?FRAME$/.test(middle?.tagName) ? "the page is as high as the window, and in its middle is a frame of another site" : "all of the page is in the window already");
     }
     const words = order.to ? "Scrolled to (" + Math.round(box.scrollLeft) + ", " + at + ")" : "Scrolled " + (down ? "down " : "up ") + Math.round(Math.abs(box.scrollTop - from)) + "px";
-    return words + (name === "the page" ? "" : " inside " + name) + (short ? ", " + name + " is at its " + (down ? "end" : "top") : "");
+    return words + (name === "the page" ? "" : " inside " + name) + (short && over ? ", " + name + " is at its " + (down ? "end" : "top") : "");
   }
 
   // ---------- the order ----------

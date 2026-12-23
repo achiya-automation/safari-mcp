@@ -5,7 +5,8 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { inEveryWay } from "./hand-lab.mjs";
+import { readFileSync } from "node:fs";
+import { handLab, inEveryWay } from "./hand-lab.mjs";
 
 const POINTED = { click: "click", double_click: "dblclick", right_click: "contextmenu", hover: "mousemove" };
 
@@ -32,6 +33,22 @@ test("a point on a frame is a point of the page in it", async () => {
     assert.match(await lab.run("click", { x: 70, y: 80 }), /^Clicked \(iframe\): BUTTON "Pay"/);
     assert.deepEqual(heard, [[20, 20]]);
   }, ["a frame"]);
+});
+
+test("the agent's pointer goes to that point too, and does not scroll something else under it", () => {
+  const read = (name) => readFileSync(new URL(`../extension/${name}`, import.meta.url), "utf8");
+  const content = read("command-content.js"), from = content.indexOf("// The agent's pointer asks these");
+  const asked = content.slice(from, content.indexOf("globalThis.__mcpHandleContentClick", from));
+  const lab = handLab("the bridge", `<canvas id="map" data-box="0 0 400 3000"></canvas>`);
+  let scrolled = 0;
+  lab.window.Element.prototype.scrollIntoView = () => { scrolled++; };
+  lab.window.DOMRect ||= class { constructor(left, top) { Object.assign(this, { left, top, width: 0, height: 0 }); } };
+  const { clickTarget, bringIntoReach } = lab.window.eval(`(() => { ${read("hand.js")}\n${asked}\nreturn { clickTarget, bringIntoReach }; })()`);
+  const at = bringIntoReach(clickTarget({ x: 30, y: 40 }));
+  assert.deepEqual([at.left, at.top, at.width, scrolled], [30, 40, 0, 0]);
+  bringIntoReach(clickTarget({ selector: "#map" }));
+  assert.equal(scrolled, 1, "what is named is brought into the window");
+  lab.close();
 });
 
 test("a double click is two presses, and the pointer enters what is around the element too", async () => {

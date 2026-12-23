@@ -2506,12 +2506,13 @@ async function handleCommand(type, payload) {
       let result = await execInTab(_pressKey, [key, modifiers], tabId);
       if (result === "__MCP_FOCUS_IN_FRAME__") {
         result = await execInFirstMatchingFrameMutating(_pressKey, [key, modifiers, true], _pressKey, [key, modifiers], tabId)
-          || `Nothing took the key ${key}: a frame has the focus, and no field in it that the extension can reach`;
+          // Nothing in there takes keys. The page around it may still wait for one: Escape closes the box that a film is in.
+          || await execInTab(_pressKey, [key, modifiers, "around"], tabId);
       }
       // A key that scrolls the page says how far.
       const scroll = typeof result === "string" && result.split("__MCP_SCROLL__")[1];
       if (!scroll) return result;
-      const went = await execInTab(mcpHand, [{ do: "scroll", ...JSON.parse(scroll) }], tabId);
+      const went = String(await execInTab(mcpHand, [{ do: "scroll", ...JSON.parse(scroll) }], tabId) || "scrolled");
       return "Pressed: " + key + " (" + went[0].toLowerCase() + went.slice(1) + ")";
     }
 
@@ -5449,7 +5450,7 @@ async function fillEditorInTab(tabId, selector, value, how) {
 
 /**
  * One key, pressed on what has the focus, also inside of web components. A frame that has the focus is asked by the same
- * function (`probe`), and presses the key itself.
+ * function (`probe`), and presses the key itself. "around": no frame took it, so the page around it hears it.
  */
 function _pressKey(key, modifiers, probe) {
   const shadowOf = window.__mcpGetShadowRoot || ((host) => host.shadowRoot);
@@ -5458,15 +5459,17 @@ function _pressKey(key, modifiers, probe) {
     for (let within; (within = shadowOf(it)?.activeElement);) it = within;
     return it;
   };
-  const el = held();
-  if (probe) {
-    if (el === document.body || /^I?FRAME$/.test(el.tagName)) return false;
+  const el = held(), around = probe === "around";
+  if (probe && !around) {
+    // The whole of a frame can be one text, as in many mail and page editors: then its body has the caret.
+    const frame = window.frameElement, isText = el.isContentEditable && (frame ? frame.getRootNode().activeElement === frame : getSelection().rangeCount > 0);
+    if ((el === document.body && !isText) || /^I?FRAME$/.test(el.tagName)) return false;
     for (let root = el.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) {
       if (root.mode === "closed") return "MAIN";
     }
     return true;
   }
-  if (/^I?FRAME$/.test(el.tagName)) return "__MCP_FOCUS_IN_FRAME__"; // no key that is pressed here is heard in there
+  if (!around && /^I?FRAME$/.test(el.tagName)) return "__MCP_FOCUS_IN_FRAME__"; // no key that is pressed here is heard in there
   // Proper key→code mapping (KeyA for letters, special codes for others)
   const codeMap = {
     Enter: "Enter", Tab: "Tab", Escape: "Escape", Backspace: "Backspace",
@@ -5612,12 +5615,13 @@ function _pressKey(key, modifiers, probe) {
       const pages = opts.shiftKey ? -1 : 1;
       const scrolls = { ArrowDown: { by: 40 }, ArrowUp: { by: -40 }, PageDown: { pages: 1 }, PageUp: { pages: -1 }, " ": { pages }, Home: { to: [0, 0] }, End: { to: [0, "end"] } };
       if (opts.key in scrolls) effect = "__MCP_SCROLL__" + JSON.stringify(scrolls[opts.key]) + "__MCP_SCROLL__";
-      else if (el === document.body && printable) effect = "no field has the caret, so nothing was typed";
+      else if ((around || el === document.body) && printable) effect = "no field has the caret, so nothing was typed";
     }
   }
   const released = el.dispatchEvent(keyEvent("keyup", keyCode));
   if (onRelease && released) onRelease();
   if (!pressed) return "Pressed: " + key + " (the page handled it)";
+  if (around) effect ||= "a frame has the focus, and only the page around it heard the key";
   return "Pressed: " + key + (effect ? " (" + effect + ")" : "");
 }
 
@@ -5651,7 +5655,7 @@ function _typeText(text, selector, probe) {
     let field = el;
     while (field.isContentEditable && field.parentElement?.isContentEditable) field = field.parentElement;
     const caret = getSelection(), editor = field.isContentEditable;
-    if (held() !== field) {
+    if (held() !== field || field === document.body) {
       const fresh = editor ? !field.contains(caret.focusNode) : field.selectionEnd === 0;
       if (fresh && !editor) field.setSelectionRange(field.value.length, field.value.length);
       field.focus();
@@ -5662,7 +5666,8 @@ function _typeText(text, selector, probe) {
   if (selector) document.dispatchEvent(new InputEvent("__mcp_ref", { data: selector, cancelable: true }));
   let at = selector ? inside(document) : held();
   if (probe) {
-    if (!at || (!selector && (at === document.body || /^I?FRAME$/.test(at.tagName)))) return false;
+    const frame = window.frameElement, isText = at?.isContentEditable && (frame ? frame.getRootNode().activeElement === frame : getSelection().rangeCount > 0);
+    if (!at || (!selector && ((at === document.body && !isText) || /^I?FRAME$/.test(at.tagName)))) return false;
     for (let root = at.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) {
       if (root.mode === "closed") return "MAIN";
     }
@@ -5687,6 +5692,7 @@ function _typeText(text, selector, probe) {
     const meant = at !== was || has(named, at) || (at.isContentEditable && has(at, named));
     if (!meant || !(isField() || at.isContentEditable)) {
       return `Nothing was typed: ${selector} ` + (named.tagName === "SELECT" ? "is a list: choose from it with safari_select_option"
+        : !named.getBoundingClientRect().height ? "does not show, so nobody can type into it. Press what opens it with safari_click, or give it its text with safari_fill"
         : "is not a field and has none that got the caret. Name the field itself, or press what opens it with safari_click");
     }
   } else if (/^I?FRAME$/.test(at.tagName)) return "__MCP_FOCUS_IN_FRAME__"; // nothing that is typed here goes in there
@@ -5705,7 +5711,8 @@ function _typeText(text, selector, probe) {
 
   // === Strategy 1: ProseMirror native API ===
   // ProseMirror stores the EditorView on .ProseMirror element via pmViewDesc
-  const pmEl = at.closest(".ProseMirror") || (at === document.body && document.querySelector(".ProseMirror"));
+  // It keeps its caret when a button of its tool bar has the focus.
+  const pmEl = at.closest(".ProseMirror") || (!isField() && !at.isContentEditable && document.querySelector(".ProseMirror"));
   if (pmEl) {
     try {
       // Access view from multiple known locations
@@ -5788,11 +5795,13 @@ function _typeText(text, selector, probe) {
   // === Strategy 3: execCommand (works for simple contenteditable + some frameworks) ===
   if (isField()) {
     const first = at, was = at.value;
+    let took = false; // also when the page has made a tag of it and emptied the field
     // A search box can fetch its suggestions on a key and not on the input event, so a short text
     // goes in key by key. A key that the page keeps for itself writes nothing, as on a keyboard.
     if (text.length <= 200 && !text.includes("\n")) {
       for (const ch of text) {
         at = held(); // a field for each digit passes the focus on
+        const had = at.value;
         const plain = /^[a-z0-9 ]$/i.test(ch), kc = plain ? ch.toUpperCase().charCodeAt(0) : 0;
         const key = {
           key: ch, keyCode: kc, which: kc, bubbles: true, cancelable: true, composed: true,
@@ -5800,11 +5809,12 @@ function _typeText(text, selector, probe) {
         };
         if (at.dispatchEvent(new KeyboardEvent("keydown", key))) put(ch);
         at.dispatchEvent(new KeyboardEvent("keyup", key));
+        took ||= at.value !== had;
       }
     } else put(text);
     const typed = "Typed " + text.length + " chars", now = first.value;
     if (at !== first || !text || now === text) return typed;
-    if (now === was) return "The field took nothing of the text. Look at the page before you go on";
+    if (now === was && !took) return "The field took nothing of the text. Look at the page before you go on";
     // There was some text before, the field has room for less, or the page writes it in its own way. A password, a code
     // and a card's number are not told (sensitive-fields.js).
     const secret = first.type === "password" || /(?:^|\s)(?:current-password|new-password|one-time-code|cc-\S*)(?:\s|$)/i.test(first.getAttribute("autocomplete") || "");
@@ -5814,7 +5824,7 @@ function _typeText(text, selector, probe) {
   const inserted = put(text);
   // Nothing focused that takes text: say so (and let the frame fallback look) instead of
   // claiming the characters went somewhere.
-  if (!inserted && !at.isContentEditable) return "Typed 0 chars";
+  if (!inserted && !(at.isContentEditable && getSelection().rangeCount)) return "Typed 0 chars";
   // Deduplication check: if text was added twice (editor + execCommand), undo one copy
   if (before >= 0 && at.textContent.length > before + text.length * 1.5) {
     document.execCommand("undo", false, null);

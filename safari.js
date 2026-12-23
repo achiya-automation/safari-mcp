@@ -3907,7 +3907,6 @@ export async function pressKey({ key, modifiers = [] }) {
     `(function(){
       var el = document.activeElement || document.body;
       for (var within; (within = el.shadowRoot && el.shadowRoot.activeElement);) el = within;
-      if (el.tagName === 'IFRAME') return 'FOCUS_IN_FRAME';
       var opts = {key:'${safeKey}',code:'${safeCode}',keyCode:${jsKeyCode},which:${jsKeyCode},bubbles:true,cancelable:true,composed:true,shiftKey:${shiftKey},altKey:${altKey}};
       var down = new KeyboardEvent('keydown', opts);
       var prevented = !el.dispatchEvent(down);
@@ -3938,11 +3937,11 @@ export async function pressKey({ key, modifiers = [] }) {
       if ('${safeKey}' === 'Enter' && el.isContentEditable && !${shiftKey} && !prevented) {
         return '__ENTER_NOT_HANDLED__';
       }
-      return 'OK';
+      return el.tagName === 'IFRAME' ? 'FOCUS_IN_FRAME' : 'OK';
     })()`
   );
 
-  if (result === "FOCUS_IN_FRAME") return `Nothing took the key ${key}: a frame has the focus, and AppleScript cannot reach into it`;
+  if (result === "FOCUS_IN_FRAME") return `Pressed: ${key} (a frame has the focus, and only the page around it heard the key)`;
 
   // Fallback for ContentEditable Enter that wasn't handled by JS keydown:
   // apps like Discord/Slack require isTrusted:true. Briefly activate Safari
@@ -4016,7 +4015,7 @@ export async function typeText({ text, selector, ref }) {
       `if(el.readOnly)return 'read-only';if(el.matches(':disabled'))return 'disabled';` +
       `var f=el;while(f.isContentEditable&&f.parentElement&&f.parentElement.isContentEditable)f=f.parentElement;` +
       `var c=getSelection(),ed=f.isContentEditable,was=document.activeElement;` +
-      `if(was!==f){var fresh=ed?!f.contains(c.focusNode):f.selectionEnd===0;if(fresh&&!ed)f.setSelectionRange(f.value.length,f.value.length);` +
+      `if(was!==f||f===document.body){var fresh=ed?!f.contains(c.focusNode):f.selectionEnd===0;if(fresh&&!ed)f.setSelectionRange(f.value.length,f.value.length);` +
       `f.focus();if(ed?fresh:/^(email|number)$/.test(f.type))c.modify('move','forward','documentboundary');}` +
       `if(f!==el&&!el.contains(c.focusNode)){c.selectAllChildren(el);c.collapseToEnd();}` +
       // A frame is pasted into (below); anything else that takes no text gets none
