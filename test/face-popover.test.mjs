@@ -333,6 +333,53 @@ test("while one press is on its way, another one does nothing", async () => {
   assert.equal(page.document.querySelector(".face").hasAttribute("data-busy"), false);
 });
 
+test("stopping waits for nothing: neither for a page that is still being shown nor for one that is being closed", async () => {
+  for (const [first, path, status] of [["Take me there", "show/a3", linkedin], ["close them", "close-tabs/idle", { left: { tabs: 2, hosts: [] } }]]) {
+    const slow = {}; // what the server still works on
+    const server = fakeServer({ status: at("working in one page", status) });
+    server.order = (one) => {
+      if (one === "pause/0") server.change({ state: "paused", paused: { by: "user", until: null, since: NOW }, asks: [], jobs: [], left: null });
+      return one !== path;
+    };
+    const { fetch } = server;
+    server.fetch = async (address, init) => {
+      const name = /(show|close-tabs|pause)\/\w+$/.exec(address)?.[1];
+      if (name) await new Promise((resolve) => { slow[name] = resolve; });
+      return fetch(address, init);
+    };
+    const page = await popover({ server });
+    const busy = () => page.document.querySelector(".face").dataset.busy;
+    await page.press(first);
+    assert.equal(busy(), path.split("/")[0].replace("close-tabs", "close"));
+    await page.press(status === linkedin ? "stop everything" : "stop it");
+    assert.equal(busy(), "pause", "the server hears of it now");
+    slow[path.split("/")[0]](); // the first one ends before the server has answered, and did not work
+    await settle();
+    assert.deepEqual([page.closed, page.shown(".failed")], [false, ""], "the popover stays open for the stop, and speaks of nothing else");
+    slow.pause();
+    await settle();
+    assert.equal(page.sentence(), "You stopped it. Safari is yours.");
+    assert.equal(busy(), undefined);
+  }
+});
+
+test("a page that comes to the front after a stop leaves the popover open, which says how to go on", async () => {
+  const server = fakeServer({ status: at("working in one page", linkedin) });
+  server.order = (path) => { if (path === "pause/0") server.change({ state: "paused", paused: { by: "user", until: null, since: NOW } }); };
+  const { fetch } = server;
+  let shown;
+  server.fetch = async (address, init) => {
+    if (address.includes("/show/")) await new Promise((resolve) => { shown = resolve; });
+    return fetch(address, init);
+  };
+  const page = await popover({ server });
+  await page.press("Take me there");
+  await page.press("stop everything");
+  shown();
+  await settle();
+  assert.deepEqual([page.closed, page.sentence(), page.buttons()[0]], [false, "You stopped it. Safari is yours.", "let Claude go on"]);
+});
+
 // ---------- an older server, no server ----------
 
 test("with a server from before the control routes, the switch in the background still stops and starts", async () => {

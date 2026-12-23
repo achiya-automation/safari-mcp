@@ -55,7 +55,12 @@
     });
     acts = now;
     at = FaceRender.render(view, container, press);
-    at.face.toggleAttribute("data-busy", busy);
+    tellBusy();
+  }
+
+  function tellBusy() {
+    if (busy) at.face.dataset.busy = busy.act;
+    else delete at.face.dataset.busy;
   }
 
   // ---------- what is known ----------
@@ -193,7 +198,7 @@
 
   // ---------- what the person presses ----------
 
-  let busy = false;
+  let busy = null; // the button that was pressed, until what it does is done
   const until = async (test, limitMs) => {
     const end = Date.now() + limitMs;
     while (!test() && Date.now() < end && !closing.signal.aborted) await new Promise((resolve) => setTimeout(resolve, 100));
@@ -219,11 +224,11 @@
       wake?.();
       return status?.paused ? order("resume", (next) => !next.paused) : true;
     },
-    async show({ id }) {
-      if (!(await order(`show/${id}`))) return false;
-      connection.shown.push(id);
+    async show(button) {
+      if (!(await order(`show/${button.id}`))) return false;
+      connection.shown.push(button.id);
       await remember();
-      root.close();
+      if (busy === button) root.close(); // what else is on its way would end with it
       return true;
     },
     // The button says that the agent goes on, so it does, also when everything was stopped a moment ago.
@@ -267,17 +272,20 @@
   };
 
   async function press(button) {
-    if (busy || Date.now() < steadyAt[[at?.primary.view, at?.secondary.view].indexOf(button)]) return;
-    busy = true;
+    // Stopping waits for nothing. Bringing a page to the front or closing some can take Safari many seconds.
+    if (busy && (button.act !== "pause" || busy.act === "pause")) return;
+    if (Date.now() < steadyAt[[at?.primary.view, at?.secondary.view].indexOf(button)]) return;
+    busy = button;
     connection.failed = false;
-    at?.face.toggleAttribute("data-busy", true);
+    tellBusy();
     let worked;
     try {
       worked = await actions[button.act](button);
     } catch {
       worked = false;
     }
-    busy = false;
+    if (busy !== button) return; // the person has stopped everything since, and that is what they read about now
+    busy = null;
     connection.failed = worked === false;
     draw();
   }

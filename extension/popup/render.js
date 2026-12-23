@@ -127,6 +127,7 @@
     if (!button) return;
     fill(element, button.label);
     element.classList.toggle("main", button.main);
+    element.classList.toggle("stop", button.act === "pause");
   }
 
   /**
