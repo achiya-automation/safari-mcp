@@ -131,11 +131,48 @@ test("plain words stay as the agent wrote them", () => {
   assert.equal(plainWords({ toString() { return "an object"; } }), "an object");
 });
 
+test("a date with its time and a sum of money are not taken for a phone or a card", () => {
+  for (const text of [
+    "Pick a date: 12/01/2027 14:30 or 13/01/2027 9:00", "Choose a table for 24.12.2026 20:00", "Confirm the flight 2027-01-12 06:45",
+    "Is 14.30 on 3-2-27 good for you?", "Book the room 12/01/2027-15/01/2027", "Book the room 12-15.1.2027", "\u05dc\u05d1\u05d7\u05d5\u05e8 24/12/2026 20:00",
+    "Approve the transfer of 1250000 ILS", "Pay $1250000.50 now?", "Pay 1 234 567 USD", "Pay 1.250.000,50 €", "Pay 4,800 ₪ at the shop", "\u05dc\u05e9\u05dc\u05dd 1250000 \u05e9\"\u05d7",
+  ]) assert.equal(plainWords(text), text);
+});
+
+test("phones, cards and accounts stay out of a question, also beside a date or a sum", () => {
+  for (const number of [
+    "054-123-4567", "+1 415 555 0142", "1-800-555-0199", "02 12 34 56 78", "02.12.34.56.78", "4580 1212 2026 1234", "4580121220261234", "12-345-678901", "123-45-6789", "123456789",
+  ]) {
+    assert.equal(plainWords(`Use ${number} to go on`), "Use … to go on");
+    assert.equal(plainWords(`Use ${number}.`), "Use …");
+    assert.equal(plainWords(`On 12/01/2027 14:30 use ${number}, pay 1250000 ILS`), "On 12/01/2027 14:30 use …, pay 1250000 ILS");
+  }
+  assert.equal(plainWords("On 12/01/2027 0541234567"), "On 12/01/2027 …", "only the phone goes, not the date before it");
+});
+
+test("the end of a question stays behind an address", () => {
+  for (const text of ["Should I sign in to example.com?", "Read report.pdf?", "Is it example.com/?"]) {
+    assert.equal(plainWords(text), text.replace("/?", "?"));
+  }
+  assert.equal(plainWords("Is https://shop.example/cart?id=1 yours?"), "Is shop.example yours?");
+  assert.equal(plainWords("Is it https://shop.example/cart?id=1? Say so (see shop.example/help)."), "Is it shop.example? Say so (see shop.example).");
+  assert.equal(plainWords("Is it jane@corp.example? Then write to jane@corp.example."), "Is it …? Then write to …");
+});
+
+test("what is too long ends with a whole word", () => {
+  const long = "Sign in to the shop and confirm the payment of 4,800 for the order that waits there since Monday morning";
+  assert.equal(plainWords(long), "Sign in to the shop and confirm the payment of 4,800 for the order that waits…");
+  assert.equal(plainWords("Choose one of the rooms that are still free on that evening for a table of four, please"),
+    "Choose one of the rooms that are still free on that evening for a table of four…", "without the comma before the cut");
+  assert.equal(plainWords(`Look at ${"\u05d0".repeat(200)}`).length, 80, "one long word is cut inside");
+  assert.equal([...plainWords("公開中の依頼を確認しています".repeat(20))].length, 80, "and so is a language without spaces");
+});
+
 test("a client is named as people know it", () => {
   assert.equal(agentName("claude-code"), "Claude");
   assert.equal(agentName("Claude Desktop"), "Claude");
   assert.equal(agentName("cursor-vscode"), "cursor-vscode");
-  assert.equal([...agentName("An editor whose name goes on and on")].length, 24);
+  assert.equal(agentName("An editor whose name goes on and on"), "An editor whose name…");
   assert.equal(agentName(""), null);
   assert.equal(agentName(undefined), null);
 });
@@ -185,6 +222,7 @@ test("a page is left behind when its session fell silent for ten minutes or ende
   ended.newTab(RECEIPT_A, "https://one.example/");
   ended.jobs.sessionEnded("s1");
   assert.deepEqual(ended.jobs.status().left, { tabs: 1, hosts: ["one.example"] });
+  assert.equal(ended.jobs.status().state, "left", "an agent that has gone does not work, however short ago it did");
 });
 
 test("finished pages: the newest twenty, with their task, and none for a Safari that was restarted", () => {
@@ -238,6 +276,17 @@ test("another process renews receipts on its own: only its replies tell, and the
   assert.deepEqual(list().map((job) => job.host).sort(), ["three.example", "two.example"]);
   w.call("close_tab", { ...theirs, receipt: RECEIPT_B });
   assert.deepEqual(list().map((job) => job.host), ["three.example"]);
+});
+
+test("a command can be told which page of the list it is for, also when the call names no tab", () => {
+  const w = world();
+  w.newTab(RECEIPT_A, "https://one.example/");
+  w.t += 1000;
+  w.newTab(RECEIPT_B, "https://two.example/");
+  const hosts = new Map(w.jobs.status().jobs.map((job) => [job.id, job.host]));
+  const host = (...call) => hosts.get(w.jobs.jobOf(...call));
+  assert.deepEqual([host("s1", RECEIPT_A), host("s1", RECEIPT_B), host("s1", "")], ["one.example", "two.example", "two.example"]);
+  assert.deepEqual([w.jobs.jobOf("s1", "receipt_unknown"), w.jobs.jobOf("s9", "")], [undefined, undefined]);
 });
 
 test("what the server asks a page around a tool's own work is not what the agent is doing", () => {
@@ -396,6 +445,21 @@ test("a question: one per page, open for half an hour after its last call, answe
   assert.deepEqual(heard, ["done"]);
   assert.equal(w.jobs.status().asks.length, 0, "an answered question is off the list at once");
   assert.equal(w.jobs.openAsk("s1", RECEIPT_A).answer, "done", "and its answer waits for the agent");
+});
+
+test("asked again by an agent that reconnected, a question ends with the new session and not with the old one", () => {
+  const w = world();
+  w.newTab(RECEIPT_A, "https://bank.example/");
+  const first = w.jobs.ask({ session: "s1", receipt: RECEIPT_A, what: "Sign in" });
+  w.call("safari_ask_person", { session: "s2", receipt: RECEIPT_A });
+  const again = w.jobs.ask({ session: "s2", receipt: RECEIPT_A, what: "Sign in" });
+  assert.equal(again.id, first.id);
+  let heard = "";
+  again.heard.add((answer) => { heard = answer; });
+  w.jobs.sessionEnded("s1");
+  assert.deepEqual([heard, w.jobs.status().asks.length], ["", 1], "somebody still waits for it");
+  w.jobs.sessionEnded("s2");
+  assert.deepEqual([heard, w.jobs.status().asks.length], ["closed", 0]);
 });
 
 test("closing the page ends the question about it", () => {

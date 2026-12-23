@@ -69,6 +69,7 @@ const EXPECTED = {
   "stopped by the person": ["You stopped it. Safari is yours. Whenever you like, [!let Claude go on]", "3 jobs are waiting", "paused", ""],
   "stopped, with nothing waiting": ["You stopped it. Safari is yours. Whenever you like, [!let Claude go on]", "The pages stayed as they were", "paused", ""],
   "stopped for a while": ["You stopped it until 3:15 PM. Safari is yours. Whenever you like, [!let Claude go on]", "One job is waiting", "paused", ""],
+  "stopped, with agents of different names": ["You stopped it. Safari is yours. Whenever you like, [!let the agent go on]", "One job is waiting", "paused", ""],
   "stopped, with a question open": ["You stopped it. Safari is yours. Whenever you like, [!let Claude go on]", "One job is waiting", "paused", ""],
   "stopped, and Safari cannot be reached": ["You stopped it. Safari is yours. Whenever you like, [!let Claude go on]", "The pages stayed as they were", "paused", ""],
   "stopped, where Safari asks on every site": ["You stopped it. Safari is yours. Whenever you like, [!let Claude go on]", "The pages stayed as they were", "paused", ""],
@@ -135,6 +136,7 @@ test("a Hebrew word that is written in one with the agent's name fits a name in 
   const go = (agent) => bare(see({ ...sample("stopped by the person").status, agent }, { lang: "he" }).primary.label);
   assert.equal(go("Claude"), "\u05e9\u05e7\u05dc\u05d5\u05d3 \u05d9\u05de\u05e9\u05d9\u05da");
   assert.equal(go("Cursor"), "\u05e9\u2011Cursor \u05d9\u05de\u05e9\u05d9\u05da");
+  assert.equal(go(null), "\u05e9\u05d4\u05e1\u05d5\u05db\u05df \u05d9\u05de\u05e9\u05d9\u05da");
   assert.equal(joined("Cursor", "en"), "Cursor");
   assert.equal(joined("\u2068Cursor\u2069", "he"), "\u2011\u2068Cursor\u2069");
 });
@@ -266,8 +268,11 @@ test("a task, a question and a name from outside stay plain text on one line", (
   assert.equal(view.detail, "\u2068Buy it now and here\u2069.");
   assert.equal(view.sentence, "\ue000\u2068Cursor\u2069\ue001 is working on \u2068example.com\u2069.");
   const long = see({ ...sample("waiting for the person").status, asks: [{ id: "a1", what: "x".repeat(500), host: "example.com", since: NOW }] });
-  assert.equal([...bare(long.detail)].length, 140);
+  assert.equal([...bare(long.detail)].length, 160, "as much as the server sends");
   assert.match(bare(long.detail), /\u2026$/);
+  const cut = see({ ...sample("working in one page").status, jobs: [{ id: "j1", agent: "x", host: "example.com", doing: "running", since: NOW, at: NOW,
+    task: "Comparing the prices of the four hotels near the station, for the night of 12/01/2027 14:30" }] });
+  assert.equal(bare(cut.detail), "Comparing the prices of the four hotels near the station, for the night of\u2026", "with a whole word at the end");
   const named = see({ ...sample("working in one page").status, agent: "An agent whose name goes on and on" });
   assert.match(bare(named.sentence), /^An agent whose name\u2026 is /, "a tag fits one line");
   // The two signs that mark the tag cannot come from outside, or a page could draw a second one.
@@ -294,6 +299,42 @@ test("two long site names that end alike are still two sites", () => {
   const status = { ...sample("waiting for the person").status, asks };
   assert.equal(see(status, { page: { host: other, owned: true } }).primary.act, "show");
   assert.equal(see(status, { page: { host: mine, owned: true } }).primary.act, "done");
+});
+
+test("a question belongs to one page, and on every other one the panel shows the way to it", () => {
+  const ask = (id, host, what = "Sign in") => ({ id, what, host, since: NOW });
+  const status = (...asks) => ({ ...sample("waiting for the person").status, asks });
+  const shown = (view) => [bare(view.sentence), view.primary.act, view.primary.id];
+  const shop = status(ask("a1", "shop.example"));
+  const there = ["Claude needs you on shop.example.", "show", "a1"], here = ["Claude is waiting for you here.", "done", "a1"];
+  assert.deepEqual(shown(see(shop, { page: { host: "shop.example", owned: false } })), there, "the person's own page of the same site");
+  assert.deepEqual(shown(see(shop, { page: { host: "shop.example", owned: true, asks: { a1: false } } })), there, "another page of an agent");
+  assert.deepEqual(shown(see(shop, { page: { host: "accounts.example", owned: true, asks: { a1: true } } })), here, "its page, which went to another site");
+  assert.deepEqual(shown(see(shop, { page: { host: "shop.example", owned: true, asks: {} } })), here, "with the pointer switched off nobody knows better");
+  // Two questions: the one of the page in front comes first.
+  const two = status(ask("a1", "shop.example"), ask("a2", "bank.example", "Confirm it"));
+  const view = see(two, { page: { host: "bank.example", owned: true, asks: { a1: false, a2: true } } });
+  assert.deepEqual([...shown(view), bare(view.detail)], ["Claude is waiting for you here.", "done", "a2", "Confirm it."]);
+  assert.equal(see(two, { page: null }).primary.id, "a1");
+});
+
+test("of two pages of one site the panel says what happens in the one in front, and shows the way to the other", () => {
+  const job = (id, at = NOW) => ({ id, agent: "Claude", host: "shop.example", task: null, doing: "clicking", since: NOW - 90_000, at });
+  const status = (...jobs) => ({ ...sample("working in one page").status, jobs });
+  const shown = (list, known) => {
+    const view = see(status(...list), { page: { host: "shop.example", owned: true, jobs: known } });
+    return [bare(view.sentence), bare(view.here), view.secondary?.id];
+  };
+  const here = ["Claude is clicking on this page.", "", undefined], elsewhere = ["Claude is clicking on shop.example.", "Claude opened this page", "j2"];
+  const rests = [job("j2"), job("j1", NOW - 80_000)]; // j1 was used last more than a minute ago
+  assert.deepEqual(shown(rests, { j1: true, j2: false }), elsewhere);
+  assert.deepEqual(shown(rests, { j1: false, j2: true }), here);
+  assert.deepEqual(shown(rests, { j1: true }), elsewhere, "it is the other page, although the extension has not seen that one yet");
+  assert.deepEqual(shown(rests, { j2: false }), elsewhere, "a page that was only opened so far");
+  assert.deepEqual([shown(rests, {}), shown(rests, undefined)], [here, here], "where nobody knows better, the site decides");
+  assert.deepEqual(shown([job("j2"), { ...job("j1"), doing: "reading" }], { j1: true, j2: false })[1], "Claude is reading this page", "and of two that are used, the one in front");
+  // An agent can be told to act in a tab of the person's own.
+  assert.equal(bare(see(status(job("j2")), { page: { host: "shop.example", owned: false, jobs: { j2: true } } }).sentence), "Claude is clicking on shop.example.");
 });
 
 test("a status with parts missing or of the wrong kind still makes a calm view", () => {

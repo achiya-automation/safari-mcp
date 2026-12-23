@@ -11,11 +11,15 @@
 
   // Not "<all_urls>": WebKit does not recognise that in a permission it stored as *://*/*.
   const EVERY_SITE = { origins: ["*://*/*"] };
+  // What the person is asked for has to be what the manifest names, letter by letter. Asked for anything else, WebKit
+  // answers yes at once, asks nobody and gives nothing.
+  const ALL_SITES = { origins: browser.runtime.getManifest().host_permissions };
   // Site names and questions stay in memory, never on disk. Safari empties this area when it quits.
   const LAST = "mcpFaceLast"; // written by the background as well (face.js)
   const VISITED = "mcpFaceVisited";
   const FRESH_MS = 2 * 60 * 1000;
   const PATIENCE_MS = 3000;
+  const STEADY_MS = 500; // two clicks of a double click are not further apart
 
   const message = (key, values) => browser.i18n.getMessage(key, values);
   const lang = message("lang") || "en";
@@ -28,26 +32,35 @@
   let seenAt = 0;
   let page = null;
   const connection = {
-    link: "moment", enabled: true, here: false, perhaps: false, idle: false, sites: true, auth: "", agent: "",
+    link: "moment", enabled: true, here: false, perhaps: false, idle: false, sites: true, shut: false, auth: "", agent: "",
     shown: [], repair: "", refused: false, failed: false,
   };
 
   // ---------- drawing ----------
 
   let acts = [];
-  let steadyAt = 0;
+  const steadyAt = [0, 0];
   let at = null;
   function draw() {
     const view = FaceState.describe(status, {
-      lang, locale: root.navigator.language || lang, now: Date.now(), seenAt, page, connection, message,
+      lang, locale: root.navigator.language || lang, now: Date.now(), seenAt, page, message,
+      connection: connection.shut ? { ...connection, sites: false, refused: true } : connection,
     });
     // A button that has just turned into another one is not pressed by the click that was meant for the first:
-    // two quick clicks on Stop would otherwise stop and continue.
-    const now = [view.primary?.act, view.secondary?.act];
-    if (now.some((act, index) => act && acts[index] && act !== acts[index])) steadyAt = Date.now() + 500;
+    // two quick clicks on Stop would otherwise stop and continue. Every question is another one. And nobody can say of
+    // one that it is done before they have read it, so its answer needs that moment wherever it appears.
+    const now = [view.primary, view.secondary].map((button) => (button ? `${button.act} ${button.id || ""}` : ""));
+    now.forEach((act, index) => {
+      if (act && act !== acts[index] && (acts[index] || act.startsWith("done"))) steadyAt[index] = Date.now() + STEADY_MS;
+    });
     acts = now;
     at = FaceRender.render(view, container, press);
-    at.face.toggleAttribute("data-busy", busy);
+    tellBusy();
+  }
+
+  function tellBusy() {
+    if (busy) at.face.dataset.busy = busy.act;
+    else delete at.face.dataset.busy;
   }
 
   // ---------- what is known ----------
@@ -76,7 +89,12 @@
     return Promise.resolve(browser.storage.session?.set({ [LAST]: { status, at: seenAt }, [VISITED]: connection.shown })).catch(() => {});
   }
 
+  let known = "";
   function learn(next) {
+    // A question that is asked while the popover is open may stand on the page in front, and an agent may begin there.
+    const listed = [...(next.asks || []), ...(next.jobs || [])].map((one) => one?.id).sort().join();
+    if (listed && listed !== known) void lookAround().catch(() => {});
+    known = listed;
     status = next;
     seenAt = Date.now();
     connection.link = "live";
@@ -91,13 +109,30 @@
 
   // The background knows whether agents work through this profile or wait for it, and whether the switch of an earlier
   // version is off.
-  async function askBackground() {
-    const reply = await ask({ action: "getStatus" });
+  async function askBackground(live = false) {
+    const reply = await ask({ action: "getStatus", live });
     if (!reply) return;
     connection.enabled = reply.enabled !== false;
     connection.here = reply.connected === true;
     connection.perhaps = reply.perhaps === true;
+    connection.shut = reply.shut === true; // Safari counts the permission as given, and shows no page all the same
     connection.auth = String(reply.auth || "");
+  }
+
+  // The popover finds a key or a server by itself, and the background may have looked just before. Its own next look can be
+  // a minute away, and until then every call of an agent fails while the server says here that all is well. A question
+  // makes it look, so it is asked until it is there. In a profile where no agent works it never will be.
+  let bringing = false;
+  async function bringBackground() {
+    if (bringing) return;
+    bringing = true;
+    for (let pause = 1000; !closing.signal.aborted; pause = Math.min(pause * 2, 10000)) {
+      await new Promise((resolve) => setTimeout(resolve, pause));
+      if (connection.here || connection.idle || !connection.enabled || connection.link !== "live") break;
+      await askBackground(true);
+      draw();
+    }
+    bringing = false;
   }
 
   async function lookAround() {
@@ -108,7 +143,7 @@
     if (allowed) {
       const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
       const reply = await ask({ type: "mcpFacePage", tabId: tab?.id });
-      page = tab?.url ? { host: new URL(tab.url).hostname, owned: reply?.owned === true } : null;
+      page = tab?.url ? { host: new URL(tab.url).hostname, owned: reply?.owned === true, asks: reply?.asks, jobs: reply?.jobs } : null;
     }
     draw();
   }
@@ -135,6 +170,7 @@
         rev = next.rev;
         pause = 500;
         learn(next);
+        if (!connection.here) void bringBackground();
         // The server holds an unchanged answer for up to 25 s. One that comes back at once is not asked for at once.
         if (!news && Date.now() - asked < 1000) await rest(1000);
         continue;
@@ -162,7 +198,7 @@
 
   // ---------- what the person presses ----------
 
-  let busy = false;
+  let busy = null; // the button that was pressed, until what it does is done
   const until = async (test, limitMs) => {
     const end = Date.now() + limitMs;
     while (!test() && Date.now() < end && !closing.signal.aborted) await new Promise((resolve) => setTimeout(resolve, 100));
@@ -188,11 +224,11 @@
       wake?.();
       return status?.paused ? order("resume", (next) => !next.paused) : true;
     },
-    async show({ id }) {
-      if (!(await order(`show/${id}`))) return false;
-      connection.shown.push(id);
+    async show(button) {
+      if (!(await order(`show/${button.id}`))) return false;
+      connection.shown.push(button.id);
       await remember();
-      root.close();
+      if (busy === button) root.close(); // what else is on its way would end with it
       return true;
     },
     // The button says that the agent goes on, so it does, also when everything was stopped a moment ago.
@@ -208,12 +244,17 @@
       if (status?.state === "trouble") connection.repair = "failed";
       return true;
     },
-    // Safari shows its own question, and only as the direct answer to a click: nothing may come before it.
+    // Safari shows its own question, and only as the direct answer to a click: nothing may come before it. It answers yes
+    // also when it asks nobody, because its settings say no, so what counts is what it has written down.
     async allow() {
-      const allowed = await browser.permissions.request(EVERY_SITE);
-      connection.refused = !allowed;
-      connection.sites = allowed;
-      if (allowed) await setSwitch(true);
+      await browser.permissions.request(ALL_SITES);
+      connection.sites = await browser.permissions.contains(EVERY_SITE);
+      connection.refused = !connection.sites;
+      if (connection.shut) await askBackground();
+      if (connection.sites) {
+        void lookAround().catch(() => {}); // the page in front can be asked about now
+        await setSwitch(true);
+      }
       wake?.();
       return true;
     },
@@ -231,17 +272,20 @@
   };
 
   async function press(button) {
-    if (busy || Date.now() < steadyAt) return;
-    busy = true;
+    // Stopping waits for nothing. Bringing a page to the front or closing some can take Safari many seconds.
+    if (busy && (button.act !== "pause" || busy.act === "pause")) return;
+    if (Date.now() < steadyAt[[at?.primary.view, at?.secondary.view].indexOf(button)]) return;
+    busy = button;
     connection.failed = false;
-    at?.face.toggleAttribute("data-busy", true);
+    tellBusy();
     let worked;
     try {
       worked = await actions[button.act](button);
     } catch {
       worked = false;
     }
-    busy = false;
+    if (busy !== button) return; // the person has stopped everything since, and that is what they read about now
+    busy = null;
     connection.failed = worked === false;
     draw();
   }
@@ -269,6 +313,7 @@
   }
 
   document.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && event.repeat) return event.preventDefault(); // held down, it is one press
     const sign = typed(event);
     if (event.target === at?.field) {
       if (sign && !LATIN.test(event.key)) {

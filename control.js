@@ -14,7 +14,7 @@
 import { mkdirSync, readFileSync, renameSync, statSync, watch, writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { createChallengeStore, hmacHex, issueChallenge, verifyRequest } from "./bridge-challenge.js";
-import { agentName, askWords, createJobs, currentCall, doingOf, plainWords } from "./jobs.js";
+import { agentName, askWords, createJobs, currentCall, doingOf, oneLine, pageWords } from "./jobs.js";
 import { createNoticeApp, createNotices, NOTIFY } from "./notices.js";
 import { errorResult, textResult } from "./response.js";
 import { canonicalProfileName } from "./worker-ledger.js";
@@ -836,8 +836,12 @@ export function createControl(deps) {
     const stillPaused = reply.until
       ? ` The user has paused browser agents ${reply.until}, so every other Safari tool still answers PAUSED_BY_USER.` : "";
     const later = reply.until ? " The question is shown again when they let you go on." : "";
+    // The words are cleaned, and on the page they are few. An agent that is told what came of them can ask better,
+    // and knows what the person said "done" to.
+    const words = question.receipt ? pageWords(askWords(what)) : askWords(what);
+    const seen = words === oneLine(what) ? "" : ` ${question.receipt ? "On the page they" : "They"} read only this: "${words}".`;
     if (reply.answer === "done") {
-      return textResult(`done: the person says it is taken care of. Look at the page again (safari_snapshot) before you go on.${stillPaused}`);
+      return textResult(`done: the person says it is taken care of. Look at the page again (safari_snapshot) before you go on.${seen}${stillPaused}`);
     }
     if (reply.answer === "closed") {
       return textResult(`closed: the page this question was about is closed, and the question with it. Open the page again with safari_new_tab if you still need it.${stillPaused}`);
@@ -845,7 +849,8 @@ export function createControl(deps) {
     return textResult(
       "still waiting: the person has not answered yet, and nothing was done in the page. Call safari_ask_person again with the same " +
       "receipt to go on waiting. The question stays open for 30 minutes after your last call, so other work can be done in between." +
-      (reply.shown ? "" : " Nothing on this Mac shows such questions yet, so ask the person in your reply as well.") + stillPaused + later
+      (reply.shown ? "" : " Nothing on this Mac shows such questions yet, so ask the person in your reply as well.") +
+      (seen && `${seen} To ask all of it, call again in at most 80 characters, without addresses, codes and long numbers.`) + stillPaused + later
     );
   }
 
@@ -859,18 +864,18 @@ export function createControl(deps) {
     if (pauseHold()) return { state: "stopped" };
     const open = jobs.askAbout(receipt);
     if (!open) return { state: jobs.inUse(receipt) ? "working" : "gone" };
-    return { state: "waiting", words: plainWords(open.what, 80), ask: open.id, ...(open.ref && { ref: open.ref }) };
+    return { state: "waiting", words: pageWords(open.what), ask: open.id, ...(open.ref && { ref: open.ref }) };
   }
 
   // The pages that something changed for while the extension slept, or while another command held them for too long.
-  const untold = new Map(); // receipt → { receipt, sessionId }
+  const untold = new Map(); // receipt → { receipt, sessionId, agent }
 
-  async function point({ receipt, sessionId }) {
+  // `agent`: said for a session that has ended, which may be forgotten by now.
+  async function point({ receipt, sessionId, agent = jobs.agentOf(sessionId) }) {
     const page = newest(receipt);
-    const agent = jobs.agentOf(sessionId);
     untold.delete(page);
     if (!page || !agent || !bridge.isHost()) return;
-    const later = () => { untold.set(page, { receipt: page, sessionId }); };
+    const later = () => { untold.set(page, { receipt: page, sessionId, agent }); };
     if (!extensionIsHere()) {
       if (wasHere()) later();
       return;
@@ -896,8 +901,10 @@ export function createControl(deps) {
 
   // The extension is back after a sleep, and it may be a new script that knows no page any more. So every open question is
   // told again as well: the person who was asked to sign in is on another page by now. Where it still stands, nothing changes.
+  // And who watches hears of it: the popup in which "connect them again" was pressed says so by itself.
   function extensionIsBack() {
     setImmediate(() => {
+      changed(true);
       for (const { receipt, session } of jobs.openAsks()) if (receipt) untold.set(newest(receipt), { receipt, sessionId: session });
       tellUntold();
     });
@@ -1045,7 +1052,7 @@ export function createControl(deps) {
     gate, refuseCommand, whileWaiting, beforeStep, beforeAppleScript, askPerson, aboutCall, proxied, status,
     // The name to show for the agent of a session, or "" when it gave none.
     agentOf: (session) => jobs.agentOf(session) || "",
-    hasAsk: jobs.hasAsk,
+    hasAsk: jobs.hasAsk, jobOf: jobs.jobOf,
     // Whether a call runs in the tab of a receipt, or ran there a moment ago.
     inUse: jobs.inUse,
     // Tells the process that holds the extension that a command sent through it is not wanted any more. One from before

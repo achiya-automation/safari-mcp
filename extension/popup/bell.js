@@ -13,7 +13,7 @@
   // The server answers within 50 seconds, and Safari gives up on a request after 60.
   const HELD_MS = 58000;
   // Between two tries while nobody answers, or while answers come at once. The background hears nothing
-  // of it.
+  // of it, except once when a server has gone.
   const PAUSES = [1000, 2000, 5000, 15000];
 
   const rest = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -40,14 +40,20 @@
   async function listen() {
     let orders = null; // where to ask, and as whom
     let quick = 0; // answers and errors in a row that came at once
+    let missed = 0; // requests in a row that got no answer
     for (;;) {
       const asked = Date.now();
       let answer = null;
       try {
         orders = orders || await tell({ type: "mcpBell" });
         if (orders) answer = await call(orders);
+        missed = 0;
       } catch {
-        // Nobody there, as while the server starts again.
+        // Nobody there, as while the server starts again. The first one that fails can be a request that was cut off.
+        // After the second the server is gone, and its agents with it. That is news as well: the toolbar button says what
+        // they did last, and a question of theirs may stand on a page.
+        missed += 1;
+        if (missed === 2) void ring();
       }
       if (answer?.retire || (!orders && quick >= PAUSES.length)) {
         await tell({ type: "mcpBellRetire" }); // the background closes this page

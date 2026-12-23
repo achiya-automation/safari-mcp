@@ -119,6 +119,41 @@ test("an access that Safari writes down in another way counts, and a look that f
   await broken.bridge.open("A", "https://a.example/");
 });
 
+test("a page that the person has closed to it is not taken for a tab that has moved", async (t) => {
+  const { bridge, safari, connected } = await lab(t);
+  await connected();
+  const shop = await bridge.open("A", "https://shop.example/");
+  const news = await bridge.open("A", "https://news.example/");
+  const [id] = [...safari.tabs.values()].filter((tab) => tab.url === "https://shop.example/").map((tab) => tab.id);
+  safari.takeBack((url) => url.startsWith("https://shop.example/"));
+  for (const type of ["read_page", "snapshot", "click", "evaluate", "wait_for"]) {
+    const { error } = await shop.send(type, { selector: "#buy", text: "x", script: "1" });
+    assert.match(error, /^BLOCKED: nothing ran\. .*does not allow it on that website, or the tab is empty\. .*Safari's settings, under Extensions, Safari MCP\./, type);
+  }
+  assert.equal(safari.pages.get(id).clicks, 0);
+  assert.match((await news.send("read_page")).result, /text of https:\/\/news\.example/);
+  assert.equal((await bridge.send("list_tabs")).error, null, "one website is not all of them");
+  assert.match((await shop.send("navigate", { url: "https://shop.example/next" })).error, /not valid for this origin/, "it may leave that page, and the server sees to it");
+  safari.takeBack();
+  assert.match((await shop.send("read_page")).result, /text of https:\/\/shop\.example/);
+  safari.moveQuietly(id, "https://login.example/");
+  assert.match((await shop.send("read_page")).error, /not valid for this origin/, "this one has moved");
+});
+
+test("once a command has met it, setup and the panel hear that every website is closed, and that they are open again", async (t) => {
+  const { bridge, safari, connected } = await lab(t);
+  await connected();
+  const tab = await bridge.open("A", "https://a.example/");
+  safari.takeBack(() => true);
+  assert.match((await tab.send("read_page")).error, /^BLOCKED: nothing ran/);
+  assert.match((await bridge.send("list_tabs")).error, /^SITE_ACCESS_NEEDED/);
+  assert.equal((await safari.deliver({ action: "getStatus" }, POPUP)).shut, true);
+  safari.takeBack();
+  assert.equal((await bridge.send("list_tabs")).error, null);
+  assert.equal((await safari.deliver({ action: "getStatus" }, POPUP)).shut, false);
+  assert.deepEqual(safari.seen.asked, []);
+});
+
 test("the server can take the look away", async (t) => {
   const { safari, bridge, extension, connected } = await lab(t, { safari: { sites: "denied" } });
   await connected();

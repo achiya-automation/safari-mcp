@@ -102,8 +102,8 @@
       return opening;
     }
 
-    // Resolves to { link, status }. `status` is null when the server did not give one; `link` then says why. `refused`
-    // is there when the server understood the order and had nothing left to do it to.
+    // Resolves to { link, status, base }. `status` is null when the server did not give one; `link` then says why. `base`
+    // is the server whose status it is. `refused` is there when it understood the order and had nothing left to do it to.
     async function call(method, path, { limitMs = 5000, signal } = {}) {
       for (let attempt = 0; ; attempt += 1) {
         const kept = session !== null;
@@ -134,7 +134,7 @@
           continue;
         }
         const status = reply.body && typeof reply.body === "object" && "state" in reply.body ? reply.body : null;
-        return { link: reply.code === 401 ? "code" : "live", status, ...(reply.code === 409 && { refused: true }) };
+        return { link: reply.code === 401 ? "code" : "live", status, ...(status && { base }), ...(reply.code === 409 && { refused: true }) };
       }
     }
 

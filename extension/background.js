@@ -864,7 +864,7 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     sendResponse({ ok: true });
     return false;
   }
-  if (msg.action === "getStatus") return _statusForPopup(); // a Promise, like the others
+  if (msg.action === "getStatus") return _statusForPopup(msg.live === true); // a Promise, like the others
   // Only the popup pairs. A content script's message always names its sender tab.
   if (msg.action === "pairBridge") {
     if (sender?.tab) return false;
@@ -1001,7 +1001,8 @@ async function _sitesAllowed() {
 
 // The server knows a script that never ran by the words "evaluate did not start".
 async function _requireSites(type) {
-  if (await _sitesAllowed()) return;
+  // list_tabs is what safari_setup and safari_doctor ask with.
+  if (await _sitesAllowed() && !(type === "list_tabs" && await _allShut())) return;
   throw new Error(`SITE_ACCESS_NEEDED: ${type} did not start, because Safari does not let Safari MCP work on websites. ` +
     "Ask the person at this Mac to click the Safari MCP button in Safari's toolbar and allow it on every website. " +
     "Do not try again before they have.");
@@ -1010,6 +1011,41 @@ async function _requireSites(type) {
 browser.permissions?.onAdded?.addListener(() => {
   _lookNow(); // a profile that could not be told apart without it can be now
 });
+
+// The person can also take it back in other words than they gave it: for one website, or for every one of them in
+// Safari's settings. `contains` goes on saying yes then, and no event comes. Safari only shows nothing of those pages
+// any more: the tab has no address, and no script gets in. That was read as another address, and the agent heard that
+// its tab had moved to another site. An empty tab looks the same, so what the agent hears now names both.
+const _shutTabs = new Set(); // where a command has met such a page
+const _LEAVES_ITS_PAGE = new Set(["navigate", "navigate_and_read", "go_back", "go_forward", "reload", "switch_tab"]);
+
+async function _errorFor(error, type, payload) {
+  const text = error?.message || String(error);
+  const moved = /not valid for this origin/.test(text);
+  if (moved ? _LEAVES_ITS_PAGE.has(type) : !/does not have access to this tab/.test(text)) return text;
+  try {
+    const tabId = await _tabOfCommand(type, payload);
+    for (const pause of [250, 0]) { // right after a tab has moved, Safari can take a moment to let the extension in
+      const tab = await _ask(() => browser.tabs.get(tabId));
+      if (tab.url || tab.status === "loading") return text;
+      await sleep(pause);
+    }
+    _shutTabs.add(tabId);
+  } catch {
+    return text;
+  }
+  const why = "Safari shows Safari MCP nothing of the page in this tab: the person at this Mac does not allow it on that website, or the tab is empty. " +
+    "Do not look for another way in. If you need the page, ask them to allow it in Safari's settings, under Extensions, Safari MCP. " +
+    "Otherwise go on elsewhere with safari_navigate.";
+  return moved || _readOnlyCommands.has(type) ? `BLOCKED: nothing ran. ${why}` : `${text} ${why}`;
+}
+
+/** Whether every website is shut, as far as a command has met one and no tab shows an address. */
+async function _allShut() {
+  if (!_shutTabs.size) return false;
+  const tabs = await _ask(() => browser.tabs.query({}));
+  return tabs.some((tab) => _shutTabs.has(tab.id)) && !tabs.some((tab) => /^https?:/.test(tab.url || ""));
+}
 
 // ========== WHO WAKES THIS SCRIPT ==========
 // Safari unloads this script about 30 seconds after the last event that it was given, and that is as it
@@ -1191,18 +1227,20 @@ function _isServerPage(address) {
 }
 
 // Whoever opens the popup wants to know how it is now, not how it was when this script was unloaded. So a
-// first attempt to connect is waited for, and while the popup stays open there is another now and then.
+// first attempt to connect is waited for, and while the popup stays open there is another now and then. When it has
+// reached the server itself, the key and the server are there for this script as well: then sooner.
 let _popupLookedAt = 0;
 let _perhapsMeant = false; // see connect()
-async function _statusForPopup() {
+async function _statusForPopup(live = false) {
   await _started();
   const until = Date.now() + 1500;
-  if (_enabled && Date.now() - _popupLookedAt > 10000) {
+  if (_enabled && Date.now() - _popupLookedAt > (live ? 900 : 10000)) {
     _popupLookedAt = Date.now();
     await Promise.race([_lookNow(), sleep(1500)]);
   }
   while (!isConnected && _isConnecting() && Date.now() < until) await sleep(25); // the attempt of somebody else
-  return { connected: isConnected, enabled: _enabled, auth: _bridgeAuthProblem, role: _role, perhaps: !isConnected && _perhapsMeant };
+  const shut = _shutTabs.size > 0 && await _sitesAllowed() && await _allShut();
+  return { connected: isConnected, enabled: _enabled, auth: _bridgeAuthProblem, role: _role, perhaps: !isConnected && _perhapsMeant, shut };
 }
 
 // Safari counts the events it gives this script, not its requests, timers, answers or storage writes. With
@@ -1954,6 +1992,7 @@ async function executeAndReply(msg, bridgeUrl = HTTP_URL, run = _inItsPage) {
   _watchTabs();
   // Who acts, for the pointer on the page. It is not part of what the tool asked for.
   if (typeof msg.agent === "string" && msg.payload) msg.payload._agent = msg.agent.slice(0, 24);
+  if (typeof msg.job === "string" && msg.payload) msg.payload._job = msg.job;
   _keptOut = Array.isArray(msg.payload?.keptOut) ? msg.payload.keptOut : [];
 
   let response;
@@ -1963,7 +2002,7 @@ async function executeAndReply(msg, bridgeUrl = HTTP_URL, run = _inItsPage) {
     const result = await run(msg.type, msg.payload || {});
     response = { type: "response", id: msg.id, result, error: null };
   } catch (err) {
-    response = { type: "response", id: msg.id, result: null, error: err.message || String(err) };
+    response = { type: "response", id: msg.id, result: null, error: await _errorFor(err, msg.type, msg.payload || {}) };
   }
 
   try {
@@ -7070,7 +7109,7 @@ const _POINTER_WAIT_MS = 900; // longer than its longest way
 const _POINTER_NOTE_MS = 5000;
 const _POINTER_LIFE_MS = 75000; // as in presence.js
 
-// tabId -> { agent, state, says, at: {x, y}, workedAt, toldAt, silent }
+// tabId -> { agent, job, state, says, askedAt, at: {x, y}, workedAt, toldAt, silent }. job: the tab's page in the status.
 const _pointers = new Map();
 let _pointerOff = false;
 
@@ -7115,6 +7154,7 @@ async function _pointTo(type, payload, tab) {
   if (!payload._agent || _pointerOff || !Number.isInteger(tab?.id) || _POINTER_NEVER.has(type)) return;
   const entry = _pointerOf(tab.id);
   entry.agent = payload._agent;
+  entry.job = payload._job;
   entry.workedAt = Date.now();
   if (entry.state === "stopped") entry.state = "working"; // no command comes while the person has stopped the agents
   if (entry.silent) return;
@@ -7145,6 +7185,8 @@ async function _setPointerState({ state, agent, words, ask, ref, selector }, tab
   entry.workedAt = entry.toldAt = Date.now();
   entry.state = ["waiting", "stopped"].includes(state) ? state : "working";
   entry.says = state === "waiting" ? _pointerSays(entry.agent, words, ask) : null;
+  entry.askedAt = entry.toldAt;
+  _noteAsk(tab.id, entry.says?.ask || "");
   if (entry.silent) return { seen: false };
   const target = ref || selector ? { ref, selector } : undefined;
   const told = state === "gone" ? _tellDrawnPointer(tab.id, { do: "gone" }) : _tellPointer(tab.id, {
@@ -7157,6 +7199,37 @@ async function _setPointerState({ state, agent, words, ask, ref, selector }, tab
   return { seen: Boolean(answer?.seen) };
 }
 
+// The questions that stand on a page: tab id -> { ask, from }, the id of the question and the server that asks it, and
+// nothing of what was asked. In the storage as well, because this script may be loaded again before they are over.
+const _ASKS_KEY = "mcpAsksV1";
+let _asksRead = null;
+const _asksOnPages = () => (_asksRead ??= _ask(() => browser.storage.local.get(_ASKS_KEY))
+  .then((kept) => new Map(kept?.[_ASKS_KEY] || []), () => new Map()));
+async function _noteAsk(tabId, ask) {
+  const asks = await _asksOnPages();
+  if ((asks.get(tabId)?.ask || "") === ask) return;
+  if (ask) asks.set(tabId, { ask, from: HTTP_URL });
+  else asks.delete(tabId);
+  browser.storage.local.set({ [_ASKS_KEY]: [...asks] }).catch(() => {});
+}
+
+// A question ends with the server that asks it, when its app is closed or it starts again. Nobody is left to take the
+// answer then, or to give the order that takes the sentence away. face.js gives this what it learned when it asked at
+// `since`: a status, and from which server. A question that was told later than that is not in the status yet.
+async function _endLostAsks({ base, status }, since) {
+  for (const [tabId, { ask, from }] of [...await _asksOnPages()]) {
+    if (_pointers.get(tabId)?.askedAt >= since) continue;
+    if (status && base === from ? (status.asks || []).some(({ id }) => id === ask) : !(await _isGone(from))) continue;
+    _noteAsk(tabId, "");
+    _pointers.delete(tabId);
+    await _hydrateOwnedTabs().catch(() => {});
+    if (_tokenByTabId.has(tabId)) _tellDrawnPointer(tabId, { do: "gone" }).catch(() => {});
+  }
+}
+/** Nobody listens at that address. A server that only takes long is still there. */
+const _isGone = (url) => fetch(`${url}/bell`, { cache: "no-store", signal: AbortSignal.timeout(1500) })
+  .then(() => false, (error) => error?.name === "TypeError");
+
 // The sentence on the page is the one the popover shows. The name stands between two marks, because it is drawn as a tag.
 function _pointerSays(agent, words, ask) {
   const name = _pointerName(agent);
@@ -7165,7 +7238,7 @@ function _pointerSays(agent, words, ask) {
   return {
     lang, dir: lang === "he" ? "rtl" : "ltr",
     needs: `${message("ask", `\uE000${name}\uE001`)}.`,
-    what: String(words || "").slice(0, 80),
+    what: FaceState.plain(words, 80),
     when: message("when_done"), go: message("go_on", FaceState.joined(name, lang)), going: `${message("goes_on", `\uE000${name}\uE001`)}.`,
     failed: message("failed"),
     ask: ask ? String(ask) : undefined,

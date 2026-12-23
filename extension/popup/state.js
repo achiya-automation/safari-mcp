@@ -25,12 +25,16 @@
 
   // Task names and questions are written by an agent, which may have read them on a web page. They are shown as
   // plain text on one line: no control characters, nothing that turns the reading direction of our own words, and not
-  // the two signs that mark the agent's tag.
+  // the two signs that mark the agent's tag. What is too long ends with a whole word, when there is one near its end.
   function plain(value, max) {
     const text = String(value ?? "").replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").replace(/[\p{Cf}\uE000\uE001]+/gu, "")
       .normalize("NFC").replace(/\s+/g, " ").trim();
     const characters = [...text];
-    return characters.length <= max ? text : `${characters.slice(0, max - 1).join("").trimEnd()}\u2026`;
+    if (characters.length <= max) return text;
+    const start = characters.slice(0, max - 1).join("");
+    const whole = /^\p{P}*(?:\s|$)/u.test(characters.slice(max - 1).join(""));
+    const words = whole ? start : start.slice(0, Math.max(0, start.lastIndexOf(" ")));
+    return `${(words.length > start.length / 2 ? words : start).replace(/[\s,;:(\u2013\u2014-]+$/, "")}\u2026`;
   }
 
   // The name of a site as people know it, and never an address.
@@ -78,9 +82,9 @@
       .replace(/\s*\(\d+\)$/, "").replace(/ /g, "\u00a0");
   }
 
-  function agentName(value, say) {
+  function agentName(value, say, inside = false) {
     const name = plain(value, 20); // the tag fits one line
-    if (!name) return say("agent_unknown");
+    if (!name) return say(inside ? "agent_unknown_inside" : "agent_unknown");
     return name.toLowerCase() === "claude" ? say("agent_claude") : apart(name);
   }
 
@@ -91,7 +95,9 @@
    * @param {string} [options.locale]    how the person writes a time, for example "en-GB"
    * @param {number} [options.now]       the time now
    * @param {number} [options.seenAt]    when the status was true, for one drawn from memory
-   * @param {{host: string, owned: boolean}|null} [options.page]  the page in front, when it is known
+   * @param {{host: string, owned: boolean, asks?: Record<string, boolean>, jobs?: Record<string, boolean>}|null} [options.page]
+   *   the page in front, when it is known. asks: of each question that the extension has put on a page, whether it is
+   *   this one. jobs: of each page in the status whose tab the extension knows, whether it is this one
    * @param {object} [options.connection]
    *   link     "live" | "old" | "none" | "code" | "connecting" | "moment"
    *   enabled  false when the switch of an earlier version is still off
@@ -115,9 +121,8 @@
     const say = speaker(message);
     const link = connection.link || (status ? "live" : "moment");
     const live = link === "live" && status !== null && typeof status === "object";
-    const agent = live
-      ? agentName(status.agent || onlyName(status.jobs), say)
-      : agentName(connection.agent || "Claude", say);
+    const called = live ? status.agent || onlyName(status.jobs) : connection.agent || "Claude";
+    const agent = agentName(called, say);
 
     const view = {
       kind: "moment", sentence: "", detail: "", lead: "", primary: null, or: "", secondary: null,
@@ -126,7 +131,7 @@
       lang, dir: RIGHT_TO_LEFT.has(lang) ? "rtl" : "ltr",
     };
     const button = (act, label, extra = {}) => ({ act, label: say(label), main: false, ...extra });
-    const goOn = (act, extra = {}) => ({ act, label: say("go_on", joined(agent, lang)), main: false, ...extra });
+    const goOn = (act, extra = {}) => ({ act, label: say("go_on", joined(agentName(called, say, true), lang)), main: false, ...extra });
     const tell = (kind, sentence, detail = "") => Object.assign(view, { kind, sentence, detail });
     const kit = { say, agent, tagged: tag(agent), button, goOn, tell, view, connection, page, now, seenAt, lang, locale };
 
@@ -165,6 +170,13 @@
     return names.size === 1 ? [...names][0] : "";
   }
 
+  // Whether a question, or a page of the list, is the one in front. The server knows no tabs, so the extension keeps what
+  // it was told about a tab. Where it knows nothing the site decides, and a page known as another one is not this one.
+  function isHere(page, known, one) {
+    return known?.[one.id] ?? (Boolean(page?.owned && host(one.host)) && host(page.host) === host(one.host)
+      && !Object.values(known || {}).includes(true));
+  }
+
   function describeLive(status, kit) {
     const { say, agent, tagged, button, goOn, tell, view, connection, page, seenAt } = kit;
     const jobs = (Array.isArray(status.jobs) ? status.jobs : []).filter((job) => job && typeof job === "object");
@@ -177,11 +189,12 @@
     if (status.state === "paused") return stopped(kit, status, status.paused?.by === "focus" ? "focus" : "you");
 
     if (status.state === "waiting" && asks.length) {
-      const [ask] = asks;
+      // A question belongs to one tab. Another one can show the same site, also one of the person's own.
+      const ask = asks.find((one) => isHere(page, page?.asks, one)) || asks[0];
       const where = site(ask.host);
-      const near = Boolean(where) && host(page?.host) === host(ask.host);
+      const near = isHere(page, page?.asks, ask);
       tell("waiting", near ? say("ask_here", tagged) : where ? say("ask_on", tagged, apart(where)) : say("ask", tagged),
-        apart(plain(ask.what, 140)));
+        apart(plain(ask.what, 160)));
       // On the page itself the next thing to press is that it is done; from anywhere else it is the way there.
       if (near) {
         view.lead = say("when_done");
@@ -255,7 +268,7 @@
 
   function describeWork(active, { say, agent, tagged, button, tell, view, page, lang }) {
     const names = new Set(active.map((job) => job.agent || ""));
-    const here = page?.owned ? active.find((job) => host(job.host) === host(page.host)) : null;
+    const here = page?.owned ? active.find((job) => isHere(page, page.jobs, job)) : null;
     const hereSentence = (name) => (!page?.owned ? ""
       : !here ? say("here_held", name)
         : say(["reading", "looking", "clicking", "filling"].includes(here.doing) ? `here_${here.doing}` : "here_working", name));
@@ -367,5 +380,5 @@
     view.primary = button("pause", "do_stop");
   }
 
-  root.FaceState = { describe, codeReply, joined };
+  root.FaceState = { describe, codeReply, joined, plain };
 })(globalThis);

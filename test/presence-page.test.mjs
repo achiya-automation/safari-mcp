@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
+import { ASK_MS } from "../jobs.js";
 import { openRefBook } from "../snapshot-refs.js";
 
 const read = (name) => readFileSync(new URL(`../extension/${name}`, import.meta.url), "utf8");
@@ -56,7 +57,12 @@ function open({ html = PAGE, visible = true, still = false, times = {}, backgrou
   document.elementFromPoint = (x, y) => [...document.querySelectorAll("[data-box]")].find((one) => {
     const box = one.getBoundingClientRect();
     return x > box.left && x < box.right && y > box.top && y < box.bottom;
-  }) || document.body;
+  }) || modals.findLast((one) => one.isConnected) || document.body;
+
+  // A modal dialog: its backdrop lies over the page, the last one opened over the others.
+  const modals = [];
+  window.HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); modals.push(this); };
+  window.HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); modals.splice(modals.indexOf(this), 1); };
 
   // Movement
   const running = new Map();
@@ -79,7 +85,8 @@ function open({ html = PAGE, visible = true, still = false, times = {}, backgrou
   const matches = window.Element.prototype.matches;
   const shown = new Set();
   window.Element.prototype.matches = function (selector) {
-    return selector === ":popover-open" ? shown.has(this) : matches.call(this, selector);
+    if (selector === ":popover-open") return shown.has(this) && this.isConnected;
+    return selector === ":modal" ? modals.includes(this) : matches.call(this, selector);
   };
   window.HTMLElement.prototype.showPopover = function () { shown.add(this); page.raised = (page.raised || 0) + 1; };
   window.HTMLElement.prototype.hidePopover = function () { shown.delete(this); };
@@ -130,9 +137,16 @@ function open({ html = PAGE, visible = true, still = false, times = {}, backgrou
       return { x: at("x"), y: at("y") };
     },
     trusted: (target, type, more = {}) => {
-      for (const one of page.listeners.get(target) || []) if (one.type === type) one.listener({ isTrusted: true, ...more });
+      for (const one of page.listeners.get(target) || []) if (one.type === type) one.listener({ isTrusted: true, type, ...more });
+    },
+    /** The person's own press on the word. The window hears of it first, and of the closed tree it sees only the host. */
+    press: () => {
+      const { host } = page.roots.at(-1);
+      page.trusted(window, "click", { target: host, composedPath: () => [host, document.documentElement, document, window], stopImmediatePropagation() {} });
     },
     look: (visible) => { page.visible = visible; document.dispatchEvent(new window.Event("visibilitychange")); },
+    /** The person's own scrolling, to so many pixels from the top. */
+    scroll: (y) => { shift = y; },
     untouched: () => document.body.outerHTML,
   });
 }
@@ -227,10 +241,10 @@ test("whoever comes to look long after the last action finds an ordinary page", 
 
 test("without orders it turns hollow, then leaves, and nothing of it stays behind", async () => {
   const page = open({ times: { REST_MS: 500, LEAVE_MS: 700 } });
-  const its = () => (page.listeners.get(page.window) || []).filter((one) => /^(mousemove|resize|pagehide)$/.test(one.type)).length;
+  const its = () => (page.listeners.get(page.window) || []).filter((one) => /^(mousemove|resize|pagehide|pointerdown|dblclick)$/.test(one.type)).length;
   const before = page.document.documentElement.outerHTML;
   await page.tell({ do: "here", target: { selector: "#buy" } });
-  assert.equal(its(), 3);
+  assert.equal(its(), 5);
   const hollow = () => page.find(".me").classList.contains("hollow");
   assert.equal(hollow(), false);
   await until(hollow, "turning hollow");
@@ -240,7 +254,7 @@ test("without orders it turns hollow, then leaves, and nothing of it stays behin
 });
 
 test("a question: one sentence with one word to press, and only a real press counts", async () => {
-  const page = open();
+  const page = open({ times: { STEADY_MS: 0 } });
   const answer = await page.tell({ do: "here", state: "waiting", says: SAYS });
   assert.equal(answer.seen, true);
   const line = page.find(".line");
@@ -251,29 +265,42 @@ test("a question: one sentence with one word to press, and only a real press cou
   word.click(); // what a script of the page, or an agent, can do
   await sleep(5);
   assert.deepEqual(page.sent, []);
-  page.trusted(word, "click");
+  page.press();
   await sleep(5);
   assert.deepEqual(page.sent.map((one) => ({ ...one })), [{ action: "mcpAskDoneV1", ask: "a1b2c" }]);
   assert.equal(text(page.find(".line")), "Claude goes on.");
 });
 
+test("a press that comes before the question can have been read is not an answer to it", async () => {
+  const page = open({ times: { STEADY_MS: 300 } });
+  await page.tell({ do: "here", state: "waiting", says: SAYS });
+  page.press(); // the second click of a double click, or one that was meant for the page
+  await sleep(5);
+  assert.deepEqual(page.sent, []);
+  await page.tell({ do: "here", state: "waiting", says: { ...SAYS } }); // the same question again is no new one
+  await sleep(310);
+  page.press();
+  await sleep(5);
+  assert.equal(page.sent.length, 1);
+});
+
 test("a press that did not arrive says so once, and can be tried again", async () => {
-  const page = open({ background: () => ({ ok: false }) });
+  const page = open({ background: () => ({ ok: false }), times: { STEADY_MS: 0 } });
   await page.tell({ do: "here", state: "waiting", says: SAYS });
   const word = page.find("button");
   for (const _ of [1, 2]) {
-    page.trusted(word, "click");
+    page.press();
     await sleep(5);
   }
   assert.equal(page.sent.length, 2);
-  assert.equal(text(page.find(".line")).split("That didn\u2019t work.").length, 2);
+  assert.match(text(page.find(".line")), /When it\u2019s done, let Claude go on ?That didn\u2019t work\.$/, "the sentence with the word to press stays whole");
   assert.equal(word.disabled, false);
 });
 
 test("a press for a question that is over takes the sentence away, and says of nothing that it didn\u2019t work", async () => {
-  const page = open({ background: () => ({ ok: false, over: true }), times: { REST_MS: 500, LEAVE_MS: 700 } });
+  const page = open({ background: () => ({ ok: false, over: true }), times: { REST_MS: 500, LEAVE_MS: 700, STEADY_MS: 0 } });
   await page.tell({ do: "here", state: "waiting", says: SAYS });
-  page.trusted(page.find("button"), "click");
+  page.press();
   await until(() => page.find(".line").hidden, "the end of the sentence");
   await until(() => !page.drawn(), "the pointer leaving, as nobody works here");
 });
@@ -293,8 +320,26 @@ test("a question stays open while the agent reads on, in view or not, and ends w
   assert.equal(page.find(".line").hidden, true);
 });
 
-test("the agent asks again about once a minute, and nothing on the page moves; another question is another sentence", async () => {
+test("a question that nobody takes back, as when the extension is switched off, leaves after the server has given it up", async () => {
   const page = open();
+  const long = new Map(); // the timers of a minute and more, which no test waits for
+  const { setTimeout: start, clearTimeout: stop } = page.window;
+  page.window.setTimeout = (run, ms, ...rest) => {
+    const id = start(run, ms, ...rest);
+    if (ms >= 60000) long.set(id, { run, ms });
+    return id;
+  };
+  page.window.clearTimeout = (id) => { long.delete(id); stop(id); };
+  for (const _ of [1, 2]) await page.tell({ do: "here", state: "waiting", says: SAYS });
+  const [{ run, ms }, ...others] = long.values();
+  assert.deepEqual(others, [], "asked again, the time begins anew");
+  assert.ok(ms > ASK_MS && ms < ASK_MS + 5 * 60000, `${ms}`);
+  run();
+  await until(() => !page.drawn(), "leaving");
+});
+
+test("the agent asks again about once a minute, and nothing on the page moves; another question is another sentence", async () => {
+  const page = open({ times: { STEADY_MS: 0 } });
   const ask = (says = SAYS) => page.tell({ do: "here", state: "waiting", says });
   await ask();
   const [line, word] = [page.find(".line"), page.find("button")];
@@ -308,10 +353,45 @@ test("the agent asks again about once a minute, and nothing on the page moves; a
   await ask({ ...SAYS, ask: "d3e4f" });
   assert.notEqual(page.find("button"), word);
   // The same words after an answer are a new sentence.
-  page.trusted(page.find("button"), "click");
+  page.press();
   await until(() => text(line) === "Claude goes on.", "the answer");
   await ask({ ...SAYS, ask: "d3e4f" });
   assert.match(text(line), /^Claude is waiting for you\./);
+});
+
+test("a question that is asked again leaves the page where the person has scrolled it, also in other words or after a look elsewhere", async () => {
+  const page = open();
+  const ask = (more, selector = "#far") => page.tell({ do: "point", how: "write", target: { selector }, state: "waiting", says: { ...SAYS, ...more } });
+  await ask();
+  assert.deepEqual(page.scrolled.map((one) => one.id), ["far"], "the first time it shows the place");
+  const [tip, moves] = [page.tip(), page.moves.length];
+  page.scroll(0); // up again, to read
+  await ask();
+  await ask({ what: "Only the code" });
+  assert.match(text(page.find(".line")), /Only the code\./);
+  page.look(false);
+  await ask({ what: "Only the code" });
+  await page.tell({ do: "point", how: "press", target: { selector: "#buy" } }); // the agent looks around meanwhile
+  page.look(true);
+  await sleep(20);
+  assert.equal(page.scrolled.length, 1, "nothing scrolls the page of a person who reads");
+  assert.deepEqual([page.tip(), page.moves.length], [tip, moves], "and nothing moves on it");
+  page.scroll(1900); // the thing is in the window again, a little lower
+  await ask({ what: "Only the code" });
+  assert.deepEqual([page.scrolled.length, page.tip().y > tip.y - 300 && page.tip().y !== tip.y], [1, true], "the pointer goes back to it");
+  await ask({}, "#city");
+  assert.deepEqual(page.scrolled.map((one) => one.id), ["far", "city"], "another field is another place");
+});
+
+test("whoever comes to a question is led to its place, whatever the agent did in the page since", async () => {
+  const page = open({ visible: false });
+  await page.tell({ do: "point", how: "write", target: { selector: "#far" }, state: "waiting", says: SAYS });
+  await page.tell({ do: "here" });
+  await page.tell({ do: "point", how: "press", target: { selector: "#buy" } });
+  page.look(true);
+  await until(() => page.scrolled.length, "the way there");
+  assert.equal(page.scrolled[0].id, "far");
+  assert.equal(page.find(".line").hidden, false);
 });
 
 test("words of an agent are words: no markup of theirs becomes part of the sentence", async () => {
@@ -456,6 +536,33 @@ test("the name hangs on the side that has room for it", async () => {
   assert.deepEqual([...page.find(".tag").classList].sort(), ["left", "tag", "up"]);
 });
 
+test("on a page that enlarges itself the drawing keeps its size, so every place in it is one in the window", async () => {
+  const page = open({ html: `<button id="buy" data-box="100,200,80,40">Buy</button><dialog id="in"></dialog>` });
+  // jsdom knows nothing of `zoom`: here a box counts it as Safari does, its own and that of everything around it.
+  let larger = 1.5;
+  const drawnAt = () => {
+    const { host, root } = page.roots[0];
+    return larger * (host.closest("dialog") ? 1.3 : 1) * (root.querySelector(".all").style.zoom || 1);
+  };
+  const { prototype } = page.window.Element;
+  const box = prototype.getBoundingClientRect;
+  prototype.getBoundingClientRect = function () {
+    const width = this.className === "all" && Number(/\.all\{width:(\d+)px\}/.exec(page.roots[0].root.adoptedStyleSheets[0].text)?.[1]);
+    return width ? { ...box.call(this), width: width * drawnAt() } : box.call(this);
+  };
+  const same = (what) => assert.ok(Math.abs(drawnAt() - 1) < 0.001, `${what}: ${drawnAt()}`);
+
+  await page.tell({ do: "point", how: "press", target: { selector: "#buy" } });
+  same("a page one and a half times as large");
+  assert.deepEqual(page.tip(), { x: 140, y: 220 });
+  larger = 0.8;
+  page.window.dispatchEvent(new page.window.Event("resize"));
+  same("another size in another window");
+  page.document.getElementById("in").showModal();
+  await page.tell({ do: "here", state: "waiting", says: SAYS });
+  same("inside a dialog that is larger once more");
+});
+
 test("a page that throws the pointer out, or opens a dialog over it, has it back on top with the next order", async () => {
   const page = open();
   await page.tell({ do: "point", how: "press", target: { selector: "#buy" } });
@@ -464,6 +571,87 @@ test("a page that throws the pointer out, or opens a dialog over it, has it back
   assert.equal(page.roots.length, 1);
   assert.equal(page.roots[0].host.isConnected, true);
   assert.equal(page.raised, 2);
+});
+
+const SHOP = `<!doctype html><title>Shop</title><dialog id="in"><input id="mail" data-box="300,100,400,30"></dialog><dialog id="code"></dialog>`;
+
+test("the word to press is inside the dialog that a page has open: outside of it a press would go to the page", async () => {
+  const page = open({ html: SHOP, times: { STEADY_MS: 0 } });
+  const [signIn, code] = ["in", "code"].map((id) => page.document.getElementById(id));
+  signIn.showModal();
+  await page.tell({ do: "point", how: "write", target: { selector: "#mail" } });
+  const { host } = page.roots[0];
+  assert.equal(host.parentNode, page.document.documentElement, "the pointer alone takes no presses and stays beside the body");
+  await page.tell({ do: "here", state: "waiting", says: SAYS });
+  assert.equal(host.parentNode, signIn);
+  assert.equal(host.matches(":popover-open"), true);
+
+  // The page opens another one from there, and closes both.
+  code.showModal();
+  await sleep(0);
+  assert.equal(host.parentNode, code, "only the last one is alive");
+  code.close();
+  await sleep(0);
+  assert.equal(host.parentNode, signIn);
+  page.press();
+  await until(() => page.find(".line").hidden, "the end of the sentence");
+  assert.deepEqual(page.sent.map((one) => one.ask), ["a1b2c"]);
+  assert.equal(host.parentNode, page.document.documentElement, "the question is over, and the dialog has only its own again");
+});
+
+test("a dialog that goes away with the sentence inside does not take the question along", async () => {
+  const page = open({ html: SHOP });
+  const signIn = page.document.getElementById("in");
+  await page.tell({ do: "here", state: "waiting", says: SAYS });
+  const { host } = page.roots[0];
+  signIn.showModal(); // it opens after the question
+  await sleep(0);
+  assert.equal(host.parentNode, signIn);
+  signIn.remove();
+  await sleep(0);
+  assert.equal(host.parentNode, page.document.documentElement);
+  assert.equal(host.matches(":popover-open"), true);
+  // A page that throws out what is not its own does not get into a fight.
+  host.remove();
+  await sleep(0);
+  assert.equal(host.isConnected, false);
+  await page.tell({ do: "here", state: "waiting", says: SAYS });
+  assert.equal(host.isConnected, true, "with the next order it is back");
+});
+
+test("a page does not hear of a press on the word, so it can neither close its window nor swallow the press", async () => {
+  const page = open();
+  const heard = [];
+  for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "dblclick"]) {
+    page.document.addEventListener(type, (event) => { heard.push(type); event.stopImmediatePropagation(); }, { capture: true });
+  }
+  const touch = (element) => {
+    for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "dblclick"]) {
+      element.dispatchEvent(new page.window.MouseEvent(type, { bubbles: true, composed: true }));
+    }
+  };
+  await page.tell({ do: "here", state: "waiting", says: SAYS });
+  touch(page.find("button"));
+  assert.deepEqual(heard, []);
+  touch(page.document.getElementById("buy"));
+  assert.equal(heard.length, 6, "of its own things it hears as before");
+});
+
+test("nor of the key that presses the word, whose end comes when the word is gone, and of every other key as before", async () => {
+  const page = open();
+  const heard = [];
+  for (const type of ["keydown", "keypress", "keyup"]) page.document.addEventListener(type, (event) => heard.push(`${type} ${event.key}`));
+  const key = (element, type, name) => element.dispatchEvent(new page.window.KeyboardEvent(type, { key: name, bubbles: true, composed: true }));
+  await page.tell({ do: "here", state: "waiting", says: SAYS });
+  for (const name of ["Enter", " "]) {
+    key(page.find("button"), "keydown", name);
+    key(page.find("button"), "keypress", name);
+    key(page.document.body, "keyup", name);
+  }
+  assert.deepEqual(heard, []);
+  for (const name of ["Tab", "Escape"]) key(page.find("button"), "keydown", name); // the way out of the sentence, and out of a window of the page's
+  for (const type of ["keydown", "keyup"]) key(page.document.getElementById("mail"), type, "Enter");
+  assert.deepEqual(heard, ["keydown Tab", "keydown Escape", "keydown Enter", "keyup Enter"]);
 });
 
 test("put into the same page twice, there is still one pointer", async () => {

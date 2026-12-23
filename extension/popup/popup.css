@@ -95,6 +95,7 @@ body { margin: 0; min-width: 340px; }
 .word[aria-expanded="true"] { box-shadow: none; background: var(--pressed); }
 .face :is(.word, .jobs button):focus-visible { outline: 2.5px solid var(--you); outline-offset: 2px; }
 .face[data-busy] .word { opacity: .5; transition: opacity 0s .25s; }
+.face[data-busy]:not([data-busy="pause"]) .word.stop { opacity: 1; } /* it can be pressed all the same */
 
 /* 2. What belongs to it, quieter and below. */
 .face > :is(.failed, .more, .here, .left, .note) { margin-block-start: 12px; }

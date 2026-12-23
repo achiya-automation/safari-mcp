@@ -68,6 +68,7 @@ export const SAMPLES = [
   { name: "stopped by the person", status: paused({ held: 3 }) },
   { name: "stopped, with nothing waiting", status: paused({}) },
   { name: "stopped for a while", status: paused({ held: 1, paused: { by: "user", until: NOW + 55 * MINUTE, since: NOW } }) },
+  { name: "stopped, with agents of different names", status: paused({ agent: null, held: 1 }) },
   { name: "stopped, with a question open", status: paused({ held: 1, asks: [linkedin] }), page: { host: "www.linkedin.com", owned: true } },
   { name: "stopped, and Safari cannot be reached", status: paused({ trouble: { code: "no_extension", since: NOW - MINUTE } }) },
   { name: "stopped, where Safari asks on every site", status: paused({}), connection: { here: true, sites: false } },

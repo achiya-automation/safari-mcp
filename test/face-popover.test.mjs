@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { NOW } from "../scripts/preview-popup.mjs";
-import { fakeBrowser, fakeServer, OTHER_TOKEN, popover, read, sampleStatus, settle, TOKEN } from "./face-harness.mjs";
+import { backgroundPage, fakeBrowser, fakeServer, OTHER_TOKEN, popover, read, runCode, sampleStatus, settle, TOKEN } from "./face-harness.mjs";
 
 const LOCAL = { mcpPairedBridgeTokenV1: TOKEN };
 /** What the background answers to {action:"getStatus"}, and to anything else. */
@@ -147,10 +147,48 @@ test("\"Take me there\" goes there and closes; back in the popover it is possibl
 
   const second = await popover({ server, browser });
   assert.deepEqual(second.buttons(), ["Take me there", "let Claude go on"]);
+  await second.time.pass(600);
   server.order = () => server.change({ state: "working", asks: [], jobs: at("working in one page").jobs });
   await second.press("let Claude go on");
   assert.ok(server.asked.includes("POST /control/v1/ask/a3/done"));
   assert.equal(second.sentence(), "Claude is filling in a form on facebook.com.");
+});
+
+test("a double click answers the question that was there, and not the next one, which nobody has read", async () => {
+  const [one, two] = [["a3", "Sign in"], ["b7", "Pay 4,800"]].map(([id, what]) => ({ id, what, host: "shop.example", since: NOW }));
+  const server = fakeServer({ status: at("waiting for the person", { asks: [one, two] }) });
+  server.order = (path) => {
+    if (path.startsWith("ask/")) server.change({ asks: server.status.asks.filter((ask) => path !== `ask/${ask.id}/done`) });
+  };
+  const browser = fakeBrowser({
+    local: { ...LOCAL }, tabs: [{ id: 7, url: "https://shop.example/pay" }], background: background({ connected: true, enabled: true }, () => ({ owned: true })),
+  });
+  const page = await popover({ server, browser });
+  const answered = () => server.asked.filter((asked) => asked.includes("/ask/")).map((asked) => asked.split("/")[4]);
+  const go = "let Claude go on";
+  await page.press(go);
+  assert.deepEqual(answered(), [], "it has only just appeared");
+  await page.time.pass(600);
+  await page.press(go);
+  await page.time.pass(200);
+  await page.press(go);
+  assert.deepEqual([answered(), page.detail()], [["a3"], "Pay 4,800."]);
+  await page.time.pass(400);
+  await page.key("Enter", { repeat: true }); // the key is still held down
+  assert.deepEqual(answered(), ["a3"]);
+  await page.key("Enter");
+  assert.deepEqual(answered(), ["a3", "b7"]);
+});
+
+test("Stop is never kept waiting by a question that changes beside it", async () => {
+  const [one, two] = [["a3", "Sign in"], ["b7", "Pay 4,800"]].map(([id, what]) => ({ id, what, host: "shop.example", since: NOW }));
+  const server = fakeServer({ status: at("waiting for the person", { asks: [one] }) });
+  const page = await popover({ server });
+  server.change({ asks: [two] });
+  await settle();
+  await page.press("Take me there");
+  await page.press("stop everything");
+  assert.deepEqual(server.asked.filter((asked) => asked.startsWith("POST")), ["POST /control/v1/pause/0"]);
 });
 
 test("\"let Claude go on\" is true also when everything was stopped a moment before", async () => {
@@ -158,6 +196,7 @@ test("\"let Claude go on\" is true also when everything was stopped a moment bef
   const browser = fakeBrowser({ local: { ...LOCAL } });
   await (await popover({ server, browser })).press("Take me there");
   const page = await popover({ server, browser });
+  await page.time.pass(600);
   server.order = (path) => {
     // Stopped with the keys or in the terminal, and the news is still on its way here.
     if (path === "ask/a3/done") server.change({ state: "paused", paused: { by: "user", until: null, since: NOW }, asks: [], jobs: [] });
@@ -233,6 +272,27 @@ test("when Safari refuses, the way through its settings is told", async () => {
   assert.deepEqual(page.buttons(), ["Try again"]);
 });
 
+test("what Safari has written down counts, not what it answers", async () => {
+  const browser = fakeBrowser({ local: { ...LOCAL }, sites: "denied", background: background({ connected: true, enabled: true, auth: "" }) });
+  const page = await popover({ browser });
+  await page.press("allow all sites");
+  assert.equal(page.sentence(), "Safari didn\u2019t allow it.");
+  browser.sites = true; // the person has been to its settings
+  await page.press("Try again");
+  assert.equal(page.sentence(), "Claude isn\u2019t using Safari now.");
+});
+
+test("a permission that Safari counts as given while it shows no page is not one", async () => {
+  const state = { connected: true, enabled: true, auth: "", shut: true };
+  const page = await popover({ browser: fakeBrowser({ local: { ...LOCAL }, background: (note) => (note.action === "getStatus" ? state : undefined) }) });
+  assert.equal(page.sentence(), "Safari didn\u2019t allow it.");
+  await page.press("Try again");
+  assert.equal(page.sentence(), "Safari didn\u2019t allow it.");
+  state.shut = false; // the person has been to its settings
+  await page.press("Try again");
+  assert.equal(page.sentence(), "Claude isn\u2019t using Safari now.");
+});
+
 test("without the permission Safari is not even asked which page is in front, since that would make it ask the person", async () => {
   let asked = 0;
   const browser = fakeBrowser({ local: { ...LOCAL }, sites: false });
@@ -271,6 +331,53 @@ test("while one press is on its way, another one does nothing", async () => {
   answer();
   await settle();
   assert.equal(page.document.querySelector(".face").hasAttribute("data-busy"), false);
+});
+
+test("stopping waits for nothing: neither for a page that is still being shown nor for one that is being closed", async () => {
+  for (const [first, path, status] of [["Take me there", "show/a3", linkedin], ["close them", "close-tabs/idle", { left: { tabs: 2, hosts: [] } }]]) {
+    const slow = {}; // what the server still works on
+    const server = fakeServer({ status: at("working in one page", status) });
+    server.order = (one) => {
+      if (one === "pause/0") server.change({ state: "paused", paused: { by: "user", until: null, since: NOW }, asks: [], jobs: [], left: null });
+      return one !== path;
+    };
+    const { fetch } = server;
+    server.fetch = async (address, init) => {
+      const name = /(show|close-tabs|pause)\/\w+$/.exec(address)?.[1];
+      if (name) await new Promise((resolve) => { slow[name] = resolve; });
+      return fetch(address, init);
+    };
+    const page = await popover({ server });
+    const busy = () => page.document.querySelector(".face").dataset.busy;
+    await page.press(first);
+    assert.equal(busy(), path.split("/")[0].replace("close-tabs", "close"));
+    await page.press(status === linkedin ? "stop everything" : "stop it");
+    assert.equal(busy(), "pause", "the server hears of it now");
+    slow[path.split("/")[0]](); // the first one ends before the server has answered, and did not work
+    await settle();
+    assert.deepEqual([page.closed, page.shown(".failed")], [false, ""], "the popover stays open for the stop, and speaks of nothing else");
+    slow.pause();
+    await settle();
+    assert.equal(page.sentence(), "You stopped it. Safari is yours.");
+    assert.equal(busy(), undefined);
+  }
+});
+
+test("a page that comes to the front after a stop leaves the popover open, which says how to go on", async () => {
+  const server = fakeServer({ status: at("working in one page", linkedin) });
+  server.order = (path) => { if (path === "pause/0") server.change({ state: "paused", paused: { by: "user", until: null, since: NOW } }); };
+  const { fetch } = server;
+  let shown;
+  server.fetch = async (address, init) => {
+    if (address.includes("/show/")) await new Promise((resolve) => { shown = resolve; });
+    return fetch(address, init);
+  };
+  const page = await popover({ server });
+  await page.press("Take me there");
+  await page.press("stop everything");
+  shown();
+  await settle();
+  assert.deepEqual([page.closed, page.sentence(), page.buttons()[0]], [false, "You stopped it. Safari is yours.", "let Claude go on"]);
 });
 
 // ---------- an older server, no server ----------
@@ -314,6 +421,45 @@ test("with no server at all it says so at once, and connects when there is one",
   server.mode = "new";
   await page.time.pass(5000);
   assert.equal(page.sentence(), "Claude isn\u2019t using Safari now.");
+});
+
+test("a key that arrives while it is open reaches the background at once too, not after a minute", async () => {
+  let key = "";
+  let back = null;
+  const browser = fakeBrowser({
+    native: async () => (key ? { ok: true, token: key } : { ok: false }), background: (message) => back?.message(message),
+  });
+  const server = fakeServer();
+  back = await backgroundPage({ server, browser });
+  const page = await popover({ server, browser });
+  const pass = async (ms) => { for (let time = 0; time < ms; time += 250) for (const { time: one } of [back, page]) await one.pass(250); };
+  await pass(8000);
+  assert.equal(page.sentence(), "Claude is almost connected.");
+  key = TOKEN;
+  for (let time = 0; time < 24 && page.sentence() === "Claude is almost connected."; time += 1) await pass(250);
+  assert.equal(page.sentence(), "Claude isn\u2019t using Safari now.");
+  await pass(2500);
+  assert.equal(runCode(back.window, "isConnected"), true, "the popover says that all is well, and no call of an agent can reach Safari");
+});
+
+test("the background is asked until it is there, and in a profile where no agent works only twice", async () => {
+  const state = { connected: false, enabled: true, auth: "" };
+  const asked = async (local, there = Infinity) => {
+    let questions = 0;
+    const answer = background(state);
+    const browser = fakeBrowser({
+      local, background: (message) => {
+        if (message.action === "getStatus") state.connected = (questions += 1) >= there;
+        return answer(message);
+      },
+    });
+    const page = await popover({ browser });
+    await page.time.pass(30_000);
+    return questions;
+  };
+  assert.equal(await asked({ ...LOCAL }, 4), 4);
+  assert.ok(await asked({ ...LOCAL }) <= 8, "less and less often");
+  assert.equal(await asked({ ...LOCAL, mcpRole: "idle" }), 2);
 });
 
 // ---------- the code ----------
@@ -520,6 +666,49 @@ test("the page in front is named only when the background says that an agent hol
     assert.equal(page.sentence(), owned ? "Claude is filling in a form here." : "Claude is filling in a form on facebook.com.");
     assert.deepEqual(browser.sent.find((one) => one.type === "mcpFacePage"), { type: "mcpFacePage", tabId: 7 });
   }
+});
+
+test("on the person's own page of the site the popover shows the way to the question, and it looks again when one arrives", async () => {
+  const status = at("waiting for the person");
+  const [ask] = status.asks;
+  const asks = {}; // what the background knows of the question's page
+  const browser = fakeBrowser({
+    local: { ...LOCAL }, tabs: [{ id: 7, url: `https://${ask.host}/feed` }],
+    background: background({ connected: true, enabled: true, auth: "" }, (message) => (message.type === "mcpFacePage" ? { owned: false, asks } : undefined)),
+  });
+  asks[ask.id] = false;
+  const own = await popover({ browser, server: fakeServer({ status }) });
+  assert.equal(own.sentence(), `Claude needs you on ${ask.host}.`);
+  assert.equal(own.buttons()[0], "Take me there");
+
+  asks[ask.id] = true;
+  const page = await popover({ browser, server: fakeServer() });
+  page.server.change({ state: status.state, asks: status.asks });
+  await settle();
+  assert.equal(page.sentence(), "Claude is waiting for you here.");
+  assert.equal(page.buttons()[0], "let Claude go on");
+});
+
+test("with two pages of one site the popover knows which one it is opened on, and looks again when an agent begins in one", async () => {
+  const [job] = at("working in one page").jobs;
+  const jobs = { [job.id]: false }; // what the background knows of the tabs
+  const browser = fakeBrowser({
+    local: { ...LOCAL }, tabs: [{ id: 7, url: `https://${job.host}/first` }],
+    background: background({ connected: true, enabled: true, auth: "" }, (message) => (message.type === "mcpFacePage" ? { owned: true, jobs } : undefined)),
+  });
+  const page = await popover({ browser, server: fakeServer({ status: at("working in one page") }) });
+  assert.equal(page.sentence(), `Claude is filling in a form on ${job.host}.`);
+  assert.equal(page.buttons()[1], "go there");
+
+  jobs.j9 = true;
+  page.server.change({ jobs: [{ ...job, id: "j9", doing: "reading" }, { ...job, at: NOW - 90_000 }] });
+  await settle();
+  assert.equal(page.sentence(), "Claude is reading this page.");
+  const looks = () => browser.sent.filter((one) => one.type === "mcpFacePage").length;
+  const before = looks();
+  page.server.change({ jobs: [{ ...job, doing: "clicking" }, { ...job, id: "j9", doing: "reading" }] });
+  await settle();
+  assert.equal(looks(), before, "the same pages in another order are nothing new");
 });
 
 // ---------- the look ----------

@@ -1265,9 +1265,10 @@ function _dequeueHttpCommand(workerId) {
   });
   if (!command) return null;
   _startRun(_pendingRequests.get(command.id), workerId, now);
-  // The pointer on the page carries the name of the agent it belongs to.
+  // The pointer on the page carries the name of the agent it belongs to, and the popover tells the tab in front from
+  // another one of the same site by the name that the status has for its page.
   const agent = _line.isNamed(workerId) ? _agentName(command.payload.sessionId) : "";
-  return agent ? { ...command, agent } : command;
+  return agent ? { ...command, agent, job: _control.jobOf(command.payload.sessionId, command.payload.receipt) } : command;
 }
 
 /** A worker has the command now. Until here it waited, from here on it runs, on a clock of its own. */
@@ -6428,7 +6429,7 @@ server.tool(
   "safari_ask_person",
   "Ask the person at this Mac for the one thing only they can do in this page: sign in, type the code from their phone, solve a CAPTCHA, confirm a payment. They see your sentence on their screen with a button to press when it is done. Holds up to 50 s and answers \"done\" or \"still waiting\"; call it again with the same receipt to go on waiting. Never ask them to give you a password or a code.",
   {
-    what: z.string().describe("What they should do, in one short sentence that makes sense without this conversation (e.g. 'Sign in to LinkedIn'). No addresses, no secrets"),
+    what: z.string().describe("What they should do, in one short sentence of at most 80 characters that makes sense without this conversation (e.g. 'Sign in to LinkedIn'). No addresses, no secrets"),
     ref: z.string().optional().describe("Ref ID from safari_snapshot of the field or button they need, to point at it on the page"),
     receipt: _RECEIPT_PARAM,
   },

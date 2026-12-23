@@ -19,6 +19,10 @@
     "message": "הסוכן",
     "description": "Used at the start of a sentence when the app has no name, or when several apps are connected. Drawn as a small colored tag."
   },
+  "agent_unknown_inside": {
+    "message": "הסוכן",
+    "description": "As agent_unknown, inside a sentence: \"let the agent go on\"."
+  },
   "resting": {
     "message": "$1 לא משתמש עכשיו בספארי",
     "description": "Sentence. $1 is the agent. A calm state, not a fault, so never a wording that could mean it is broken. Every sentence is written without a full stop: it is added where the text goes on."

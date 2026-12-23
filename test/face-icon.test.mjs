@@ -417,6 +417,71 @@ test("without a server that takes it, the page is told so and nothing changes", 
   }
 });
 
+/** Tab 7 has a question on its page. Returns what that page was told since the last time. */
+async function asking(page, ask = "a3") {
+  const told = [];
+  page.browser.scripting.executeScript = async ({ target, args }) => { told.push([target.tabId, args[0].do]); return []; };
+  await page.message({ type: "mcpFacePage", tabId: 7 }); // reads back what the background owned before it slept
+  runCode(page.window, `_tokenByTabId.set(7, "receipt"); _noteAsk(7, "${ask}")`);
+  await settle();
+  return () => told.splice(0);
+}
+
+test("a question leaves its page once its server has gone, or has started again and knows nothing of it", async () => {
+  const server = fakeServer({ status: at("waiting for the person") });
+  const page = await backgroundPage({ server });
+  const told = await asking(page);
+  server.change({});
+  await page.time.pass(1000);
+  assert.deepEqual(told(), [], "it is still asked");
+  server.mode = "off";
+  server.release();
+  await page.time.pass(2000);
+  assert.deepEqual(told(), [], "perhaps only for a moment");
+  await page.time.pass(60_000);
+  assert.deepEqual(told(), [[7, "gone"]], "once");
+
+  server.mode = "new";
+  await page.time.pass(60_000);
+  await asking(page).then((again) => { assert.deepEqual(again(), []); });
+  const toldLater = await asking(page);
+  server.restart();
+  server.change({ ...at("resting, connected for the first time"), rev: undefined });
+  await page.time.pass(1000);
+  assert.deepEqual(toldLater(), [[7, "gone"]]);
+});
+
+test("another server knows nothing of it, and a server that is only slow still asks it", async () => {
+  const other = fakeServer({ connect: 403, status: at("resting, connected for the first time") });
+  const mine = fakeServer({ port: 9228, mode: "off", status: at("waiting for the person") });
+  let slow = false;
+  const fetch = (address, init) => {
+    if (new URL(address).port !== "9228") return other.fetch(address, init);
+    return slow ? Promise.reject(Object.assign(new Error("The operation timed out."), { name: "TimeoutError" })) : mine.fetch(address, init);
+  };
+  const page = await backgroundPage({ server: { fetch } });
+  await page.message({ type: "mcpRing", n: 1 }); // the button asks the only server there is, and stays with it
+  await page.time.pass(5000);
+  mine.mode = "new";
+  page.browser.runtime.onStartup.fire();
+  await page.time.pass(5000);
+  assert.equal(runCode(page.window, "isConnected && HTTP_URL"), "http://127.0.0.1:9228");
+  const told = await asking(page);
+  const answers = async () => {
+    const before = other.control().length;
+    await page.message({ type: "mcpRing", n: 2 });
+    await page.time.pass(5000);
+    assert.ok(other.control().length > before, "the test needs an answer of the other server");
+    return told();
+  };
+  assert.deepEqual(await answers(), []);
+  slow = true;
+  assert.deepEqual(await answers(), []);
+  slow = false;
+  mine.mode = "off";
+  assert.deepEqual(await answers(), [[7, "gone"]]);
+});
+
 // ---------- what the Mac app is told ----------
 
 test("the app hears about the permission and about a stop when they change, and otherwise nothing", async () => {
@@ -472,9 +537,14 @@ test("the popover learns whether the page in front is one an agent holds, and no
   const ask = (tabId, sender) => page.message({ type: "mcpFacePage", tabId }, sender);
   await ask(7); // the first question reads back what the background owned before it slept
   runCode(page.window, "_tokenByTabId.set(7, 'receipt'); _sessionOwnedTabs.set('session', new Set([8]));");
-  assert.deepEqual({ ...await ask(7) }, { owned: true });
-  assert.deepEqual({ ...await ask(8) }, { owned: true });
-  assert.deepEqual({ ...await ask(9) }, { owned: false });
-  assert.deepEqual({ ...await ask("7") }, { owned: false });
+  const plain = (answer) => JSON.parse(JSON.stringify(answer));
+  assert.deepEqual(plain(await ask(7)), { owned: true, asks: {}, jobs: {} });
+  assert.deepEqual(plain(await ask(8)), { owned: true, asks: {}, jobs: {} });
+  assert.deepEqual(plain(await ask(9)), { owned: false, asks: {}, jobs: {} });
+  assert.deepEqual(plain(await ask("7")), { owned: false, asks: {}, jobs: {} });
+  // And of the questions that stand on a page, whether they stand on this one.
+  await runCode(page.window, "_noteAsk(7, 'a1b2c3d4')");
+  await runCode(page.window, "_noteAsk(8, 'a5e6f7a8')");
+  assert.deepEqual(plain(await ask(7)), { owned: true, asks: { a1b2c3d4: true, a5e6f7a8: false }, jobs: {} });
   assert.equal(await ask(7, { tab: { id: 7 } }), undefined, "a page gets no answer");
 });

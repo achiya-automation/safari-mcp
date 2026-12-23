@@ -73,7 +73,11 @@
 
   let asking = null;
   function refresh() {
-    asking ??= server().status().then(learn, () => {}).finally(() => { asking = null; });
+    const since = Date.now();
+    asking ??= server().status().then((answer) => {
+      if (typeof _endLostAsks === "function") _endLostAsks(answer, since).catch(() => {}); // in background.js
+      return learn(answer);
+    }, () => {}).finally(() => { asking = null; });
     return asking;
   }
 
@@ -248,10 +252,21 @@
   browser.runtime.onMessage.addListener((note, sender) => {
     if (sender?.tab) return undefined; // pages have no say here
     if (note?.type === "mcpRing") soon();
-    // The popover asks whether the page in front is one an agent opened. A Promise: Safari drops a late sendResponse.
-    if (note?.type === "mcpFacePage") return ownsTab(note.tabId).then((owned) => ({ owned }), () => ({ owned: false }));
+    // The popover asks about the page in front. A Promise: Safari drops a late sendResponse.
+    if (note?.type === "mcpFacePage") return pageOf(note.tabId).catch(() => ({ owned: false }));
     return undefined;
   });
+  /**
+   * Whether an agent opened the page. And of each question and of each page in the status whose tab is known here,
+   * whether it is this one.
+   */
+  async function pageOf(tabId) {
+    const owned = await ownsTab(tabId);
+    const asks = typeof _asksOnPages === "function" ? [...await _asksOnPages()] : []; // in background.js
+    const tabs = typeof _pointers === "object" ? [..._pointers].filter(([, { job }]) => job) : [];
+    const here = (known) => Object.fromEntries(known.map(([on, id]) => [id, on === tabId]));
+    return { owned, asks: here(asks.map(([on, { ask }]) => [on, ask])), jobs: here(tabs.map(([on, { job }]) => [on, job])) };
+  }
   async function ownsTab(tabId) {
     if (!Number.isInteger(tabId)) return false;
     await _hydrateOwnedTabs();

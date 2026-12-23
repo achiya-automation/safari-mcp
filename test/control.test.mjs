@@ -641,6 +641,26 @@ test("a question nobody answered yet: the agent hears how to go on, and an answe
   assert.deepEqual(w.control.status().asks, []);
 });
 
+test("the agent hears what the person reads of its question, when that is not all of it", async () => {
+  const w = world({ askHoldMs: 40 });
+  await w.newTab({ url: "https://shop.example" }, {});
+  const ask = w.tool("safari_ask_person", w.control.askPerson);
+  const say = async (what) => text(await ask({ what, receipt: RECEIPT_A }, {}));
+  assert.doesNotMatch(await say("Pay 4,800 ILS\n before 12/01/2027 14:30"), /read only/, "all of it is there");
+  assert.match(await say("Confirm the code sent to 054-123-4567"),
+    /^still waiting: .* On the page they read only this: "Confirm the code sent to …"\. To ask all of it, call again in at most 80 characters/s);
+  assert.match(await say("Open https://shop.example/invoice/17 and sign it"), /only this: "Open shop\.example and sign it"\./);
+  const long = "Sign in to the shop and confirm the payment of 4,800 for the order that waits there since Monday morning";
+  const beginning = "Sign in to the shop and confirm the payment of 4,800 for the order that waits…";
+  assert.ok((await say(long)).includes(`On the page they read only this: "${beginning}".`));
+  const [question] = w.control.status().asks;
+  assert.equal(question.what, long, "the panel has room for more");
+  await press(w, `POST /control/v1/ask/${question.id}/done`);
+  const done = await say(long);
+  assert.match(done, /^done: /);
+  assert.ok(done.endsWith(`On the page they read only this: "${beginning}".`), done);
+});
+
 test("a question and a pause: a new one is not asked, an open one can still be answered", async () => {
   const w = world({ askHoldMs: 3000 });
   await w.newTab({ url: "https://example.com" }, {});
@@ -824,6 +844,30 @@ test("a question that nobody waits for any more goes from the page", async (t) =
   assert.deepEqual(pointers(w).map((one) => one.state), ["gone"], "half an hour after the last call, without anybody asking for the status");
 });
 
+test("a question leaves the page with the agent that asked it, at once or as soon as the extension is back", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_766_400_000_000 });
+  for (const asleep of [false, true]) {
+    const w = world({ now: () => Date.now(), askHoldMs: 1000 });
+    w.bridge.pointer = true;
+    await w.newTab({ url: "https://clinic.example" }, {});
+    const reply = w.tool("safari_ask_person", w.control.askPerson)({ what: "Sign in", receipt: RECEIPT_A }, {});
+    await tick(t, 2000);
+    assert.match(text(await reply), /^still waiting/);
+    w.sent.length = 0;
+    w.bridge.present = !asleep;
+    w.control.sessionEnded("s1"); // its page stays open, because the person may be typing there (index.js)
+    await tick(t, 1);
+    if (asleep) {
+      assert.deepEqual(pointers(w), []);
+      w.bridge.present = true;
+      w.control.extensionIsBack();
+      await tick(t, 1);
+    }
+    assert.deepEqual(pointers(w).map(({ receipt, state, agent }) => [receipt, state, agent]), [[RECEIPT_A, "gone", "Claude"]]);
+    assert.deepEqual([w.control.status().state, w.control.status().asks], ["left", []], "and nobody works there any more");
+  }
+});
+
 test("what a page could not be told while the extension slept, it hears when the extension is back", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_766_400_000_000 });
   const w = world({ now: () => Date.now(), askHoldMs: 1000 });
@@ -988,6 +1032,24 @@ test("trouble is told when a call waited twenty seconds for an extension that di
   assert.deepEqual(kinds(w), ["trouble"]);
   w.bridge.present = w.bridge.ready = true;
   assert.deepEqual(kinds(w), []);
+});
+
+test("whoever watches hears at once that the extension is back, and not when the watch is over", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_766_400_000_000 });
+  const w = world({ profile: "Work", now: () => Date.now(), bridge: { host: true, ready: false, present: false, generation: 0, refused: false } });
+  const call = assert.rejects(w.tool("safari_new_tab", () => waitForExtension(w, 8000))({}, {}), /Extension not connected/);
+  await tick(t, 25_000, 50);
+  await call;
+  const { body: before } = await press(w, "GET /control/v1/status");
+  assert.equal(before.state, "trouble");
+  let after = null;
+  void press(w, `GET /control/v1/watch/${before.rev}`).then((reply) => { after = reply.body; });
+  await tick(t, 500, 50);
+  assert.equal(after, null);
+  w.bridge.present = w.bridge.ready = true;
+  w.control.extensionIsBack();
+  await tick(t, 500, 50);
+  assert.equal(after?.trouble, null, "the popup in which the person pressed \"connect them again\" would say that it failed");
 });
 
 test("a command that another process sent through this one waits like a call of its own", async (t) => {

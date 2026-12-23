@@ -149,6 +149,7 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
     visits: {}, // how often each address was asked for in a tab that was sent there
   };
   let access = sites;
+  let takenBack = () => false; // see safari.takeBack
   let nextTab = 100;
   let nextWindow = 1;
   let person = false; // true while a test acts as the person, for `seen`
@@ -158,7 +159,7 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
   // Without access Safari hands over a tab without its address and title.
   const copy = (tab) => ({
     ...tab, index: inWindow(tab.windowId).indexOf(tab),
-    ...(access === "granted" || tab.own ? {} : { url: "", title: "" }),
+    ...((access === "granted" && !takenBack(tab.url)) || tab.own ? {} : { url: "", title: "" }),
   });
   const need = (id) => {
     const tab = tabs.get(id);
@@ -389,6 +390,7 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
         await wait();
         need(target.tabId);
         await asks("scripting.executeScript");
+        if (takenBack(need(target.tabId).url)) throw new Error("Invalid call to scripting.executeScript(). This extension does not have access to this tab.");
         seen.injected.push({ tab: target.tabId, world, args, files });
         return onPage(target.tabId, async (page) => {
           if (page.refused) throw new Error(page.refused);
@@ -515,6 +517,8 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
     asPerson: (act) => { person = true; try { return act({ select, removeTab }); } finally { person = false; } },
     // The page changes its own address without a load, as single-page apps do. Safari says so later, or never.
     moveQuietly: (id, url) => { need(id).url = url; pages.get(id).world.location.href = url; },
+    /** The person closes these websites to the extension in other words than they opened them: Safari goes on counting them as open. */
+    takeBack: (which = () => false) => { takenBack = which; },
     decide: (answer) => {
       access = answer;
       const change = { origins: ["*://*/*"], permissions: [] };
@@ -703,8 +707,8 @@ export async function startBridge({ lanes = 3, wake = "bell", profile = null, to
     const started = Date.now();
     const reply = new Promise((resolve) => { waiting.set(id, resolve); }).then((answer) => ({ ...answer, ms: answer.at - started }));
     setTimeout(() => waiting.get(id)?.({ error: `the lab: nobody answered ${type} within a minute`, at: Date.now() }), 60000).unref();
-    const { agent } = state; // who acts, as a server from the time of the pointer says it
-    queue.push({ id, type, payload: { sessionId: "S", ...payload }, ...(lane === undefined ? {} : { lane }), ...(agent ? { agent } : {}) });
+    const { agent, job } = state; // who acts, as a server from the time of the pointer says it, and in which page of its list
+    queue.push({ id, type, payload: { sessionId: "S", ...payload }, ...(lane === undefined ? {} : { lane }), ...(agent ? { agent, job } : {}) });
     for (const done of [...open]) done();
     const call = () => { if (unheard()) ring(1, "automation"); };
     setTimeout(call, 50);

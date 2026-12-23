@@ -17,11 +17,15 @@
   const REST_MS = 20000; // no order for so long: the pointer turns hollow
   const LEAVE_MS = 75000; // and then it goes
   const STOPPED_MS = 6000; // the person took over, so it does not stay in the way
+  const ASKED_MS = 1860000; // the server gives a question up a minute earlier; nobody says so once the extension is switched off
   const AWAY_MS = 20000; // no picture takes so long: whoever takes it is gone
+  const STEADY_MS = 500; // nobody has read a question yet that is on the page for less
   const UNDER = 72; // what the pointer and its name need under a field
   const ARROW = "M0 0v16.4l3.8-3.6 2.6 6.1 3-1.3-2.6-5.9h5.6z";
   // The agent's name in a sentence comes between these two, and is drawn as its tag: the same one as in the popover.
   const NAME = /\uE000([^\uE001]*)\uE001/;
+  const TOUCHES = ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "dblclick"];
+  const KEYS = ["keydown", "keypress", "keyup"];
 
   // The page's own rules reach an element of the page, and `!important` inside the shadow tree is what outranks them.
   const CSS = `
@@ -29,6 +33,7 @@
 @media print{:host{display:none!important}}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
+.all{width:100px}
 .away{opacity:0!important}
 .x,.y,.me{position:absolute;left:0;top:0}
 .x,.y{will-change:transform}
@@ -117,24 +122,67 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
       line.setAttribute("role", "status");
       line.hidden = true;
       ui = { host, root, all, rings, x, y, me, wave, arrow: arrow(me, "arrow"), tag: make("b", "tag", me), line, said: "", boxes: {} };
+      for (const type of TOUCHES) addEventListener(type, touched, { capture: true });
+      for (const type of KEYS) addEventListener(type, keyed, { capture: true });
       addEventListener("mousemove", stepAside, { capture: true, passive: true });
       addEventListener("keydown", stepAsideForWords, { capture: true, passive: true });
       addEventListener("resize", settle, { passive: true });
       addEventListener("pagehide", remove);
     }
-    // The page may have thrown it out, or opened a dialog over it: what was opened last lies on top.
-    if (!ui.host.isConnected) document.documentElement.append(ui.host);
-    if (ui.host.showPopover) {
-      const open = () => ui.host.matches(":popover-open");
-      if (open() && !ui.root.activeElement) ui.host.hidePopover(); // not from under the person's keyboard
-      if (!open()) ui.host.showPopover();
-    }
+    ui.saved = false;
     ui.all.hidden = false;
+    place(true);
     return ui;
   }
 
+  // The page may have thrown it out, or opened something over it: what was opened last lies on top. And a page that opens a
+  // modal dialog makes everything outside of it dead to the person's hand, what lies on top of it too. So a word to press
+  // is inside of the dialog for as long as that is open.
+  function place(raise) {
+    const { host, line, root } = ui;
+    const home = (!line.hidden && modal()) || document.documentElement;
+    if (host.parentNode !== home) home.append(host);
+    unzoom();
+    if (!host.showPopover) return;
+    const open = () => host.matches(":popover-open");
+    if (raise && open() && !root.activeElement) host.hidePopover(); // not from under the person's keyboard
+    if (!open()) host.showPopover();
+  }
+
+  // A page can enlarge itself, and what is drawn in it too, while every place here is one in the window: so a hundred has to
+  // measure a hundred. Measured and not asked for, because not every Safari counts boxes on such a page the same way.
+  function unzoom() {
+    const { all } = ui;
+    all.style.zoom = "";
+    const { width } = all.getBoundingClientRect();
+    if (width) all.style.zoom = 100 / width;
+  }
+
+  // The dialog that was opened last. Its backdrop covers the page, so it is what lies in the corner.
+  function modal() {
+    const is = (node) => node.localName === "dialog" && node.matches(":modal");
+    let node = document.elementFromPoint(1, 1);
+    for (let inner; (inner = node?.shadowRoot?.elementFromPoint(1, 1)) && inner !== node;) node = inner;
+    for (; node; node = node.assignedSlot || node.parentNode || node.host) if (is(node)) return node;
+    return [...document.querySelectorAll("dialog[open]")].filter(is).pop();
+  }
+
+  // Such a dialog opens, closes or is thrown out while the question stands. A page that will not have the drawing in it
+  // wins: it is put back once for each order.
+  const watch = new MutationObserver((changes) => {
+    if (!ui || ui.line.hidden) return;
+    if (!ui.host.isConnected) {
+      if (ui.saved) return;
+      ui.saved = true;
+    } else if (!changes.some((change) => change.type === "attributes")) return;
+    place();
+  });
+
   function remove() {
     clearTimeout(timer);
+    watch.disconnect();
+    for (const type of TOUCHES) removeEventListener(type, touched, { capture: true });
+    for (const type of KEYS) removeEventListener(type, keyed, { capture: true });
     removeEventListener("mousemove", stepAside, { capture: true });
     removeEventListener("keydown", stepAsideForWords, { capture: true });
     removeEventListener("resize", settle);
@@ -190,7 +238,10 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     return width > 0 && height > 0 && getComputedStyle(element).visibility !== "hidden";
   }
 
-  function aim(element, how) {
+  const inside = ({ left, top, right, bottom }) => top >= 0 && left >= 0 && bottom <= room().height && right <= room().width;
+
+  // `still`: the page stays as the person has it.
+  function aim(element, how, still) {
     const { width, height } = room();
     let box = element.getBoundingClientRect();
     const writing = how === "write";
@@ -198,7 +249,7 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     const cramped = writing && state === "waiting" && box.height < 64 && height - box.bottom < UNDER;
     // As the click will do it, and at once: the pointer must not chase a page that glides.
     if (!writing && typeof bringIntoReach === "function") box = bringIntoReach(element);
-    else if (cramped || box.top < 0 || box.left < 0 || box.bottom > height || box.right > width) {
+    else if (!still && (cramped || !inside(box))) {
       element.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
       box = element.getBoundingClientRect();
     }
@@ -291,6 +342,24 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
 
   const dim = () => ui.me.classList.toggle("faint", Boolean(mouse) && within(ui.boxes.me, mouse.x, mouse.y));
 
+  // The word is an answer to the agent and no click on the page. A page with a window of its own closes it at a click beside
+  // it, or swallows every such click, so the press is taken here, before the page hears of it.
+  function touched(event) {
+    if (!ui || !event.composedPath().includes(ui.host)) return;
+    event.stopImmediatePropagation();
+    if (event.type === "click" && event.isTrusted) ui.go?.();
+  }
+
+  // Return and the space bar press the word too, and a page may have a use of its own for them. By the time the key comes
+  // up the word can be gone, so that is known by the key that went down on it.
+  let held = "";
+  function keyed(event) {
+    const up = event.type === "keyup";
+    const ours = up ? event.key === held : ["Enter", " "].includes(event.key) && event.composedPath().includes(ui?.host);
+    held = ours && !up ? event.key : "";
+    if (ours) event.stopImmediatePropagation();
+  }
+
   // The pointer and the sentence never hide what the person's own mouse goes to. Events an agent makes are not trusted ones.
   function stepAside(event) {
     if (!event.isTrusted || !ui) return;
@@ -309,6 +378,7 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
 
   function settle() {
     if (!ui || !at) return;
+    unzoom();
     const { width, height } = room();
     put({ x: clamp(at.x, 3, width - 6), y: clamp(at.y, 3, height - 6) });
     measure();
@@ -369,7 +439,9 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
       const word = document.createElement("button");
       word.type = "button";
       word.textContent = says.go;
-      word.addEventListener("click", (event) => { if (event.isTrusted) void goOn(says, word); });
+      // A click that was meant for the page, or for the question before this one, is no answer.
+      const since = Date.now();
+      ui.go = () => { if (!word.disabled && Date.now() - since >= STEADY_MS) void goOn(says, word); };
       const then = make("span", "then"); // kept together at the end of a line
       then.append(`${says.when} `, word);
       parts.push(" ", then);
@@ -377,6 +449,8 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     const arriving = line.hidden;
     line.replaceChildren(...parts);
     line.hidden = false;
+    place();
+    watch.observe(document, { subtree: true, childList: true, attributeFilter: ["open"] });
     measure();
     if (arriving && !calm()) {
       line.animate([{ opacity: 0, transform: "translateY(-10px)" }, { opacity: 1, transform: "none" }],
@@ -397,11 +471,12 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     }
     if (!sent?.ok) {
       word.disabled = false;
-      if (!ui.line.contains(word.sorry)) word.before(word.sorry = sentence(says.failed), " ");
+      if (!word.sorry) ui.line.append(make("br"), word.sorry = sentence(says.failed)); // the words and what to press stay one sentence
       return measure();
     }
     ui.line.replaceChildren(sentence(says.going));
     ui.said = "";
+    ui.go = null;
     measure();
     state = "working";
     dim();
@@ -413,6 +488,9 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
   function hush() {
     ui.line.hidden = true;
     ui.line.classList.remove("faint");
+    ui.go = null;
+    watch.disconnect();
+    place();
     measure();
   }
 
@@ -421,7 +499,10 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
   function stay() {
     clearTimeout(timer);
     ui.me.classList.toggle("hollow", state === "stopped");
-    if (state === "waiting") return;
+    if (state === "waiting") {
+      timer = setTimeout(() => { state = "working"; void leave(); }, ASKED_MS);
+      return;
+    }
     timer = setTimeout(() => {
       if (state === "stopped") return void leave();
       ui.me.classList.add("hollow");
@@ -443,11 +524,18 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     if (order.state) state = order.state;
     if (order.state && state !== "waiting") dim();
     stay();
-    if (order.says && state === "waiting") say(order.says);
-    else if (order.state && !ui.line.hidden) hush();
+    // An agent that waits asks again about once a minute, perhaps in better words. The person may have scrolled on to read
+    // by then, so the page stays where it is.
+    let again = false;
+    if (order.says && state === "waiting") {
+      const about = JSON.stringify([order.says.ask || order.says, order.target]);
+      again = !ui.line.hidden && ui.about === about;
+      ui.about = about;
+      say(order.says);
+    } else if (order.state && !ui.line.hidden) hush();
 
     const things = order.do === "point" || arriving ? find(order.target) : [];
-    if (!things.length) {
+    if (!things.length || (again && !inside(things[0].getBoundingClientRect()))) {
       if (at) hang(at); // the name may be another one now
       else {
         put(restingPlace(order.from || before));
@@ -455,10 +543,10 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
       }
       return answer();
     }
-    if (arriving) at = before = null; // it was here all along, and comes in beside the thing it works on
-    await travel(aim(things[0], order.how), at || arriving ? null : order.from);
+    if (arriving && !again) at = before = null; // it was here all along, and comes in beside the thing it works on
+    await travel(aim(things[0], order.how, again), at || arriving ? null : order.from);
     if (!ui) return { drawn: false, seen: false };
-    if (arriving) return answer();
+    if (arriving || again) return answer();
     if (order.how === "write") outline(things);
     if (order.how === "press" || order.how === "twice") {
       press(order.how === "twice" ? 2 : 1);
@@ -523,9 +611,8 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     if (!(document.documentElement instanceof HTMLElement)) return nothing; // an SVG or XML file
     if (document.visibilityState !== "visible" || away) {
       if (!kept) document.addEventListener("visibilitychange", whenLookedAt);
-      // A question stays open while the agent looks at the page again and again.
-      const open = kept?.order.state === "waiting" && !order.state ? { state: "waiting", says: kept.order.says } : {};
-      kept = { order: { ...order, ...open }, since: Date.now() };
+      // A question stays open, and at its place, while the agent looks at the page again and again.
+      kept = { order: kept?.order.state === "waiting" && !order.state ? kept.order : order, since: Date.now() };
       if (ui) ui.all.hidden = true;
       return nothing;
     }
