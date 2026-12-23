@@ -144,6 +144,15 @@ test("so is one that is closed while its page is still to answer", async (t) => 
   assert.match((await answer).error, /no record of that receipt/);
 });
 
+test("a page is asked again when Safari has lost its answer", async (t) => {
+  const { safari, open, renew } = await lab(t, { tune: { _ANSWER_MS: 60 } });
+  const a = await open("A", "https://shop.example/cart");
+  let asked = 0;
+  safari.loses = (call) => (call === "scripting.executeScript" && !asked++ ? "answer" : undefined);
+  await renew();
+  assert.equal(page(await a.send("read_page")), "https://shop.example/cart");
+});
+
 test("the page is written down once, and no command writes", async (t) => {
   const { safari, open, tabAt, loads } = await lab(t);
   const a = await open("A", "https://shop.example/cart");

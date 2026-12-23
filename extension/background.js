@@ -4129,8 +4129,8 @@ async function _findAgain(tabs, digests) {
     if (asked.has(tab)) return;
     asked.add(tab);
     open++;
-    const [page] = await browser.scripting.executeScript({ target: { tabId: tab.id }, func: () => 0 })
-      .catch(() => browser.tabs.get(tab.id).then(() => [], () => [{}])); // Safari lets nobody in just now, or it is closed
+    const [page] = await _ask(() => browser.scripting.executeScript({ target: { tabId: tab.id }, func: () => 0 }))
+      .catch(() => _ask(() => browser.tabs.get(tab.id)).then(() => [], () => [{}])); // Safari lets nobody in just now, or it is closed
     if (!page) return;
     const record = [...missed.values()].find((one) => one.documentId === page.documentId);
     if (record && missed === _missedReceipts && !_tokenByTabId.has(tab.id)) {
