@@ -974,6 +974,24 @@ test("trouble is told when a call waited twenty seconds for an extension that di
   assert.deepEqual(kinds(w), []);
 });
 
+test("whoever watches hears at once that the extension is back, and not when the watch is over", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_766_400_000_000 });
+  const w = world({ profile: "Work", now: () => Date.now(), bridge: { host: true, ready: false, present: false, generation: 0, refused: false } });
+  const call = assert.rejects(w.tool("safari_new_tab", () => waitForExtension(w, 8000))({}, {}), /Extension not connected/);
+  await tick(t, 25_000, 50);
+  await call;
+  const { body: before } = await press(w, "GET /control/v1/status");
+  assert.equal(before.state, "trouble");
+  let after = null;
+  void press(w, `GET /control/v1/watch/${before.rev}`).then((reply) => { after = reply.body; });
+  await tick(t, 500, 50);
+  assert.equal(after, null);
+  w.bridge.present = w.bridge.ready = true;
+  w.control.extensionIsBack();
+  await tick(t, 500, 50);
+  assert.equal(after?.trouble, null, "the popup in which the person pressed \"connect them again\" would say that it failed");
+});
+
 test("a command that another process sent through this one waits like a call of its own", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_766_400_000_000 });
   const w = world({ now: () => Date.now(), bridge: { host: true, ready: true, present: false, generation: 1, refused: false } });

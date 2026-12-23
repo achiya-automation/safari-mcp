@@ -889,8 +889,10 @@ export function createControl(deps) {
 
   // The extension is back after a sleep, and it may be a new script that knows no page any more. So every open question is
   // told again as well: the person who was asked to sign in is on another page by now. Where it still stands, nothing changes.
+  // And who watches hears of it: the popup in which "connect them again" was pressed says so by itself.
   function extensionIsBack() {
     setImmediate(() => {
+      changed(true);
       for (const { receipt, session } of jobs.openAsks()) if (receipt) untold.set(newest(receipt), { receipt, sessionId: session });
       tellUntold();
     });
