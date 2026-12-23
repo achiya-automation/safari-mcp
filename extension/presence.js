@@ -22,6 +22,7 @@
   const ARROW = "M0 0v16.4l3.8-3.6 2.6 6.1 3-1.3-2.6-5.9h5.6z";
   // The agent's name in a sentence comes between these two, and is drawn as its tag: the same one as in the popover.
   const NAME = /\uE000([^\uE001]*)\uE001/;
+  const TOUCHES = ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "dblclick"];
 
   // The page's own rules reach an element of the page, and `!important` inside the shadow tree is what outranks them.
   const CSS = `
@@ -117,24 +118,55 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
       line.setAttribute("role", "status");
       line.hidden = true;
       ui = { host, root, all, rings, x, y, me, wave, arrow: arrow(me, "arrow"), tag: make("b", "tag", me), line, said: "", boxes: {} };
+      for (const type of TOUCHES) addEventListener(type, touched, { capture: true });
       addEventListener("mousemove", stepAside, { capture: true, passive: true });
       addEventListener("keydown", stepAsideForWords, { capture: true, passive: true });
       addEventListener("resize", settle, { passive: true });
       addEventListener("pagehide", remove);
     }
-    // The page may have thrown it out, or opened a dialog over it: what was opened last lies on top.
-    if (!ui.host.isConnected) document.documentElement.append(ui.host);
-    if (ui.host.showPopover) {
-      const open = () => ui.host.matches(":popover-open");
-      if (open() && !ui.root.activeElement) ui.host.hidePopover(); // not from under the person's keyboard
-      if (!open()) ui.host.showPopover();
-    }
+    ui.saved = false;
+    place(true);
     ui.all.hidden = false;
     return ui;
   }
 
+  // The page may have thrown it out, or opened something over it: what was opened last lies on top. And a page that opens a
+  // modal dialog makes everything outside of it dead to the person's hand, what lies on top of it too. So a word to press
+  // is inside of the dialog for as long as that is open.
+  function place(raise) {
+    const { host, line, root } = ui;
+    const home = (!line.hidden && modal()) || document.documentElement;
+    if (host.parentNode !== home) home.append(host);
+    if (!host.showPopover) return;
+    const open = () => host.matches(":popover-open");
+    if (raise && open() && !root.activeElement) host.hidePopover(); // not from under the person's keyboard
+    if (!open()) host.showPopover();
+  }
+
+  // The dialog that was opened last. Its backdrop covers the page, so it is what lies in the corner.
+  function modal() {
+    const is = (node) => node.localName === "dialog" && node.matches(":modal");
+    let node = document.elementFromPoint(1, 1);
+    for (let inner; (inner = node?.shadowRoot?.elementFromPoint(1, 1)) && inner !== node;) node = inner;
+    for (; node; node = node.assignedSlot || node.parentNode || node.host) if (is(node)) return node;
+    return [...document.querySelectorAll("dialog[open]")].filter(is).pop();
+  }
+
+  // Such a dialog opens, closes or is thrown out while the question stands. A page that will not have the drawing in it
+  // wins: it is put back once for each order.
+  const watch = new MutationObserver((changes) => {
+    if (!ui || ui.line.hidden) return;
+    if (!ui.host.isConnected) {
+      if (ui.saved) return;
+      ui.saved = true;
+    } else if (!changes.some((change) => change.type === "attributes")) return;
+    place();
+  });
+
   function remove() {
     clearTimeout(timer);
+    watch.disconnect();
+    for (const type of TOUCHES) removeEventListener(type, touched, { capture: true });
     removeEventListener("mousemove", stepAside, { capture: true });
     removeEventListener("keydown", stepAsideForWords, { capture: true });
     removeEventListener("resize", settle);
@@ -291,6 +323,14 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
 
   const dim = () => ui.me.classList.toggle("faint", Boolean(mouse) && within(ui.boxes.me, mouse.x, mouse.y));
 
+  // The word is an answer to the agent and no click on the page. A page with a window of its own closes it at a click beside
+  // it, or swallows every such click, so the press is taken here, before the page hears of it.
+  function touched(event) {
+    if (!ui || !event.composedPath().includes(ui.host)) return;
+    event.stopImmediatePropagation();
+    if (event.type === "click" && event.isTrusted) ui.go?.();
+  }
+
   // The pointer and the sentence never hide what the person's own mouse goes to. Events an agent makes are not trusted ones.
   function stepAside(event) {
     if (!event.isTrusted || !ui) return;
@@ -369,7 +409,7 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
       const word = document.createElement("button");
       word.type = "button";
       word.textContent = says.go;
-      word.addEventListener("click", (event) => { if (event.isTrusted) void goOn(says, word); });
+      ui.go = () => { if (!word.disabled) void goOn(says, word); };
       const then = make("span", "then"); // kept together at the end of a line
       then.append(`${says.when} `, word);
       parts.push(" ", then);
@@ -377,6 +417,8 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     const arriving = line.hidden;
     line.replaceChildren(...parts);
     line.hidden = false;
+    place();
+    watch.observe(document, { subtree: true, childList: true, attributeFilter: ["open"] });
     measure();
     if (arriving && !calm()) {
       line.animate([{ opacity: 0, transform: "translateY(-10px)" }, { opacity: 1, transform: "none" }],
@@ -402,6 +444,7 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     }
     ui.line.replaceChildren(sentence(says.going));
     ui.said = "";
+    ui.go = null;
     measure();
     state = "working";
     dim();
@@ -413,6 +456,9 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
   function hush() {
     ui.line.hidden = true;
     ui.line.classList.remove("faint");
+    ui.go = null;
+    watch.disconnect();
+    place();
     measure();
   }
 
