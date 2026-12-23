@@ -6609,7 +6609,8 @@ export function refSelector(ref) {
 // Execute multiple safari.js operations in a single tool call
 // Avoids round-trip overhead of calling tools one by one
 // script is a JSON array of steps: [{action: "navigate", args: {url: "..."}}, {action: "click", args: {selector: "..."}}, ...]
-export async function runScript({ steps, onStep, actions: overrides = {} }) {
+// `redact(action, result)` masks what a step's tool masks.
+export async function runScript({ steps, onStep, actions: overrides = {}, redact = (_action, result) => result }) {
   const results = [];
   for (const step of steps) {
     const { action, args = {} } = step;
@@ -6649,7 +6650,8 @@ export async function runScript({ steps, onStep, actions: overrides = {} }) {
         results.push({ action, error: `Unknown action: ${action}` });
         continue;
       }
-      const result = await fn(args);
+      // Masked before the cut: an address that the cut went through was no longer seen as one, and came out in clear.
+      const result = redact(action, await fn(args));
       results.push({ action, result: typeof result === "string" ? result.substring(0, 2000) : result });
     } catch (err) {
       results.push({ action, error: err.message });

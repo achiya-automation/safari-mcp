@@ -134,8 +134,9 @@ function _redactLink(href) {
   return masked.startsWith(base) && masked !== base + href ? masked.slice(base.length) : href;
 }
 
-const _LINK_ATTR = / (href|src)="([^"]*)"/g;
-const _LINK_FIELD = /"(href|src)":"((?:[^"\\]|\\.)*)"/g;
+// A text that was cut short may end in the middle of an address: that one has no closing quote.
+const _LINK_ATTR = / (href|src)="([^"]*)("|$)/g;
+const _LINK_FIELD = /"(href|src)":"((?:[^"\\]|\\.)*)("|$)/g;
 
 /**
  * A snapshot (markup, or the accessibility tree's JSON) with the secret parts of every link and
@@ -143,16 +144,16 @@ const _LINK_FIELD = /"(href|src)":"((?:[^"\\]|\\.)*)"/g;
  */
 export function redactLinks(text) {
   if (typeof text !== "string") return text;
-  let out = text.replace(_LINK_ATTR, (whole, name, value) => {
+  let out = text.replace(_LINK_ATTR, (whole, name, value, end) => {
     const masked = _redactLink(value);
-    return masked === value ? whole : ` ${name}="${masked}"`;
+    return masked === value ? whole : ` ${name}="${masked}${end}`;
   });
   if (/^\s*[[{]/.test(out)) {
-    out = out.replace(_LINK_FIELD, (whole, name, encoded) => {
+    out = out.replace(_LINK_FIELD, (whole, name, encoded, end) => {
       let value;
       try { value = JSON.parse(`"${encoded}"`); } catch { return whole; }
       const masked = _redactLink(value);
-      return masked === value ? whole : `"${name}":${JSON.stringify(masked)}`;
+      return masked === value ? whole : `"${name}":"${JSON.stringify(masked).slice(1, -1)}${end}`;
     });
   }
   return out;
@@ -160,15 +161,15 @@ export function redactLinks(text) {
 
 // A key that names a page location, at any depth of a JSON text. A quote inside a JSON string
 // value is always escaped, so the pattern finds only real keys, never page text that mentions
-// "url", and it still works on JSON cut short by a length limit.
-const _URL_FIELD = /"(url|safeUrl|requestedUrl|frame)":"((?:[^"\\]|\\.)*)"/g;
+// "url", and it still works on JSON cut short by a length limit, also in the middle of an address.
+const _URL_FIELD = /"(url|safeUrl|requestedUrl|frame)":"((?:[^"\\]|\\.)*)("|$)/g;
 
 function _redactJsonText(text) {
-  return text.replace(_URL_FIELD, (whole, key, encoded) => {
+  return text.replace(_URL_FIELD, (whole, key, encoded, end) => {
     let value;
     try { value = JSON.parse(`"${encoded}"`); } catch { return whole; }
     const masked = redactUrl(value);
-    return masked === value ? whole : `"${key}":${JSON.stringify(masked)}`;
+    return masked === value ? whole : `"${key}":"${JSON.stringify(masked).slice(1, -1)}${end}`;
   });
 }
 

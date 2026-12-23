@@ -18,6 +18,8 @@
  *      holds for the tab can be one the session never registered, after a redirect during an AppleScript
  *      load.
  *
+ * The former steps answer here too, so this file also holds that an address in a step's answer is masked before it is cut.
+ *
  * Both sides are the real code: the extension's handleCommand preflight, its get_tab_receipt
  * handler, _resolveReceiptTab, _issueTabReceipt, _getReceiptTargetTab and _switchTabForSession
  * over a fake Safari window; index.js's tool handlers inside its wrapper (_runTool), extensionOrFallback
@@ -45,7 +47,7 @@ process.env.HOME = tmpHome;
 const own = await import("../ownership-state.js");
 const { textResult, errorResult } = await import("../response.js");
 const { ACTS_ON_NO_TAB, toolName } = await import("../registry.js");
-const { redactPath, redactUrlFields, redactRequestList } = await import("../url-redact.js");
+const { redactUrl, redactPath, redactUrlFields, redactRequestList, redactLinks } = await import("../url-redact.js");
 const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../text-window.js");
 after(() => rmSync(tmpHome, { recursive: true, force: true }));
 
@@ -296,7 +298,7 @@ function setup(mode) {
   const deps = {
     ...lineStubs, safari, SESSION_ID: "daemon", currentSessionId: () => sid, sessionCtx: new AsyncLocalStorage(), ACTS_ON_NO_TAB, toolName,
     process: { env: mode.profile ? { SAFARI_PROFILE: mode.profile } : {} },
-    console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS,
+    console: { error() {} }, textResult, errorResult, redactUrl, redactPath, redactUrlFields, redactRequestList, redactLinks, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS,
     sendToExtension: (type, payload) => extension.send(type, payload),
     _wakeWorker() {}, // the test itself brings the extension back
     _evictOldestTab: async () => null, _trackTab: own._trackTab, _untrackTab: own._untrackTab,
@@ -564,6 +566,29 @@ test("without SAFARI_PROFILE, a tab the batch's own AppleScript load saw redirec
   assert.equal(await outcome(() => server.safari_click({ selector: "#continue", receipt })), CLICKED);
   assert.deepEqual(extension.ran, [{ type: "click", tabId: tab.id, url: LOGIN }]);
   assert.deepEqual(safari.appleScript, ["navigate"]);
+});
+
+test("without SAFARI_PROFILE, a step's answer is masked before it is cut, so no part of an address comes out in clear", async () => {
+  const { server, safari } = setup(MODES[0]);
+  await server.safari_new_tab({ url: SHOP });
+  const secret = "MadeUpValue" + "0123456789abcdef".repeat(4);
+  // An address longer than what a step's answer may hold, as a sign-in leaves behind it.
+  const long = `https://shop.example/cb#code=${secret}&id_token=${"eyJhbGciOi".repeat(250)}&state=${secret}`;
+  assert.ok(long.length > 2000);
+  safari.does.analyzePage = async () => JSON.stringify({ title: "Signed in", url: long, headings: [] });
+  // Links with a token each. The first name moves them all along, so that some of the cuts fall inside a token.
+  safari.does.getAccessibilityTree = async ({ maxDepth }) => JSON.stringify({ role: "list", name: "x".repeat(20 * maxDepth), children: Array.from({ length: 60 }, (_, n) => ({ role: "link", href: `https://shop.example/vote?id=${n}&auth=${secret}` })) });
+  const { steps } = runScriptSchema.parse({ steps: [
+    { action: "analyzePage", args: {} },
+    ...[1, 2, 3, 4, 5, 6, 7].map((maxDepth) => ({ action: "getAccessibilityTree", args: { maxDepth } })),
+  ] });
+  const answers = json(await server.safari_run_script({ steps }));
+  assert.equal(answers.length, steps.length);
+  assert.match(answers[0].result, /^\{"title":"Signed in","url":"https:\/\/shop\.example\/cb#code=\[redacted\]/);
+  for (const { action, result } of answers) {
+    assert.ok(result.length <= 2000, `${action} answered ${result.length} characters`);
+    assert.doesNotMatch(result, /MadeUpValue|eyJhbGciOi/, `${action} showed a part of an address`);
+  }
 });
 
 test("without SAFARI_PROFILE, safari_navigate hands back the fresh receipt it promises when it takes the tab to another origin", async () => {

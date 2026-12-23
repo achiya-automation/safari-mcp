@@ -86,6 +86,9 @@ test("redactUrlFields masks every page location in a result, at any depth, also 
   // read_page text cut by its length limit is no longer JSON; its url still comes first.
   const cut = '{"title":"t","url":"https://x.com/cb?code=4/0AY&scope=e","text":"cut sho';
   assert.equal(redactUrlFields(cut), '{"title":"t","url":"https://x.com/cb?code=[redacted]&scope=e","text":"cut sho');
+  // The cut may go through the address itself.
+  assert.equal(redactUrlFields('{"title":"t","url":"https://x.com/cb?scope=e&code=4/0AYx7'), '{"title":"t","url":"https://x.com/cb?scope=e&code=[redacted]');
+  assert.equal(redactUrlFields('{"title":"t","url":"https://x.com/cb?scope=e'), '{"title":"t","url":"https://x.com/cb?scope=e');
   const frames = redactUrlFields([{ frameId: 0, url: "https://x.com/sign/kq7Hd93LxPz0aWv2Rt5m" }, { frameId: 1, url: "https://ok.com/x" }]);
   assert.deepEqual(frames, [{ frameId: 0, url: "https://x.com/sign/[redacted]" }, { frameId: 1, url: "https://ok.com/x" }]);
   assert.equal(redactUrlFields({ action: "navigate", result: { url: "https://a.com/?token=1" } }).result.url, "https://a.com/?token=[redacted]");
@@ -155,7 +158,7 @@ test("every tool that reports where a tab is masks the URL before answering", ()
 
 test("a step of safari_run_script masks what its tool masks", () => {
   const src = readFileSync(new URL("../index.js", import.meta.url), "utf8");
-  const part = src.slice(src.indexOf("const _PAGE_URL_STEPS"), src.indexOf("// The legacy runScript answers with JSON text"));
+  const part = src.slice(src.indexOf("const _PAGE_URL_STEPS"), src.indexOf("// Tab-ownership assertion"));
   const step = new Function("redactUrl", "redactUrlFields", "redactLinks", `${part}\nreturn _redactStepResult;`)(redactUrl, redactUrlFields, redactLinks);
   const secret = "https://example.com/home?page=2&access_token=ya29";
   const masked = "https://example.com/home?page=2&access_token=[redacted]";
@@ -205,6 +208,12 @@ test("a snapshot's ordinary links come back exactly as they were", () => {
   ].join("\n");
   assert.equal(redactLinks(snapshot), snapshot);
   assert.equal(redactLinks(undefined), undefined);
+});
+
+test("a link that a cut went through is masked as well", () => {
+  assert.equal(redactLinks(`<a ref="1_1" href="/x">x</a><a ref="1_2" href="/vote?id=1&amp;auth=${HN_AUTH.slice(0, 30)}`), '<a ref="1_1" href="/x">x</a><a ref="1_2" href="/vote?id=1&amp;auth=[redacted]');
+  assert.equal(redactLinks(`{"role":"a","href":"https://news.ycombinator.com/vote?id=1&auth=${HN_AUTH.slice(0, 30)}`), '{"role":"a","href":"https://news.ycombinator.com/vote?id=1&auth=[redacted]');
+  assert.equal(redactLinks('{"role":"a","href":"https://example.com/how-to'), '{"role":"a","href":"https://example.com/how-to');
 });
 
 test("the accessibility tree's JSON has its href and src masked, and its text kept", () => {

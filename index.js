@@ -3502,15 +3502,6 @@ function _redactStepResult(action, result) {
   if (action === "click" && typeof result === "string") return result.replace(/^(Navigated to: )(\S+)/, (_, lead, url) => lead + redactUrl(url));
   return _PAGE_URL_STEPS.has(action) ? redactUrlFields(result) : result;
 }
-// The legacy runScript answers with JSON text: [{action, result}…].
-function _redactScriptSteps(text) {
-  let steps;
-  try { steps = JSON.parse(text); } catch { return text; }
-  if (!Array.isArray(steps)) return text;
-  return JSON.stringify(steps.map((step) => step && step.result !== undefined
-    ? { ...step, result: _redactStepResult(step.action, step.result) }
-    : step));
-}
 
 // Tab-ownership assertion — shared by extensionOrFallback AND the tools that bypass it
 // (safari_run_script, native_*). Throws if the operation would land on a tab this MCP
@@ -5977,7 +5968,7 @@ server.tool(
       // No receipt names the tab that these steps work in, so its page is asked where it is.
       const atTheWall = (action, stepArgs) => extra?.wall?.tool(action, stepArgs, () => safari.runJSQuick("location.href"));
       const beforeStep = (action, stepArgs) => { onStep(action, stepArgs); return atTheWall(action, stepArgs); };
-      return textResult(_redactScriptSteps(await safari.runScript({ steps, onStep: beforeStep, actions })));
+      return textResult(await safari.runScript({ steps, onStep: beforeStep, actions, redact: _redactStepResult }));
     }
 
     // Keep every step in one MCP request/session and route it through
@@ -5997,11 +5988,12 @@ server.tool(
         if (asked) await asked;
         const result = await _runExtensionBatchAction(step.action, step.args || {});
         const semanticFailure = _isBatchSemanticFailure(result, step.action);
+        const told = _redactStepResult(step.action, result);
         if (semanticFailure && stopOnSemanticMiss.has(step.action)) {
-          results.push({ action: step.action, error: result });
+          results.push({ action: step.action, error: told });
           break;
         }
-        results.push({ action: step.action, result: _redactStepResult(step.action, result) });
+        results.push({ action: step.action, result: told });
       } catch (err) {
         results.push({ action: step.action, error: err?.message || String(err) });
         break;
