@@ -49,6 +49,8 @@ const extensionParts = [
   between(background, "const _readOnlyCommands = new Set([", "\n]);") + "\n]);",
   between(background, "const _NO_PAGE_YET = ", "\nconst _PAGE_COMES_MS"),
   between(background, "const _NEEDS_NO_PAGE = new Set([", "\n]);") + "\n]);",
+  between(background, "const _hadPage = ", "\n"),
+  between(background, "const _hasPage = ", "\n"),
 ].join("\n");
 const preflight = between(background, "  // Receipt-based targeting depends on durable ownership state", "\n  switch (type) {");
 const getTabReceiptCase = between(background, '    case "get_tab_receipt": {', "\n\n    // Which WINDOW holds");

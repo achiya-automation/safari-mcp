@@ -96,6 +96,8 @@ const extensionParts = [
   between(background, "const _readOnlyCommands = new Set([", "\n]);") + "\n]);",
   between(background, "const _NO_PAGE_YET = ", "\nconst _PAGE_COMES_MS"),
   between(background, "const _NEEDS_NO_PAGE = new Set([", "\n]);") + "\n]);",
+  between(background, "const _hadPage = ", "\n"),
+  between(background, "const _hasPage = ", "\n"),
   "const _isKnownAsSafarisOwn = () => false;", // test/extension-no-page.test.mjs
   between(background, "async function _getReceiptTargetTab(", "\nasync function getTargetTab("),
   between(background, "async function _switchTabForSession(", "\nlet _enabled = true;"),
