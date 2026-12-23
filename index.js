@@ -3161,11 +3161,11 @@ function _isBatchSemanticFailure(result, tool) {
   if (result && typeof result === "object") return result.ok === false;
   if (typeof result !== "string") return false;
   // A form answers with a line for each of its fields. In any other answer a later line is the page's own, such as the text
-  // of the button that was pressed.
-  const lines = /^(?:safari_fill_form|fillForm)$/.test(tool) ? result.split("\n") : [result.trimStart().split("\n")[0]];
+  // of the button that was pressed. A tool that answers in JSON says it as the error with which that begins.
+  const lines = /^(?:safari_fill_form|fillForm)$/.test(tool) ? result.split("\n") : [result.trimStart().split("\n")[0].replace(/^\{"error":"/, "")];
   const words = [
     // What it was to work on is not there.
-    /^\s*(?:\{"error":")?(?:(?:Element|Tab|Text|Source|Target) not found|Not found|No click target|No (?:focused )?element|No code editor found|TIMEOUT)\b/i,
+    /^\s*(?:(?:Element|Tab|Text|Source|Target) not found|Not found|No click target|No (?:focused )?element|No code editor found|TIMEOUT)\b/i,
     // It is there, and cannot be used.
     /^\s*(?:Element (?:not visible|is DISABLED|is not fillable)|ERROR: Closure)\b/i,
     // It took nothing, or shows something else than it was given.

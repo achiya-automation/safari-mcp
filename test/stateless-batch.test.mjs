@@ -104,7 +104,11 @@ test("an answer that says that nothing was done, or not all of it, stops a batch
     "Content click failed: el.click is not a function",
     "NO PREVIEW \u2014 the page never showed the file. Uploaded: a.png (1 KB, verified 1 file(s))",
     "TIMEOUT after 800ms waiting for selector: #done",
-  ]) assert.equal(failed(said, "safari_click"), true, JSON.stringify(said));
+  ]) {
+    assert.equal(failed(said, "safari_click"), true, JSON.stringify(said));
+    // A tool that presses and waits says the same words in its JSON.
+    if (typeof said === "string") assert.equal(failed(JSON.stringify({ error: said }), "safari_click_and_wait"), true, `{"error": ${said}}`);
+  }
   for (const said of [
     'Selected: "Nothing was chosen" (index 2)',
     "Filled the editor: 5 chars",
@@ -112,6 +116,7 @@ test("an answer that says that nothing was done, or not all of it, stops a batch
     "Nothing was recorded in this page yet. Recording starts now.",
     "Nothing was deleted: the page's scripts see no cookie. HttpOnly cookies are hidden from scripts, and stay.",
     "Deleted 2 cookies: a, b",
+    '{"title":"Not found","url":"https://shop.test/","clicked":"BUTTON \\"Element not visible\\""}',
   ]) assert.equal(failed(said, "safari_click"), false, said);
 });
 
