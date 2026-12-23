@@ -3434,6 +3434,7 @@ export async function verifyState({ selector, expected, ref }) {
     `(function(){
       ${PAGE_FIELD_JS}
       ${PAGE_EDITOR_TEXT_JS}
+      ${PAGE_CHOOSE_JS}
       var el = document.querySelector('${sel}');
       if (!el && window.mcpQuerySelectorDeep) el = window.mcpQuerySelectorDeep('${sel}');
       if (!el) return JSON.stringify({ match: false, mode: 'not-found', actual: '', expected: '${exp}' });
@@ -3507,7 +3508,20 @@ export async function verifyState({ selector, expected, ref }) {
       var actualVal = String(el.value);
       var match = actualVal === expected;
       // Of a field that holds a secret, not even the place where a guess goes wrong
-      var hint = __mcpValue(el, 'x') === 'x' ? textDiff(expected, actualVal, true) : '';
+      var open = __mcpValue(el, 'x') === 'x';
+      var hint = open ? textDiff(expected, actualVal, true) : '';
+      // A list is chosen from by the words it shows. A stand-in with its options is asked in the same way, so nothing moves
+      // on the page: the words hold when the option they name says and sends what the chosen one does
+      var chosen = el.tagName === 'SELECT' && el.options[el.selectedIndex];
+      if (chosen && expected && !match) {
+        var none = function(){};
+        var asked = { tagName: 'SELECT', options: el.options, selectedIndex: -1, matches: none, focus: none, closest: none, dispatchEvent: none };
+        __mcpChooseOption(asked, expected);
+        var meant = el.options[asked.selectedIndex];
+        var says = function(o){ return (o.label || o.text || '').replace(/\\s+/g, ' ').trim(); };
+        match = !!meant && meant.value === actualVal && says(meant) === says(chosen);
+        hint = match || !open ? '' : 'The list shows ' + JSON.stringify(says(chosen).substring(0, 60)) + ', which sends ' + JSON.stringify(actualVal.substring(0, 60)) + '.';
+      }
       // Detect React store/_valueTracker mismatch — common Featured.com / Next.js RSC bug
       if (!match && el._valueTracker && typeof el._valueTracker.getValue === 'function') {
         var tracked = el._valueTracker.getValue();

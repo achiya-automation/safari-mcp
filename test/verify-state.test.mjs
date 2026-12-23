@@ -184,6 +184,32 @@ test("an ordinary field is compared in full, character by character", async () =
   assert.deepEqual([spaced.match, spaced.hint], [false, "Only white space differs, from character 3."]);
 });
 
+test("a list holds the option its words name, as safari_fill understands them", async () => {
+  const list = (chosen, more = "") => `<select id="editor"${more}><option value="">Choose</option>${
+    [["IL", "Israel"], ["GB", "United\n Kingdom"], ["US", "United States (+1)"]].map(([value, words]) =>
+      `<option value="${value}"${value === chosen ? " selected" : ""}>${words}</option>`).join("")}</select>`;
+  const heard = [];
+  const give = (el) => {
+    for (const type of ["focus", "input", "change", "blur", "focusout"]) el.addEventListener(type, () => heard.push(type));
+  };
+  for (const [chosen, expected] of [["IL", "Israel"], ["IL", "IL"], ["GB", "United Kingdom"], ["US", "United States"], ["", ""]]) {
+    const { match, mode, actual, hint } = await held(list(chosen), { expected, give });
+    assert.deepEqual([match, mode, actual, hint], [true, "input", chosen, ""], expected);
+  }
+  const other = await held(list("GB"), { expected: "Israel", give });
+  assert.deepEqual([other.match, other.actual, other.hint], [false, "GB", 'The list shows "United Kingdom", which sends "GB".']);
+  assert.equal((await held(list("GB"), { expected: "United", give })).match, false, "two options have this word, so it names neither");
+  assert.equal((await held(list("GB"), { expected: "", give })).match, false);
+  assert.deepEqual(heard, [], "a question chooses nothing");
+  // The usual countries stand on top and once more below, and a list may send the same for two different answers
+  const twice = '<select id="editor"><option value="IL">Israel</option><option value="0">None</option><option value="IL" selected>Israel</option>';
+  assert.equal((await held(`${twice}</select>`, { expected: "Israel" })).match, true);
+  const alike = await held(`${twice}<option value="0" selected>Not said</option></select>`, { expected: "None" });
+  assert.deepEqual([alike.match, alike.hint], [false, 'The list shows "Not said", which sends "0".']);
+  const card = await held(list("GB", ' autocomplete="cc-type"'), { expected: "Israel" });
+  assert.deepEqual([card.match, card.actual, card.hint], [false, "[redacted 2 chars]", ""]);
+});
+
 test("an input of a page made with Closure is read as an input", async () => {
   const answer = await held('<input id="editor" value="Dana">', { expected: "Dana", give: (el) => { el.closure_uid_abc = 1; } });
   assert.deepEqual([answer.match, answer.mode, answer.actual], [true, "input", "Dana"]);
