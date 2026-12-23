@@ -838,9 +838,15 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const tabId = sender?.tab?.id;
     const ask = String(msg.ask || "");
     if (!Number.isInteger(tabId) || sender.frameId > 0 || !/^[a-z][0-9a-z]{1,12}$/.test(ask)) return false;
-    return _hydrateOwnedTabs().catch(() => {})
-      .then(() => _tokenByTabId.has(tabId) && typeof Face !== "undefined" && Face.answered(ask))
-      .then((done) => (done === "over" ? { ok: false, over: true } : { ok: Boolean(done) }), () => ({ ok: false }));
+    return _hydrateOwnedTabs().catch(() => {}).then(async () => {
+      if (!_tokenByTabId.has(tabId) || typeof Face === "undefined") return { ok: false };
+      // From here on the page itself says that the agent goes on. A status that has the question no more must not clear it.
+      const stood = (await _asksOnPages()).get(tabId)?.ask || "";
+      _noteAsk(tabId, "");
+      const done = await Face.answered(ask).catch(() => false);
+      if (!done) _noteAsk(tabId, stood); // nobody took the word: the question is still open
+      return done === "over" ? { ok: false, over: true } : { ok: Boolean(done) };
+    });
   }
   if (msg.action === "setEnabled") {
     _enabled = msg.enabled;

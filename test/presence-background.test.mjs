@@ -216,16 +216,37 @@ test("in a Hebrew sentence a name in other letters gets a hyphen after the short
 test("the word in the sentence answers the question only from a page an agent works in", async (t) => {
   const made = await lab(t);
   const tab = await made.work("https://shop.example/");
-  made.extension.peek("var answered = []; var Face = { changed() {}, revision() {}, answered: (id) => { answered.push(id); return true; } };");
+  made.extension.peek("var answered = []; var Face = { changed() {}, revision() {}, answered: async (id) => { answered.push(id); return true; } };");
   const press = (sender, ask = "a1b2c") => made.extension.message({ action: "mcpAskDoneV1", ask }, sender);
   assert.deepEqual(plain(await press({ tab: { id: tab.id }, frameId: 0 })), { ok: true });
-  made.extension.peek("Face.answered = () => 'over'");
+  made.extension.peek("Face.answered = async () => 'over'");
   assert.deepEqual(plain(await press({ tab: { id: tab.id }, frameId: 0 })), { ok: false, over: true });
   assert.deepEqual(plain(await press({ tab: { id: made.mine.id }, frameId: 0 })), { ok: false }, "the person's own page");
   for (const [sender, ask] of [[{ tab: { id: tab.id }, frameId: 3 }], [{}], [{ tab: { id: tab.id }, frameId: 0 }, "../x"]]) {
     assert.ok(!(await press(sender, ask))?.ok);
   }
   assert.deepEqual(plain(made.extension.peek("answered")), ["a1b2c"]);
+});
+
+// "Claude goes on." stood for half a second only, in about one of eight answers: a status came before the agent's own word.
+test("what the page says after the person's word is not cleared by a status that has the question no more", async (t) => {
+  const made = await lab(t);
+  const tab = await made.work("https://shop.example/");
+  made.extension.peek("var take, Face = { changed() {}, revision() {}, answered: () => new Promise((done) => { take = done; }) };");
+  const status = () => made.extension.peek(`_endLostAsks(${JSON.stringify({ base: made.bridge.base, status: { asks: [] } })}, Date.now() + 1)`);
+  const gone = () => made.orders(tab.id).filter((one) => one.do === "gone").length;
+  for (const [taken, leaves] of [[true, 0], [false, 1]]) {
+    await tab.send("pointer", { state: "waiting", words: "The code", ask: "a1b2c" });
+    const word = made.extension.message({ action: "mcpAskDoneV1", ask: "a1b2c" }, { tab: { id: tab.id }, frameId: 0 });
+    await until(() => made.extension.peek("typeof take") === "function", "the word on its way");
+    await status();
+    assert.equal(gone(), 0, "while the word is on its way");
+    made.extension.peek(`take(${taken}); take = null`);
+    assert.deepEqual(plain(await word), { ok: taken });
+    await status();
+    if (leaves) await until(() => gone() === leaves, "the question that nobody has any more");
+    assert.equal(gone(), leaves, taken ? "after it" : "nobody took it");
+  }
 });
 
 test("a picture for the agent is taken without the pointer, and the pointer comes back", async (t) => {
