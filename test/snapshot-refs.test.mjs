@@ -421,6 +421,19 @@ test("one of several rows that says something else as a whole is another row, al
   }
 });
 
+test("a search box whose placeholder shows one example after the other keeps its ref, and a field with another label does not", () => {
+  const { document, look, carries } = open('<header><input id="q" type="text" placeholder="Pizza"><button>Search</button></header><label for="f">Street</label><input id="f" placeholder="Main Road 1">');
+  look(3);
+  const [box, field] = document.querySelectorAll("input");
+  const [ref, other] = [box, field].map((el) => el.getAttribute("data-mcp-ref"));
+  for (const example of ["Sushi", "Falafel with salad", ""]) {
+    box.placeholder = example;
+    assert.deepEqual(carries(ref), [box], example);
+  }
+  document.querySelector("label").textContent = "Card holder";
+  assert.deepEqual(carries(other), []);
+});
+
 test("a button that says how many liked it keeps its ref when one more does", () => {
   const { document, look, carries } = open(`<div><p>Hello all</p>${[3, 5, 8].map((n) => `<button>${DRAWN} ${n}</button>`).join("")}</div>`);
   look(3);

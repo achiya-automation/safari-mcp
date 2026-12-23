@@ -354,8 +354,10 @@ export function openRefBook(first, frame) {
         (among, theirs) => among.texts().some((text) => !theirs.says(text)),
         (among, theirs) => among.texts().length > 0 && !among.texts().some((text) => theirs.says(text)),
       ];
-      /* "Play" that is called "Pause" now is still that button. It is another when what stood beside it is gone too, or when it leads elsewhere. */
-      const isToggle = isButton(el) || (el.localName === "a" && was.href === now.href);
+      /* "Play" that is called "Pause" now is still that button. It is another when what stood beside it is gone too, or when it leads elsewhere.
+         And a field that only its placeholder names may show another example there. */
+      const isHinted = isField(el) && page.labelOf(el) === (el.getAttribute("placeholder") || "").trim();
+      const isToggle = isButton(el) || isHinted || (el.localName === "a" && was.href === now.href);
       for (const [place, again] of changed) {
         const [among, theirs] = [othersOf(place, place.list), othersOf(place, now.list)];
         if (isSwapped(said(place), again, among, theirs)) return true;
