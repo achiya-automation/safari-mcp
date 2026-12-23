@@ -81,7 +81,7 @@ function layOut(view) {
   const topmost = function (x, y) {
     return [...this.querySelectorAll("*")].reverse().find((el) => {
       const box = boxOf(el);
-      return x >= box.left && x < box.left + box.width && y >= box.top && y < box.top + box.height;
+      return el.style?.pointerEvents !== "none" && x >= box.left && x < box.left + box.width && y >= box.top && y < box.top + box.height;
     }) || null;
   };
   view.Document.prototype.elementFromPoint = topmost;

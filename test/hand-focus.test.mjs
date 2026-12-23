@@ -121,3 +121,34 @@ test("what is selected in an editor stays so when a button beside it is pressed"
     } finally { lab.close(); }
   }
 });
+
+// The words that say what goes into an editor lie over it and let a press through. Pressed by its words, "Write a post"
+// told the editor that it was left, and a window that writes a post closes on that.
+test("words that let a press through give the focus to what is behind them", () => inEveryWay(
+  `<input id="mail"><input id="city" data-box="10 500 200 30"><span id="words" style="pointer-events: none" data-box="14 504 60 20">Your city</span>`,
+  async (lab, way) => {
+    lab.behind();
+    lab.hears("#mail, #city", "blur", "focus");
+    await enter(lab, way);
+    lab.seen.length = 0;
+    for (const again of [1, 2]) {
+      await lab.run("click", { selector: "#words" });
+      assert.deepEqual(lab.seen, ["blur #mail", "focus #city"], `press ${again}`);
+    }
+  }, WAYS.filter((way) => way !== "AppleScript"))); // which presses nothing that lets a press through
+
+test("a closed web component hears of the focus once, and so does the page around it", async () => {
+  const lab = handLab("a closed shadow root", '<input id="mail"><input id="city">');
+  try {
+    lab.behind();
+    const page = lab.window.document, box = page.querySelector("sealed-box");
+    page.body.insertAdjacentHTML("beforeend", '<input id="out">');
+    lab.hears("input", "blur", "focus");
+    for (const type of ["blur", "focus"]) box.addEventListener(type, () => lab.seen.push(`${type} around`));
+    for (const [selector, ...told] of [["#mail", "focus #mail", "focus around"], ["#city", "blur #mail", "focus #city"], ["#out", "blur #city", "blur around"]]) {
+      lab.seen.length = 0;
+      await lab.run("fill", { selector, value: "x" });
+      assert.deepEqual(lab.seen.sort(), told, selector);
+    }
+  } finally { lab.close(); }
+});

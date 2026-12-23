@@ -235,7 +235,8 @@ function mcpHand(order) {
           // leaves does not, for its field keeps the focus.
           if (type === "focus" || !isTrusted || at.getRootNode().activeElement !== at) told[type].add(at);
         } else if (isTrusted) {
-          if (!told[twin].has(at)) tell(at, new FocusEvent(twin, { composed: true, relatedTarget }));
+          // Around a closed web component its host has been told by the listener out there.
+          if (!told[twin].has(at)) tell(at, new FocusEvent(twin, { composed: !place.host, relatedTarget }));
           told[twin].delete(at);
           if (twin === "blur") told.focus.delete(at);
         }
@@ -282,8 +283,8 @@ function mcpHand(order) {
     const clientX = rect.left + rect.width / 2, clientY = rect.top + rect.height / 2;
     // A real click comes from the deepest thing under the pointer, the label inside the button. Pages that look at where
     // it comes from (Meta's rel=dialog links, the routers of some apps) refuse one that comes from the button itself.
-    let from = topmost(clientX, clientY, page);
-    if (!from || !(from === el || el.contains(from))) from = el;
+    const hit = topmost(clientX, clientY, page);
+    const from = hit && (hit === el || el.contains(hit)) ? hit : el;
     // The link that this click is on, also from inside of it.
     const link = from.closest("a, area") || el.closest("a, area");
 
@@ -309,7 +310,10 @@ function mcpHand(order) {
     // A page that cancels the press keeps the focus where it is: the "Bold" of an editor does, and a menu that opens when
     // its button goes down. After a cancelled "pointerdown" Safari sends the click, but nothing else of the mouse.
     const pressed = pointer("pointerdown", 1, 0.5);
-    if (pressed && mouse("mousedown", 1)) takeFocus(from);
+    // Words over an editor or a field that say what goes there let a press through, and it takes the focus to what is
+    // behind them. Taken from the words, the editor would hear that it was left.
+    const through = hit && getComputedStyle(from).pointerEvents === "none";
+    if (pressed && mouse("mousedown", 1)) takeFocus(through ? hit : from);
     pointer("pointerup");
     if (pressed) mouse("mouseup");
 
@@ -351,7 +355,7 @@ function mcpHand(order) {
     // These take a value in one form only. What has another one Safari drops, and says nothing: a copy of the field shows it.
     const form = {
       date: "a date is written 2026-12-25", time: "a time is written 14:30", "datetime-local": "a date with its time is written 2026-12-25T14:30",
-      number: "a number is written 1000 or 12.5", range: `it goes from ${el.min || 0} to ${el.max || 100}${/\d/.test(el.step) ? " in steps of " + el.step : ""}`, color: "a colour is written #ff8800",
+      number: "a number is written 1000 or 12.5", range: `it goes from ${el.min || 0} to ${el.max || 100}${el.step === "any" ? "" : " in steps of " + (el.step || 1)}`, color: "a colour is written #ff8800",
     }[type];
     const value = form ? given.trim() : given;
     // The setter of the page's own fields is behind any that a framework has put over it.
