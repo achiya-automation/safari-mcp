@@ -303,8 +303,8 @@ export function createControl(deps) {
     ended: (job) => { notices.ended(job, notify()); changed(true); },
     // Not at once: this can come up while the status is made for a reply, and a new command would answer that request too.
     askOver: (page) => { setImmediate(() => void point(page)); },
-    // Safari is known to be closed only when no process of that name runs and its extension is silent too.
-    browser: () => deps.safariSession() || (bridge.present() ? null : ""),
+    // Safari is known to be closed only when the Mac says so and its extension is silent too.
+    browser: () => deps.safariSession() || (deps.safariClosed() && !bridge.present() ? "" : null),
   });
 
   // ---------- paused or not ----------
@@ -468,7 +468,7 @@ export function createControl(deps) {
   }
 
   function noteTrouble(since) {
-    const code = !deps.safariSession() ? "safari_closed" : wasHere() ? "asleep" : bridge.refusedToken() ? "not_paired" : "no_extension";
+    const code = deps.safariClosed() ? "safari_closed" : wasHere() ? "asleep" : bridge.refusedToken() ? "not_paired" : "no_extension";
     trouble = { code, since: trouble?.since ?? since, at: now() };
     changed(true);
   }
@@ -901,7 +901,7 @@ export function createControl(deps) {
   async function extensionReady(timeoutMs, why) {
     const until = now() + timeoutMs;
     const ready = () => bridge.ready() && extensionIsHere();
-    if (!ready() && deps.safariSession()) {
+    if (!ready() && !deps.safariClosed()) {
       deps.wake(why);
       while (!ready() && now() < until) await new Promise((resolve) => { setTimeout(resolve, 200).unref?.(); });
     }

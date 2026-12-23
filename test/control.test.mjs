@@ -172,7 +172,8 @@ function world(options = {}) {
     peerTokenMatches: (value) => value === "peer-token", idleMin: w.idleMin, askHoldMs: w.askHoldMs, watchMs: w.watchMs, now: w.now,
     log: (line) => w.log.push(line),
     openedTabs: () => w.opened, newestReceipt: (receipt) => String(receipt || ""), originOf: (receipt) => w.origins.get(receipt) || null,
-    activeReceipt: () => w.active, sessionKey: () => w.session, safariSession: () => w.safari,
+    activeReceipt: () => w.active, sessionKey: () => w.session, safariSession: () => w.safari || "",
+    safariClosed: () => w.safari === "",
     storedStatuses: async () => { w.reads += 1; if (w.readError) throw w.readError; return w.statuses; },
     bridge: {
       isHost: () => w.bridge.host, ready: () => w.bridge.ready, present: () => w.bridge.present,
@@ -559,6 +560,7 @@ test("trouble: named only after a call waited for an extension that is not there
   };
   for (const [change, code] of [
     [(w) => { w.safari = ""; }, "safari_closed"],
+    [(w) => { w.safari = null; }, "no_extension"], // the Mac did not say whether Safari is open
     [(w) => { w.bridge.refused = true; }, "not_paired"],
     [() => {}, "no_extension"],
   ]) {
@@ -1145,6 +1147,17 @@ test("an extension that sleeps is woken for it; one that stays away is tried aga
   w.safari = "";
   await tick(t, 60 * MIN);
   assert.deepEqual([w.closed.length, w.woken.length], [1, 2], "nothing to close, and Safari is not opened for it");
+});
+
+test("a Mac that does not say whether Safari is open is not one where it is closed", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_766_400_000_000 });
+  const w = world({ now: () => Date.now(), idleMin: 10, safari: null });
+  await w.newTab({ url: "https://example.com" }, {});
+  w.bridge.ready = w.bridge.present = false;
+  assert.equal(w.control.status().tabs.open, 1);
+  w.onWake = () => { w.bridge.ready = w.bridge.present = true; };
+  await tick(t, 12 * MIN);
+  assert.deepEqual([w.closed.length, w.woken.length], [1, 1]);
 });
 
 test("a page is still closed after a pause that began and ended while the extension woke up for it", async (t) => {

@@ -1451,6 +1451,7 @@ const _control = createControl({
   sessionKey: () => _receiptSessionKey(),
   task: () => sessionCtx.getStore()?.task, // a command from a shell says it once for all of its steps
   safariSession: () => _safariSessionHint(),
+  safariClosed: () => _safariSessionHint.closed(),
   storedStatuses: _storedExtensionStatuses,
   bridge: {
     isHost: () => _isExtensionHost,
