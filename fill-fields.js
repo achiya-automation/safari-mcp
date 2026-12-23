@@ -555,7 +555,8 @@ export function watchPage(begins) {
   if (!window.__mcpHears && window.addEventListener) {
     window.__mcpHears = true;
     window.addEventListener("submit", () => { window.__mcpSubmits = true; }, true);
-    if (window.navigation) {
+    /* A page may have something of its own under this name. */
+    if (window.navigation && typeof window.navigation.addEventListener === "function") {
       window.navigation.addEventListener("navigate", (event) => { if (!event.destination.sameDocument) window.__mcpLeaves = true; });
       /* Heard only by a page that is still there: a script showed the other address in it, or the way was given up. */
       for (const type of ["navigatesuccess", "navigateerror"]) window.navigation.addEventListener(type, () => { window.__mcpLeaves = false; });

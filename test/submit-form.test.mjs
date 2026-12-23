@@ -273,6 +273,9 @@ test("a page that leaves after a choice is waited for: the same form is filled t
     },
   });
   assert.deepEqual([app.pressed, app.sent], [["go"], ["f"]]);
+  // Many a page calls its menu so.
+  const menu = await submit(LOGIN, ["#user", "#pass"], { prepare: (window) => { window.navigation = { open() {} }; } });
+  assert.deepEqual([menu.pressed, menu.sent], [["go"], ["login"]]);
 });
 
 test("a button that the page switches on a moment after the typing is waited for", async () => {
