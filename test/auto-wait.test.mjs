@@ -56,7 +56,7 @@ test("a ref is not waited for: the reply says that its element is gone and how t
   const page = pageThatDraws(Infinity);
   const clock = fakeClock();
   const result = await autoWait({ ref: "3_12" }, page.attempt, clock);
-  assert.match(result, /no element on the page has this ref any more: safari_snapshot with find/);
+  assert.match(result, /nothing was done: the element of this ref is gone from the page, or its row shows something else now\. safari_snapshot with find/);
   assert.equal(page.calls(), 1);
   assert.equal(clock.now(), 0);
 });

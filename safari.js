@@ -6468,8 +6468,8 @@ export async function savePDF({ path: pdfPath }) {
 
 // ========== SNAPSHOT — ref-based interaction (like Chrome DevTools MCP) ==========
 // Gives interactive/visible elements a ref, so Claude can say "click ref 5" instead of guessing CSS
-// selectors. Much faster, no hallucination risk. An element keeps its ref while it is on the page,
-// here and through the extension alike (snapshot-refs.js).
+// selectors. Much faster, no hallucination risk. An element keeps its ref while it is on the page and
+// in its row, here and through the extension alike (snapshot-refs.js).
 
 let _snapshotGen = 0;
 // getNextSnapshotGen is used by the MCP tool path (index.js) to reserve a gen for the extension.
