@@ -50,6 +50,13 @@ export function blockedBy(address, hosts) {
   return hosts.find((one) => host === one || host.endsWith(`.${one}`)) || "";
 }
 
+/**
+ * What takes the whole window, a picture of it or the real mouse, cannot leave out the part of a page where it shows a listed
+ * site inside itself. A picture is then drawn by the page (_pictured in safari.js), and for real input this is the answer.
+ */
+export const shownInside = (site) => stop(false, "", `This page shows ${site} inside itself, and the person at this Mac keeps agents out of that site. ` +
+  "Real input goes to the window, so it could reach that part. Use safari_click, safari_fill or safari_press_key, which act on one element of the page.");
+
 // ---------- the wall ----------
 
 const tools = (names) => new Set(names.split(" ").map(toolName));
@@ -117,9 +124,17 @@ export function createWall({ file, context, addressOf }) {
     return typeof given === "string" ? JSON.stringify(clear) : clear;
   }
 
+  /**
+   * The list for the extension: it alone sees that a page shows such a site inside itself, and lets no command into that
+   * part (_executeAllFrames in background.js). A list that is not clear has stopped every call before this one, except those
+   * that only leave a page.
+   */
+  const hosts = () => { try { return blockedHosts(file); } catch { return []; } };
+
   const wall = { site, tool };
   return {
     ...wall,
+    hosts,
     /** The handler of a tool, behind the wall. */
     guard: (name, handler) => (args, extra) => context.run({ ...context.getStore(), wall }, async () => {
       const asked = tool(name, args);

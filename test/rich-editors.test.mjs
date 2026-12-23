@@ -123,10 +123,10 @@ function extension(html, { url = "https://social.example/", frame = "", bridge =
     browser, tabId: 1, targetTab: { id: 1, url }, MAIN_WORLD_INJECT_MS: 3000, _PAGE_ANSWER_MS: 10000,
     _PAGE_SILENT: "(the page is not answering)", _helpersInjected: new Set(), waitForTabLoad: async () => {},
     sleep: (ms) => new Promise((done) => setTimeout(done, ms)), getActiveTab: async () => ({ id: 1 }), _ask: (question) => question(),
-    console: { ...console, warn() {} },
+    console: { ...console, warn() {} }, _keptOut: [],
   };
-  const functions = ["_scriptArgs", "_withInjectionDeadline", "sendContentCommand", "execInTab", "execInTabIsolated", "_executeAllFrames",
-    "execInFirstMatchingFrameMutating", "_chooseInList", "chooseInTab", "_fillEditor", "fillEditorInTab", "_deepQueryScript"];
+  const functions = ["_scriptArgs", "_withInjectionDeadline", "sendContentCommand", "execInTab", "execInTabIsolated", "_runInFrames", "_executeInFrames",
+    "_executeAllFrames", "execInFirstMatchingFrameMutating", "_chooseInList", "chooseInTab", "_fillEditor", "fillEditorInTab", "_deepQueryScript"];
   const cases = [commandCase("fill", "type_text"), commandCase("type_text", "extract_links"), commandCase("clear_field", "select_option"),
     commandCase("fill_form", "scroll_to"), commandCase("replace_editor", "get_element")];
   const run = new Function(...Object.keys(deps),

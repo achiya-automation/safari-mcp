@@ -14,6 +14,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { shownInside } from "../blocked-hosts.js";
 import { imageResult, textResult } from "../response.js";
 import { captureOf, mac, OURS, PAUSED, SHOP, shownIn } from "./fake-mac.mjs";
 import { lineStubs } from "./line-lab.mjs";
@@ -49,7 +50,7 @@ function tools(app) {
   };
   const z = new Proxy(function () {}, { get: () => z, apply: () => z });
   const env = {
-    ...lineStubs, z, registered, _RECEIPT_PARAM: z, _refuseUnnamedTab() {}, _assertTabOwnership() {}, _addOwnedURL() {},
+    ...lineStubs, z, registered, shownInside, _wall: { hosts: () => app.keptOut }, _RECEIPT_PARAM: z, _refuseUnnamedTab() {}, _assertTabOwnership() {}, _addOwnedURL() {},
     _noOwnershipCheck: new Set(["screenshot", "screenshot_element", "save_pdf"]), _nullMeansFailure: new Set(["screenshot", "screenshot_element"]),
     _preferAppleScript: app.inProfile, _extensionConnected: app.extension !== "off", _primaryHasExtension: false, _profileExtensionVerified: true,
     _waitForVerifiedProfileExtension: async () => app.extension !== "off", _isExtensionHost: false, _UNTARGETED_COMMANDS: new Set(),
@@ -75,7 +76,8 @@ const WAYS = {
   "AppleScript alone": { extension: "off", setting: true },
 };
 const session = ({ onShow = false, ...options } = {}) => {
-  const app = Object.assign(mac(options), { inProfile: Boolean(options.profile) });
+  const app = Object.assign(mac(options), { inProfile: Boolean(options.profile), keptOut: [] });
+  app.safari.setKeptOut(() => app.keptOut);
   if (onShow) app.window(11).current = 2;
   app.shownBefore = app.shows();
   app.boundsBefore = app.windows.map((w) => w.bounds.join());
@@ -190,6 +192,53 @@ test("an element of a frame or of a web component is found where the extension's
     assert.deepEqual([picture.drawn, picture.what], [SHOP, what], selector);
   }
   assertUntouched(app, "safari_screenshot_element");
+});
+
+// ---------- a site that the person keeps agents out of, inside the page ----------
+
+/** The session's page shows its bank inside itself, and the person listed that bank. */
+function withBankInside(options, src = "https://pay.bank.test/form", size = 300) {
+  const app = Object.assign(session({ ...options, onShow: true, darwin: 24 }), { keptOut: ["other.test", "bank.test"], inside: "bank.test" });
+  const { document } = app.window(11).tabs[1].page;
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  frame.src = src;
+  for (const side of ["offsetWidth", "offsetHeight"]) Object.defineProperty(frame, side, { value: size });
+  return app;
+}
+
+for (const [way, options] of Object.entries(WAYS)) {
+  test(`a page that shows a site agents are kept out of draws itself without it, also on show and with exact: true (${way})`, async () => {
+    for (const name of Object.keys(TOOLS)) {
+      for (const exact of name === "safari_save_pdf" ? [undefined] : [undefined, true]) {
+        const app = withBankInside(options);
+        const picture = await take(app, name, { exact });
+        assert.equal(picture.drawn, SHOP, name);
+        assert.match(picture.said, /because it shows a site inside itself that the person at this Mac keeps agents out of\. Videos, frames of other sites, [^:]* can be missing\.$/);
+        assertUntouched(app, name);
+      }
+    }
+  });
+
+  test(`a listed site that takes no room in the page, or is not in it, changes nothing (${way})`, async () => {
+    for (const [src, size] of [["https://pay.bank.test/form", 0], ["https://notbank.test/", 300]]) {
+      const app = Object.assign(withBankInside(options, src, size), { inside: undefined });
+      const { captured, said } = await take(app, "safari_screenshot");
+      assert.deepEqual([captured, said], [SHOP, ""], src);
+    }
+  });
+}
+
+test("with a list, not even exact: true takes a picture before the extension said what the page shows", async () => {
+  for (const profile of ["", "Work"]) {
+    const unasked = await take(Object.assign(withBankInside({ profile }), { inside: null }), "safari_screenshot", { exact: true });
+    assert.equal(unasked.drawn, SHOP);
+    assert.match(unasked.said, /because it is not known whether it shows a site inside itself that the person at this Mac keeps agents out of\.[^:]*$/);
+    const app = Object.assign(session({ profile, extension: new Error("Extension timeout after 10000ms"), onShow: true }), { keptOut: ["bank.test"] });
+    const picture = await take(app, "safari_screenshot", { exact: true });
+    assert.equal(picture.drawn, SHOP);
+    assert.match(picture.said, /because it is not certain that its tab is on show\.[^:]*$/, "the way that was just taken is not named as the way out");
+    assertUntouched(app, "safari_screenshot");
+  }
 });
 
 // ---------- the whole page ----------

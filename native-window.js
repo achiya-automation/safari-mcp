@@ -211,8 +211,9 @@ export function safariWindows({ apple, profile = "", settleMs = 120, sleep = pau
       at = await within(Promise.resolve().then(() => ask(wait)), wait);
     } catch (err) {
       const message = String(err?.message || err);
-      // Whose tab it is, and whether the receipt still names it, is not a question of finding it.
-      if (message.includes("Tab safety:")) throw err;
+      // Whose tab it is, whether the receipt still names it, and what the person closed (blocked-hosts.js) is not a
+      // question of finding it.
+      if (message.includes("Tab safety:") || err?.code === "BLOCKED") throw err;
       // An answer of the line (lane.js) says itself what is in the way and what to do next.
       if (err?.ran) throw Object.assign(err, { unproven: true });
       if (/Unknown command/.test(message)) throw unproven(WHY.old);

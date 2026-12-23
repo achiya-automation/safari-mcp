@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import { fakeWindows, TAB } from "./fake-windows.mjs";
+import { shownInside } from "../blocked-hosts.js";
 import { answerMarkerScan, isMarkerScan, scriptWindowRef } from "./fake-safari-scripts.mjs";
 import { lineStubs } from "./line-lab.mjs";
 import "./no-pause.mjs";
@@ -174,7 +175,7 @@ export function mac({ profile = "", setting = false, locked = false, darwin = 27
     app, replaced: REPLACED, env: profile ? { SAFARI_PROFILE: profile } : {},
     give: `nativeClick, nativeHover, nativeType, nativeKeyboard, typeText, resizeWindow, emulate, resetEmulation, screenshot, screenshotElement, savePDF,
       domScreenshot, drawnNote, isScreenLocked, appleScriptJSAllowed, hasOwnedTab, isTabFromExtension, saveFrontmostApp, setFocusGuard, restoreFocusIfStolen,
-      setPauseCheck, withPageRoute, state: _st`,
+      setPauseCheck, setKeptOut, withPageRoute, state: _st`,
     promisify: () => app.exec, release: () => `${darwin}.0.0`,
     readFile: async (path) => (/html2canvas/.test(path) ? HTML2CANVAS : app.files.get(path)),
     writeFile: async (path, data) => { app.files.set(path, Buffer.from(data)); },
@@ -219,7 +220,7 @@ export function calls({ profile = false, verified = true, reply = { index: 2 } }
   const waited = [];
   let route = null;
   const env = {
-    ...lineStubs, _onlyReads: () => false,
+    ...lineStubs, _onlyReads: () => false, shownInside,
     _RECEIPT_PARAM: "receipt schema", _refuseUnnamedTab() {}, _assertTabOwnership() {}, _receiptToken: (value) => `token of ${value}`,
     _explicitReceipt: (args) => (args?.receipt ? { receipt: args.receipt } : {}), _getActiveReceipt: () => "R1", _noOwnershipCheck: new Set(),
     _preferAppleScript: profile, _extensionConnected: true, _primaryHasExtension: false, _profileExtensionVerified: verified,

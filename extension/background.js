@@ -1936,6 +1936,7 @@ async function executeAndReply(msg, bridgeUrl = HTTP_URL, run = handleCommand) {
   _watchTabs();
   // Who acts, for the pointer on the page. It is not part of what the tool asked for.
   if (typeof msg.agent === "string" && msg.payload) msg.payload._agent = msg.agent.slice(0, 24);
+  _keptOut = Array.isArray(msg.payload?.keptOut) ? msg.payload.keptOut : [];
 
   let response;
   try {
@@ -2202,7 +2203,10 @@ async function handleCommand(type, payload) {
         }));
         if (r && r[0] && r[0].result) screenGeom = r[0].result;
       } catch {}
+      // A picture of the window and real input know no frames, so a page that shows a listed site inside itself says so.
+      const inside = _keptOut.length ? await _shownInside(targetTab.id) : undefined;
       return {
+        ...(inside === undefined ? {} : { inside }),
         tabId: targetTab.id,
         windowId: targetTab.windowId,
         index: targetTab.index + 1,           // AppleScript tab indices are 1-based
@@ -5386,29 +5390,91 @@ async function execInTabIsolated(func, args = [], tabId = null) {
   }
 }
 
+// The sites that the person keeps agents out of (blocked-hosts.js on the server), as the last command
+// brought them. The server stops a call at a tab that shows one. That another page shows such a site
+// inside itself is known only here.
+let _keptOut = [];
+
+// Runs in a frame, beside its page. A frame without an address of its own (srcdoc, about:blank, blob:)
+// belongs to the page that made it, and what a listed site shows inside itself belongs to that site.
+// Safari lets no script into such a frame, nor into one that its page sealed (sandbox=""), and those do
+// not answer for themselves. `holds` is what the page around them says: the addresses it gave its frames.
+const _whoseFrame = () => ({
+  addresses: [location.href, self.origin, ...(location.ancestorOrigins || [])],
+  shown: innerWidth > 1 && innerHeight > 1,
+  holds: [...document.querySelectorAll("iframe, frame, embed, object")]
+    .filter((one) => one.offsetWidth > 1 && one.offsetHeight > 1).map((one) => one.src || one.data || ""),
+});
+
+// The listed site that one of these addresses is of, if any.
+function _listedSite(addresses = []) {
+  const hosts = addresses.map((address) => {
+    try { return new URL(String(address).replace(/^blob:/i, "")).hostname.replace(/\.$/, ""); } catch { return ""; }
+  });
+  return _keptOut.find((one) => hosts.some((host) => host === one || host.endsWith("." + one)));
+}
+
+// Every frame of a tab, with the listed site that it belongs to, if any.
+async function _askWhoseFrames(tabId) {
+  const frames = await _runInFrames({ tabId, allFrames: true }, "ISOLATED", _whoseFrame);
+  return frames.map(({ frameId, result, error }) => (
+    { frameId, error, site: _listedSite(result?.addresses), shown: result?.shown, holds: _listedSite(result?.holds) }
+  ));
+}
+
+// The listed site that a page shows inside itself, if any. Null: Safari let nobody ask the page.
+async function _shownInside(tabId) {
+  try {
+    return (await _askWhoseFrames(tabId)).map(({ shown, site, holds }) => (shown && (site || holds)) || undefined).find(Boolean);
+  } catch {
+    return null;
+  }
+}
+
+// One script in the frames of a tab. Safari hands the answers over as the frames finish, so in another order
+// each time. Here the page's own comes first and its frames follow as they were made: what is taken from the
+// first that has it, or joined to one text, is then the same each time.
+async function _runInFrames(target, world, func, args = []) {
+  const answers = await _withInjectionDeadline(browser.scripting.executeScript({ target, world, func, args: _scriptArgs(args) }));
+  return answers.sort((a, b) => (a.frameId || 0) - (b.frameId || 0));
+}
+
 // Execute one function in every document while keeping the same bounded MAIN →
 // ISOLATED recovery used by execInTab.  The previous unbounded MAIN-only path could
 // consume the entire 30s command timeout on one heavy iframe and make a healthy
 // extension look disconnected.
-async function _executeAllFrames(func, args = [], tabId = null) {
-  const id = tabId || (await getActiveTab()).id;
-  const execute = (world) => _withInjectionDeadline(browser.scripting.executeScript({
-    target: { tabId: id, allFrames: true },
-    world,
-    func,
-    args: _scriptArgs(args),
-  }));
-
+async function _executeInFrames(target, func, args) {
   try {
-    return await execute("MAIN");
+    return await _runInFrames(target, "MAIN", func, args);
   } catch (mainError) {
-    console.warn("Safari MCP: all-frame MAIN injection failed, retrying ISOLATED on tabId=" + id + ": " + (mainError?.message || String(mainError)));
+    console.warn("Safari MCP: all-frame MAIN injection failed, retrying ISOLATED on tabId=" + target.tabId + ": " + (mainError?.message || String(mainError)));
     try {
-      return await execute("ISOLATED");
+      return await _runInFrames(target, "ISOLATED", func, args);
     } catch (isolatedError) {
       throw new Error("all-frame injection failed: " + (isolatedError?.message || String(isolatedError)));
     }
   }
+}
+
+// The way into the frames of a tab. Where the person keeps agents out of sites, each frame is asked
+// first whose it is, and one of such a site gets no function: its answer is an error that says why.
+async function _executeAllFrames(func, args = [], tabId = null) {
+  const id = tabId || (await getActiveTab()).id;
+  if (!_keptOut.length) return await _executeInFrames({ tabId: id, allFrames: true }, func, args);
+  const answers = await Promise.all((await _askWhoseFrames(id)).map(async ({ frameId, site, error }) => {
+    if (site) {
+      return [{ frameId, error: `BLOCKED: nothing ran there. The person at this Mac keeps agents out of ${site}. Do not look for another way in. ` +
+        "Go on without that part of the page, or say what you needed there." }];
+    }
+    if (error) return [{ frameId, error: String(error) }];
+    try {
+      return await _executeInFrames({ tabId: id, frameIds: [frameId] }, func, args);
+    } catch (failed) {
+      if (frameId === 0) throw failed;
+      return [{ frameId, error: failed?.message || String(failed) }];
+    }
+  }));
+  return answers.flat();
 }
 
 // Mutating fallbacks must never broadcast an action to every frame or retry it after
@@ -5908,14 +5974,18 @@ async function listFrames(tabId = null) {
 // an error rather than a guess: silently picking one of several matching frames
 // is how an automation ends up acting on the wrong document.
 async function resolveFrameId(tabId, frame) {
-  if (typeof frame === "number" && Number.isInteger(frame)) return frame;
+  if (typeof frame === "number" && Number.isInteger(frame)) {
+    const refused = frame && _keptOut.length && (await listFrames(tabId)).find((one) => one.frameId === frame)?.error;
+    if (refused) throw new Error(refused);
+    return frame;
+  }
   const needle = String(frame == null ? "" : frame).toLowerCase();
   if (!needle) throw new Error("frame must be a frameId number or a URL substring");
   const frames = await listFrames(tabId);
   const hits = frames.filter((f) => !f.error && typeof f.url === "string" && f.url.toLowerCase().includes(needle));
   if (hits.length === 0) {
     throw new Error("No frame matched " + JSON.stringify(String(frame)) + ". Frames present: " +
-      (frames.map((f) => f.url || ("#" + f.index)).join(" | ") || "(none)"));
+      (frames.map((f) => f.url || f.error || ("#" + f.index)).join(" | ") || "(none)"));
   }
   if (hits.length > 1) {
     throw new Error("Frame selector " + JSON.stringify(String(frame)) + " matched " + hits.length +

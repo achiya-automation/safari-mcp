@@ -9,7 +9,8 @@
  * asked is in `log`, in order. `after(what, action)` runs `action` once, right after the first step
  * whose log line matches `what`: the person at the Mac moves things while a call runs. A test that
  * runs more than this module answers the rest itself: `other(script)` for further scripts, and
- * `step(line, run)` for steps of its own.
+ * `step(line, run)` for steps of its own. `inside` is a site that the person keeps agents out of and
+ * that the session's page shows inside itself, as the extension says it, or null when nobody could ask.
  */
 import { windowsScript } from "../native-window.js";
 
@@ -107,6 +108,7 @@ export function fakeWindows({ windows, session, front = windows[0].id, profile =
     const active = w.current === index;
     const [x1, y1, x2, y2] = w.bounds;
     return {
+      ...(app.inside === undefined ? {} : { inside: app.inside }),
       tabId: tab.id, windowId: 1000 + w.id, index, url: tab.url, title: tab.title, active,
       activeTabTitle: selected(w).title, windowTabCount: w.tabs.length,
       // A page in a background tab still reports the frame it had when it was last on show.

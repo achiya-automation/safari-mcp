@@ -7,7 +7,7 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { startTransport } from "./transport.js";
+import { settingPath, startTransport } from "./transport.js";
 import { currentSessionId, sessionCtx } from "./session-context.js";
 import { z } from "zod";
 import * as safari from "./safari.js";
@@ -32,7 +32,7 @@ import { diffSnapshots, findInSnapshot, interactiveOnly, capSnapshot, SNAPSHOT_D
 import { saveOutput, pageAsText } from "./output-file.js";
 import { SERVER_INSTRUCTIONS, annotationsFor } from "./agent-guide.js";
 import { ACTS_ON_NO_TAB, toolName, withReceipt } from "./registry.js";
-import { createWall } from "./blocked-hosts.js";
+import { createWall, shownInside } from "./blocked-hosts.js";
 import { runBatch } from "./batch.js";
 import { createBatchHost } from "./host.js";
 import { announce, createCommandLine } from "./endpoint.js";
@@ -234,7 +234,7 @@ if (process.env.SAFARI_MCP_HTTP && process.env.SAFARI_MCP_HTTP !== "0") {
   console.error = (...args) => _rawErr(new Date().toISOString().slice(11, 19), ...args);
 }
 const MAX_TABS = parseInt(process.env.MCP_MAX_TABS || "6", 10);
-const MEMORY_CHECK_INTERVAL_MS = parseInt(process.env.MCP_MEMORY_CHECK_MS || "60000", 10);
+const MEMORY_CHECK_INTERVAL_MS = Math.max(Number.parseInt(process.env.MCP_MEMORY_CHECK_MS || "", 10) || 30_000, 5000);
 const WEBKIT_MEMORY_LIMIT_MB = parseInt(process.env.MCP_WEBKIT_LIMIT_MB || "3000", 10);
 
 // Tab-ownership state (_openedTabs / _ownedTabURLs / _ownedTabTimestamps), the on-disk
@@ -543,7 +543,7 @@ function _startMemoryMonitor() {
   // page needs none until the next tool call (_noteWork), and several are looked at now and then.
   const working = Date.now() - _lastWorkAt < WORK_WINDOW_MS;
   if (!working && _openedTabs.size < 2) return;
-  const checkInterval = working ? Math.min(MEMORY_CHECK_INTERVAL_MS, 30000) : WORK_WINDOW_MS; // Max 30s between checks
+  const checkInterval = working ? MEMORY_CHECK_INTERVAL_MS : Math.max(MEMORY_CHECK_INTERVAL_MS, WORK_WINDOW_MS);
   if (_memoryCheckTimer && _memoryCheckDueAt <= Date.now() + checkInterval) return;
   clearTimeout(_memoryCheckTimer);
   _memoryCheckDueAt = Date.now() + checkInterval;
@@ -2585,7 +2585,7 @@ function _handleExtensionResponse(msg, respondingWorkerId = "") {
 // while the chip is at or above SAFARI_MCP_THERMAL_MAX (default 80) — until it is 2° cooler, at most
 // SAFARI_MCP_THERMAL_WAIT_MS (default 20000) — so many agents in many tabs slow down instead of heating the
 // Mac. Closing and listing tabs never wait; a stale or missing reading holds nothing.
-const _THERMAL_FILE = process.env.SAFARI_MCP_THERMAL_FILE || "";
+const _THERMAL_FILE = settingPath(process.env.SAFARI_MCP_THERMAL_FILE);
 const _THERMAL_MAX = parseFloat(process.env.SAFARI_MCP_THERMAL_MAX || "80");
 const _THERMAL_WAIT_MS = parseInt(process.env.SAFARI_MCP_THERMAL_WAIT_MS || "20000", 10);
 const _THERMAL_FREE = new Set(["close_tab", "list_tabs", "get_tab_receipt", "get_tab_locus", "mark_tab", "switch_tab", "reload_extension", "pointer"]);
@@ -2634,6 +2634,8 @@ function sendToExtension(type, payload = {}, timeoutMs = 30000, call = {}) {
 function _sendToExtension(type, payload = {}, timeoutMs = 30000, call = {}) {
   const refused = _control.refuseCommand(type);
   if (refused) return Promise.reject(refused);
+  const keptOut = _wall.hosts();
+  if (keptOut.length) payload = { ...payload, keptOut };
   // If we're a secondary instance, proxy through primary
   if (!_isExtensionHost && _primaryHasExtension) {
     return _proxyToExtension(type, payload, timeoutMs, call);
@@ -4002,6 +4004,9 @@ const _WINDOW_TOOLS = new Map(Object.entries({
   screenshot: {}, screenshot_element: {}, save_pdf: {},
 }));
 
+// These need the window for its size alone, whatever the page shows (_locateTab).
+const _SIZES_THE_WINDOW = new Set(["resize", "emulate", "reset_emulation"]);
+
 // What a tool acts on, for the agent's pointer (extension/presence.js), which goes there with the tool's
 // first script. What the tool writes there is no part of it.
 function _pointOf(how, { sourceSelector, sourceX, sourceY, ref, selector = sourceSelector, text, x = sourceX, y = sourceY, fields, doubleClick }) {
@@ -4072,6 +4077,10 @@ async function _locateTab(route, ms) {
     return _locateTab(route, until - Date.now());
   }
   await _control.beforeAppleScript({ acts: false }); // it is AppleScript that looks for the window now
+  if (route.op && !_SIZES_THE_WINDOW.has(route.op)) {
+    if (at?.inside) throw shownInside(at.inside);
+    if (at?.inside === null) throw new Error("the page let nobody ask which sites it shows inside itself, and the person at this Mac keeps agents out of some");
+  }
   return at;
 }
 
@@ -4241,6 +4250,7 @@ const _TASK_PARAM = z.string().optional().describe("What this is for, in a few p
 // ========== SITES THAT AGENTS ARE KEPT OUT OF ==========
 // The person at this Mac lists them in ~/.safari-mcp/blocked-hosts, and every tool stands behind that wall (blocked-hosts.js).
 const _wall = createWall({ file: join(OWNERSHIP_DIR, "blocked-hosts"), context: sessionCtx, addressOf: _addressOf });
+safari.setKeptOut(_wall.hosts);
 
 // The extension holds a receipt to the site it was given for. One that this process has not seen, because the server was
 // started again since, is renewed, which tells the site. A call without a receipt works in a tab that only AppleScript
@@ -4928,13 +4938,15 @@ function _drawInPageViaExtension({ fullPage = false, selector = null, how = {} }
 // stands captures, as it always did. One that refuses the receipt refuses the picture too.
 async function _drawsItself({ fullPage, exact, receipt }, how) {
   if (fullPage) how.drawn = "whole";
-  else if (!exact) {
+  else if (!exact || _wall.hosts().length) {
     const at = await _locateTab({ receipt }, 10000).catch((err) => {
       if (err.message.includes("Tab safety:")) throw err;
       return /Unknown command/.test(err.message) ? null : { active: null };
     });
-    if (at?.active === false) how.drawn = "behind";
+    if (at?.inside) how.drawn = "kept";
+    else if (at?.inside === null) how.drawn = "unasked";
     else if (at?.active === null) how.drawn = "unsure";
+    else if (at?.active === false && !exact) how.drawn = "behind";
   }
   return Boolean(how.drawn);
 }
@@ -4958,7 +4970,7 @@ server.tool(
     maxWidth: z.coerce.number().optional().describe("Downscale to this pixel width before returning (default: env SAFARI_MCP_SCREENSHOT_MAX_WIDTH, else none). Retina captures are 2× the viewport; 1280 keeps text readable at a third fewer tokens, 800 is plenty for layout checks. 0 = never scale."),
   },
   async ({ fullPage, exact, receipt, maxWidth }) => {
-    const how = { canShow: true };
+    const how = { canShow: !exact };
     const base64 = await extensionOrFallback(
       "screenshot", { fullPage, ..._explicitReceipt({ receipt }) },
       () => safari.screenshot({ fullPage, exact, how }),
@@ -4973,7 +4985,7 @@ server.tool(
   "Take a screenshot of a specific element (by CSS selector). Returns a base64 image. An element of a tab that is not on show draws itself, and the reply says so.",
   { selector: z.string().describe("CSS selector of the element to capture"), exact: _EXACT_PARAM, receipt: _RECEIPT_PARAM, },
   async ({ selector, exact, receipt }) => {
-    const how = { canShow: true };
+    const how = { canShow: !exact };
     // The extension crops to JPEG, the AppleScript path to PNG; a miss comes back as text.
     return _pictureResult(await extensionOrFallback(
       "screenshot_element", { selector, ..._explicitReceipt({ receipt }) },

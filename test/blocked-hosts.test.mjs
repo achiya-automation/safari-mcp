@@ -285,6 +285,18 @@ test("a receipt from before the server was started tells its site before it is u
   assert.equal(s.safari.sent("read_page").length, 1);
 }));
 
+test("the extension gets the list with every command, because it alone sees what a page shows inside itself", () => withSafari({ profile: "Automation" }, async (s) => {
+  const receipt = receiptIn(await s.call("safari_new_tab", { url: SHOP }));
+  const sites = async (text) => {
+    s.block(text);
+    s.safari.commands.length = 0;
+    await s.call("safari_read_page", { receipt });
+    return s.safari.sent("read_page").map(({ payload }) => payload.keptOut);
+  };
+  assert.deepEqual(await sites("bank.test\n*.mail.test # mine\n"), [["bank.test", "mail.test"]]);
+  assert.deepEqual(await sites("# nobody\n"), [undefined]);
+}));
+
 test("a list that cannot be understood stops what reaches a page, and no more than that", () => withSafari({ profile: "Automation" }, async (s) => {
   const receipt = receiptIn(await s.call("safari_new_tab", { url: SHOP }));
   s.block("the bank\n");

@@ -540,7 +540,7 @@ test("a person hears one or two sentences without a word from our workshop", () 
   const app = { app: "/Applications/Safari MCP.app" };
   const base = { platform: "darwin", safariRunning: true, extension: app, code: () => ({ code: "1234-5678", expiresAt: 1 }) };
   const states = {
-    ready: { connected: true }, "not-a-mac": { platform: "linux" }, "in-the-way": { refused: 403 },
+    ready: { connected: true }, "not-a-mac": { platform: "linux" }, "in-the-way": { refused: 403, port: 9224 },
     "other-app": { profileMatch: false }, "old-safari": { extension: null, safariVersion: "17.6" },
     "get-app": { extension: null, safariVersion: "27.3" }, "move-app": { extension: { ...app, misplaced: true } },
     "safari-closed": { safariRunning: false }, "old-copy": { signs: { oldCopy: true } }, paired: { paired: true },
@@ -701,7 +701,7 @@ test("askHost reads the host's answer, and tells a stranger from silence", async
   const port = await aHost(t, { home, state: { extensionConnected: true, profile: "Work", version: "2.26.0", signs: { alsoOn: 0 } } });
   assert.deepEqual(await askHost({ port, token: "cd".repeat(32), profile: "Work" }),
     { connected: true, profileMatch: true, hostProfile: "Work", hostVersion: "2.26.0", signs: { alsoOn: 0 } });
-  await assert.rejects(askHost({ port, token: "wrong" }), (error) => /** @type {any} */ (error).status === 403);
+  await assert.rejects(askHost({ port, token: "wrong" }), { status: 403, port });
   await assert.rejects(askHost({ port: 1, token: "" }), (error) => /** @type {any} */ (error).status === undefined);
 
   // A host from before this change sends two fields.
@@ -749,6 +749,25 @@ test("the command asks about the profile of the Safari MCP that runs", async (t)
   asking.printed.length = 0;
   await commandLine(older, { port: olderPort, profile: "Work" }).run([], { print: (line) => asking.printed.push(line) });
   assert.deepEqual(asking.printed, ["Connected. Now ask your agent to do something in Safari."]);
+});
+
+test("something else holds the port: the step names it, and the ports where the extension looks as well", async (t) => {
+  const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
+  const ports = JSON.parse(background.match(/const BRIDGE_PORTS = (\[.*\]);/)[1]);
+  const taken = ports[1];
+  const step = nextStep({ platform: "darwin", refused: 403, port: taken });
+  assert.match(step.detail, new RegExp(`^Port ${taken} is taken by something`));
+  const named = step.detail.match(/SAFARI_MCP_BRIDGE_PORT to (.*?) in the settings/)[1];
+  assert.deepEqual(named.match(/\d+/g).map(Number), ports.filter((port) => port !== taken));
+
+  // In a terminal: another account's Safari MCP answers, and it does not know this one's key.
+  const mac = aMacWithATerminal(t);
+  const port = await aHost(t, { home: temporaryFolder(t), state: { extensionConnected: true } });
+  const { printed, run } = commandLine(mac, { port });
+  await run();
+  assert.match(printed[0], /^Another program on this Mac is in the way/);
+  assert.match(printed[1], /^Safari MCP can also work beside it: set SAFARI_MCP_BRIDGE_PORT to 9224, 9228, 9232 or 9236/);
+  assert.equal(printed.length, 2);
 });
 
 test("without a running Safari MCP the command still says how to get the app, then what to open", async (t) => {

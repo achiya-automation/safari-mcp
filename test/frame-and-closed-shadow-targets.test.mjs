@@ -63,13 +63,17 @@ function stubLayout(win) {
   };
 }
 
-function harness({ bridge = "live" } = {}) {
+/** `frameOf`: the addresses that the frame's page names as its own, `keptOut`: the sites that the person keeps agents out of. */
+function harness({ bridge = "live", frameOf = ["about:blank", "http://127.0.0.1:8765"], keptOut = [] } = {}) {
   const dom = new JSDOM(
     '<body><button data-mcp-ref="2_2">Top button</button><closed-host></closed-host><iframe></iframe></body>',
     { url: "http://127.0.0.1:8765/", pretendToBeVisual: true, runScripts: "outside-only" }
   );
   const top = dom.window;
-  const frame = /** @type {any} */ (top.document.querySelector("iframe")).contentWindow;
+  const holder = /** @type {any} */ (top.document.querySelector("iframe"));
+  const frame = holder.contentWindow;
+  // A page lets nobody into one of another site.
+  if (frameOf[1] !== new URL(dom.window.location.href).origin) Object.defineProperty(holder, "contentDocument", { value: null });
   const hits = [];
   const typed = [];
   for (const { label, win } of [{ label: "top", win: top }, { label: "frame", win: frame }]) {
@@ -130,6 +134,7 @@ function harness({ bridge = "live" } = {}) {
           ? frames
           : frames.filter(({ frameId }) => (target.frameIds || [0]).includes(frameId));
         return Promise.all(targets.map(async ({ frameId, win }) => {
+          if (func.name === "_whoseFrame") return { frameId, result: { addresses: frameId ? frameOf : ["http://127.0.0.1:8765/"], shown: true } };
           const view = world === "ISOLATED"
             ? new Proxy(win, { get: (real, key) => (String(key).startsWith("__mcp") ? undefined : Reflect.get(real, key)) })
             : win;
@@ -146,8 +151,8 @@ function harness({ bridge = "live" } = {}) {
 
   const helpers = [
     "_scriptArgs", "_withInjectionDeadline", "sendContentCommand", "execInTab", "execInTabIsolated",
-    "_executeAllFrames", "execInFirstMatchingFrameMutating", "_clickFrameAction", "_isFrameMiss",
-    "execInAllFrames", "_deepQueryScript",
+    "_listedSite", "_askWhoseFrames", "_runInFrames", "_executeInFrames", "_executeAllFrames", "execInFirstMatchingFrameMutating", "_clickFrameAction",
+    "_isFrameMiss", "execInAllFrames", "_deepQueryScript",
   ].map(fnSource).join("\n");
   const cases = [
     commandCase("click", "click_open_popup"),
@@ -164,6 +169,8 @@ function harness({ bridge = "live" } = {}) {
     _PAGE_ANSWER_MS: 10000,
     _PAGE_SILENT: "the page is not answering",
     _helpersInjected: new Set(),
+    _keptOut: keptOut,
+    _whoseFrame: function _whoseFrame() {},
     waitForTabLoad: async () => {},
     _setSessionTab() {},
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -176,6 +183,7 @@ function harness({ bridge = "live" } = {}) {
 
   return {
     top,
+    frame,
     hits,
     typed,
     injections,
@@ -235,6 +243,22 @@ test("type_text into an iframe field types inside that frame, never through the 
   assert.match(result, /iframe/);
   assert.deepEqual(h.typed, [{ document: "frame", command: "insertText", value: "hello" }]);
 }));
+
+for (const [bridge, how] of [["live", ""], ["dead", ", also with the bridge gone"]]) {
+  test(`a site that the person keeps agents out of is not touched inside another page${how}`, () => withHarness(async (h) => {
+    const field = h.frame.document.querySelector("input");
+    for (const [type, payload] of [
+      ["click", { ref: "2_ns_1" }],
+      ["click", { text: "Inner frame button" }],
+      ["type_text", { selector: '[data-mcp-ref="2_ns_2"]', text: "hello" }],
+      ["fill", { selector: '[data-mcp-ref="2_ns_2"]', value: "filled" }],
+    ]) assert.match(String(await h.run(type, payload)), /^Element not found/, `${type} ${JSON.stringify(payload)}`);
+    assert.deepEqual([h.hits, h.typed, field.value], [[], [], ""]);
+    assert.ok(!h.injections.some(({ frameIds }) => frameIds?.includes(7)), "something ran in the frame");
+    // The page around it, with a closed part of its own, is worked in as ever.
+    assert.match(await h.run("click", { ref: "2_5" }), /^Clicked: BUTTON "Shadow button"/);
+  }, { bridge, frameOf: ["https://pay.bank.test/form", "https://pay.bank.test"], keptOut: ["other.test", "bank.test"] }));
+}
 
 test("wait_for by text alone receives its text argument", () => withHarness(async (h) => {
   assert.equal(await h.run("wait_for", { text: "Top button", timeout: 400 }), "Found text: Top button");

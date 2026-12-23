@@ -49,18 +49,27 @@ function event() {
 // it is stands in its address: "?says=Hi" its whole text, "?draws=300" the ms until it shows any,
 // "?ready=300" the ms until its own document is complete (its pictures come after that, see "?load="),
 // "?spins" a loading sign, "?picture" one picture, "?refuses=page" (or "all") a policy that lets no
-// script string into the page's own world (or into the extension's beside it either).
-function makePage(url) {
+// script string into the page's own world (or into the extension's beside it either), "?holds=<address>"
+// another page inside this one, as often as wanted, "?hidden" a page that takes no room there, "?sealed" one
+// that lets no script in (sandbox=""). `above`: the origins of the pages it stands in.
+function makePage(url, above = []) {
   const listeners = new Map();
   const kind = new URLSearchParams(url.split("?")[1] || "");
   const box = { getBoundingClientRect: () => ({ width: 10, height: 10, left: 0, top: 0 }) };
+  const frames = kind.getAll("holds").map((src) => {
+    const side = /[?&]hidden/.test(src) ? 0 : 300;
+    return { src, offsetWidth: side, offsetHeight: side, getBoundingClientRect: () => ({ width: side, height: side, left: 0, top: 0 }) };
+  });
   const text = kind.has("says") ? kind.get("says") : "text of " + url + " ".repeat(60) + ".";
   const document = {
     title: "title of " + url, readyState: "complete", visibilityState: "visible",
     body: { innerText: kind.has("draws") ? "" : text },
     documentElement: { outerHTML: "<html></html>" },
     querySelector: () => null, getElementById: () => null,
-    querySelectorAll: (selector) => ((kind.has("spins") && /spinner/.test(selector)) || (kind.has("picture") && /\bimg\b/.test(selector)) ? [box] : []),
+    querySelectorAll: (selector) => [
+      ...((kind.has("spins") && /spinner/.test(selector)) || (kind.has("picture") && /\bimg\b/.test(selector)) ? [box] : []),
+      ...(/\biframe\b/.test(selector) ? frames : []),
+    ],
     addEventListener: (type, listener) => { listeners.set(type, [...(listeners.get(type) || []), listener]); },
     removeEventListener: () => {},
     dispatchEvent(ev) {
@@ -77,8 +86,11 @@ function makePage(url) {
     now: () => Date.now() - born,
     getEntriesByType: () => [{ domContentLoadedEventEnd: clock.now() < readyAfter ? 0 : readyAfter }],
   };
+  // A page without an address of its own has the origin of the page that made it.
+  const origin = /^about:/.test(url) && above.length ? above[0] : new URL(url).origin;
+  const [innerWidth, innerHeight] = kind.has("hidden") ? [0, 0] : [1200, 800];
   const made = (own, strings) => {
-    const world = { document, location: { href: url }, performance: clock, Event, URL, setTimeout, clearTimeout, console, ...own };
+    const world = { document, location: { href: url, ancestorOrigins: above }, origin, innerWidth, innerHeight, performance: clock, Event, URL, setTimeout, clearTimeout, console, ...own };
     world.window = world.top = world.self = world;
     return vm.createContext(world, { codeGeneration: { strings, wasm: false } });
   };
@@ -86,7 +98,11 @@ function makePage(url) {
   const world = made({ messages, postMessage: (message) => messages.push(message) }, !kind.has("refuses"));
   // The extension's own world: the same document, and none of the page's variables.
   const beside = made({}, kind.get("refuses") !== "all");
-  return { url, world, beside, clicks: 0, blocked: null };
+  const inside = kind.getAll("holds").map((address) => makePage(address, [origin, ...above]));
+  // Into a frame without an address of its own, or a sealed one, Safari lets no script.
+  const shut = kind.has("sealed") ? "A JavaScript exception occurred"
+    : above.length && !/^https?:/.test(url) ? "Failed to execute script. Extension does not have access to this frame." : "";
+  return { url, world, beside, shut, clicks: 0, blocked: null, ran: [], frames: inside.flatMap((page) => [page, ...page.frames]) };
 }
 
 /**
@@ -329,10 +345,17 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
           }
           if (page.slowMs) await sleep(page.slowMs);
           if (page.busy) await page.busy;
-          const run = vm.runInContext(`(${String(func)})`, world === "MAIN" ? page.world : page.beside);
-          const result = await run(...structuredClone(args));
+          const answers = [];
+          for (const [frameId, shown] of [page, ...page.frames].entries()) {
+            if (!target.allFrames && !(target.frameIds || [0]).includes(frameId)) continue;
+            if (shown.shut) { answers.push({ frameId, error: shown.shut }); continue; }
+            shown.ran.push(`${func.name || "a function"} in ${world}`);
+            const run = vm.runInContext(`(${String(func)})`, world === "MAIN" ? shown.world : shown.beside);
+            const result = await run(...structuredClone(args));
+            answers.push({ frameId, result: result === undefined ? null : structuredClone(result) });
+          }
           if (world === "MAIN" && page.losesAnswers) return new Promise(() => {});
-          return [{ frameId: 0, result: result === undefined ? null : structuredClone(result) }];
+          return answers.reverse(); // Safari gives them as the frames finish, the page's own at any place
         });
       },
       registerContentScripts: async (scripts) => {

@@ -26,6 +26,7 @@ import { currentSessionId } from "./session-context.js";
 import { parses } from "./script-repair.js";
 import { allowUserTabs } from "./ownership-state.js";
 import { safariWindows, oneAtATime, sayWhatHappened, unproven, behind } from "./native-window.js";
+import { blockedBy, shownInside } from "./blocked-hosts.js";
 import { doctorReport } from "./doctor.js";
 import { EXTENSION_ONLY, needsMacPermission } from "./extension-only.js";
 export { EXTENSION_ONLY, needsMacPermission };
@@ -1984,7 +1985,21 @@ async function _showSessionTab(how) {
   }
 }
 
+// The sites that the person keeps agents out of (blocked-hosts.js). A page that shows one inside itself says so through the
+// extension (_locateTab in index.js). Without it only the addresses are known that the page gives its frames.
+let _keptOut = () => [];
+export function setKeptOut(hosts) { _keptOut = hosts; }
+async function _nothingListedInside() {
+  const hosts = _keptOut();
+  if (!hosts.length) return;
+  const addresses = JSON.parse(await runJS(`JSON.stringify([].map.call(document.querySelectorAll("iframe,frame,embed,object"),` +
+    `function(f){return f.offsetWidth>1&&f.offsetHeight>1?f.src||f.data||"":""}))`));
+  const site = addresses.map((address) => blockedBy(address, hosts)).find(Boolean);
+  if (site) throw shownInside(site);
+}
+
 async function _showMarkedTab({ prepare, switches }) {
+  await _nothingListedInside();
   // Only a tab this session can prove is its own gets the event. Without that proof the event
   // would land in whatever tab is selected — the user's.
   const { idx, win, marker } = _st().hasOwnedTab ? await _resolveSessionTab() : { idx: _st().activeTabIndex, win: null };
@@ -4340,12 +4355,12 @@ async function _pictured(capture, what, { exact = false, how = {} } = {}) {
       if (away) void _tellPointer("back");
     }
   }
-  how.drawn = EXTENSION_ONLY ? "only" : !capture ? "whole" : locked ? "locked" : failed.behind ? "behind" : "refused";
+  how.drawn = EXTENSION_ONLY ? "only" : !capture ? "whole" : locked ? "locked" : failed.behind ? "behind" : failed.code === "BLOCKED" ? "kept" : "refused";
   try {
     if (how.failed) throw how.failed; // index.js asked the page already (_drawInPageViaExtension)
     return await domScreenshot({ ...what, how });
   } catch (err) {
-    if (!failed || failed.behind) throw err;
+    if (!failed || failed.behind || failed.code === "BLOCKED") throw err;
     if (/^Tab tracking lost/.test(err.message)) throw failed; // the drawing did not even reach the page
     throw new Error(`${err.message}. Its window was not captured either: ${failed.message}`, { cause: err });
   }
@@ -4370,6 +4385,8 @@ const _DRAWN_BECAUSE = {
   whole: "a window shows only a part of a page",
   locked: "the screen is locked",
   refused: "Safari's window could not be captured",
+  kept: "it shows a site inside itself that the person at this Mac keeps agents out of",
+  unasked: "it is not known whether it shows a site inside itself that the person at this Mac keeps agents out of",
   only: "this server works through the Safari extension alone (SAFARI_MCP_EXTENSION_ONLY=1)",
 };
 export function drawnNote(how) {
