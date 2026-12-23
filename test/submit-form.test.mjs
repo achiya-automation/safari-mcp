@@ -323,6 +323,7 @@ test("a submitSelector that fits several buttons means the one that sends the fi
   // Only those it fits are chosen from, also among buttons that a script listens to, and before ASP.NET's own word.
   const some = (inside) => submit(`<form id="f"><input id="a"><input id="b">${inside}</form>`, ["#a", "#b"], { submitSelector: ".b" });
   assert.deepEqual((await some(`<button type="button" class="b" id="one">Save</button><button type="button" class="b" id="two">Valikko</button><button type="button" id="three">Send</button>`)).pressed, ["one"]);
+  assert.deepEqual((await some(`<button id="three">Send</button><button class="b" id="one">Save</button><button class="b" id="two">Valikko</button>`)).pressed, ["one"]);
   assert.deepEqual((await submit(`<form><div onkeypress="javascript:return WebForm_FireDefaultButton(event, 'own')"><input id="a"></div><button class="b" id="one">Save</button><button class="b" id="two">Valikko</button><button id="own">Find</button></form>`, ["#a"], { submitSelector: ".b" })).pressed, ["one"]);
   const unsure = await form(`<button id="one">Takaisin</button><button id="two">Seuraava</button>`);
   assert.deepEqual(unsure.pressed, []);
