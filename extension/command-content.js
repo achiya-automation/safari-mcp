@@ -483,6 +483,7 @@ _initializeMcpKeepalive();
 (() => {
   const previousCommandState = globalThis.__mcpContentCommandState;
   const commandEvent = browser.runtime.onMessage;
+  const heard = new Set(); // the runs this page was asked about, each right before its script was given to the page
   const commandState = {
     active: true,
     event: commandEvent,
@@ -511,6 +512,11 @@ _initializeMcpKeepalive();
     // protocol: a bridge left over from an older build must not take these, because it
     // would start the script without checking the claim.
     if (message.type === "mcp-content-eval-once") {
+      // The page that was given this script is gone, and this is another one, which was not meant.
+      if (message.payload?.given && !heard.has(message.payload.id)) {
+        sendResponse({ moved: true });
+        return true;
+      }
       // The script is often async, so this must resolve before answering — returning the
       // promise itself serialised to "{}" and silently produced an empty result.
       handleEval(message.payload || {}).then(sendResponse);
@@ -520,6 +526,7 @@ _initializeMcpKeepalive();
     // bridge that took an evaluate and then failed (the script may have run). Asked right before a
     // script and heard only when the time of that script is over, it keeps the script from beginning.
     if (message.type === "mcp-content-ping") {
+      if (message.runId) heard.add(message.runId);
       sendResponse(Date.now() > message.until && claimCommand(message.runId) ? "late" : true);
       return true;
     }

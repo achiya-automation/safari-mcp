@@ -68,7 +68,7 @@ function extensionEvaluate(browser, budgetMs) {
     `${dependencies(evaluateCase, provided)}
     return async (tabId, targetTab, payload) => { switch ("evaluate") {\n${evaluateCase}\n} };`
   )(browser, async () => ({ id: 1 }), async () => 0, budgetMs, Math.min(3000, budgetMs));
-  return (script) => handle(1, { id: 1, url: "https://page.test/compose" }, { script });
+  return (script, more) => handle(1, { id: 1, url: "https://page.test/compose" }, { script, ...more });
 }
 
 /**
@@ -86,6 +86,7 @@ function extensionEvaluate(browser, budgetMs) {
  * answersLost — the content script gets each message, and Safari loses what it answers (a tab from before an update)
  *
  * page.hangs() keeps the page busy until the function it returns is called: what comes for it waits, in the order it came.
+ * page.goesTo(other) shows the other page in the tab: what this one has not answered by then is never answered.
  */
 function fakePage({ injection = "answers", mainBridge = true, evalRefused = false, nonce = "", answersLost = false, budgetMs } = {}) {
   const effects = [];
@@ -160,11 +161,14 @@ function fakePage({ injection = "answers", mainBridge = true, evalRefused = fals
   vm.runInContext(COMMAND_CONTENT, worlds.ISOLATED);
 
   const injections = [];
+  let next = null; // the page that is in the tab by now, in place of this one
+  const unlessGone = (deliver) => (value) => (next ? new Promise(() => {}) : deliver(value));
   let idle = null;
   const inTurn = (work) => (idle ? idle.then(work) : work());
   const browser = {
     scripting: {
       executeScript: ({ world: name = "ISOLATED", func, args = [] }) => inTurn(() => {
+        if (next) return next.browser.scripting.executeScript({ world: name, func, args });
         injections.push(name);
         const injection = page.injection;
         if (injection === "never") return new Promise(() => {});
@@ -173,11 +177,12 @@ function fakePage({ injection = "answers", mainBridge = true, evalRefused = fals
           running.catch(() => {});
           return new Promise(() => {});
         }
-        return running.then((result) => [{ result: structuredClone(result) }]);
+        return running.then(unlessGone((result) => [{ result: structuredClone(result) }]));
       }),
     },
     tabs: {
       sendMessage: (_tabId, message) => inTurn(() => {
+        if (next) return next.browser.tabs.sendMessage(_tabId, message);
         bridgeMessages.push(message.type);
         return new Promise((resolve, reject) => {
           if (!commandListeners.length) {
@@ -190,7 +195,7 @@ function fakePage({ injection = "answers", mainBridge = true, evalRefused = fals
             const keep = listener(structuredClone(message), {}, (response) => {
               if (answered) return;
               answered = true;
-              if (!answersLost) resolve(structuredClone(response));
+              if (!answersLost && !next) resolve(structuredClone(response));
             });
             if (keep === true) later = true;
           }
@@ -201,8 +206,9 @@ function fakePage({ injection = "answers", mainBridge = true, evalRefused = fals
     },
   };
   const page = {
-    effects, injections, bridgeMessages, injection,
+    effects, injections, bridgeMessages, injection, browser,
     evaluate: extensionEvaluate(browser, budgetMs),
+    goesTo(other) { next = other; },
     hangs() {
       let free;
       idle = new Promise((resolve) => { free = () => { idle = null; resolve(); }; });
@@ -344,6 +350,54 @@ describe("a script that its page did not come to in time", { concurrency: true }
     const page = fakePage({ budgetMs: 400, answersLost: true });
     await assert.rejects(page.evaluate('__post("draft"); new Promise(() => {})'), /may still be running there/);
     assert.deepEqual(page.effects, ["MAIN:draft"]);
+  });
+});
+
+// A script is gone with its page, and so is its answer. Three seconds later the bridge of the page that was there by then
+// was given the same script, under a claim that only the page of before knew: an order went out twice (23.12.2026).
+describe("a script that led its tab on to another page", { concurrency: true }, () => {
+  const ORDER = '__post("order"); new Promise(() => {})';
+  for (const [which, options] of [["an ordinary page", {}], ["one without content.js in its own world", { mainBridge: false }], ["one that never answers an injection", { injection: "never" }]]) {
+    test(`does not begin there: ${which}`, async () => {
+      // The other page is older than the script, like one that Safari brings back from before.
+      const other = fakePage(options);
+      const page = fakePage();
+      const asked = Date.now();
+      const answer = page.evaluate(ORDER);
+      setTimeout(() => page.goesTo(other), 100);
+      await assert.rejects(answer, /its page has gone/);
+      assert.ok(Date.now() - asked < 10_000, "its caller waited for an answer that nobody has");
+      await sleep(4500); // the content script's own fallback starts a script after 4 s
+      assert.deepEqual([page.effects, other.effects], [["MAIN:order"], []]);
+    });
+  }
+
+  // One that only reads is asked again of the new page as a whole command (extension-no-page.test.mjs).
+  test("one that only reads is not begun by the bridge either", async () => {
+    const other = fakePage();
+    const page = fakePage();
+    const answer = page.evaluate('__post("read"); "the title"', { readOnly: true });
+    page.goesTo(other);
+    await assert.rejects(answer, /its page has gone/);
+    assert.deepEqual([page.effects, other.effects], [["MAIN:read"], []]);
+  });
+
+  test("the page that had a bridge is gone also when nobody is at the bridge now", async () => {
+    const other = fakePage();
+    other.dropBridge();
+    const page = fakePage();
+    const answer = page.evaluate(ORDER);
+    setTimeout(() => page.goesTo(other), 100);
+    await assert.rejects(answer, /its page has gone/);
+    assert.deepEqual([page.effects, other.effects], [["MAIN:order"], []]);
+  });
+
+  test("a page that gets the script first, and nothing before it, runs it as ever", async () => {
+    const other = fakePage({ injection: "never" });
+    const page = fakePage();
+    page.goesTo(other);
+    assert.equal(await page.evaluate('__post("draft"); "saved"'), "saved");
+    assert.deepEqual([page.effects, other.effects], [[], ["MAIN:draft"]]);
   });
 });
 

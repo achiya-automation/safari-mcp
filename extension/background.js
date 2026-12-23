@@ -2335,7 +2335,7 @@ async function handleCommand(type, payload) {
         return await evaluateInFrame(evalTabId, _fid, payload.script);
       }
       const evaluate = payload.readOnly === true ? _evaluateReading : _evaluateOnce;
-      return await _saysIfNotBegun(evalTabId, (runId) => evaluate(evalTabId, targetTab?.url, payload.script, runId));
+      return await _saysIfNotBegun(evalTabId, (...run) => evaluate(evalTabId, targetTab?.url, payload.script, ...run));
     }
 
     // --- Screenshot ---
@@ -5437,8 +5437,9 @@ async function getActiveTab() {
   return tabs[0];
 }
 
-// Track which tabs already have the deep query helpers injected (_onTabRemoved and _onTabUpdated clean up)
-const _helpersInjected = new Set();
+// Which tabs have the deep query helpers in their page, and when that page was born, which tells it from every other one
+// (_onTabRemoved and _onTabUpdated clean up).
+const _helpersInjected = new Map();
 
 // How long an action that reached the page may wait for its answer. A heavy page is busy for a few
 // seconds and then does what it was sent; a page with an open dialog never gets to it.
@@ -5446,6 +5447,10 @@ const _PAGE_ANSWER_MS = 10000;
 // The server looks for "(the page is not answering)" and then does not act a second time.
 const _PAGE_SILENT = "it was sent, and there is no answer (the page is not answering). It waits in the page and may still " +
   "run, so check the page before repeating it. A dialog of the page (confirm, alert, prompt) may be open";
+const _ANSWER_LOST = "the page took it, and its answer has not come (the page is not answering). It may have been done, so look at the page before repeating it";
+// The page that was given something to do is not in the tab any more. In Safari's own words for a page it lets nobody into,
+// so that _inItsPage asks the next page what only reads, and tells the caller of everything else.
+const _PAGE_GONE = "This extension does not have access to this tab: its page has gone";
 
 async function sendContentCommand(tabId, type, payload, timeoutMs = 1500) {
   // A busy page takes the message after the wait below has ended, when the fallback is
@@ -5577,16 +5582,17 @@ async function sendContentCommand(tabId, type, payload, timeoutMs = 1500) {
   }
 }
 
-// Every probe must fit inside the server's 30s command timeout with room to spare:
-// helpers 3 + MAIN 3 + busy check 3 + ISOLATED 3 ≈ 12s. Earlier values (8s each) added
-// up to ~29s and the caller gave up first. evaluate waits this long for its injection to
-// answer before bringing in the content bridge, within its own EVAL_BUDGET_MS.
+// Every probe must fit inside the server's 30s command timeout with room to spare. Earlier
+// values (8s each) added up to ~29s and the caller gave up first. evaluate waits this long
+// for its injection to answer before bringing in the content bridge, within its own
+// EVAL_BUDGET_MS.
 const MAIN_WORLD_INJECT_MS = 3000;
-// Tabs where the injected evaluate never answered and the content bridge did. Only the
-// first evaluate on such a page pays that wait; afterwards we go straight to the bridge,
-// which keeps these pages fast instead of merely working. Cleared when the tab navigates
-// or closes, so a page that stops blocking injection is re-probed rather than downgraded
-// forever - and when the injection answers after all (the script was merely slow).
+// Tabs whose page gives no answer from its own world, while the extension's world beside it
+// answers. Only the first command on such a page pays the wait that shows it; afterwards
+// evaluate goes straight to the bridge and execInTab beside the page, which keeps these pages
+// fast instead of merely working. Cleared when the tab navigates or closes, so a page that
+// stops blocking injection is re-probed rather than downgraded forever - and when the
+// injection answers after all (what it was given was merely slow).
 const _injectionBlockedTabs = new Set();
 // Same fact, keyed by origin: the per-tab set is cleared on every navigation, so a hardened
 // SPA (business.facebook.com) re-paid the ~10s probe on the first evaluate after EACH
@@ -5616,68 +5622,74 @@ function _scriptArgs(args) {
   return Array.from(args || [], (value) => (value === undefined ? null : value));
 }
 
+// Runs func in the page, in its own world, and there only once. It used to go a second time, beside the
+// page, whenever no answer came in time: one Enter submitted a form twice on a page that was only busy, and
+// an action whose page went away meanwhile was done again in the next one.
+//
+// business.facebook.com (and other hardened SPAs) can leave a MAIN-world injection pending forever instead
+// of rejecting it - measured 23.8.26: identical evaluate returns instantly on a 16,845-node Wikipedia page
+// but never resolves there. Beside such a page, in the ISOLATED world, func finds the same DOM, only none of
+// the page's own variables. Which way it goes is settled before it is sent, by the helpers: they go first.
 async function execInTab(func, args = [], tabId = null, patience = MAIN_WORLD_INJECT_MS) {
   const id = tabId || (await getActiveTab()).id;
+  const inject = (world, what, its = []) =>
+    browser.scripting.executeScript({ target: { tabId: id }, world, func: what, args: its });
+  /** Gives the page the helpers in one of the worlds, and says when it was born. */
+  const help = async (world) => (await inject(world, _deepQueryScript))[0]?.result;
+  // Both worlds wait on the page's main thread, so this names a page that answers no injection
+  // at all (a saturated web process), not just a MAIN-world problem.
+  const silent = (then) => "injection stalled in both MAIN and ISOLATED worlds (the page is not answering). " + then;
+  const beside = async () => {
+    await _withInjectionDeadline(help("ISOLATED")).catch(() => {});
+    return await _withInjectionDeadline(inject("ISOLATED", func, _scriptArgs(args)), _PAGE_ANSWER_MS, _PAGE_SILENT);
+  };
   try {
-    // Auto-inject deep query helpers — skip if already injected for this tab+page
     if (!_helpersInjected.has(id)) {
-      // Same stall risk as the real injection below, and this one runs first — an
-      // unbounded await here would hang the command before it ever gets a chance to
-      // fall back. The helpers are optional, so a stall here is simply skipped.
-      await _withInjectionDeadline(
-        browser.scripting.executeScript({ target: { tabId: id }, world: "MAIN", func: _deepQueryScript })
-      ).catch(() => {});
-      _helpersInjected.add(id);
+      const stalls = (error) => /injection stalled/.test(error?.message || "");
+      let born = await _withInjectionDeadline(help("MAIN")).catch((error) => (stalls(error) ? null : undefined));
+      if (born === null) {
+        // Busy, or quiet about its own world alone? A page takes one thing after the other: when it has answered
+        // beside it, it has come to the helpers too, and gives an answer about them at once if it ever does.
+        await _withInjectionDeadline(help("ISOLATED"), MAIN_WORLD_INJECT_MS + patience, silent("Nothing was done in it"));
+        born = await _withInjectionDeadline(help("MAIN"), MAIN_WORLD_INJECT_MS / 3).catch((error) => (stalls(error) ? null : undefined));
+        if (born === null) _injectionBlockedTabs.add(id);
+      }
+      _helpersInjected.set(id, born);
     }
 
-    // business.facebook.com (and other hardened SPAs) can leave a MAIN-world injection
-    // pending forever instead of rejecting it — measured 23.8.26: identical evaluate
-    // returns instantly on a 16,845-node Wikipedia page but never resolves there. The
-    // command then died on the caller's 30s timeout with no usable error. Bound the
-    // MAIN attempt and fall back to the ISOLATED world, which shares the same DOM.
-    // ponytail: page globals are not visible from ISOLATED; DOM reads (the vast
-    // majority of evaluate calls) behave identically. A wrong-world answer beats none.
     let results;
-    const main = browser.scripting.executeScript({ target: { tabId: id }, world: "MAIN", func, args: _scriptArgs(args) });
-    try {
-      results = await _withInjectionDeadline(main);
-    } catch (mainErr) {
-      if (!/injection stalled/.test(mainErr?.message || "")) throw mainErr;
-      // Blocked, or only busy? A busy page still has func in line and runs it when it frees up:
-      // with func sent to ISOLATED as well, one Enter submitted a form twice. Another injection
-      // behind it in that line tells the two apart, since a busy page answers MAIN first. It brings
-      // the helpers, or func would look for a ref there without asking who has it.
-      const behind = browser.scripting.executeScript({ target: { tabId: id }, world: "ISOLATED", func: _deepQueryScript })
-        .then(() => sleep(250)); // room for MAIN's own answer to come through
-      results = await _withInjectionDeadline(
-        Promise.race([main, behind]),
-        patience,
-        // Both worlds wait on the page's main thread, so this names a page that answers no
-        // injection at all (a saturated web process), not just a MAIN-world problem.
-        "injection stalled in both MAIN and ISOLATED worlds (the page is not answering). What was sent " +
-          "waits in the page and may still run, so check the page before repeating it"
-      );
-      if (!results) {
-        console.warn("Safari MCP: MAIN world stalled, retrying ISOLATED on tabId=" + id);
-        results = await _withInjectionDeadline(
-          browser.scripting.executeScript({ target: { tabId: id }, world: "ISOLATED", func, args: _scriptArgs(args) }),
-          MAIN_WORLD_INJECT_MS,
-          "injection stalled in both MAIN and ISOLATED worlds"
-        );
+    if (_injectionBlockedTabs.has(id)) {
+      results = await beside();
+    } else {
+      const born = _helpersInjected.get(id);
+      const main = inject("MAIN", func, _scriptArgs(args));
+      try {
+        results = await _withInjectionDeadline(main);
+      } catch (mainErr) {
+        if (!/injection stalled/.test(mainErr?.message || "")) throw mainErr;
+        // Still in line on a busy page, still at work, or gone with its page? A question behind it tells.
+        const behind = help("ISOLATED").then(async (now) => {
+          await sleep(250); // room for MAIN's own answer to come through
+          return { now };
+        });
+        results = await _withInjectionDeadline(Promise.race([main, behind]), patience,
+          silent("What was sent waits in the page and may still run, so check the page before repeating it"));
+        if (results.now && born && results.now !== born) throw new Error(_PAGE_GONE);
+        if (!Array.isArray(results)) {
+          results = await _withInjectionDeadline(main, _PAGE_ANSWER_MS, _ANSWER_LOST).catch((error) => {
+            if (error.message === _ANSWER_LOST) {
+              _injectionBlockedTabs.add(id);
+              main.then(() => _injectionBlockedTabs.delete(id), () => {});
+            }
+            throw error;
+          });
+        }
       }
-      // If ISOLATED stalls too the page blocks injection outright, and there is nothing
-      // generic left to try — execInTab relays a FUNCTION, which the content bridge
-      // cannot accept. evaluate handles that case itself (Strategy 0) with raw source.
     }
     let first = results[0];
     // A page that was served sealed (Content-Security-Policy: sandbox) lets nothing into its own world, so
     // func has not run. Beside the page it works.
-    if (first?.error && !_REFUSED.test(first.error) && await _scriptsGoIn(id, "MAIN") === "sealed") {
-      const beside = (what, its) => _withInjectionDeadline(
-        browser.scripting.executeScript({ target: { tabId: id }, world: "ISOLATED", func: what, args: its }));
-      await beside(_deepQueryScript, []).catch(() => {});
-      [first] = await beside(func, _scriptArgs(args));
-    }
+    if (first?.error && !_REFUSED.test(first.error) && await _scriptsGoIn(id, "MAIN") === "sealed") [first] = await beside();
     // Safari can report an injection exception on the result item instead of
     // rejecting executeScript(). Treating that as a successful `null` hid the
     // real click failure and triggered an unrelated AppleScript fallback.
@@ -6381,9 +6393,9 @@ const _SCRIPTS_REFUSED = "Error: CSP blocked all strategies - the script did not
 // world gives no answer, or none within this time, it is started once more beside the page, and the
 // first answer counts.
 const _READ_AGAIN_MS = 8000;
-async function _evaluateReading(tabId, pageUrl, script, runId) {
-  const inPage = _evaluateOnce(tabId, pageUrl, script, runId);
-  if (await Promise.race([inPage.then(() => true, () => false), sleep(_READ_AGAIN_MS)])) return inPage;
+async function _evaluateReading(tabId, pageUrl, script, runId, wasHeard) {
+  const inPage = _evaluateOnce(tabId, pageUrl, script, runId, wasHeard);
+  if (await Promise.race([inPage.then(() => true, (error) => error.message === _PAGE_GONE), sleep(_READ_AGAIN_MS)])) return inPage;
   const beside = _evaluateIn("ISOLATED", tabId, 0, script, EVAL_BUDGET_MS - _READ_AGAIN_MS).then((answer) => {
     if (answer.refused) throw new Error(_SCRIPTS_REFUSED);
     return answer.value;
@@ -6397,11 +6409,12 @@ async function _evaluateReading(tabId, pageUrl, script, runId) {
 // of its time: a page that comes to it later claims the run, answers "late", and the script behind it does not begin.
 async function _saysIfNotBegun(tabId, start) {
   const runId = crypto.randomUUID().replace(/-/g, "");
-  let word = null;
+  let word = null, heard = false;
   const says = (answer) => { word ??= answer === "late" ? answer : "in time"; };
-  browser.tabs.sendMessage(tabId, { type: "mcp-content-ping", runId, until: Date.now() + EVAL_BUDGET_MS * 0.96 }, { frameId: 0 }).then(says, says);
+  browser.tabs.sendMessage(tabId, { type: "mcp-content-ping", runId, until: Date.now() + EVAL_BUDGET_MS * 0.96 }, { frameId: 0 })
+    .then((answer) => { heard = answer === true; says(answer); }, says);
   try {
-    return await start(runId);
+    return await start(runId, () => heard);
   } catch (err) {
     if (word === "in time" || !/gave no result within/.test(err.message)) throw err;
     // The answer may be here and not read yet. And Safari 18 loses every answer of a tab that was open when the
@@ -6413,7 +6426,7 @@ async function _saysIfNotBegun(tabId, start) {
   }
 }
 
-async function _evaluateOnce(tabId, pageUrl, script, runId) {
+async function _evaluateOnce(tabId, pageUrl, script, runId, wasHeard) {
   const deadline = Date.now() + EVAL_BUDGET_MS;
   const origin = _originKey(pageUrl);
   const setBlocked = (blocked) => {
@@ -6465,13 +6478,16 @@ async function _evaluateOnce(tabId, pageUrl, script, runId) {
 
   // Slow, answered into the void (business.facebook.com), or never started: the bridge
   // tells these apart by runId - it joins a run that started and starts one that did not.
-  const bridge = _bridgeEval(tabId, runId, script, deadline);
+  // Or the script led the tab on to another page: the bridge there has never heard of the run
+  // and leaves it alone, and where there is none any more, the page that had one is gone.
+  const bridge = _bridgeEval(tabId, runId, script, deadline, true)
+    .then((reply) => (reply.unavailable && wasHeard() ? { moved: true } : reply));
   const said = {};
   const outcome = await new Promise((resolve) => {
     let open = 2;
     const timer = setTimeout(() => resolve(null), Math.max(0, deadline - Date.now()));
     const take = (reply, fromBridge) => {
-      if (reply && (reply.ok === true || reply.ok === false)) {
+      if (reply && (reply.moved || reply.ok === true || reply.ok === false)) {
         clearTimeout(timer);
         resolve({ reply, fromBridge });
       } else if (--open === 0) {
@@ -6482,6 +6498,7 @@ async function _evaluateOnce(tabId, pageUrl, script, runId) {
     mainReply.then((reply) => { said.main = reply; take(reply, false); });
     bridge.then((reply) => { said.bridge = reply; take(reply, true); });
   });
+  if (outcome?.reply.moved) throw new Error(_PAGE_GONE);
   if (outcome && outcome.fromBridge && !mainAnswered) {
     // Filed as blocked so the next evaluate here goes bridge-first - unless the injection
     // answers after all: then the script was just slow and the page takes injection fine.
@@ -6507,15 +6524,16 @@ function _evalOutcome(reply) {
 }
 
 // Hands the evaluate to the content bridge (command-content.js, then content.js in MAIN)
-// under its runId and waits out the evaluate's deadline. Never throws.
-async function _bridgeEval(tabId, runId, script, deadline) {
+// under its runId and waits out the evaluate's deadline. `given`: the tab's page was given the
+// script before, so only the page that was asked about it then may take it. Never throws.
+async function _bridgeEval(tabId, runId, script, deadline, given = false) {
   const budgetMs = Math.max(0, deadline - Date.now());
   let timer;
   try {
     const reply = await Promise.race([
       browser.tabs.sendMessage(tabId, {
         type: "mcp-content-eval-once",
-        payload: { id: runId, source: script, budgetMs, keepMs: EVAL_BUDGET_MS + 5000 },
+        payload: { id: runId, source: script, given, budgetMs, keepMs: EVAL_BUDGET_MS + 5000 },
       }),
       new Promise((resolve) => { timer = setTimeout(() => resolve({ pending: true }), budgetMs); }),
     ]);
@@ -6907,6 +6925,8 @@ async function _inItsPage(type, payload) {
       return await handleCommand(type, payload);
     } catch (error) {
       const why = error?.message || "";
+      // The tab is known by now for a page that keeps quiet, and is read beside it.
+      if (round === 1 && why.includes(_ANSWER_LOST) && _readOnlyCommands.has(type)) continue;
       // What Safari says of a frame inside the page says nothing of the page.
       const ofAFrame = !["", "0"].includes(String(payload.frame ?? "")) && why !== _NO_PAGE_YET;
       if (!_REFUSED.test(why) || ofAFrame || !Number.isInteger(payload._tabId)) throw error;
@@ -6929,7 +6949,8 @@ async function _untilItMayRun(type, payload, refusal, { began, last }) {
 
   const waits = type === "wait_for";
   const untouched = refusal.message === _NO_PAGE_YET; // it was stopped before its first step
-  if (!untouched && !waits && type !== "list_frames" && !_readOnlyCommands.has(type) && !/evaluate did not start/.test(refusal.message)) {
+  const reads = type === "list_frames" || payload.readOnly === true || _readOnlyCommands.has(type);
+  if (!untouched && !waits && !reads && !/evaluate did not start/.test(refusal.message)) {
     // What may have been done in part is not done again.
     throw new Error("NO_PAGE: " + (shows
       ? "the tab was going from one page to another while this was at work, so it may have been done in part. Look at the page before you repeat it."
@@ -7188,7 +7209,7 @@ function sleep(ms) {
 // Searches: main document → shadow roots (recursive) → same-origin iframes
 function _deepQueryScript() {
   // Only define once per page
-  if (window.__mcpDeepQuery) return;
+  if (window.__mcpDeepQuery) return performance.timeOrigin;
   window.__mcpDeepQuery = function(selector) {
     // For a ref, the page's book first sets right which element carries it (snapshot-refs.js).
     const ask = (page) => page.dispatchEvent(new InputEvent("__mcp_ref", { data: selector, cancelable: true }));
@@ -7299,6 +7320,7 @@ function _deepQueryScript() {
     });
     return results;
   };
+  return performance.timeOrigin;
 }
 
 // ========== THE ALARM, AND STAYING LOADED FOR AN OLDER SERVER ==========

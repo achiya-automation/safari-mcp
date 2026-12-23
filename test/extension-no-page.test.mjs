@@ -269,6 +269,81 @@ test("click_and_read gives the page that the click led to, and what was clicked"
   assert.equal(late.note, "The click sent the tab on, and the next page has not come yet: this is still the page from before.");
 });
 
+// ---------- What was done in one page is not done again in the next ----------
+
+// Whatever still runs in a page is gone with it, and its answer too. The extension took that for a page that keeps quiet
+// about its own world, and sent the action once more, beside the page: by then the next page was there, and got it too.
+test("an action whose page went away in the middle is not done again in the page that is there now", async (t) => {
+  const { open, page, tab, safari } = await lab(t, HELD);
+  const { says } = await open("https://shop.test/step-1");
+  await says("navigate", { url: "https://shop.test/step-2" });
+  const did = [];
+  /** From now on the page notes each scrolling, and the first one leads its tab on before it can answer. */
+  const watch = (name, goOn) => {
+    const its = page();
+    for (const world of [its.world, its.beside]) world.scrollTo = () => {
+      did.push(name);
+      if (goOn) { its.losesAnswers = true; goOn().then(() => watch("the page after " + name)); }
+    };
+  };
+  const MAY_BE_DONE = /^NO_PAGE: the tab was going from one page to another while this was at work, so it may have been done in part\. Look at the page before you repeat it\.$/;
+
+  watch("step 2", () => safari.browser.tabs.update(tab().id, { url: "https://shop.test/step-3" }));
+  assert.match(await says("scroll_to", { y: 500 }), MAY_BE_DONE);
+  assert.equal(tab().url, "https://shop.test/step-3");
+  assert.deepEqual(did.splice(0), ["step 2"]);
+
+  // The page of before comes back as it was left, so it is older than the action.
+  watch("step 3", () => safari.browser.tabs.goBack(tab().id));
+  assert.match(await says("scroll_to", { y: 500 }), MAY_BE_DONE);
+  assert.equal(tab().url, "https://shop.test/step-2");
+  assert.deepEqual(did, ["step 3"]);
+});
+
+test("what only reads is asked again of the page that is there now", async (t) => {
+  const { open, page, tab, safari } = await lab(t, HELD);
+  const { says } = await open("https://shop.test/step-1");
+  const first = page();
+  Object.defineProperty(first.world.document, "contentType", { get() {
+    first.losesAnswers = true;
+    safari.browser.tabs.update(tab().id, { url: "https://shop.test/step-2" });
+    return "text/html";
+  } });
+  assert.match(await says("read_page"), /text of https:\/\/shop\.test\/step-2/);
+});
+
+// business.facebook.com, 23.8.2026: what is put into the page's own world gives no answer there, and works beside it.
+test("a page that keeps quiet about its own world gets an action once, beside it", async (t) => {
+  const { open, page } = await lab(t, HELD);
+  const { says } = await open(HOME);
+  const did = [];
+  Object.assign(page(), { losesAnswers: true });
+  page().world.scrollTo = () => did.push("in the page");
+  page().beside.scrollTo = () => did.push("beside it");
+  assert.equal(await says("scroll_to", { x: 0, y: 500 }), "Scrolled to (0, 500)");
+  assert.equal(await says("scroll_to", { x: 0, y: 900 }), "Scrolled to (0, 900)");
+  assert.deepEqual(did, ["beside it", "beside it"]);
+});
+
+test("a page that falls quiet later: an action may have been done, is not done again, and the next one goes beside the page", async (t) => {
+  const { open, page } = await lab(t, HELD);
+  const { says } = await open(HOME);
+  const did = [];
+  page().world.scrollTo = () => did.push("in the page");
+  page().beside.scrollTo = () => did.push("beside it");
+  assert.equal(await says("scroll_to", { x: 0, y: 1 }), "Scrolled to (0, 1)");
+  page().losesAnswers = true;
+  assert.match(await says("scroll_to", { x: 0, y: 2 }), /its answer has not come \(the page is not answering\)\. It may have been done, so look at the page before repeating it/);
+  assert.equal(await says("scroll_to", { x: 0, y: 3 }), "Scrolled to (0, 3)");
+  assert.deepEqual(did, ["in the page", "in the page", "beside it"]);
+
+  // What only reads needs no second call for that.
+  const other = await open("https://b.test/");
+  assert.match(await other.says("read_page"), /text of https:\/\/b\.test/);
+  page().losesAnswers = true;
+  assert.match(await other.says("read_page"), /text of https:\/\/b\.test/);
+});
+
 // ---------- Back and forward ----------
 
 test("back and forward give the page there, or say that there is none", async (t) => {

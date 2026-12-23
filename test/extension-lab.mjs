@@ -406,7 +406,10 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
             if (shown.shut[world]) { answers.push({ frameId, error: shown.shut[world] }); continue; }
             shown.ran.push(`${func.name || "a function"} in ${world}`);
             const run = vm.runInContext(`(${String(func)})`, world === "MAIN" ? shown.world : shown.beside);
-            const result = await run(...structuredClone(args));
+            const running = run(...structuredClone(args));
+            const result = await running;
+            // What a page still works on when it goes away is gone with it, and Safari says nothing about it.
+            if (typeof running?.then === "function" && pages.get(target.tabId) !== page) return new Promise(() => {});
             answers.push({ frameId, result: result === undefined ? null : structuredClone(result) });
           }
           if (world === "MAIN" && page.losesAnswers) return new Promise(() => {});

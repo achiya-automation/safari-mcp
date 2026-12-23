@@ -122,7 +122,7 @@ function extension(html, { url = "https://social.example/", frame = "", bridge =
   };
   const deps = {
     browser, tabId: 1, targetTab: { id: 1, url }, MAIN_WORLD_INJECT_MS: 3000, _PAGE_ANSWER_MS: 10000,
-    _PAGE_SILENT: "(the page is not answering)", _helpersInjected: new Set(), waitForTabLoad: async () => {},
+    _PAGE_SILENT: "(the page is not answering)", _helpersInjected: new Map(), _injectionBlockedTabs: new Set(), waitForTabLoad: async () => {},
     sleep: (ms) => new Promise((done) => setTimeout(done, ms)), getActiveTab: async () => ({ id: 1 }), _ask: (question) => question(),
     console: { ...console, warn() {} }, _keptOut: [],
   };
