@@ -48,12 +48,15 @@ export function likeAMac(view) {
       if (!caretOf(this)[1]) setCaret(this, 0, this.localName === "textarea" ? 0 : this.value.length);
     } else if (this.isContentEditable && this.contains(focusNode)) view.getSelection().setPosition(focusNode, focusOffset);
   };
-  Selection.prototype.modify = function (_alter, _direction, unit) {
-    const el = held();
-    if (unit !== "documentboundary") throw new Error("not made for this test");
-    if (isField(el)) return setCaret(el, el.value.length);
-    rangeIn(el).selectNodeContents(el);
-    rangeIn(el).collapse(false);
+  Selection.prototype.modify = function (alter, direction, unit) {
+    const el = held(), back = /^(?:left|backward)$/.test(direction);
+    if (!isField(el)) {
+      rangeIn(el).selectNodeContents(el);
+      return rangeIn(el).collapse(back);
+    }
+    const [from, to] = caretOf(el), one = from !== to && alter === "move" ? 0 : back ? -1 : 1;
+    const next = unit !== "character" ? (back ? 0 : el.value.length) : Math.min(el.value.length, Math.max(0, (back ? from : to) + one));
+    if (alter === "move") setCaret(el, next); else setCaret(el, Math.min(next, from), Math.max(next, to));
   };
 
   /** Every command that the page was given, and what macOS made of it. */

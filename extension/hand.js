@@ -312,11 +312,47 @@ function mcpHand(order) {
     };
   }
 
+  // ---------- scrolling ----------
+
+  // What a person's wheel would move: the page, or, where that has nowhere to go, the box in the middle of the window, in
+  // which many apps keep all they show. Says what truly moved.
+  function scroll() {
+    const page = document.scrollingElement || document.documentElement;
+    const longer = (box) => box.scrollHeight - box.clientHeight > 1;
+    const middle = topmost(innerWidth / 2, innerHeight / 2);
+    let boxes = [middle?.contentDocument?.scrollingElement].filter(Boolean);
+    for (let at = middle; at && at !== page; at = at.parentElement || at.getRootNode().host) {
+      if (longer(at) && /auto|scroll/.test(getComputedStyle(at).overflowY)) boxes.push(at);
+    }
+    // At the end of a page that does scroll, a small list that happens to stand in the middle is not what is meant.
+    if (longer(page)) boxes = order.to ? [] : boxes.filter((box) => box.clientHeight > innerHeight / 2);
+    let box, from, asked;
+    const moves = (it) => {
+      box = it;
+      from = it.scrollTop;
+      asked = order.to ? order.to[1] : from + (order.pages ? order.pages * it.clientHeight * 0.875 : order.by);
+      if (asked === "end") asked = it.scrollHeight - it.clientHeight;
+      const left = it.scrollLeft;
+      it.scrollTo({ left: order.to ? order.to[0] : left, top: asked, behavior: "instant" });
+      return Math.abs(it.scrollTop - from) >= 1 || it.scrollLeft !== left;
+    };
+    const moved = [page, ...boxes].some(moves);
+    const down = asked >= from, at = Math.round(box.scrollTop), short = Math.abs(box.scrollTop - asked) > 1;
+    const name = box === page ? "the page" : box.localName + (box.id ? "#" + box.id : box.classList[0] ? "." + box.classList[0] : "");
+    if (!moved && short) {
+      return "Nothing scrolled: " + (boxes.length || longer(page) ? name + " is at its " + (down ? "end" : "top")
+        : /^I?FRAME$/.test(middle?.tagName) ? "the page is as high as the window, and in its middle is a frame of another site" : "all of the page is in the window already");
+    }
+    const words = order.to ? "Scrolled to (" + Math.round(box.scrollLeft) + ", " + at + ")" : "Scrolled " + (down ? "down " : "up ") + Math.round(Math.abs(box.scrollTop - from)) + "px";
+    return words + (box === page ? "" : " inside " + name) + (short ? ", " + name + " is at its " + (down ? "end" : "top") : "");
+  }
+
   // ---------- the order ----------
 
   if (order.do === "find") return { el: find() };
   if (order.do === "reach") return { rect: reach(order.el) };
   if (order.do === "focus") return takeFocus(order.el);
+  if (order.do === "scroll") return scroll();
   if (order.probe) {
     const el = find();
     if (!el) return false;

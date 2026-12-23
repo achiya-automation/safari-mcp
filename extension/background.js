@@ -2502,155 +2502,17 @@ async function handleCommand(type, payload) {
     }
 
     case "press_key": {
-      return await execInTab((key, modifiers) => {
-        const el = document.activeElement || document.body;
-        // Proper key→code mapping (KeyA for letters, special codes for others)
-        const codeMap = {
-          Enter: "Enter", Tab: "Tab", Escape: "Escape", Backspace: "Backspace",
-          Delete: "Delete", ArrowUp: "ArrowUp", ArrowDown: "ArrowDown",
-          ArrowLeft: "ArrowLeft", ArrowRight: "ArrowRight", Home: "Home", End: "End",
-          PageUp: "PageUp", PageDown: "PageDown", " ": "Space", space: "Space",
-          Space: "Space"
-        };
-        const code = codeMap[key]
-          || (/^[0-9]$/.test(key) ? "Digit" + key : key.length === 1 ? "Key" + key.toUpperCase() : key);
-        const opts = { key: key === "space" || key === "Space" ? " " : key, code, bubbles: true, cancelable: true };
-        if (modifiers) {
-          if (modifiers.includes("cmd") || modifiers.includes("meta")) opts.metaKey = true;
-          if (modifiers.includes("ctrl")) opts.ctrlKey = true;
-          if (modifiers.includes("shift")) opts.shiftKey = true;
-          if (modifiers.includes("alt")) opts.altKey = true;
-        }
-        // Deprecated, but many widgets compare nothing else: Angular Material's chip input
-        // takes an address only on keyCode 13. A synthetic event reads 0 unless given one.
-        const keyCodes = {
-          Backspace: 8, Tab: 9, Enter: 13, Escape: 27, " ": 32, PageUp: 33, PageDown: 34,
-          End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
-          Delete: 46, F1: 112, F2: 113, F3: 114, F4: 115, F5: 116, F6: 117, ",": 188
-        };
-        const keyCode = keyCodes[opts.key] || (/^[a-z0-9]$/i.test(key) ? key.toUpperCase().charCodeAt(0) : 0);
-        const keyEvent = (type, legacy) =>
-          new KeyboardEvent(type, Object.assign({}, opts, { keyCode: legacy, which: legacy }));
-        const printable = opts.key.length === 1;
-        // As in a browser, a cancelled keydown sends no keypress, and a cancelled keypress
-        // keeps the key from typing or submitting.
-        const notPrevented = el.dispatchEvent(keyEvent("keydown", keyCode));
-        const pressed = notPrevented && (printable || opts.key === "Enter")
-          ? el.dispatchEvent(keyEvent("keypress", printable ? opts.key.charCodeAt(0) : keyCode))
-          : notPrevented;
-        // A synthetic key event does nothing by itself: the browser runs a key's default
-        // action only for real input. Without one, Enter submitted no form, Tab moved no focus
-        // and Backspace deleted nothing, while the reply still said "Pressed" (and on a locked
-        // screen native keys are not an option). Run the default the page did not cancel, and
-        // only the one a real key has: nothing on a div acting as a button, no edit in a
-        // read-only field or past its maxlength.
-        let effect = "";
-        let onRelease = null; // Space works a button or a checkbox on key release, as in a browser
-        const plain = !opts.metaKey && !opts.ctrlKey && !opts.altKey;
-        if (pressed && plain) {
-          const tag = el.tagName;
-          const type = String(el.type || "").toLowerCase();
-          const textInput = (tag === "INPUT" && !/^(button|submit|reset|checkbox|radio|file|image|range|color|hidden)$/.test(type)) || tag === "TEXTAREA";
-          const editable = textInput || el.isContentEditable;
-          const buttonLike = tag === "BUTTON" || (tag === "INPUT" && /^(button|submit|reset|image)$/.test(type));
-          const checkable = tag === "INPUT" && /^(checkbox|radio)$/.test(type);
-          const notify = () => el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText" }));
-          // macOS would make curly quotes and long dashes out of the word that a key ends.
-          const asGiven = (command, words) => {
-            const caret = getSelection().focusNode, asks = (caret?.nodeType === 1 ? caret : caret?.parentElement)?.closest("[spellcheck]");
-            const place = asks && el.contains(asks) ? asks : el, was = place.getAttribute("spellcheck");
-            place.setAttribute("spellcheck", "false");
-            try { return document.execCommand(command, false, words); } finally {
-              if (was === null) place.removeAttribute("spellcheck"); else place.setAttribute("spellcheck", was);
-            }
-          };
-          const editRange = (insert, back) => {
-            if (el.readOnly || el.disabled) return false;
-            const start = el.selectionStart, end = el.selectionEnd;
-            if (start == null) return false;
-            const from = start !== end ? start : Math.max(0, start - (back ? 1 : 0));
-            const to = start !== end ? end : Math.min(el.value.length, end + (back === false ? 1 : 0));
-            let text = insert;
-            const max = Number(el.maxLength);
-            if (text && max >= 0) text = text.slice(0, Math.max(0, max - (el.value.length - (to - from))));
-            if (!text && from === to) return false;
-            el.setRangeText(text, from, to, "end");
-            notify();
-            return true;
-          };
-          // Enter in a form follows HTML's implicit submission: it clicks the form's default
-          // button (and does nothing when that button is disabled); a form without one is
-          // submitted only when it has no more than one field that blocks implicit submission.
-          const implicitSubmit = (form) => {
-            const controls = Array.from(form.elements);
-            const byDefault = controls.find((c) => (c.tagName === "BUTTON" && c.type === "submit") || (c.tagName === "INPUT" && /^(submit|image)$/i.test(c.type)));
-            if (byDefault) {
-              if (byDefault.disabled) return "";
-              byDefault.click();
-              return "submitted the form";
-            }
-            const blocking = controls.filter((c) => c.tagName === "INPUT" && /^(text|search|url|tel|email|password|date|month|week|time|datetime-local|number)$/i.test(c.type));
-            if (blocking.length > 1) return "";
-            if (typeof form.requestSubmit === "function") form.requestSubmit(); else form.submit();
-            return "submitted the form";
-          };
-          if (opts.key === "Enter") {
-            if ((tag === "INPUT" && textInput) || checkable) {
-              if (el.form) effect = implicitSubmit(el.form);
-            } else if (tag === "TEXTAREA") {
-              if (editRange("\n")) effect = "inserted a line break";
-            } else if (el.isContentEditable) {
-              if (asGiven("insertParagraph")) effect = "inserted a paragraph";
-            } else if (buttonLike || (tag === "A" && el.hasAttribute("href"))) {
-              el.click();
-              effect = "activated " + tag.toLowerCase();
-            }
-          } else if (opts.key === "Tab") {
-            const candidates = Array.from(document.querySelectorAll('a[href],button,input,select,textarea,iframe,[tabindex],[contenteditable="true"]'))
-              .filter((c) => !c.disabled && c.tabIndex >= 0 && c.getClientRects().length > 0);
-            const at = candidates.indexOf(el);
-            let next = null;
-            if (at >= 0) {
-              next = candidates[(at + (opts.shiftKey ? -1 : 1) + candidates.length) % candidates.length];
-            } else if (candidates.length) {
-              // Focus sits on something that is not in the list (inside a frame, in a shadow
-              // root): move from its place in the document, not from the top of the page.
-              const after = (c) => !!(el.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING);
-              next = opts.shiftKey
-                ? candidates.filter((c) => !after(c)).pop() || candidates[candidates.length - 1]
-                : candidates.find(after) || candidates[0];
-            }
-            if (next && next !== el) { next.focus(); effect = "moved focus to " + next.tagName.toLowerCase(); }
-          } else if ((opts.key === "Backspace" || opts.key === "Delete") && editable) {
-            if (textInput) { if (editRange("", opts.key === "Backspace")) effect = "deleted"; }
-            else if (document.execCommand(opts.key === "Backspace" ? "delete" : "forwardDelete")) effect = "deleted";
-          } else if (printable && editable) {
-            if (textInput) { if (editRange(opts.key)) effect = "typed"; }
-            else if (asGiven("insertText", opts.key)) effect = "typed";
-          } else if (opts.key === " " && (buttonLike || checkable)) {
-            onRelease = () => {
-              el.click();
-              effect = checkable ? (el.checked ? "checked it" : "unchecked it") : "activated " + tag.toLowerCase();
-            };
-          } else if (type === "radio" && tag === "INPUT" && /^Arrow(Up|Down|Left|Right)$/.test(opts.key) && el.name) {
-            const scope = el.form ? Array.from(el.form.elements) : Array.from(document.querySelectorAll('input[type="radio"]')).filter((r) => !r.form);
-            const group = scope.filter((r) => r.tagName === "INPUT" && r.type === "radio" && r.name === el.name && (!r.disabled || r === el));
-            const step = opts.key === "ArrowDown" || opts.key === "ArrowRight" ? 1 : -1;
-            const next = group[(group.indexOf(el) + step + group.length) % group.length];
-            if (next && next !== el) { next.focus(); next.click(); effect = "checked the next option"; }
-          } else if (!editable && tag !== "SELECT" && !(tag === "INPUT" && type === "range")) {
-            const page = window.innerHeight * 0.875;
-            const scrolls = { ArrowDown: 40, ArrowUp: -40, PageDown: page, PageUp: -page, " ": opts.shiftKey ? -page : page };
-            if (opts.key in scrolls) { window.scrollBy(0, scrolls[opts.key]); effect = "scrolled"; }
-            else if (opts.key === "Home") { window.scrollTo(0, 0); effect = "scrolled to the top"; }
-            else if (opts.key === "End") { window.scrollTo(0, document.documentElement.scrollHeight); effect = "scrolled to the end"; }
-          }
-        }
-        const released = el.dispatchEvent(keyEvent("keyup", keyCode));
-        if (onRelease && released) onRelease();
-        if (!pressed) return "Pressed: " + key + " (the page handled it)";
-        return "Pressed: " + key + (effect ? " (" + effect + ")" : "");
-      }, [payload.key, payload.modifiers], tabId);
+      const { key, modifiers } = payload;
+      let result = await execInTab(_pressKey, [key, modifiers], tabId);
+      if (result === "__MCP_FOCUS_IN_FRAME__") {
+        result = await execInFirstMatchingFrameMutating(_pressKey, [key, modifiers, true], _pressKey, [key, modifiers], tabId)
+          || `Nothing took the key ${key}: a frame has the focus, and no field in it that the extension can reach`;
+      }
+      // A key that scrolls the page says how far.
+      const scroll = typeof result === "string" && result.split("__MCP_SCROLL__")[1];
+      if (!scroll) return result;
+      const went = await execInTab(mcpHand, [{ do: "scroll", ...JSON.parse(scroll) }], tabId);
+      return "Pressed: " + key + " (" + went[0].toLowerCase() + went.slice(1) + ")";
     }
 
     // --- Tab Management ---
@@ -2692,10 +2554,8 @@ async function handleCommand(type, payload) {
 
     // --- Scroll ---
     case "scroll": {
-      return await execInTab((dir, amount) => {
-        window.scrollBy(0, dir === "up" ? -amount : amount);
-        return "Scrolled " + dir + " " + amount + "px";
-      }, [payload.direction || "down", payload.amount || 500], tabId);
+      const amount = Number(payload.amount) || 500;
+      return await execInTab(mcpHand, [{ do: "scroll", by: payload.direction === "up" ? -amount : amount }], tabId);
     }
 
     // --- Wait ---
@@ -3621,10 +3481,7 @@ async function handleCommand(type, payload) {
 
     // --- Scroll To ---
     case "scroll_to": {
-      return await execInTab((x, y) => {
-        window.scrollTo(x || 0, y || 0);
-        return "Scrolled to (" + (x || 0) + ", " + (y || 0) + ")";
-      }, [payload.x, payload.y], tabId);
+      return await execInTab(mcpHand, [{ do: "scroll", to: [Number(payload.x) || 0, Number(payload.y) || 0] }], tabId);
     }
 
     // --- Scroll To Element ---
@@ -5632,6 +5489,180 @@ async function fillEditorInTab(tabId, selector, value, how) {
   const result = await execInTabIsolated(_fillEditor, args, tabId);
   if (typeof result !== "string" || !result.startsWith("Element not found")) return result;
   return await execInFirstMatchingFrameMutating(_fillEditor, [selector, "", "probe"], _fillEditor, args, tabId, _PAGE_ANSWER_MS) || result;
+}
+
+/**
+ * One key, pressed on what has the focus, also inside of web components. A frame that has the focus is asked by the same
+ * function (`probe`), and presses the key itself.
+ */
+function _pressKey(key, modifiers, probe) {
+  const shadowOf = window.__mcpGetShadowRoot || ((host) => host.shadowRoot);
+  const held = () => {
+    let it = document.activeElement || document.body;
+    for (let within; (within = shadowOf(it)?.activeElement);) it = within;
+    return it;
+  };
+  const el = held();
+  if (probe) {
+    if (el === document.body || /^I?FRAME$/.test(el.tagName)) return false;
+    for (let root = el.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) {
+      if (root.mode === "closed") return "MAIN";
+    }
+    return true;
+  }
+  if (/^I?FRAME$/.test(el.tagName)) return "__MCP_FOCUS_IN_FRAME__"; // no key that is pressed here is heard in there
+  // Proper key→code mapping (KeyA for letters, special codes for others)
+  const codeMap = {
+    Enter: "Enter", Tab: "Tab", Escape: "Escape", Backspace: "Backspace",
+    Delete: "Delete", ArrowUp: "ArrowUp", ArrowDown: "ArrowDown",
+    ArrowLeft: "ArrowLeft", ArrowRight: "ArrowRight", Home: "Home", End: "End",
+    PageUp: "PageUp", PageDown: "PageDown", " ": "Space", space: "Space",
+    Space: "Space"
+  };
+  const code = codeMap[key]
+    || (/^[0-9]$/.test(key) ? "Digit" + key : key.length === 1 ? "Key" + key.toUpperCase() : key);
+  const opts = { key: key === "space" || key === "Space" ? " " : key, code, bubbles: true, cancelable: true, composed: true };
+  if (modifiers) {
+    if (modifiers.includes("cmd") || modifiers.includes("meta")) opts.metaKey = true;
+    if (modifiers.includes("ctrl")) opts.ctrlKey = true;
+    if (modifiers.includes("shift")) opts.shiftKey = true;
+    if (modifiers.includes("alt")) opts.altKey = true;
+  }
+  // Deprecated, but many widgets compare nothing else: Angular Material's chip input
+  // takes an address only on keyCode 13. A synthetic event reads 0 unless given one.
+  const keyCodes = {
+    Backspace: 8, Tab: 9, Enter: 13, Escape: 27, " ": 32, PageUp: 33, PageDown: 34,
+    End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
+    Delete: 46, F1: 112, F2: 113, F3: 114, F4: 115, F5: 116, F6: 117, ",": 188
+  };
+  const keyCode = keyCodes[opts.key] || (/^[a-z0-9]$/i.test(key) ? key.toUpperCase().charCodeAt(0) : 0);
+  const keyEvent = (type, legacy) =>
+    new KeyboardEvent(type, Object.assign({}, opts, { keyCode: legacy, which: legacy }));
+  const printable = opts.key.length === 1;
+  // As in a browser, a cancelled keydown sends no keypress, and a cancelled keypress
+  // keeps the key from typing or submitting.
+  const notPrevented = el.dispatchEvent(keyEvent("keydown", keyCode));
+  const pressed = notPrevented && (printable || opts.key === "Enter")
+    ? el.dispatchEvent(keyEvent("keypress", printable ? opts.key.charCodeAt(0) : keyCode))
+    : notPrevented;
+  // A synthetic key event does nothing by itself: the browser runs a key's default
+  // action only for real input. Without one, Enter submitted no form, Tab moved no focus
+  // and Backspace deleted nothing, while the reply still said "Pressed" (and on a locked
+  // screen native keys are not an option). Run the default the page did not cancel, and
+  // only the one a real key has: nothing on a div acting as a button, no edit in a
+  // read-only field or past its maxlength.
+  let effect = "";
+  let onRelease = null; // Space works a button or a checkbox on key release, as in a browser
+  const plain = !opts.metaKey && !opts.ctrlKey && !opts.altKey;
+  const caretKeys = {
+    ArrowLeft: ["left", "character"], ArrowRight: ["right", "character"], ArrowUp: ["backward", "line"], ArrowDown: ["forward", "line"],
+    Home: ["backward", "lineboundary"], End: ["forward", "lineboundary"],
+  };
+  if (pressed && !plain && !opts.altKey && !opts.shiftKey && /^a$/i.test(key)) {
+    if (typeof el.select === "function") el.select(); else document.execCommand("selectAll");
+    effect = "marked all of the text";
+  }
+  if (pressed && plain) {
+    const tag = el.tagName;
+    const type = String(el.type || "").toLowerCase();
+    const textInput = (tag === "INPUT" && !/^(button|submit|reset|checkbox|radio|file|image|range|color|hidden)$/.test(type)) || tag === "TEXTAREA";
+    const editable = textInput || el.isContentEditable;
+    const buttonLike = tag === "BUTTON" || (tag === "INPUT" && /^(button|submit|reset|image)$/.test(type));
+    const checkable = tag === "INPUT" && /^(checkbox|radio)$/.test(type);
+    // macOS would make curly quotes and long dashes out of the word that a key ends.
+    const asGiven = (command, words) => {
+      const caret = getSelection().focusNode, asks = (caret?.nodeType === 1 ? caret : caret?.parentElement)?.closest("[spellcheck]");
+      const field = held(), place = asks && field.contains(asks) ? asks : field, was = place.getAttribute("spellcheck");
+      place.setAttribute("spellcheck", "false");
+      try { return document.execCommand(command, false, words); } finally {
+        if (was === null) place.removeAttribute("spellcheck"); else place.setAttribute("spellcheck", was);
+      }
+    };
+    // By the browser's own editing: it knows the caret of a number or email field, keeps to maxlength and leaves a
+    // locked field alone.
+    const edits = (command, words) => {
+      const field = held(), was = field.value, did = asGiven(command, words); // the page may have passed the focus on
+      return field.isContentEditable || field.type === "number" ? did : field.value !== was;
+    };
+    // Enter in a form follows HTML's implicit submission: it clicks the form's default
+    // button (and does nothing when that button is disabled); a form without one is
+    // submitted only when it has no more than one field that blocks implicit submission.
+    const implicitSubmit = (form) => {
+      const controls = Array.from(form.elements);
+      const byDefault = controls.find((c) => (c.tagName === "BUTTON" && c.type === "submit") || (c.tagName === "INPUT" && /^(submit|image)$/i.test(c.type)));
+      if (byDefault) {
+        if (byDefault.disabled) return "";
+        // The browser holds a form back that has a required field empty, or a wrong address in it.
+        let stuck = null;
+        const hear = (event) => { stuck ||= event.target; };
+        form.addEventListener("invalid", hear, true);
+        byDefault.click();
+        form.removeEventListener("invalid", hear, true);
+        if (!stuck) return "submitted the form";
+        const name = stuck.labels?.[0]?.textContent.trim().slice(0, 50) || stuck.getAttribute("aria-label") || stuck.name || stuck.id || stuck.localName;
+        return `the form was not sent: "${name}" - ${stuck.validationMessage || "is not filled in as it has to be"}`;
+      }
+      const blocking = controls.filter((c) => c.tagName === "INPUT" && /^(text|search|url|tel|email|password|date|month|week|time|datetime-local|number)$/i.test(c.type));
+      if (blocking.length > 1) return "";
+      if (typeof form.requestSubmit === "function") form.requestSubmit(); else form.submit();
+      return "submitted the form";
+    };
+    if (opts.key === "Enter") {
+      if ((tag === "INPUT" && textInput) || checkable) {
+        if (el.form) effect = implicitSubmit(el.form);
+      } else if (tag === "TEXTAREA") {
+        if (edits("insertParagraph")) effect = "inserted a line break";
+      } else if (el.isContentEditable) {
+        if (edits("insertParagraph")) effect = "inserted a paragraph";
+      } else if (buttonLike || (tag === "A" && el.hasAttribute("href"))) {
+        el.click();
+        effect = "activated " + tag.toLowerCase();
+      }
+    } else if (opts.key === "Tab") {
+      const stops = []; // in the order of the page, and what has the focus among them
+      const gather = (root) => {
+        for (const c of root.querySelectorAll("*")) {
+          const isStop = c.matches('a[href],button,input,select,textarea,iframe,[tabindex],[contenteditable="true"]') && !c.disabled && c.tabIndex >= 0 && c.getClientRects().length > 0;
+          if (c === el || isStop) stops.push(c);
+          if (shadowOf(c)) gather(shadowOf(c));
+        }
+      };
+      gather(document);
+      const at = stops.indexOf(el), step = opts.shiftKey ? -1 : 1;
+      const next = at < 0 ? stops.at(opts.shiftKey ? -1 : 0) : stops[(at + step + stops.length) % stops.length];
+      if (next && next !== el) { next.focus(); effect = "moved focus to " + next.tagName.toLowerCase(); }
+    } else if ((opts.key === "Backspace" || opts.key === "Delete") && editable) {
+      effect = edits(opts.key === "Backspace" ? "delete" : "forwardDelete") ? "deleted" : "there was nothing it could delete";
+    } else if (printable && editable) {
+      effect = edits("insertText", opts.key) ? "typed" : "the field did not take it";
+    } else if (opts.key === " " && (buttonLike || checkable)) {
+      onRelease = () => {
+        el.click();
+        effect = checkable ? (el.checked ? "checked it" : "unchecked it") : "activated " + tag.toLowerCase();
+      };
+    } else if (type === "radio" && tag === "INPUT" && /^Arrow(Up|Down|Left|Right)$/.test(opts.key) && el.name) {
+      const scope = el.form ? Array.from(el.form.elements) : Array.from(document.querySelectorAll('input[type="radio"]')).filter((r) => !r.form);
+      const group = scope.filter((r) => r.tagName === "INPUT" && r.type === "radio" && r.name === el.name && (!r.disabled || r === el));
+      const step = opts.key === "ArrowDown" || opts.key === "ArrowRight" ? 1 : -1;
+      const next = group[(group.indexOf(el) + step + group.length) % group.length];
+      if (next && next !== el) { next.focus(); next.click(); effect = "checked the next option"; }
+    } else if (editable && caretKeys[opts.key] && !(type === "number" && /^Arrow(?:Up|Down)$/.test(opts.key))) {
+      getSelection().modify(opts.shiftKey ? "extend" : "move", ...caretKeys[opts.key]);
+      effect = opts.shiftKey ? "marked the text up to there" : "moved the caret";
+    } else if (opts.key === "Escape") {
+      const open = [...document.querySelectorAll("dialog[open]")].filter((dialog) => dialog.matches(":modal")).pop();
+      if (open?.requestClose) { open.requestClose(); effect = open.open ? "the dialog stays open" : "closed the dialog"; }
+    } else if (!editable && tag !== "SELECT" && !(tag === "INPUT" && type === "range")) {
+      const pages = opts.shiftKey ? -1 : 1;
+      const scrolls = { ArrowDown: { by: 40 }, ArrowUp: { by: -40 }, PageDown: { pages: 1 }, PageUp: { pages: -1 }, " ": { pages }, Home: { to: [0, 0] }, End: { to: [0, "end"] } };
+      if (opts.key in scrolls) effect = "__MCP_SCROLL__" + JSON.stringify(scrolls[opts.key]) + "__MCP_SCROLL__";
+      else if (el === document.body && printable) effect = "no field has the caret, so nothing was typed";
+    }
+  }
+  const released = el.dispatchEvent(keyEvent("keyup", keyCode));
+  if (onRelease && released) onRelease();
+  if (!pressed) return "Pressed: " + key + " (the page handled it)";
+  return "Pressed: " + key + (effect ? " (" + effect + ")" : "");
 }
 
 // Types a text as keys would, into the element that is named or where the caret is: in the page, or in a frame of it.

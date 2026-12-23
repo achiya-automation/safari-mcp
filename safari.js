@@ -3912,7 +3912,9 @@ export async function pressKey({ key, modifiers = [] }) {
   const result = await runJS(
     `(function(){
       var el = document.activeElement || document.body;
-      var opts = {key:'${safeKey}',code:'${safeCode}',keyCode:${jsKeyCode},which:${jsKeyCode},bubbles:true,cancelable:true,shiftKey:${shiftKey},altKey:${altKey}};
+      for (var within; (within = el.shadowRoot && el.shadowRoot.activeElement);) el = within;
+      if (el.tagName === 'IFRAME') return 'FOCUS_IN_FRAME';
+      var opts = {key:'${safeKey}',code:'${safeCode}',keyCode:${jsKeyCode},which:${jsKeyCode},bubbles:true,cancelable:true,composed:true,shiftKey:${shiftKey},altKey:${altKey}};
       var down = new KeyboardEvent('keydown', opts);
       var prevented = !el.dispatchEvent(down);
       if (!prevented) {
@@ -3945,6 +3947,8 @@ export async function pressKey({ key, modifiers = [] }) {
       return 'OK';
     })()`
   );
+
+  if (result === "FOCUS_IN_FRAME") return `Nothing took the key ${key}: a frame has the focus, and AppleScript cannot reach into it`;
 
   // Fallback for ContentEditable Enter that wasn't handled by JS keydown:
   // apps like Discord/Slack require isTrusted:true. Briefly activate Safari
@@ -4932,14 +4936,15 @@ async function _screenshotElementFronted({ selector }) {
 
 export async function scroll({ direction = "down", amount = 500 }) {
   const y = direction === "up" ? -Number(amount) : Number(amount);
-  // Single call: scroll + return position
+  await ensureHelpers();
   return runJS(
-    `(function(){window.scrollBy(0,${y});return 'Scrolled ${y < 0 ? "up" : "down"} ${Math.abs(y)}px. Position: '+JSON.stringify({x:window.scrollX,y:window.scrollY,height:document.documentElement.scrollHeight});})()`
+    `(function(){return mcpHand({do:'scroll',by:${y}})+'. Position: '+JSON.stringify({x:window.scrollX,y:window.scrollY,height:document.documentElement.scrollHeight});})()`
   );
 }
 
 export async function scrollTo({ x = 0, y = 0 }) {
-  return runJS(`(function(){window.scrollTo(${Number(x)},${Number(y)});return 'Scrolled to (${Number(x)},${Number(y)})';})()`);
+  await ensureHelpers();
+  return runJS(`mcpHand({do:'scroll',to:[${Number(x) || 0},${Number(y) || 0}]})`);
 }
 
 // ========== TAB MANAGEMENT ==========
