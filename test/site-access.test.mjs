@@ -86,8 +86,8 @@ test("a second server hears it from the first", { timeout: 90_000 }, async (t) =
 test("a profile that was never proven: its button offers what it takes, and then it is the one", { timeout: 90_000 }, async (t) => {
   const { mac, server, safari } = await together(t, { profile: "Work" });
   const popup = () => safari.deliver({ action: "getStatus" }, POPUP);
-  const { connected, perhaps } = await popup();
-  assert.deepEqual([connected, perhaps], [false, true]);
+  await until(async () => (await popup()).perhaps, "the panel to offer it");
+  assert.equal((await popup()).connected, false);
 
   // Safari names the window that holds the page with the mark of this extension.
   writeFileSync(join(mac.bin, "osascript"), '#!/bin/sh\ncase "$*" in *isProfileWindow*) echo match ;; esac\n');
