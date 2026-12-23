@@ -950,20 +950,22 @@ export function createControl(deps) {
   async function closeUnused() {
     const unused = () => jobs.unused({ idleMs, floor: pauseEndedAt });
     if (closing || pauseHold()) return; // the end of the pause sets the timer again
-    let again = 10 * 60_000;
+    let allClosed = false;
     closing = true;
     try {
-      const { due, next } = unused();
+      const { due } = unused();
       if (due.length && !(await extensionReady(30_000, "close unused pages"))) return;
       // A call may have come in, or the person paused everything, while the extension woke up.
       const still = new Set(unused().due.map((page) => page.id));
       const list = pauseHold() ? [] : due.filter((page) => still.has(page.id));
       const closed = await closePages(list, `no call had used it for ${Math.round(idleMs / 60_000)} min`);
       if (closed) log(`closed ${closed} page(s) that no agent used any more (SAFARI_MCP_TAB_IDLE_MIN)`);
-      if (closed === list.length) again = Math.max(1, (list.length ? unused().next : next) - now());
+      allClosed = closed === list.length;
     } finally {
       closing = false;
-      closeUnusedLater(again);
+      // Meanwhile a page can have come due, and a pause can have begun and ended, which gives every page new time.
+      const { due, next } = unused();
+      closeUnusedLater(allClosed ? Math.max(1, (due.length ? 0 : next) - now()) : 10 * 60_000);
     }
   }
 

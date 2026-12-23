@@ -1147,6 +1147,26 @@ test("an extension that sleeps is woken for it; one that stays away is tried aga
   assert.deepEqual([w.closed.length, w.woken.length], [1, 2], "nothing to close, and Safari is not opened for it");
 });
 
+test("a page is still closed after a pause that began and ended while the extension woke up for it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_766_400_000_000 });
+  const w = world({ now: () => Date.now(), idleMin: 10 });
+  await w.newTab({ url: "https://example.com" }, {});
+  w.bridge.ready = w.bridge.present = false;
+  await tick(t, 10 * MIN);
+  assert.equal(w.woken.length, 1);
+  for (const [pressed, paused] of [["pause", true], ["resume", false]]) {
+    w.person[pressed]();
+    await tick(t, 1000);
+    assert.equal(Boolean(w.control.hold()), paused);
+    await tick(t, 1000); // and everybody has heard of it
+  }
+  w.bridge.ready = w.bridge.present = true;
+  await tick(t, 9 * MIN);
+  assert.deepEqual(w.closed, [], "it has ten minutes of its own after the pause");
+  await tick(t, 2 * MIN);
+  assert.equal(w.closed.length, 1);
+});
+
 // ---------- several processes ----------
 
 test("what the agents of another process do is listed with its words, and refused during a pause", async () => {
