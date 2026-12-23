@@ -58,5 +58,6 @@ test("a cool, stale or missing reading holds nothing", async () => {
 
 test("every extension command passes the gate unless it is exempt", () => {
   const send = index.slice(index.indexOf("function sendToExtension("), index.indexOf("function _sendToExtension("));
-  assert.match(send, /_thermalGate\(type, call\)\.then\(\(\) => _sendToExtension\(type, payload, timeoutMs, call\)\)/);
+  assert.match(send, /const send = type === "wait_for" \? _sendWait : _sendToExtension;/);
+  assert.match(send, /_thermalGate\(type, call\)\.then\(\(\) => send\(type, payload, timeoutMs, call\)\)/);
 });

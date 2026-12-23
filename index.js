@@ -44,8 +44,9 @@ import { safariSessionHint } from "./safari-session-hint.js";
 import { createStaleWorkerPolicy, leaseBuildVerdict, LEASE_BUILD_PREFERENCE_MS, HOME_CONTEXT_ALIVE_MS } from "./worker-upgrade.js";
 import {
   LINE_TICK_MS, MAX_LANES, MAX_WAIT_MS, WAKE_WAIT_MS,
-  createLine, emptyAnswer, failureLine, lineError, lineReport, noAnswer, patience, pausedAnswer, takenBackAnswer, withAnswer,
+  createLine, emptyAnswer, failureLine, inOneRow, lineError, lineReport, noAnswer, patience, pausedAnswer, takenBackAnswer, withAnswer,
 } from "./lane.js";
+import { PIECE_MS, PROXIED_PIECE_MS, keepsItsPlace, waitInPieces } from "./long-wait.js";
 import {
   createLedger as createWorkerLedger,
   noteConnect as ledgerNoteConnect,
@@ -1857,7 +1858,7 @@ try {
         } catch {}
         res.writeHead(accepted ? 200 : 409);
         res.end(accepted ? "ok" : "Result was not accepted");
-        _wakeHttpPolls(); // what waited for this one may go now
+        setImmediate(_wakeHttpPolls); // what waited for this one may go now, once a wait could send its next piece (long-wait.js)
       });
       return;
     }
@@ -2726,14 +2727,28 @@ async function _thermalGate(type, call = {}) {
  * its call back.
  */
 function sendToExtension(type, payload = {}, timeoutMs = 30000, call = {}) {
+  const send = type === "wait_for" ? _sendWait : _sendToExtension;
   const reply = !_THERMAL_FILE || _THERMAL_FREE.has(type)
-    ? _sendToExtension(type, payload, timeoutMs, call)
-    : _thermalGate(type, call).then(() => _sendToExtension(type, payload, timeoutMs, call));
+    ? send(type, payload, timeoutMs, call)
+    : _thermalGate(type, call).then(() => send(type, payload, timeoutMs, call));
   // A password, one-time-code or card field is reported masked even by an extension built
   // before its page functions masked them (an installed app updates later than this server).
   return reply.then((result) => type === "read_page" && payload.selector
     ? redactReadPage(result, () => _sendToExtension("get_element", payload, timeoutMs, call))
     : redactFieldValues(type, result));
+}
+
+/** A wait for something on a page goes in pieces, so that others have their turn between them (long-wait.js). */
+function _sendWait(type, payload, timeoutMs, call) {
+  return waitInPieces({
+    payload, call, now: Date.now,
+    piece: () => (!_isExtensionHost && _primaryHasExtension ? PROXIED_PIECE_MS : PIECE_MS),
+    async send(part, its) {
+      if (_preferAppleScript) await _untilExtensionIsBack(type, its); // it can go away between two of them
+      return await _sendToExtension(type, part, timeoutMs, its);
+    },
+    sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
+  });
 }
 
 function _sendToExtension(type, payload = {}, timeoutMs = 30000, call = {}) {
@@ -2811,8 +2826,10 @@ function _sendToExtension(type, payload = {}, timeoutMs = 30000, call = {}) {
       _startRun(pending, "", now);
       _extensionWs.send(JSON.stringify(command));
     } else {
-      // Otherwise, queue for HTTP polling
-      _commandQueue.push(command);
+      // Otherwise, queue for HTTP polling: at the end, or in its old place when it is the next piece of a wait
+      const keeps = (other) => inOneRow(other, command) && keepsItsPlace(call.wait, _pendingRequests.get(other.id)?.since, now);
+      const place = call.wait?.began ? _commandQueue.findIndex(keeps) : -1;
+      _commandQueue.splice(place < 0 ? _commandQueue.length : place, 0, command);
       _wakeHttpPolls();
       if (_commandQueue.length) _lookAtTheLine();
       // The pointer is drawn where a page is awake anyway. It is not worth waking anything for.

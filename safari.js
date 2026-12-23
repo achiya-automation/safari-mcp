@@ -5430,6 +5430,7 @@ export async function waitFor({ selector, text, timeout = 10000 }) {
     `return '';})()`;
   const deadline = Date.now() + Number(timeout);
   while (Date.now() < deadline) {
+    await _mayAct({ acts: false }); // the person may pause the agents, or the caller take the wait back
     const hit = await runJS(checkJs, { timeout: 5000 }).catch(() => "");
     if (hit) return hit;
     await new Promise(r => setTimeout(r, 100));

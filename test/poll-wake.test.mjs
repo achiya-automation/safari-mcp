@@ -18,9 +18,9 @@ test("/poll waits on events, not a timer loop", () => {
 });
 
 test("queueing a command wakes the open polls", () => {
-  const pushes = [...index.matchAll(/_commandQueue\.push\(/g)];
-  assert.ok(pushes.length > 0);
-  for (const m of pushes) {
+  const queued = [...index.matchAll(/_commandQueue\.(?:push\(|splice\(place)/g)];
+  assert.ok(queued.length > 0);
+  for (const m of queued) {
     assert.match(index.slice(m.index, m.index + 120), /_wakeHttpPolls\(\)/, "a queued command must wake the polls");
   }
 });

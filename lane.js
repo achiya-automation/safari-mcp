@@ -103,6 +103,9 @@ function conflicts(a, b) {
   return receiptOf(a) && receiptOf(b) ? receiptOf(a) === receiptOf(b) : sessionOf(a) === sessionOf(b);
 }
 
+/** Whether two calls that wait are of one session and for one tab, so that they run in the order they stand in. */
+export const inOneRow = (a, b) => sessionOf(a) === sessionOf(b) && conflicts(a, b);
+
 const isStuck = (run, now) => run.over || now - run.at >= STUCK_AFTER_MS;
 
 function blocks(run, command, now) {
@@ -162,7 +165,7 @@ export function nextAmongLanes(queue, servedAt, runs, state) {
     .map((command, i) => ({ command, i, at: servedAt.get(sessionOf(command)) ?? 0 }))
     .sort((a, b) => a.at - b.at || a.i - b.i);
   for (const { command, i } of inOrder) {
-    const behindItsOwn = queue.slice(0, i).some((earlier) => sessionOf(earlier) === sessionOf(command) && conflicts(earlier, command));
+    const behindItsOwn = queue.slice(0, i).some((earlier) => inOneRow(earlier, command));
     if (behindItsOwn) continue;
     if (!inTheWay(command, runs, { ...state, servedAt })) return i;
     // A command that runs alone would never find Safari empty if others kept passing it.

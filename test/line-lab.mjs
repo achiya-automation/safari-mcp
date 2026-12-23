@@ -262,16 +262,16 @@ export async function startServer(t, { step = 100, mac = makeMac(t, step), port 
 
     /**
      * An agent with the MCP tools: tool(name, args) resolves to { text, isError, took }. `signal` takes the call back,
-     * and tool.leave() ends the agent's session.
+     * `patience` is how long its client waits for an answer, and tool.leave() ends the agent's session.
      */
     async agent(name = "test-agent") {
       const client = new Client({ name, version: "0.0.0" });
       const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${httpPort}/mcp`));
       await client.connect(transport);
       clients.push(client);
-      const use = async (tool, args = {}, { signal } = {}) => {
+      const use = async (tool, args = {}, { signal, patience } = {}) => {
         const started = clock.now();
-        const reply = /** @type {any} */ (await client.callTool({ name: tool, arguments: args }, undefined, { signal }));
+        const reply = /** @type {any} */ (await client.callTool({ name: tool, arguments: args }, undefined, { signal, timeout: patience }));
         return { text: reply.content.map((part) => part.text).join("\n"), isError: Boolean(reply.isError), took: clock.now() - started };
       };
       return Object.assign(use, { leave: () => transport.terminateSession() });
