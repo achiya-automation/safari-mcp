@@ -1063,7 +1063,7 @@ test("V4 receipts persist with a browser epoch and survive worker suspension saf
   );
   assert.match(hydrate, /browser\.storage\.local\.get\(_TAB_RECEIPTS_KEY\)/);
   assert.match(hydrate, /receiptEnvelope\.version === _TAB_RECEIPTS_VERSION/);
-  assert.match(hydrate, /receiptEnvelope\.browserEpoch === browserEpoch/);
+  assert.match(hydrate, /envelope\.browserEpoch !== browserEpoch/);
   assert.match(hydrate, /_resolveHydratedReceiptTab\(/);
   assert.match(hydrate, /if \(!resolved\) \{\s[^}]*continue;/);
   assert.match(hydrate, /const claimedTabIds = new Set\(\)/);

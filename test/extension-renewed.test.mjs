@@ -172,3 +172,29 @@ test("a receipt that getReceipt replaced names its tab still, when nobody but th
   assert.match((await bridge.send("read_page", { receipt: a.receipt, sessionId: "A" })).error, /no record of that receipt/);
   assert.deepEqual([tabAt("https://shop.example/cart").length, tabAt("https://shop.example/two").length], [0, 1]);
 });
+
+test("a tab that nobody opened, closed or moved for days is known still, as long as the same Safari runs", async (t) => {
+  // The records of the tabs were thrown away six hours after the last one was written, also while agents worked in them.
+  const { safari, bridge, open, stored } = await lab(t);
+  const a = await open("A", "https://shop.example/cart");
+  const older = (hours) => {
+    safari.unload();
+    for (const key of [RECEIPTS, "mcpOwnedTabsLocalV2"]) safari.kept.local[key].at -= hours * 3_600_000;
+  };
+  older(70);
+  assert.equal(page(await a.send("read_page")), "https://shop.example/cart");
+  assert.equal(stored().length, 1);
+  // The first thing that wakes the script is a page, or a tab of the person, and the server has not said yet which Safari
+  // it is. That may be another one by now, so nothing is taken for true, and nothing is thrown away either.
+  older(70);
+  const persons = safari.openTab({ url: "https://bank.example/" });
+  bridge.state.replyHeaders = {};
+  await safari.deliver({ action: "mcpTabOwnedV1" }, { tab: { id: persons.id, url: persons.url }, frameId: 0, documentId: "1" });
+  safari.asPerson(({ removeTab }) => removeTab(persons.id));
+  bridge.state.replyHeaders = { "X-Safari-MCP-Browser-Epoch": SAFARI };
+  assert.equal(page(await a.send("read_page")), "https://shop.example/cart");
+  // Another Safari counts its tabs from the beginning again: the old records mean nothing there, whatever their age.
+  safari.unload();
+  bridge.state.replyHeaders = { "X-Safari-MCP-Browser-Epoch": SAFARI.replace("4242", "4243") };
+  assert.match((await a.send("read_page")).error, /Tab safety: /);
+});

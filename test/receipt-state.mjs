@@ -6,4 +6,5 @@ const background = readFileSync(new URL("../extension/background.js", import.met
 export const RECEIPT_STATE = `
     let _persistTimer = null, _missedReceipts = new Map(); // nothing was started anew
     const _pageOfTab = new Map();
+    const _lastEpochHint = ""; // no server has named the Safari that runs
     ${/const _recordOf = [\s\S]*?;\n/.exec(background)[0]}`;

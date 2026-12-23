@@ -3998,8 +3998,8 @@ const _sessionOwnedTabs = new Map(); // sessionId → Set<tabId>
 // Mirror of the above in storage.local. storage.session is absent on Safari, so it is
 // the only place ownership actually survives a worker suspend.
 const _OWNED_TABS_LOCAL_KEY = "mcpOwnedTabsLocalV2";
-// Long enough to span a working session, short enough that tab ids from a previous
-// browser run have expired rather than being reused by unrelated tabs.
+// Counts only until the server has named the Safari that runs (_hydrateOwnedTabs): short enough that tab ids
+// from a previous browser run have expired rather than being reused by unrelated tabs.
 const _OWNED_TABS_TTL_MS = 6 * 60 * 60 * 1000;
 
 // Persist owned-tab IDs in storage.session: it survives the frequent MV3
@@ -4355,10 +4355,17 @@ async function _hydrateOwnedTabs() {
       throw new Error("Could not load durable tab ownership");
     }
     const ownerEnvelope = localOwned?.[_OWNED_TABS_LOCAL_KEY];
-    const ownersFresh = ownerEnvelope && ownerEnvelope.browserEpoch === browserEpoch &&
-      typeof ownerEnvelope.at === "number" &&
-      (Date.now() - ownerEnvelope.at) < _OWNED_TABS_TTL_MS;
-    if (ownersFresh) mergeOwners(ownerEnvelope.tabs);
+    // Every Safari counts its tabs from the beginning again, so records of an earlier one must not be read. They carry
+    // another epoch when the server names the Safari that runs, which it does with every answer. Before the first one of
+    // this script only their age can tell. What is too old is left out, and read again with the next command.
+    let tooOld = false;
+    const isOfThisSafari = (envelope) => {
+      if (envelope.browserEpoch !== browserEpoch || typeof envelope.at !== "number") return false;
+      if (_lastEpochHint || Date.now() - envelope.at < _OWNED_TABS_TTL_MS) return true;
+      tooOld = true;
+      return false;
+    };
+    if (ownerEnvelope && isOfThisSafari(ownerEnvelope)) mergeOwners(ownerEnvelope.tabs);
 
     let receiptEnvelope = null;
     try {
@@ -4367,13 +4374,8 @@ async function _hydrateOwnedTabs() {
     } catch {
       throw new Error("Could not load durable tab receipts");
     }
-    const receiptsFresh = receiptEnvelope && receiptEnvelope.version === _TAB_RECEIPTS_VERSION &&
-      receiptEnvelope.browserEpoch === browserEpoch &&
-      typeof receiptEnvelope.at === "number" &&
-      (Date.now() - receiptEnvelope.at) < _OWNED_TABS_TTL_MS;
-    const records = receiptsFresh && Array.isArray(receiptEnvelope.records)
-      ? receiptEnvelope.records
-      : [];
+    const readable = receiptEnvelope && receiptEnvelope.version === _TAB_RECEIPTS_VERSION && isOfThisSafari(receiptEnvelope);
+    const records = readable && Array.isArray(receiptEnvelope.records) ? receiptEnvelope.records : [];
     const claimedTabIds = new Set();
     const validatedIds = new Map();
     const recoveredReceipts = new Map();
@@ -4453,7 +4455,7 @@ async function _hydrateOwnedTabs() {
       if (generation !== _browserEpochGeneration) throw new Error("Browser session changed during tab ownership recovery");
     }
     _recoverSessionWindowsFromOwnedTabs(liveTabsById);
-    _ownedTabsHydrated = true;
+    _ownedTabsHydrated = !tooOld;
     _ownedTabsEpoch = browserEpoch;
   })();
   _ownedTabsHydrationPromise = hydration;
