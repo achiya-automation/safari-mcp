@@ -104,14 +104,30 @@
 
   // The background knows whether agents work through this profile or wait for it, and whether the switch of an earlier
   // version is off.
-  async function askBackground() {
-    const reply = await ask({ action: "getStatus" });
+  async function askBackground(live = false) {
+    const reply = await ask({ action: "getStatus", live });
     if (!reply) return;
     connection.enabled = reply.enabled !== false;
     connection.here = reply.connected === true;
     connection.perhaps = reply.perhaps === true;
     connection.shut = reply.shut === true; // Safari counts the permission as given, and shows no page all the same
     connection.auth = String(reply.auth || "");
+  }
+
+  // The popover finds a key or a server by itself, and the background may have looked just before. Its own next look can be
+  // a minute away, and until then every call of an agent fails while the server says here that all is well. A question
+  // makes it look, so it is asked until it is there. In a profile where no agent works it never will be.
+  let bringing = false;
+  async function bringBackground() {
+    if (bringing) return;
+    bringing = true;
+    for (let pause = 1000; !closing.signal.aborted; pause = Math.min(pause * 2, 10000)) {
+      await new Promise((resolve) => setTimeout(resolve, pause));
+      if (connection.here || connection.idle || !connection.enabled || connection.link !== "live") break;
+      await askBackground(true);
+      draw();
+    }
+    bringing = false;
   }
 
   async function lookAround() {
@@ -149,6 +165,7 @@
         rev = next.rev;
         pause = 500;
         learn(next);
+        if (!connection.here) void bringBackground();
         // The server holds an unchanged answer for up to 25 s. One that comes back at once is not asked for at once.
         if (!news && Date.now() - asked < 1000) await rest(1000);
         continue;

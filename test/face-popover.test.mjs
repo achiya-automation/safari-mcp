@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { NOW } from "../scripts/preview-popup.mjs";
-import { fakeBrowser, fakeServer, OTHER_TOKEN, popover, read, sampleStatus, settle, TOKEN } from "./face-harness.mjs";
+import { backgroundPage, fakeBrowser, fakeServer, OTHER_TOKEN, popover, read, runCode, sampleStatus, settle, TOKEN } from "./face-harness.mjs";
 
 const LOCAL = { mcpPairedBridgeTokenV1: TOKEN };
 /** What the background answers to {action:"getStatus"}, and to anything else. */
@@ -374,6 +374,45 @@ test("with no server at all it says so at once, and connects when there is one",
   server.mode = "new";
   await page.time.pass(5000);
   assert.equal(page.sentence(), "Claude isn\u2019t using Safari now.");
+});
+
+test("a key that arrives while it is open reaches the background at once too, not after a minute", async () => {
+  let key = "";
+  let back = null;
+  const browser = fakeBrowser({
+    native: async () => (key ? { ok: true, token: key } : { ok: false }), background: (message) => back?.message(message),
+  });
+  const server = fakeServer();
+  back = await backgroundPage({ server, browser });
+  const page = await popover({ server, browser });
+  const pass = async (ms) => { for (let time = 0; time < ms; time += 250) for (const { time: one } of [back, page]) await one.pass(250); };
+  await pass(8000);
+  assert.equal(page.sentence(), "Claude is almost connected.");
+  key = TOKEN;
+  for (let time = 0; time < 24 && page.sentence() === "Claude is almost connected."; time += 1) await pass(250);
+  assert.equal(page.sentence(), "Claude isn\u2019t using Safari now.");
+  await pass(2500);
+  assert.equal(runCode(back.window, "isConnected"), true, "the popover says that all is well, and no call of an agent can reach Safari");
+});
+
+test("the background is asked until it is there, and in a profile where no agent works only twice", async () => {
+  const state = { connected: false, enabled: true, auth: "" };
+  const asked = async (local, there = Infinity) => {
+    let questions = 0;
+    const answer = background(state);
+    const browser = fakeBrowser({
+      local, background: (message) => {
+        if (message.action === "getStatus") state.connected = (questions += 1) >= there;
+        return answer(message);
+      },
+    });
+    const page = await popover({ browser });
+    await page.time.pass(30_000);
+    return questions;
+  };
+  assert.equal(await asked({ ...LOCAL }, 4), 4);
+  assert.ok(await asked({ ...LOCAL }) <= 8, "less and less often");
+  assert.equal(await asked({ ...LOCAL, mcpRole: "idle" }), 2);
 });
 
 // ---------- the code ----------

@@ -852,7 +852,7 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     sendResponse({ ok: true });
     return false;
   }
-  if (msg.action === "getStatus") return _statusForPopup(); // a Promise, like the others
+  if (msg.action === "getStatus") return _statusForPopup(msg.live === true); // a Promise, like the others
   // Only the popup pairs. A content script's message always names its sender tab.
   if (msg.action === "pairBridge") {
     if (sender?.tab) return false;
@@ -1215,13 +1215,14 @@ function _isServerPage(address) {
 }
 
 // Whoever opens the popup wants to know how it is now, not how it was when this script was unloaded. So a
-// first attempt to connect is waited for, and while the popup stays open there is another now and then.
+// first attempt to connect is waited for, and while the popup stays open there is another now and then. When it has
+// reached the server itself, the key and the server are there for this script as well: then sooner.
 let _popupLookedAt = 0;
 let _perhapsMeant = false; // see connect()
-async function _statusForPopup() {
+async function _statusForPopup(live = false) {
   await _started();
   const until = Date.now() + 1500;
-  if (_enabled && Date.now() - _popupLookedAt > 10000) {
+  if (_enabled && Date.now() - _popupLookedAt > (live ? 900 : 10000)) {
     _popupLookedAt = Date.now();
     await Promise.race([_lookNow(), sleep(1500)]);
   }
