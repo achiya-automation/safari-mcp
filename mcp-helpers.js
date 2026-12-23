@@ -124,11 +124,12 @@ if (window.__mcpVersion !== 12) {
     }
     return base;
   };
-  window.mcpClick = function(el) {
+  // `at`: the point of the window that was asked for, as [x, y]. Without one it is the middle of the element.
+  window.mcpClick = function(el, at) {
     var target = window.mcpResolveTarget(el);
     if (!window.mcpIsActionable(target)) return false;
     var r = target.getBoundingClientRect();
-    var x = r.left + r.width / 2, y = r.top + r.height / 2;
+    var x = at ? at[0] : r.left + r.width / 2, y = at ? at[1] : r.top + r.height / 2;
     var beforeUrl = location.href;
     var anchor = target.closest ? target.closest('a[href]') : null;
     var href = anchor && typeof anchor.href === 'string' && !/^javascript:/i.test(anchor.href) ? anchor.href : '';

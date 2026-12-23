@@ -5,8 +5,8 @@
 // no extension (mcp-helpers.js): it sends this file as one line and without its comments, so each of them has lines of
 // its own. Only ASCII outside comments.
 //
-// order.do      "click" or "fill". "find" and "reach" are for the agent's pointer (presence.js), which arrives where the
-//               click will: they give the element, or bring one into the window.
+// order.do      "click", "fill", "double_click", "right_click" or "hover". "find" and "reach" are for the agent's pointer
+//               (presence.js), which arrives where the click will: they give the element, or bring one into the window.
 // order.probe   only says whether this frame has the thing: true, "MAIN" when it stands in a closed shadow root, which
 //               opens in the page's own world alone, "WITHIN" when it stands in a frame of this one, or false
 // order.near    for words: not the thing with exactly these, but the nearest with these among others
@@ -157,6 +157,9 @@ function mcpHand(order) {
     return deepest;
   }
 
+  // Where to press, when the order gives no element but a point of the window.
+  let point = null;
+
   function find() {
     const query = ref ? '[data-mcp-ref="' + String(ref).replace(/["\\]/g, "\\$&") + '"]' : selector;
     if (query) {
@@ -166,7 +169,16 @@ function mcpHand(order) {
       try { return firstShown(query); } catch (_) { return null; }
     }
     if (text) return byWords(plain(text));
-    return x != null && y != null ? topmost(Number(x), Number(y)) : null;
+    if (x == null || y == null) return null;
+    let el = null, atX = Number(x), atY = Number(y);
+    for (let hit = topmost(atX, atY); hit; ) {
+      [el, point] = [hit, { clientX: atX, clientY: atY }];
+      // What stands in a frame is counted from the corner of the frame.
+      const page = /^I?FRAME$/.test(hit.tagName) && hit.contentDocument, box = page && hit.getBoundingClientRect();
+      if (page) [atX, atY] = [atX - box.left - hit.clientLeft, atY - box.top - hit.clientTop];
+      hit = page && topmost(atX, atY, page);
+    }
+    return el;
   }
 
   // ---------- acting once ----------
@@ -200,6 +212,13 @@ function mcpHand(order) {
     return el.getBoundingClientRect();
   }
 
+  // The point that was given, and nothing is scrolled then: the fifth star of a row, a place on a map. Else the middle.
+  function spot(el) {
+    if (point) return point;
+    const rect = reach(el);
+    return { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
+  }
+
   // The address for which Safari leaves the page after a click on this link that nobody prevented, "" when it stays on it:
   // the link leads to another place in the page, to another tab, a file or another app, or it is part of a text that is
   // being edited.
@@ -216,6 +235,40 @@ function mcpHand(order) {
     return to.href.includes("#") && page(to.href) === page(location.href) ? "" : to.href;
   }
 
+  // What else a hand does at a place: it clicks twice, takes the right button, or only rests there.
+  function gesture(el) {
+    const page = el.ownerDocument, at = { bubbles: true, cancelable: true, composed: true, view: page.defaultView, ...spot(el) };
+    let from = topmost(at.clientX, at.clientY, page);
+    if (!from || !(from === el || el.contains(from))) from = el;
+    const mouse = (type, more) => tell(from, new MouseEvent(type, { ...at, ...more }));
+    const pointer = (type, more) => tell(from, new PointerEvent(type, { ...at, pointerId: 1, pointerType: "mouse", isPrimary: true, width: 1, height: 1, ...more }));
+    if (order.do === "hover") {
+      pointer("pointerover");
+      mouse("mouseover");
+      // Everything around it is entered too, from the outside in. These two do not bubble.
+      const around = [];
+      for (let place = from; place; place = place.parentElement || place.getRootNode().host) around.unshift(place);
+      for (const place of around) tell(place, new PointerEvent("pointerenter", { ...at, bubbles: false, pointerId: 1, pointerType: "mouse", isPrimary: true }));
+      for (const place of around) tell(place, new MouseEvent("mouseenter", { ...at, bubbles: false }));
+      pointer("pointermove");
+      mouse("mousemove");
+      return said("Hovered: " + el.tagName);
+    }
+    if (order.do === "right_click") {
+      mouse("contextmenu", { button: 2 });
+      return said("Right-clicked: " + el.tagName);
+    }
+    for (const detail of [1, 2]) {
+      pointer("pointerdown", { buttons: 1, pressure: 0.5 });
+      mouse("mousedown", { buttons: 1, detail });
+      pointer("pointerup");
+      mouse("mouseup", { detail });
+      mouse("click", { detail });
+    }
+    mouse("dblclick", { detail: 2 });
+    return said("Double-clicked: " + el.tagName);
+  }
+
   function click(el) {
     if (!(ref || selector ? isDrawn(el) : isSeen(el))) return refused("Element not visible");
     if (el.disabled || el.getAttribute("aria-disabled") === "true") return refused("Element is DISABLED \u2014 cannot click");
@@ -225,7 +278,7 @@ function mcpHand(order) {
   // Where a person's click leaves the caret: behind the text. focus() by itself puts it before the text of a text area and
   // of an editor, and marks all of a field that nobody has been in, so the next key wiped it. A caret or a selection that
   // the page or the agent has put there stays. (type_text in background.js does the same.)
-  function takeFocus(el) {
+  function caretInto(el) {
     let field = el;
     while (field.isContentEditable && field.parentElement?.isContentEditable) field = field.parentElement;
     const caret = el.ownerDocument.defaultView.getSelection(), editor = field.isContentEditable;
@@ -243,8 +296,7 @@ function mcpHand(order) {
 
   function press(el) {
     const page = el.ownerDocument, view = page.defaultView;
-    const rect = reach(el);
-    const clientX = rect.left + rect.width / 2, clientY = rect.top + rect.height / 2;
+    const { clientX, clientY } = spot(el);
     // A real click comes from the deepest thing under the pointer, the label inside the button. Pages that look at where
     // it comes from (Meta's rel=dialog links, the routers of some apps) refuse one that comes from the button itself.
     let from = topmost(clientX, clientY, page);
@@ -273,7 +325,7 @@ function mcpHand(order) {
     mouse("mousemove");
     pointer("pointerdown", 1, 0.5);
     mouse("mousedown", 1);
-    try { takeFocus(el); } catch (_) {}
+    try { caretInto(el); } catch (_) {}
     pointer("pointerup");
     mouse("mouseup");
 
@@ -351,7 +403,7 @@ function mcpHand(order) {
 
   if (order.do === "find") return { el: find() };
   if (order.do === "reach") return { rect: reach(order.el) };
-  if (order.do === "focus") return takeFocus(order.el);
+  if (order.do === "focus") return caretInto(order.el);
   if (order.do === "scroll") return scroll();
   if (order.probe) {
     const el = find();
@@ -371,8 +423,14 @@ function mcpHand(order) {
     // on what it finds.
     if (!order.bridge && !claimed()) return { taken: true };
     const el = find();
-    if (!el) return refused("Element not found");
-    const act = order.do === "fill" ? fill(el) : click(el);
+    if (!el) {
+      return refused(ref || selector || text || x == null || y == null ? "Element not found"
+        : "No element at (" + x + ", " + y + "): the window shows " + innerWidth + " x " + innerHeight + " px");
+    }
+    if (point && /^I?FRAME$/.test(el.tagName)) {
+      return refused("No element at (" + x + ", " + y + ") that can be reached: a frame of another site is there. Take a ref inside it from safari_snapshot");
+    }
+    const act = order.do === "fill" ? fill(el) : /^(?:hover|double_click|right_click)$/.test(order.do) ? () => gesture(el) : click(el);
     if (act.list || act.editor) return act;
     if (order.bridge && !claimed()) return { taken: true };
     if (typeof act !== "function") return act;

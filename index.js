@@ -3635,7 +3635,7 @@ async function _runExtensionBatchAction(action, args = {}) {
 
     case "hover":
       return await extensionOrFallback(
-        "hover", { selector: args.ref ? safari.refSelector(args.ref) : args.selector },
+        "hover", { selector: args.ref ? safari.refSelector(args.ref) : args.selector, x: args.x, y: args.y },
         () => safari.hover(args)
       );
 
@@ -5907,7 +5907,7 @@ server.tool(
   async (args) => {
     const sel = args.ref ? safari.refSelector(args.ref) : args.selector;
     const result = await extensionOrFallback(
-      "hover", { selector: sel, ..._explicitReceipt(args) },
+      "hover", { selector: sel, x: args.x, y: args.y, ..._explicitReceipt(args) },
       () => safari.hover(args)
     );
     return textResult(result);

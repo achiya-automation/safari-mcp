@@ -2874,10 +2874,11 @@ export async function click({ selector, text, x, y, ref }) {
   // the click's own handlers — there is no window for ambient ad/lazy-load noise. Catches
   // DOM add/remove, class/attribute/text mutations, navigation, and focus changes.
   const FP = `(location.href+'|'+document.querySelectorAll('*').length+'|'+document.documentElement.innerHTML.length+'|'+(document.activeElement?(document.activeElement.tagName+'#'+(document.activeElement.id||'')):''))`;
+  const at = ref || selector || text ? "" : `,[${Number(x)},${Number(y)}]`;
   const coreJS = (finderExpr, notFound) =>
     `(function(){var el=${finderExpr};if(!el)return JSON.stringify({err:${JSON.stringify(notFound)}});${selectGuard}` +
     `var target=mcpResolveTarget(el)||el;var before=${FP};` +
-    `if(!mcpClick(target))return JSON.stringify({err:target.disabled||target.getAttribute('aria-disabled')==='true'?'Element is DISABLED \u2014 cannot click':'Element not visible, or it lets no press reach it'});` +
+    `if(!mcpClick(target${at}))return JSON.stringify({err:target.disabled||target.getAttribute('aria-disabled')==='true'?'Element is DISABLED \u2014 cannot click':'Element not visible, or it lets no press reach it'});` +
     `return JSON.stringify({tag:target.tagName,text:mcpNormalizeText(target.innerText||target.textContent).substring(0,50),changed:before!==(${FP}),fp:before});})()`;
 
   let result;
@@ -2920,35 +2921,23 @@ export async function click({ selector, text, x, y, ref }) {
     'A site that takes only a real press needs safari_native_click';
 }
 
+// The page's hand does these as it does them for the extension: gesture in extension/hand.js.
+async function _gesture(what, selector, x, y) {
+  await ensureHelpers();
+  const where = selector ? `selector:'${escJsSingleQuote(selector)}',frames:true` : `x:${Number(x)},y:${Number(y)}`;
+  const result = await runJS(`(function(){return mcpHand({do:'${what}',${where}}).result;})()`);
+  return result === "Element not found" ? `Element not found: ${selector}` : result;
+}
+
 export async function doubleClick({ selector, x, y, ref }) {
   if (ref) selector = refSelector(ref);
-  if (selector) {
-    const sel = escJsSingleQuote(selector);
-    return runJS(
-      `(function(){var el=document.querySelector('${sel}');if(!el)return 'Element not found: ${sel}';el.scrollIntoView({block:'center'});el.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true}));return 'Double-clicked: '+el.tagName;})()`
-    );
-  }
-  if (x !== undefined && y !== undefined) {
-    return runJS(
-      `(function(){var el=document.elementFromPoint(${Number(x)},${Number(y)});if(!el)return 'No element at (${Number(x)},${Number(y)})';el.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true}));return 'Double-clicked: '+el.tagName+' at (${Number(x)},${Number(y)})';})()`
-    );
-  }
-  throw new Error("doubleClick requires selector or x/y coordinates");
+  if (!selector && (x === undefined || y === undefined)) throw new Error("doubleClick requires selector or x/y coordinates");
+  return _gesture("double_click", selector, x, y);
 }
 
 export async function rightClick({ selector, x, y }) {
-  if (selector) {
-    const sel = escJsSingleQuote(selector);
-    return runJS(
-      `(function(){var el=document.querySelector('${sel}');if(!el)return 'Element not found: ${sel}';el.scrollIntoView({block:'center'});el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}));return 'Right-clicked: '+el.tagName;})()`
-    );
-  }
-  if (x !== undefined && y !== undefined) {
-    return runJS(
-      `(function(){var el=document.elementFromPoint(${Number(x)},${Number(y)});if(!el)return 'No element at (${Number(x)},${Number(y)})';el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}));return 'Right-clicked: '+el.tagName+' at (${Number(x)},${Number(y)})';})()`
-    );
-  }
-  throw new Error("rightClick requires selector or x/y coordinates");
+  if (!selector && (x === undefined || y === undefined)) throw new Error("rightClick requires selector or x/y coordinates");
+  return _gesture("right_click", selector, x, y);
 }
 
 // ========== NATIVE CLICK (accessibility press — produces isTrusted: true) ==========
@@ -4022,7 +4011,7 @@ export async function typeText({ text, selector, ref }) {
     const sel = escJsSingleQuote(selector);
     // A field that is not there must not pass the text to whatever has focus: that could be
     // a chat box or another form. The extension's type_text refuses the same way.
-    // The caret goes behind the text, and one that is there stays: takeFocus in extension/hand.js.
+    // The caret goes behind the text, and one that is there stays: caretInto in extension/hand.js.
     const focused = await runJS(`(function(){var el=document.querySelector('${sel}');if(!el)return 'missing';` +
       `if(el.readOnly)return 'read-only';if(el.matches(':disabled'))return 'disabled';` +
       `var f=el;while(f.isContentEditable&&f.parentElement&&f.parentElement.isContentEditable)f=f.parentElement;` +
@@ -5654,18 +5643,8 @@ export async function querySelectorAll({ selector, limit = 20 }) {
 
 export async function hover({ selector, x, y, ref }) {
   if (ref) selector = refSelector(ref);
-  if (selector) {
-    const sel = escJsSingleQuote(selector);
-    return runJS(
-      `(function(){var el=document.querySelector('${sel}');if(!el)return 'Element not found';el.scrollIntoView({block:'center'});el.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));el.dispatchEvent(new MouseEvent('mouseenter',{bubbles:true}));return 'Hovered: '+el.tagName;})()`
-    );
-  }
-  if (x !== undefined && y !== undefined) {
-    return runJS(
-      `(function(){var el=document.elementFromPoint(${Number(x)},${Number(y)});if(!el)return 'No element';el.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));el.dispatchEvent(new MouseEvent('mouseenter',{bubbles:true}));return 'Hovered: '+el.tagName+' at (${Number(x)},${Number(y)})';})()`
-    );
-  }
-  throw new Error("hover requires selector or x/y coordinates");
+  if (!selector && (x === undefined || y === undefined)) throw new Error("hover requires selector or x/y coordinates");
+  return _gesture("hover", selector, x, y);
 }
 
 // ========== DIALOG HANDLING ==========

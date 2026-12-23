@@ -2601,24 +2601,7 @@ async function handleCommand(type, payload) {
     }
 
     // --- Hover ---
-    case "hover": {
-      return await execInTab((selector) => {
-        const el = (window.__mcpDeepQuery || document.querySelector.bind(document))(selector);
-        if (!el) return "Element not found: " + selector;
-        el.scrollIntoView({ block: "center" });
-        const r = el.getBoundingClientRect();
-        const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-        const s = { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy };
-        const p = { ...s, pointerId: 1, pointerType: "mouse", isPrimary: true, width: 1, height: 1, pressure: 0 };
-        el.dispatchEvent(new PointerEvent("pointerover", p));
-        el.dispatchEvent(new MouseEvent("mouseover", s));
-        el.dispatchEvent(new PointerEvent("pointerenter", { ...p, bubbles: false }));
-        el.dispatchEvent(new MouseEvent("mouseenter", { ...s, bubbles: false }));
-        el.dispatchEvent(new PointerEvent("pointermove", p));
-        el.dispatchEvent(new MouseEvent("mousemove", s));
-        return "Hovered: " + el.tagName;
-      }, [payload.selector], tabId);
-    }
+    case "hover": return await _gesture("hover", payload, tabId);
 
     // --- Navigate + Read (combo — saves 2 round-trips) ---
     case "navigate_and_read": {
@@ -3344,43 +3327,10 @@ async function handleCommand(type, payload) {
     }
 
     // --- Double Click ---
-    case "double_click": {
-      return await execInTab((selector, x, y) => {
-        const dq = window.__mcpDeepQuery || document.querySelector.bind(document);
-        let el = null;
-        if (selector) el = dq(selector);
-        else if (x != null && y != null) el = document.elementFromPoint(x, y);
-        if (!el) return "Element not found: " + (selector || "x=" + x + ",y=" + y);
-        el.scrollIntoView({ block: "center" });
-        const r = el.getBoundingClientRect();
-        const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-        const opts = { bubbles: true, cancelable: true, clientX: cx, clientY: cy };
-        el.dispatchEvent(new MouseEvent("mousedown", opts));
-        el.dispatchEvent(new MouseEvent("mouseup", opts));
-        el.dispatchEvent(new MouseEvent("click", opts));
-        el.dispatchEvent(new MouseEvent("mousedown", { ...opts, detail: 2 }));
-        el.dispatchEvent(new MouseEvent("mouseup", { ...opts, detail: 2 }));
-        el.dispatchEvent(new MouseEvent("click", { ...opts, detail: 2 }));
-        el.dispatchEvent(new MouseEvent("dblclick", { ...opts, detail: 2 }));
-        return "Double-clicked: " + el.tagName;
-      }, [payload.selector, payload.x, payload.y], tabId);
-    }
+    case "double_click": return await _gesture("double_click", payload, tabId);
 
     // --- Right Click ---
-    case "right_click": {
-      return await execInTab((selector, x, y) => {
-        const dq = window.__mcpDeepQuery || document.querySelector.bind(document);
-        let el = null;
-        if (selector) el = dq(selector);
-        else if (x != null && y != null) el = document.elementFromPoint(x, y);
-        if (!el) return "Element not found: " + (selector || "x=" + x + ",y=" + y);
-        el.scrollIntoView({ block: "center" });
-        const r = el.getBoundingClientRect();
-        const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-        el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: cx, clientY: cy }));
-        return "Right-clicked: " + el.tagName;
-      }, [payload.selector, payload.x, payload.y], tabId);
-    }
+    case "right_click": return await _gesture("right_click", payload, tabId);
 
     // --- Clear Field ---
     case "clear_field": {
@@ -5696,8 +5646,8 @@ function _typeText(text, selector, probe) {
     for (let within; (within = shadowOf(it)?.activeElement);) it = within;
     return it;
   };
-  // As a click does it: takeFocus in hand.js, where it says why.
-  const takeFocus = (el) => {
+  // As a click does it: caretInto in hand.js, where it says why.
+  const caretInto = (el) => {
     let field = el;
     while (field.isContentEditable && field.parentElement?.isContentEditable) field = field.parentElement;
     const caret = getSelection(), editor = field.isContentEditable;
@@ -5726,7 +5676,7 @@ function _typeText(text, selector, probe) {
   const isField = () => at.tagName === "TEXTAREA" || (at.tagName === "INPUT" && !/^(?:button|submit|reset|image|checkbox|radio|file|range|color|hidden)$/.test(at.type));
   if (selector) {
     const named = at, was = held();
-    takeFocus(named);
+    caretInto(named);
     at = held();
     const has = (whole, part) => {
       for (; part; part = part.parentElement || part.getRootNode().host) if (part === whole) return true;
@@ -5888,6 +5838,16 @@ function _fillMedium(selector, value) {
   el.dispatchEvent(new Event("focusout", { bubbles: true }));
   el.focus(); // Re-focus for continued interaction
   return "Filled contenteditable (Closure char-by-char, " + value.length + " chars)";
+}
+
+/** A double click, a right click or the pointer at rest, on an element or at a point of the window (gesture in hand.js). */
+async function _gesture(what, { selector, x, y }, tabId) {
+  const it = { do: what, selector, x, y, frames: true };
+  let answer = await execInTab(mcpHand, [it], tabId);
+  if (answer?.result === "Element not found" && selector) {
+    answer = await execInFirstMatchingFrameMutating(mcpHand, [{ ...it, probe: true }], mcpHand, [it], tabId) || { result: "Element not found: " + selector };
+  }
+  return answer?.result ?? answer;
 }
 
 // What a person's hand does (hand.js) in a tab. The bridge in the page does it, or the page itself when the bridge is
