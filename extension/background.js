@@ -4388,7 +4388,11 @@ async function execInTab(func, args = [], tabId = null) {
       if (!/injection stalled/.test(mainErr?.message || "")) throw mainErr;
       console.warn("Safari MCP: MAIN world stalled, retrying ISOLATED on tabId=" + id);
       results = await _withInjectionDeadline(
-        browser.scripting.executeScript({ target: { tabId: id }, world: "ISOLATED", func, args: _scriptArgs(args) })
+        browser.scripting.executeScript({ target: { tabId: id }, world: "ISOLATED", func, args: _scriptArgs(args) }),
+        MAIN_WORLD_INJECT_MS,
+        // Both worlds wait on the page's main thread, so this names a page that answers no
+        // injection at all (a saturated web process), not just a MAIN-world problem.
+        "injection stalled in both MAIN and ISOLATED worlds (the page is not answering)"
       );
       // If ISOLATED stalls too the page blocks injection outright, and there is nothing
       // generic left to try — execInTab relays a FUNCTION, which the content bridge
