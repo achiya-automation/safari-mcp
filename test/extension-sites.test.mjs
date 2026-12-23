@@ -154,19 +154,41 @@ test("once a command has met it, setup and the panel hear that every website is 
   assert.deepEqual(safari.seen.asked, []);
 });
 
-test("a tab that never had a page can hold a file: only a second website without one says that all are closed", async (t) => {
+// Nothing in these cases tells the extension why it is shown no page, and a wrong guess stops the agent for good: the person
+// would be asked to allow what they have allowed, and the popup would have no "stop".
+test("a tab without a page alone does not say that every website is closed: a document the site made itself, files, one closed website", async (t) => {
   const { bridge, safari, connected } = await lab(t);
   await connected();
-  safari.takeBack(() => true);
-  const first = await bridge.open("A", "https://a.example/report");
-  assert.match((await first.send("read_page")).error, /^NO_PAGE: nothing ran\. This tab shows no page\. Its address gave a file/);
-  assert.equal((await bridge.send("list_tabs")).error, null);
-  await bridge.open("A", "https://a.example/other");
-  assert.equal((await bridge.send("list_tabs")).error, null, "the same website once more says nothing new");
-  await bridge.open("A", "https://b.example/");
-  assert.match((await bridge.send("list_tabs")).error, /^SITE_ACCESS_NEEDED/);
-  safari.takeBack();
-  assert.equal((await bridge.send("list_tabs")).error, null);
+  const open = async (what) => {
+    assert.equal((await bridge.send("list_tabs")).error, null, what);
+    assert.equal((await safari.deliver({ action: "getStatus" }, POPUP)).shut, false, what);
+  };
+  const alone = async () => { for (const tab of [...safari.tabs.keys()].slice(0, -1)) safari.asPerson(({ removeTab }) => removeTab(tab)); };
+
+  // The page goes there by itself, as to an invoice for printing (blob:). To an extension that looks like a website it may not see.
+  const shop = await bridge.open("A", `https://shop.example/?app&leads=${encodeURIComponent("https://shop.example/?denied")}`);
+  await alone();
+  await shop.send("read_page");
+  await shop.send("click", { selector: "#print" });
+  await until(() => [...safari.tabs.values()].at(-1).url === "", "the tab without an address");
+  const { error } = await shop.send("read_page");
+  assert.match(error, /^BLOCKED: nothing ran\. .*or the tab is empty\. .*a document that the site made itself \(blob:\)/);
+  await open("a document the site made itself");
+
+  // The person has closed one website, and the agent goes there.
+  const bank = await bridge.open("A", "https://a.example/");
+  await alone();
+  assert.match((await bank.send("navigate", { url: "https://bank.example/?denied" })).error, /^NO_PAGE: Safari does not let Safari MCP see the page at https:\/\/bank\.example/);
+  assert.match((await bank.send("read_page")).error, /^BLOCKED: nothing ran/);
+  await open("one closed website");
+
+  // Two links to files, from two websites, each in a tab of its own.
+  for (const site of ["a", "b"]) {
+    const file = await bridge.open("A", `https://${site}.example/report?gives=nothing`);
+    await alone();
+    assert.match((await file.send("read_page")).error, /^NO_PAGE: nothing ran\. This tab shows no page\. Its address gave a file/);
+  }
+  await open("files");
 });
 
 test("a tab that the agent empties by itself is not at a closed website", async (t) => {

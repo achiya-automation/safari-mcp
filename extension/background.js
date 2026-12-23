@@ -525,7 +525,7 @@ async function _newTabForSession(sessionId, payload) {
     // lands cross-origin can re-mint through get_tab_receipt on the still-owned tab.
     const liveNavigatedTab = await _waitForNavigatedTab(newTab.id);
     receiptTab = liveNavigatedTab || { ...newTab, url: rawNavigationUrl };
-    note = await _whatANewTabShows(newTab.id, liveNavigatedTab, _receiptOrigin(rawNavigationUrl));
+    note = await _whatANewTabShows(newTab.id, liveNavigatedTab);
   }
   const receiptIdentity = receiptTab.url || rawNavigationUrl || "about:blank";
   const receipt = await _issueTabReceipt(receiptTab, {
@@ -1015,27 +1015,28 @@ browser.permissions?.onAdded?.addListener(() => {
 // The person can also take it back in other words than they gave it: for one website, or for every one of them in
 // Safari's settings. `contains` goes on saying yes then, and no event comes. Safari only shows nothing of those pages
 // any more: the tab has no address, and no script gets in. An empty tab looks the same, and so does a new one whose
-// address gave a file. A tab that had a page before keeps it when it is sent to a file, so there it is the website.
+// address gave a file, or one that went on to a document its site made itself (blob:). A tab that had a page before keeps
+// it when it is sent to a file.
 const _hadPage = new Set(); // the tabs that have shown an address
-const _shutTabs = new Map(); // where a command has met no page: tab id -> "", or in a tab that never had one the website
+const _wentBlank = new Set(); // the tabs that have loaded something without one: they went there, nothing was taken back
+const _shutTabs = new Set(); // where a command has met that the address went while nothing was loaded: it was taken back
 const _SHUT = "Safari shows Safari MCP nothing of the page in this tab: the person at this Mac does not allow it on that website, or the tab is empty. " +
-  "Do not look for another way in. If you need the page, ask them to allow it in Safari's settings, under Extensions, Safari MCP. " +
+  "It is the same with a document that the site made itself (blob:), such as an invoice to print: no extension sees one. " +
+  "Do not look for another way in. If you need the website, ask them to allow it in Safari's settings, under Extensions, Safari MCP. " +
   "Otherwise go on elsewhere with safari_navigate.";
 
-/** Why a tab that was sent to `site` shows no page and loads none: [whether that is the website, the words for the agent]. */
-function _whyNoPage(tabId, site = _receiptByToken.get(_tokenByTabId.get(tabId))?.receiptOrigin) {
-  const shut = _hadPage.has(tabId);
-  _shutTabs.set(tabId, shut ? "" : String(site));
-  return [shut, shut ? _SHUT : "This tab shows no page. " + _WHY_NO_PAGE];
+/** Why a tab shows no page and loads none: [whether it had one before, the words for the agent]. */
+function _whyNoPage(tabId) {
+  const had = _hadPage.has(tabId);
+  if (had && !_wentBlank.has(tabId)) _shutTabs.add(tabId);
+  return [had, had ? _SHUT : "This tab shows no page. " + _WHY_NO_PAGE];
 }
 
-/** Whether every website is shut: no tab shows an address, and a command has met one that is, or two that show nothing. */
+/** Whether every website is shut: no tab shows an address, and a command has met one that it was taken from. */
 async function _allShut() {
   if (!_shutTabs.size) return false;
   const tabs = await _ask(() => browser.tabs.query({}));
-  if (tabs.some((tab) => /^https?:/.test(tab.url || ""))) return false;
-  const met = new Set(tabs.filter((tab) => _shutTabs.has(tab.id)).map((tab) => _shutTabs.get(tab.id)));
-  return met.has("") || met.size > 1;
+  return !tabs.some((tab) => /^https?:/.test(tab.url || "")) && tabs.some((tab) => _shutTabs.has(tab.id));
 }
 
 // ========== WHO WAKES THIS SCRIPT ==========
@@ -4751,8 +4752,7 @@ function _watchTabs() {
 }
 
 function _onTabRemoved(tabId) {
-  _hadPage.delete(tabId);
-  _shutTabs.delete(tabId);
+  for (const known of [_hadPage, _wentBlank, _shutTabs]) known.delete(tabId);
   _statusSeen.delete(tabId);
   _ownPages.delete(tabId);
   _helpersInjected.delete(tabId);
@@ -4789,6 +4789,7 @@ const _ownPages = new Map();
 function _onTabUpdated(tabId, changeInfo, tab) {
   if (_hasPage(tab)) _hadPage.add(tabId);
   if (changeInfo.status) {
+    _wentBlank[_hasPage(tab) ? "delete" : "add"](tabId);
     _statusSeen.set(tabId, Date.now());
     _ownPages.delete(tabId);
     _helpersInjected.delete(tabId);
@@ -6731,7 +6732,7 @@ async function _untilItMayRun(type, payload, refusal, { began, last }) {
 }
 
 /** What an agent should know about the tab it has just opened: nothing, once its page has come. */
-async function _whatANewTabShows(tabId, arrived, site) {
+async function _whatANewTabShows(tabId, arrived) {
   const look = () => _ask(() => browser.tabs.get(tabId)).catch(() => null);
   let tab = arrived || await look();
   if (!tab) return "";
@@ -6743,7 +6744,7 @@ async function _whatANewTabShows(tabId, arrived, site) {
     }
     return tab?.status === "complete" && await _isSafarisOwn(tab) ? _notOpened(tab) : "";
   }
-  if (tab.status !== "loading") return _whyNoPage(tabId, site)[1];
+  if (tab.status !== "loading") return _whyNoPage(tabId)[1];
   return "The site has not answered yet. The next call on this tab waits for it.";
 }
 
