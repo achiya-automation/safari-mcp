@@ -64,7 +64,8 @@ test("it says what it is, and holds the server and nothing it has no use for", (
 
   const inside = readdirSync(unpacked);
   assert.ok(inside.includes("LICENSE"));
-  assert.deepEqual(inside.filter((name) => /^(extension|safari-helper.*|scripts|skills|test|(cli|client|control-client)\.js|README\.md)$/.test(name)), []);
+  assert.deepEqual(inside.filter((name) => /^(safari-helper.*|scripts|skills|test|(cli|client|control-client)\.js|README\.md)$/.test(name)), []);
+  assert.deepEqual(readdirSync(join(unpacked, "extension")), ["hand.js"]);
   const packages = readdirSync(join(unpacked, "node_modules"));
   assert.ok(packages.includes("zod"));
   assert.deepEqual(packages.filter((name) => Object.hasOwn(pkg.devDependencies, name)), []);

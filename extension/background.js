@@ -2392,238 +2392,12 @@ async function handleCommand(type, payload) {
     // --- Click & Input ---
     case "click": {
       const since = Date.now();
-      let result;
-      try {
-        const response = await sendContentCommand(tabId, "mcp-content-click", {
-          selector: payload.selector, text: payload.text,
-          x: payload.x, y: payload.y, ref: payload.ref,
-        });
-        if (!response || typeof response.result !== "string") {
-          throw new Error("content click bridge returned no result");
-        }
-        result = response.result;
-      } catch (contentError) {
-        console.warn("content click bridge unavailable:", contentError?.message || String(contentError));
-        // Both ways into this page wait behind the same busy page, and one of them may still click.
-        if (/\(the page is not answering\)/.test(contentError?.message || "")) throw contentError;
-        if ((targetTab.url || "").includes("business.facebook.com")) {
-          throw new Error("content click bridge unavailable: " + (contentError?.message || String(contentError)));
-        }
-        // Excluded domains and pages loaded before the bridge was installed keep the
-        // scripting fallback. A reload/new navigation installs the persistent bridge.
-        result = await execInTabIsolated((selector, text, x, y, ref) => {
-        // Use shared deep query (defined by ensureHelpers / _deepQueryScript)
-        const dq = window.__mcpDeepQuery || document.querySelector.bind(document);
-
-        let el = null;
-        if (ref) {
-          // The page may have copied or dropped the mark of this ref since the snapshot; its book of
-          // refs sets that right (snapshot-refs.js). No mark then means that the element is gone.
-          document.dispatchEvent(new InputEvent("__mcp_ref", { data: ref, cancelable: true }));
-          el = dq('[data-mcp-ref="' + String(ref).replace(/["\\]/g, "\\$&") + '"]');
-        } else if (selector) {
-          el = dq(selector);
-        } else if (text) {
-          const _isVis = function(e) { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-          const _isInteractive = function(tag) { return ["A","BUTTON","INPUT","SELECT","TEXTAREA","SUMMARY","DETAILS"].includes(tag); };
-          // Tier 0: EXACT text on interactive elements (button, a, input) — highest priority
-          const interactiveEls = document.querySelectorAll("button, a, [role='button'], [role='link'], [role='tab'], input[type='submit'], input[type='button']");
-          for (let i = 0; i < interactiveEls.length; i++) {
-            const e = interactiveEls[i];
-            const t = (e.innerText || e.textContent || "").trim();
-            if (t === text && _isVis(e)) { el = e; break; }
-          }
-          // Tier 1: Attribute matching (aria-label, placeholder, title, etc.)
-          if (!el) {
-            const attrEls = document.querySelectorAll("[aria-label],[placeholder],[title],[data-testid],[alt]");
-            for (let i = 0; i < attrEls.length; i++) {
-              const a = attrEls[i];
-              const vals = [a.getAttribute("aria-label"), a.getAttribute("placeholder"), a.getAttribute("title"), a.getAttribute("data-testid"), a.getAttribute("alt")].filter(Boolean);
-              if (vals.some(v => v === text) && _isVis(a)) { el = a; break; }
-            }
-            // Partial attribute match (includes) — lower priority
-            if (!el) {
-              for (let i = 0; i < attrEls.length; i++) {
-                const a = attrEls[i];
-                const vals = [a.getAttribute("aria-label"), a.getAttribute("placeholder"), a.getAttribute("title"), a.getAttribute("data-testid"), a.getAttribute("alt")].filter(Boolean);
-                if (vals.some(v => v.includes(text)) && _isVis(a)) { el = a; break; }
-              }
-            }
-          }
-          // Tier 2: TreeWalker — EXACT text match first, then includes
-          if (!el) {
-            const tw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
-            let exactBest = null, exactArea = Infinity, partialBest = null, partialArea = Infinity;
-            while (tw.nextNode()) {
-              const t = tw.currentNode.textContent.trim();
-              if (!t) continue;
-              const parent = tw.currentNode.parentElement;
-              if (!parent || !_isVis(parent)) continue;
-              const r = parent.getBoundingClientRect();
-              const area = r.width * r.height;
-              const isInteract = _isInteractive(parent.tagName);
-              // Exact match: prioritize interactive elements, then smallest
-              if (t === text) {
-                const score = isInteract ? area * 0.01 : area; // interactive gets 100x priority
-                if (score < exactArea) { exactBest = parent; exactArea = score; }
-              } else if (t.includes(text)) {
-                const score = isInteract ? area * 0.01 : area;
-                if (score < partialArea) { partialBest = parent; partialArea = score; }
-              }
-            }
-            el = exactBest || partialBest;
-          }
-          // Tier 3: Fallback querySelectorAll + innerText (virtual DOM, canvas labels, etc.)
-          if (!el) {
-            const allEls = document.querySelectorAll("*");
-            let exactBest = null, exactArea = Infinity, partialBest = null, partialArea = Infinity;
-            for (let i = 0; i < allEls.length; i++) {
-              const e = allEls[i];
-              const it = (e.innerText || "").trim();
-              if (!it || !_isVis(e)) continue;
-              const r = e.getBoundingClientRect();
-              const area = r.width * r.height;
-              const isInteract = _isInteractive(e.tagName) || e.getAttribute("role") === "button";
-              if (it === text) {
-                const score = isInteract ? area * 0.01 : area;
-                if (score < exactArea) { exactBest = e; exactArea = score; }
-              } else if (it.includes(text)) {
-                const score = isInteract ? area * 0.01 : area;
-                if (score < partialArea) { partialBest = e; partialArea = score; }
-              }
-            }
-            el = exactBest || partialBest;
-          }
-        } else if (x != null && y != null) {
-          el = document.elementFromPoint(x, y);
-        }
-
-        if (!el) return "Element not found" + (ref ? " ref=" + ref : "") + (selector ? " selector=" + selector : "") + (text ? ' text="' + text + '"' : "") + (x != null ? " x=" + x + " y=" + y : "");
-
-        // --- Visibility check ---
-        const cs = window.getComputedStyle(el);
-        // An element named by ref or selector may be transparent (see isDrawn in command-content.js).
-        if (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse" || (!ref && !selector && parseFloat(cs.opacity) === 0)) {
-          return "Element not visible (display/visibility/opacity)";
-        }
-
-        // --- Disabled check ---
-        if (el.disabled || el.getAttribute("aria-disabled") === "true") {
-          const reason = el.getAttribute("aria-label") || el.getAttribute("title") || el.textContent?.trim().substring(0, 60) || el.tagName;
-          return "Element is DISABLED \u2014 cannot click: " + reason + ". Check if form requirements are met (required fields, permissions, etc.)";
-        }
-
-        // Meta's legacy rel=dialog router needs the click to originate on the inner
-        // label, but its event stack throws a generic Safari WebExtension injection
-        // error when it also receives the synthetic pointer prelude. Use the smallest
-        // browser-shaped event for this well-defined link contract.
-        const relDialogAnchor = el.closest ? el.closest('a[rel="dialog"]') : null;
-        if (relDialogAnchor) {
-          relDialogAnchor.scrollIntoView({ block: "center", inline: "center" });
-          const rr = relDialogAnchor.getBoundingClientRect();
-          const rx = rr.left + rr.width / 2, ry = rr.top + rr.height / 2;
-          let dialogFrom = document.elementFromPoint(rx, ry);
-          if (!dialogFrom || !(dialogFrom === relDialogAnchor || relDialogAnchor.contains(dialogFrom))) {
-            dialogFrom = relDialogAnchor;
-          }
-          try {
-            const claimed = !dialogFrom.dispatchEvent(new MouseEvent("click", {
-              bubbles: true, cancelable: true, composed: true, view: window,
-              clientX: rx, clientY: ry, button: 0, buttons: 0, detail: 1,
-            }));
-            return claimed ? "Clicked rel=dialog link" : "rel=dialog handler did not claim click";
-          } catch (err) {
-            return "rel=dialog click failed: " + (err?.message || String(err));
-          }
-        }
-
-        // React checkbox/radio: reset _valueTracker so React sees the flip as "new"
-        if (el.tagName === "INPUT" && (el.type === "checkbox" || el.type === "radio")) {
-          (window.__mcpResetTracker || function(){})(el, el.checked ? "true" : "");
-        }
-
-        // --- Scroll into view + resolve click target ---
-        el.scrollIntoView({ block: "center", inline: "center" });
-        const r = el.getBoundingClientRect();
-        const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-
-        // Real clicks bubble from the deepest node under the pointer. Dispatching from
-        // the actionable ancestor makes event.target === currentTarget; Meta rel=dialog
-        // and SPA router gates reject that synthetic shape. Keep the actionable element
-        // for focus/form logic, but fire the event sequence from the leaf.
-        let from = document.elementFromPoint(cx, cy);
-        if (!from || !(from === el || el.contains(from))) from = el;
-
-        // --- Full event sequence (matches AppleScript path) ---
-        const s = { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy, button: 0, detail: 1 };
-        const p = { ...s, pointerId: 1, pointerType: "mouse", isPrimary: true, width: 1, height: 1, pressure: 0.5 };
-
-        from.dispatchEvent(new PointerEvent("pointerover", { ...p, buttons: 0 }));
-        from.dispatchEvent(new MouseEvent("mouseover", { ...s, buttons: 0 }));
-        // Native <select>: synthetic click can't open the dropdown (browser security).
-        // Instead, focus + dispatch showPicker (Safari 16+) or return guidance.
-        if (el.tagName === "SELECT") {
-          el.focus();
-          try { el.showPicker(); return "Opened SELECT picker"; } catch (_) {}
-          // showPicker not available — return helpful message
-          return "SELECT element focused. Use safari_select_option to set a value, or safari_press_key with 'space' to open the dropdown.";
-        }
-
-        from.dispatchEvent(new PointerEvent("pointerenter", { ...p, buttons: 0 }));
-        from.dispatchEvent(new MouseEvent("mouseenter", { ...s, buttons: 0 }));
-        from.dispatchEvent(new PointerEvent("pointermove", { ...p, buttons: 0 }));
-        from.dispatchEvent(new MouseEvent("mousemove", { ...s, buttons: 0 }));
-        from.dispatchEvent(new PointerEvent("pointerdown", { ...p, buttons: 1 }));
-        from.dispatchEvent(new MouseEvent("mousedown", { ...s, buttons: 1 }));
-        if (el.focus) el.focus();
-        from.dispatchEvent(new PointerEvent("pointerup", { ...p, buttons: 0, pressure: 0 }));
-        from.dispatchEvent(new MouseEvent("mouseup", { ...s, buttons: 0 }));
-
-        // The link that this click is on, and where Safari leaves the page for when nobody prevents it
-        // (command-content.js is the definition; Safari runs this function on its own).
-        const link = from.closest("a, area") || el.closest("a, area");
-        const leavesFor = (link) => {
-          const read = (value) => (value && typeof value === "object" ? value.baseVal : value) || ""; // SVG keeps them in objects
-          const address = link && !link.isContentEditable ? read(link.href) : "";
-          const frame = address && (read(link.target) || document.querySelector("base[target]")?.target || "");
-          if (!address || !/^(?:_self|_top|_parent)?$/i.test(frame)) return "";
-          let to;
-          try { to = new URL(address, document.baseURI); } catch { return ""; }
-          if (!/^https?:$/.test(to.protocol) || (link.hasAttribute("download") && to.origin === location.origin)) return "";
-          const page = (url) => url.split("#")[0];
-          return to.href.includes("#") && page(to.href) === page(location.href) ? "" : to.href;
-        };
-        // One click, and nothing after it: a submit button has sent its form by then, or the page has stopped it
-        // (handleClick in command-content.js says what became of the forms that were sent by hand as well).
-        const notPrevented = from.dispatchEvent(new MouseEvent("click", { ...s, buttons: 0 }));
-        // Asked only now: what listens to the click may have given the link another address.
-        const words = el.tagName + (el.textContent ? ' "' + el.textContent.trim().substring(0, 50) + '"' : "");
-        const to = notPrevented ? leavesFor(link) : "";
-        if (to) return "__MCP_NAVIGATE__:" + to + "\n" + words;
-
-        return "Clicked: " + words;
-        }, [payload.selector, payload.text, payload.x, payload.y, payload.ref], tabId);
-      }
-
-      if (typeof result === "string" && result.startsWith("__MCP_NAVIGATE__:")) {
-        const [to, ...words] = result.substring("__MCP_NAVIGATE__:".length).split("\n");
-        payload._clicked = words.join("\n"); // for click_and_read, which says what it clicked
-        return await _followed(targetTab, { to, since }, payload);
-      }
-
-      // Fallback: the content bridge runs in the top frame's ISOLATED world, so it misses
-      // child documents and closed shadow roots. Probe every frame read-only, then click
-      // once in the one frame (and the one world) that can reach the target.
-      if (result && (result.startsWith("Element not found") || result === "No click target")) {
-        const target = [payload.selector, payload.text, payload.ref];
-        const iframeResult = await execInFirstMatchingFrameMutating(
-          _clickFrameAction, [...target, "probe"],
-          _clickFrameAction, [...target, "click"],
-          tabId
-        );
-        if (iframeResult) return iframeResult;
-      }
-      return result;
+      const { selector, text, x, y, ref } = payload;
+      const { result } = await _byHand(tabId, "click", { selector, text, x, y, ref });
+      if (!result.startsWith("__MCP_NAVIGATE__:")) return result;
+      const [to, ...words] = result.substring("__MCP_NAVIGATE__:".length).split("\n");
+      payload._clicked = words.join("\n"); // for click_and_read, which says what it clicked
+      return await _followed(targetTab, { to, since }, payload);
     }
 
     // --- One-shot popup capture for OAuth buttons inside exact child frames ---
@@ -2690,113 +2464,12 @@ async function handleCommand(type, payload) {
     }
 
     case "fill": {
-      let list = false, editor = false;
-      try {
-        const response = await sendContentCommand(tabId, "mcp-content-fill", {
-          selector: payload.selector, ref: payload.ref, value: payload.value,
-        });
-        if (response && response.ok && typeof response.result === "string") {
-          return response.result;
-        }
-        if (/^Element is DISABLED/.test(response?.result || "")) return response.result;
-        list = response?.list === true;
-        editor = response?.editor === true;
-      } catch (contentError) {
-        console.warn("content fill bridge unavailable:", contentError?.message || String(contentError));
-        if (/\(the page is not answering\)/.test(contentError?.message || "")) throw contentError;
-        // Pages without the content bridge retain the framework-aware fallback below.
-      }
-      if (list) return await chooseInTab(tabId, payload.selector, payload.value);
-      if (editor) {
-        const written = await fillEditorInTab(tabId, payload.selector, payload.value);
-        if (written) return written;
-      }
-      // typed: the element is in Medium's editor, which keeps only what is typed into it.
-      const fillFn = (selector, value, typed) => {
-        const localDeepQuery = (query, root = document) => {
-          const direct = root.querySelector(query);
-          if (direct) return direct;
-          for (const host of root.querySelectorAll("*")) {
-            if (!host.shadowRoot) continue;
-            const nested = localDeepQuery(query, host.shadowRoot);
-            if (nested) return nested;
-          }
-          return null;
-        };
-        document.dispatchEvent(new InputEvent("__mcp_ref", { data: selector, cancelable: true }));
-        const el = window.__mcpDeepQuery ? window.__mcpDeepQuery(selector) : localDeepQuery(selector);
-        if (!el) return "Element not found: " + selector;
-        if (el.tagName === "SELECT") return "__MCP_LIST__";
-        el.focus();
-        if (el.isContentEditable) {
-          if (!typed) return "__MCP_EDITOR__";
-          // Medium's editor loses its structure to a selection of everything, so what it holds is left alone.
-          if (el.textContent && el.textContent.trim()) {
-            return "ERROR: Closure/Medium editor detected \u2014 safari_fill cannot replace existing content without breaking the editor. Use safari_click to focus this element, then safari_type_text to type into it. To clear first, manually select all and delete via safari_press_key.";
-          }
-          (window.__mcpClosureType || function(){})(value, el);
-          el.dispatchEvent(new Event("input", { bubbles: true }));
-          el.dispatchEvent(new Event("blur", { bubbles: true }));
-          el.dispatchEvent(new Event("focusout", { bubbles: true }));
-          el.focus(); // Re-focus for continued interaction
-          return "Filled contenteditable (Closure char-by-char, " + value.length + " chars)";
-        }
-        // For React-controlled inputs: use native setter + full event sequence
-        // React (Formik, React Hook Form, etc.) needs: focus → input → change → blur
-        // to trigger validation, touched state, and form state updates
-        el.dispatchEvent(new Event("focus", { bubbles: true }));
-        el.dispatchEvent(new Event("focusin", { bubbles: true }));
-        (window.__mcpResetTracker || function(){})(el, "");
-        const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-        const desc = Object.getOwnPropertyDescriptor(proto, "value");
-        if (desc?.set) {
-          desc.set.call(el, value);
-        } else {
-          el.value = value;
-        }
-        // Dispatch all event types React may listen to
-        el.dispatchEvent(new InputEvent("input", { bubbles: true, data: value, inputType: "insertText" }));
-        el.dispatchEvent(new Event("change", { bubbles: true }));
-        // Blur to trigger validation (Formik/RHF mark field as "touched" on blur)
-        el.dispatchEvent(new Event("blur", { bubbles: true }));
-        el.dispatchEvent(new Event("focusout", { bubbles: true }));
-        // Re-focus for continued interaction
-        el.focus();
-        return "Filled: " + selector;
-      };
-      // Try main frame first, fall back to all frames (cross-origin iframes)
-      const result = await execInTab(fillFn, [payload.selector, payload.value, editor], tabId);
-      if (result === "__MCP_LIST__") return await chooseInTab(tabId, payload.selector, payload.value);
-      if (result === "__MCP_EDITOR__") {
-        return await fillEditorInTab(tabId, payload.selector, payload.value) ||
-          await execInTab(fillFn, [payload.selector, payload.value, true], tabId);
-      }
-      if (result && result.startsWith("Element not found")) {
-        const iframeResult = await execInFirstMatchingFrameMutating(
-          (selector) => {
-            const deepQuery = (query, root = document) => {
-              const direct = root.querySelector(query);
-              if (direct) return direct;
-              for (const host of root.querySelectorAll("*")) {
-                if (!host.shadowRoot) continue;
-                const nested = deepQuery(query, host.shadowRoot);
-                if (nested) return nested;
-              }
-              return null;
-            };
-            document.dispatchEvent(new InputEvent("__mcp_ref", { data: selector, cancelable: true }));
-            return !!deepQuery(selector);
-          },
-          [payload.selector],
-          fillFn,
-          [payload.selector, payload.value],
-          tabId
-        );
-        if (iframeResult === "__MCP_LIST__") return await chooseInTab(tabId, payload.selector, payload.value);
-        if (iframeResult === "__MCP_EDITOR__") return await fillEditorInTab(tabId, payload.selector, payload.value);
-        if (iframeResult && !iframeResult.startsWith("Element not found")) return iframeResult;
-      }
-      return result;
+      const { selector, ref, value } = payload;
+      const answer = await _byHand(tabId, "fill", { selector, ref, value });
+      // It chooses from a list in one way for every tool, and it writes into an editor in more than one step.
+      if (answer.list) return await chooseInTab(tabId, selector, value);
+      if (answer.editor) return await fillEditorInTab(tabId, selector, value) || await execInTab(_fillMedium, [selector, value], tabId);
+      return answer.result === "Element not found" ? "Element not found: " + selector : answer.result;
     }
 
     case "type_text": {
@@ -5462,101 +5135,18 @@ async function sendContentCommand(tabId, type, payload, timeoutMs = 1500) {
   } catch (_) {
     // Reloading/updating a Safari extension invalidates content-script listeners in
     // already-open tabs. Safari 18 also fails to return responses from listeners
-    // injected into such a tab. Schedule a small, self-contained DOM action and
-    // return BEFORE it runs: page-listener exceptions then cannot be misreported as
+    // injected into such a tab. The page is then handed the same hand (hand.js) for later:
+    // it returns BEFORE it acts, so page-listener exceptions cannot be misreported as
     // an executeScript failure, and a filled form survives an extension repair.
-    // The target is resolved before returning, though: this lookup sees only the top
-    // document, so a miss must reach the caller's frame / closed-shadow fallback
-    // instead of reporting "Scheduled" for an action that can never find its element.
-    const scheduled = await _withInjectionDeadline(browser.scripting.executeScript({
-      target: { tabId },
-      world: "ISOLATED",
-      func: (commandType, commandPayload) => {
-        const find = () => {
-          document.dispatchEvent(new InputEvent("__mcp_ref", { data: commandPayload.ref || commandPayload.selector, cancelable: true }));
-          if (commandPayload.ref) {
-            const safe = String(commandPayload.ref).replace(/["\\]/g, "\\$&");
-            return document.querySelector('[data-mcp-ref="' + safe + '"]');
-          }
-          if (commandPayload.selector) {
-            try { return document.querySelector(commandPayload.selector); } catch (_) { return null; }
-          }
-          if (commandPayload.x !== undefined && commandPayload.y !== undefined) {
-            return document.elementFromPoint(Number(commandPayload.x), Number(commandPayload.y));
-          }
-          if (commandPayload.text) {
-            const candidates = document.querySelectorAll("button,a,[role='button'],[role='link'],[role='option'],[role='combobox']");
-            for (const candidate of candidates) {
-              if ((candidate.innerText || candidate.textContent || "").trim() === commandPayload.text) return candidate;
-            }
-          }
-          return null;
-        };
-        // Claimed even when the lookup misses: the caller then looks in the frames, and a
-        // bridge that takes the message only now must not act on what it finds.
-        const claim = "__mcp_claim_" + commandPayload.commandId;
-        if (!document.dispatchEvent(new Event(claim, { cancelable: true }))) return { taken: true };
-        document.addEventListener(claim, (e) => e.preventDefault());
-        const el = find();
-        if (!el) return { ok: false, result: "Element not found" };
-        if (commandType === "mcp-content-fill" && el.tagName === "SELECT") return { ok: false, list: true };
-        if (commandType === "mcp-content-fill" && el.isContentEditable) return { ok: false, editor: true };
-        setTimeout(() => {
-          try {
-            if (commandType === "mcp-content-fill") {
-              const value = String(commandPayload.value ?? "");
-              el.focus();
-              if ("value" in el) {
-                const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-                const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-                setter ? setter.call(el, value) : (el.value = value);
-              }
-              el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText", data: value }));
-              el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
-              return;
-            }
-            el.scrollIntoView({ block: "center", inline: "center" });
-            const rect = el.getBoundingClientRect();
-            const cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
-            let from = document.elementFromPoint(cx, cy);
-            if (!from || !(from === el || el.contains(from))) from = el;
-            const common = {
-              bubbles: true, cancelable: true, composed: true, view: window,
-              clientX: cx, clientY: cy, button: 0, detail: 1,
-            };
-            // Same sequence as handleClick in command-content.js: a bare click leaves
-            // anything that opens on pointerdown shut (Radix menus), while reporting success.
-            // Meta's rel=dialog gate is the exception, the prelude harms it there too.
-            const anchor = el.closest ? el.closest("a[href]") : null;
-            if (anchor && anchor.getAttribute("rel") === "dialog") {
-              from.dispatchEvent(new MouseEvent("click", { ...common, buttons: 0 }));
-              return;
-            }
-            const pointer = { ...common, pointerId: 1, pointerType: "mouse", isPrimary: true, width: 1, height: 1 };
-            const fire = (eventType, buttons) => from.dispatchEvent(eventType.startsWith("pointer")
-              ? new PointerEvent(eventType, { ...pointer, buttons, pressure: buttons ? 0.5 : 0 })
-              : new MouseEvent(eventType, { ...common, buttons }));
-            for (const eventType of ["pointerover", "mouseover", "pointerenter", "mouseenter", "pointermove", "mousemove"]) {
-              fire(eventType, 0);
-            }
-            fire("pointerdown", 1);
-            fire("mousedown", 1);
-            try { el.focus({ preventScroll: true }); } catch (_) { try { el.focus(); } catch (_) {} }
-            fire("pointerup", 0);
-            fire("mouseup", 0);
-            fire("click", 0);
-          } catch (_) {}
-        }, 0);
-        return { scheduled: true };
-      },
-      args: [type, payload],
-    }), _PAGE_ANSWER_MS, _PAGE_SILENT);
-    const outcome = scheduled[0]?.result;
+    // The target is looked for before it returns, though: a miss must reach the caller,
+    // which asks the frames and the closed shadow roots, instead of being "Scheduled"
+    // for an action that can never find its element.
+    const outcome = await execInTabIsolated(mcpHand, [{ ...payload, do: type.slice("mcp-content-".length), later: true }], tabId);
     if (outcome?.taken) {
       // The bridge has dealt with it, so its own answer is the true one and right behind.
       const late = await Promise.race([Promise.resolve(reply).catch(() => null), sleep(timeoutMs)]);
       if (late) return late;
-    } else if (!outcome?.scheduled) {
+    } else if (outcome && !outcome.scheduled) {
       return outcome;
     }
     return {
@@ -5682,7 +5272,8 @@ async function execInTab(func, args = [], tabId = null, patience = MAIN_WORLD_IN
     return first?.result;
   } catch (err) {
     console.error("execInTab error on tabId=" + id + ":", err.message);
-    throw new Error("execInTab failed: " + err.message);
+    // What is said here about a silent page is for the reader as it stands.
+    throw /\(the page is not answering\)/.test(err.message) ? err : new Error("execInTab failed: " + err.message);
   }
 }
 
@@ -5724,7 +5315,7 @@ async function execInTabIsolated(func, args = [], tabId = null) {
     return first?.result;
   } catch (err) {
     console.error("execInTabIsolated error on tabId=" + id + ":", err.message);
-    throw new Error("execInTabIsolated failed: " + err.message);
+    throw /\(the page is not answering\)/.test(err.message) ? err : new Error("execInTabIsolated failed: " + err.message);
   }
 }
 
@@ -5839,7 +5430,10 @@ async function _executeWhereAllowed(id, func, args) {
 async function execInFirstMatchingFrameMutating(matchFunc, matchArgs, func, args, tabId = null, ms = MAIN_WORLD_INJECT_MS) {
   const id = tabId || (await getActiveTab()).id;
   const matches = await _executeAllFrames(matchFunc, matchArgs, id);
-  const match = matches.find((entry) => !entry?.error && (entry?.result === true || entry?.result === "MAIN"));
+  const first = (...answers) => matches.find((entry) => !entry?.error && answers.includes(entry?.result));
+  // "WITHIN": in a frame of that one. Safari lets no script into a frame without an address (srcdoc), so it is worked
+  // in from the page around it. Any other frame has answered for itself.
+  const match = first(true, "MAIN") || first("WITHIN");
   if (!match) return null;
   if (!Number.isInteger(match.frameId)) {
     throw new Error("Matched frame has no stable frameId; refusing mutating iframe fallback");
@@ -5852,9 +5446,9 @@ async function execInFirstMatchingFrameMutating(matchFunc, matchArgs, func, args
       func,
       args: _scriptArgs(args),
     }), ms);
-    const first = results[0];
-    if (first?.error) throw new Error(first.error);
-    return first?.result;
+    const [answer] = results;
+    if (answer?.error) throw new Error(answer.error);
+    return answer?.result;
   } catch (error) {
     throw new Error("Mutating iframe injection outcome is unknown; refusing automatic retry: " + (error?.message || String(error)));
   }
@@ -5864,14 +5458,19 @@ async function execInFirstMatchingFrameMutating(matchFunc, matchArgs, func, args
 // so the rule stands in it as a copy of choose-option.js, where it is explained.
 function _chooseInList(selector, wanted, probe) {
   const shadowOf = window.__mcpGetShadowRoot || ((host) => host.shadowRoot);
+  // The first one that shows, else the first, as for a click (firstShown in hand.js).
   const inside = (root) => {
-    const direct = root.querySelector(selector);
-    if (direct) return direct;
-    for (const host of root.querySelectorAll("*")) {
-      const nested = shadowOf(host) && inside(shadowOf(host));
-      if (nested) return nested;
-    }
-    return null;
+    const all = [];
+    const look = (place) => {
+      all.push(...place.querySelectorAll(selector));
+      for (const host of place.querySelectorAll("*")) if (shadowOf(host)) look(shadowOf(host));
+    };
+    look(root);
+    const shows = (el) => {
+      const rect = el.getBoundingClientRect(), style = getComputedStyle(el);
+      return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden";
+    };
+    return all.find(shows) || all.find((el) => el.type !== "hidden") || all[0] || null;
   };
   document.dispatchEvent(new InputEvent("__mcp_ref", { data: selector, cancelable: true }));
   const list = inside(document);
@@ -6109,14 +5708,19 @@ async function goToText({ look, busy, sleep, text, timeout, further }) {
 // how: "probe" only looks whether it is here, "add" puts the text at the caret beside what is there.
 async function _fillEditor(selector, value, how) {
   const shadowOf = window.__mcpGetShadowRoot || ((host) => host.shadowRoot);
+  // The first one that shows, else the first, as for a click (firstShown in hand.js).
   const inside = (root) => {
-    const direct = root.querySelector(selector);
-    if (direct) return direct;
-    for (const host of root.querySelectorAll("*")) {
-      const nested = shadowOf(host) && inside(shadowOf(host));
-      if (nested) return nested;
-    }
-    return null;
+    const all = [];
+    const look = (place) => {
+      all.push(...place.querySelectorAll(selector));
+      for (const host of place.querySelectorAll("*")) if (shadowOf(host)) look(shadowOf(host));
+    };
+    look(root);
+    const shows = (el) => {
+      const rect = el.getBoundingClientRect(), style = getComputedStyle(el);
+      return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden";
+    };
+    return all.find(shows) || all.find((el) => el.type !== "hidden") || all[0] || null;
   };
   document.dispatchEvent(new InputEvent("__mcp_ref", { data: selector, cancelable: true }));
   const el = selector ? inside(document) : document.activeElement;
@@ -6191,52 +5795,36 @@ async function fillEditorInTab(tabId, selector, value, how) {
   return await execInFirstMatchingFrameMutating(_fillEditor, [selector, "", "probe"], _fillEditor, args, tabId, _PAGE_ANSWER_MS) || result;
 }
 
-// Click fallback for targets the top-frame content bridge cannot see: child documents and
-// closed shadow roots. Safari serializes it into each frame, so it stays self-contained.
-// Probe mode is read-only and names the world that can reach the match — a closed shadow
-// root is visible only to MAIN, through the getter content.js installs at document_start.
-function _clickFrameAction(selector, text, ref, mode) {
-  const getShadowRoot = window.__mcpGetShadowRoot || ((host) => host.shadowRoot);
-  const roots = [];
-  const collect = (root) => {
-    roots.push(root);
-    for (const host of root.querySelectorAll("*")) {
-      const shadow = getShadowRoot(host);
-      if (shadow) collect(shadow);
-    }
+// Medium's editor loses its structure to a selection of everything, so what it holds is left alone, and it keeps
+// only what is typed into it.
+function _fillMedium(selector, value) {
+  const el = window.__mcpDeepQuery(selector);
+  if (!el) return "Element not found: " + selector;
+  el.focus();
+  if (el.textContent && el.textContent.trim()) {
+    return "ERROR: Closure/Medium editor detected \u2014 safari_fill cannot replace existing content without breaking the editor. Use safari_click to focus this element, then safari_type_text to type into it. To clear first, manually select all and delete via safari_press_key.";
+  }
+  window.__mcpClosureType(value, el);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  el.dispatchEvent(new Event("blur", { bubbles: true }));
+  el.dispatchEvent(new Event("focusout", { bubbles: true }));
+  el.focus(); // Re-focus for continued interaction
+  return "Filled contenteditable (Closure char-by-char, " + value.length + " chars)";
+}
+
+// What a person's hand does (hand.js) in a tab. The bridge in the page does it, or the page itself when the bridge is
+// gone. What neither of them sees stands in a frame or in a closed shadow root: then each frame says whether it has the
+// thing, and the first that does acts, once, in the world that reaches it. Words that nothing has exactly are looked
+// for among others only when no frame has them exactly.
+async function _byHand(tabId, what, order) {
+  const answer = await sendContentCommand(tabId, "mcp-content-" + what, order);
+  if (answer.result !== "Element not found") return answer;
+  const inFrames = (more) => {
+    const it = { ...order, do: what, frames: true, ...more };
+    return execInFirstMatchingFrameMutating(mcpHand, [{ ...it, probe: true }], mcpHand, [it], tabId);
   };
-  collect(document);
-
-  let el = null;
-  const query = ref ? '[data-mcp-ref="' + String(ref).replace(/["\\]/g, "\\$&") + '"]' : selector;
-  if (query) {
-    document.dispatchEvent(new InputEvent("__mcp_ref", { data: query, cancelable: true }));
-    for (const root of roots) {
-      el = root.querySelector(query);
-      if (el) break;
-    }
-  } else if (text) {
-    const label = (candidate) => (candidate.innerText || candidate.textContent || "").trim();
-    const candidates = roots.flatMap((root) => [...root.querySelectorAll("button, a, [role='button'], input[type='submit']")]);
-    el = candidates.find((candidate) => label(candidate) === text) ||
-      candidates.find((candidate) => {
-        const value = label(candidate);
-        return value && (value.includes(text) || text.includes(value));
-      });
-  }
-
-  if (mode === "probe") {
-    if (!el) return false;
-    for (let root = el.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) {
-      if (root.mode === "closed") return "MAIN";
-    }
-    return true;
-  }
-  if (!el) return null;
-  el.scrollIntoView({ block: "center", behavior: "instant" });
-  el.click();
-  return "Clicked" + (window === top ? "" : " (iframe)") + ": " + el.tagName +
-    (el.textContent ? ' "' + el.textContent.trim().substring(0, 50) + '"' : "");
+  const byWords = order.text && !order.selector && !order.ref;
+  return await inFrames() || (byWords && await inFrames({ near: true })) || answer;
 }
 
 // Shared exact-frame probe and MAIN-world one-shot popup capture. It stays
@@ -7364,35 +6952,38 @@ function _deepQueryScript() {
   window.__mcpDeepQuery = function(selector) {
     // For a ref, the page's book first sets right which element carries it (snapshot-refs.js).
     const ask = (page) => page.dispatchEvent(new InputEvent("__mcp_ref", { data: selector, cancelable: true }));
-    ask(document);
-    let el = document.querySelector(selector);
-    if (el) return el;
-    // Recursive shadow DOM (supports closed roots via monkey-patched getter)
-    var getSR = window.__mcpGetShadowRoot || function(e) { return e.shadowRoot; };
-    function searchShadow(root) {
-      var all = root.querySelectorAll("*");
-      for (var i = 0; i < all.length; i++) {
-        var sr = getSR(all[i]);
-        if (sr) {
-          el = sr.querySelector(selector);
-          if (el) return el;
-          el = searchShadow(sr);
-          if (el) return el;
-        }
+    // The first one that shows, else the first, as for a click (firstShown in hand.js).
+    const shows = (el) => {
+      const rect = el.getBoundingClientRect(), style = getComputedStyle(el);
+      return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden";
+    };
+    let hidden = null;
+    // Closed shadow roots as well, through the getter that content.js keeps.
+    const getSR = window.__mcpGetShadowRoot || ((el) => el.shadowRoot);
+    const look = (place) => {
+      for (const el of place.querySelectorAll(selector)) {
+        if (shows(el)) return el;
+        if (!hidden || (hidden.type === "hidden" && el.type !== "hidden")) hidden = el;
+      }
+      for (const host of place.querySelectorAll("*")) {
+        const found = getSR(host) && look(getSR(host));
+        if (found) return found;
       }
       return null;
-    }
-    el = searchShadow(document);
-    if (el) return el;
+    };
+    ask(document);
+    const found = look(document);
+    if (found) return found;
     // Same-origin iframes
-    const iframes = document.querySelectorAll("iframe");
-    for (let i = 0; i < iframes.length; i++) {
-      try {
-        const doc = iframes[i].contentDocument;
-        if (doc) { ask(doc); el = doc.querySelector(selector); if (el) return el; }
-      } catch (_) {}
+    for (const frame of document.querySelectorAll("iframe")) {
+      let page = null;
+      try { page = frame.contentDocument; } catch (_) {}
+      if (!page) continue;
+      ask(page);
+      const within = look(page);
+      if (within) return within;
     }
-    return null;
+    return hidden;
   };
   // React state sync helper — use after innerHTML/DOM changes to trigger React re-render
   // Usage in evaluate: window.__mcpReactSync(document.querySelector('#myEl'), 'new value')

@@ -29,7 +29,7 @@ import { wholeSafari } from "./whole-safari.mjs";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const BACKGROUND = read("../extension/background.js");
-const COMMAND_CONTENT = read("../extension/command-content.js");
+const COMMAND_CONTENT = read("../extension/hand.js") + read("../extension/command-content.js");
 
 const LOOK = (() => {
   const begin = BACKGROUND.indexOf("(rootSelector, snapshotGen) => {", BACKGROUND.indexOf('case "snapshot":'));

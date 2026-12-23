@@ -21,7 +21,7 @@ import { diffSnapshots, interactiveOnly } from "../snapshot-diff.js";
 
 const read = (name) => readFileSync(new URL(`../extension/${name}`, import.meta.url), "utf8");
 const SOURCE = read("background.js");
-const CLICK_BRIDGE = read("command-content.js");
+const CLICK_BRIDGE = read("hand.js") + read("command-content.js");
 
 function pageFunction() {
   const caseAt = SOURCE.indexOf('case "snapshot":');

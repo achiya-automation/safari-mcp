@@ -19,7 +19,7 @@ import { pageLab } from "./page-lab.mjs";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const BACKGROUND = read("../extension/background.js");
-const COMMAND_CONTENT = read("../extension/command-content.js");
+const HAND = read("../extension/hand.js");
 const SAFARI = read("../safari.js");
 
 const PAGE = `<!doctype html><body>
@@ -124,7 +124,7 @@ function commandCase(name) {
   return BACKGROUND.slice(start, BACKGROUND.indexOf("\n    // --- ", start));
 }
 
-// The command as background.js has it, with the bridge of command-content.js and a frame.
+// The command as background.js has it, with the bridge in the page and a frame.
 function extension({ html = PAGE, frame = null, bridge = true } = {}) {
   const top = page(html);
   const frames = [top, ...(frame ? [page(frame)] : [])];
@@ -138,14 +138,13 @@ function extension({ html = PAGE, frame = null, bridge = true } = {}) {
     },
     sendContentCommand: async (_tab, _type, payload) => {
       if (!bridge) return { ok: false, list: true };
-      const handle = top.eval(`(() => { ${["cssString", "claimCommand", "safeDispatch", "handleFill"].map((n) => fnSource(COMMAND_CONTENT, n)).join("\n")}\nreturn handleFill; })()`);
-      const reply = handle(payload);
+      const reply = top.eval(`(${fnSource(HAND, "mcpHand")})`)({ ...payload, do: "fill", bridge: true });
       if (reply.ok) claimed.push(reply.result);
       return reply;
     },
     chooseInTab: null, _chooseInList: null, console,
   };
-  const body = `${fnSource(BACKGROUND, "_chooseInList")}\n${fnSource(BACKGROUND, "chooseInTab")}
+  const body = `${HAND}\n${["_byHand", "_chooseInList", "chooseInTab"].map((name) => fnSource(BACKGROUND, name)).join("\n")}
     return async (type, payload) => { const tabId = 1; switch (type) { ${["select_option", "fill_form"].map(commandCase).join("\n")}
     ${BACKGROUND.slice(BACKGROUND.indexOf('case "fill": {'), BACKGROUND.indexOf('case "type_text": {'))} } };`;
   const names = Object.keys(deps).filter((n) => deps[n]);

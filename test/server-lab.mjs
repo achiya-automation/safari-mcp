@@ -103,10 +103,10 @@ export function fakeMac(t) {
  */
 export function serverCopy(t, mac) {
   const folder = join(mac.home, "..", "server");
-  mkdirSync(folder);
+  mkdirSync(join(folder, "extension"), { recursive: true });
   const here = new URL("../", import.meta.url);
   const { files } = JSON.parse(readFileSync(new URL("package.json", here), "utf8"));
-  for (const name of ["package.json", ...files.filter((file) => file.endsWith(".js"))]) {
+  for (const name of ["package.json", "extension/hand.js", ...files.filter((file) => file.endsWith(".js"))]) {
     writeFileSync(join(folder, name), readFileSync(new URL(name, here), "utf8")
       .replaceAll('"/usr/bin/osascript"', '"osascript"').replaceAll('"/usr/sbin/screencapture"', '"screencapture"'));
   }

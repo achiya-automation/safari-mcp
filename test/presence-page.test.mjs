@@ -10,7 +10,7 @@ import { openRefBook } from "../snapshot-refs.js";
 
 const read = (name) => readFileSync(new URL(`../extension/${name}`, import.meta.url), "utf8");
 const PRESENCE = read("presence.js");
-const COMMAND_CONTENT = read("command-content.js");
+const COMMAND_CONTENT = read("hand.js") + read("command-content.js");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(test, what) { // generous: a busy Mac pauses processes
   for (const end = Date.now() + 10000; !test(); await sleep(5)) if (Date.now() > end) throw new Error(`${what} did not happen`);

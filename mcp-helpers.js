@@ -1,10 +1,10 @@
 // MCP Click/Interaction Helpers — injected into every page
-// This file is loaded by safari.js at startup, escaped, and injected via AppleScript `do JavaScript`.
+// This file is loaded by safari.js at startup, behind extension/hand.js, escaped, and injected via AppleScript `do JavaScript`.
 // It is also used by the extension's execInTab for the AppleScript fallback path.
 // IMPORTANT: Keep compatible with all browsers — no ES6+ modules, use var where possible.
 
-if (window.__mcpVersion !== 10) {
-  window.__mcpVersion = 10;
+if (window.__mcpVersion !== 11) {
+  window.__mcpVersion = 11;
   window.__mcpCachedRoots = null;
   window.__mcpRootsDirty = true;
   if (!window.__mcpRootsObserver) {
@@ -34,26 +34,13 @@ if (window.__mcpVersion !== 10) {
     window.__mcpRootsDirty = false;
     return roots;
   };
+  // Which element a selector or a text means is said once, for this way and for the extension, in
+  // extension/hand.js. safari.js puts that in front of this file.
   window.mcpQuerySelectorDeep = function(selector) {
-    try {
-      var direct = document.querySelector(selector);
-      if (direct) return direct;
-    } catch (e) { return null; }
-    var roots = window.mcpCollectRoots();
-    for (var i = 1; i < roots.length; i++) {
-      try {
-        var found = roots[i].querySelector(selector);
-        if (found) return found;
-      } catch (e) {}
-    }
-    var iframes = document.querySelectorAll('iframe');
-    for (var i = 0; i < iframes.length; i++) {
-      try {
-        var doc = iframes[i].contentDocument;
-        if (doc) { var found = doc.querySelector(selector); if (found) return found; }
-      } catch (e) {}
-    }
-    return null;
+    return mcpHand({ do: 'find', selector: selector, frames: true }).el;
+  };
+  window.mcpFindText = function(text, exact) {
+    return mcpHand({ do: 'find', text: text, near: !exact, frames: true }).el;
   };
   window.mcpElementFromPoint = function(x, y) {
     var el = document.elementFromPoint(x, y);
@@ -199,52 +186,6 @@ if (window.__mcpVersion !== 10) {
   // its words or its place, can be another one: the next "Delete" on the page.
   window.mcpFindRef = function(ref) {
     return window.mcpQuerySelectorDeep('[data-mcp-ref="' + ref + '"]');
-  };
-  window.mcpFindText = function(text, exact) {
-    var needle = window.mcpNormalizeText(text);
-    var best = null, bestScore = Infinity;
-    function consider(node) {
-      var target = window.mcpPickActionable(node) || node;
-      if (!window.mcpIsVisible(target)) return;
-      var r = target.getBoundingClientRect();
-      var area = r.width * r.height;
-      var interactive = target.matches && target.matches('a[href],button,input:not([type="hidden"]),textarea,select,summary,label,[role=button],[role=link],[role=tab],[onclick],[tabindex]');
-      var score = area + (interactive ? 0 : 1000000);
-      if (score < bestScore) { best = target; bestScore = score; }
-    }
-    var roots = window.mcpCollectRoots();
-    for (var i = 0; i < roots.length; i++) {
-      var attrEls = roots[i].querySelectorAll('[aria-label],[placeholder],[title],[data-testid],[alt]');
-      for (var j = 0; j < attrEls.length; j++) {
-        var a = attrEls[j];
-        var vals = [a.getAttribute('aria-label'), a.getAttribute('placeholder'), a.getAttribute('title'), a.getAttribute('data-testid'), a.getAttribute('alt')];
-        for (var k = 0; k < vals.length; k++) {
-          var val = vals[k];
-          if (!val) continue;
-          var normalized = window.mcpNormalizeText(val);
-          if (exact ? normalized === needle : normalized.includes(needle)) { consider(a); break; }
-        }
-      }
-      var tw = document.createTreeWalker(roots[i], NodeFilter.SHOW_TEXT, null);
-      while (tw.nextNode()) {
-        var n = tw.currentNode;
-        var t = window.mcpNormalizeText(n.textContent);
-        if (!t) continue;
-        if (exact ? (t !== needle) : !t.includes(needle)) continue;
-        if (n.parentElement) consider(n.parentElement);
-      }
-    }
-    if (!best) {
-      var allEls = document.querySelectorAll('*');
-      for (var i = 0; i < allEls.length; i++) {
-        var el = allEls[i];
-        var it = window.mcpNormalizeText(el.innerText);
-        if (!it) continue;
-        if (exact ? (it !== needle) : !it.includes(needle)) continue;
-        consider(el);
-      }
-    }
-    return best;
   };
   // react-select v5: walks the fibers up from an element to the list's component and hands the choice to its
   // `onChange`, as a click on the option does, without the menu. Critical for Cloudflare custom-token forms,

@@ -34,12 +34,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
+import { ownWorld } from "./hand-lab.mjs";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const BACKGROUND = read("../extension/background.js");
-const COMMAND_CONTENT = read("../extension/command-content.js");
+const HAND = read("../extension/hand.js");
+const COMMAND_CONTENT = HAND + read("../extension/command-content.js");
 const CONTENT = read("../extension/content.js");
-const HELPERS = read("../mcp-helpers.js");
+const HELPERS = HAND + read("../mcp-helpers.js");
 
 /** Top-level function source, or "" — a helper the cases still call fails loudly when missing. */
 function fnSource(name) {
@@ -111,7 +113,7 @@ function harness({ bridge = "live", frameOf = ["about:blank", "http://127.0.0.1:
       onChanged: { addListener() {}, removeListener() {} },
     },
   };
-  top.eval(COMMAND_CONTENT);
+  top.eval(`(function (window) { ${COMMAND_CONTENT} })`)(ownWorld(top));
 
   const frames = [{ frameId: 0, win: top }, { frameId: 7, win: frame }];
   const injections = [];
@@ -135,9 +137,7 @@ function harness({ bridge = "live", frameOf = ["about:blank", "http://127.0.0.1:
           : frames.filter(({ frameId }) => (target.frameIds || [0]).includes(frameId));
         return Promise.all(targets.map(async ({ frameId, win }) => {
           if (func.name === "_whoseFrame") return { frameId, result: { addresses: frameId ? frameOf : ["http://127.0.0.1:8765/"], shown: true } };
-          const view = world === "ISOLATED"
-            ? new Proxy(win, { get: (real, key) => (String(key).startsWith("__mcp") ? undefined : Reflect.get(real, key)) })
-            : win;
+          const view = world === "ISOLATED" ? ownWorld(win) : win;
           try {
             const injected = win.eval(`(function (window) { return (${func.toString()}); })`)(view);
             return { frameId, result: await injected(...safariArgs) };
@@ -151,7 +151,7 @@ function harness({ bridge = "live", frameOf = ["about:blank", "http://127.0.0.1:
 
   const helpers = [
     "_scriptArgs", "_withInjectionDeadline", "sendContentCommand", "execInTab", "execInTabIsolated",
-    "_listedSite", "_askWhoseFrames", "_runInFrames", "_executeInFrames", "_executeAllFrames", "_executeWhereAllowed", "execInFirstMatchingFrameMutating", "_clickFrameAction",
+    "_listedSite", "_askWhoseFrames", "_runInFrames", "_executeInFrames", "_executeAllFrames", "_executeWhereAllowed", "execInFirstMatchingFrameMutating", "_byHand",
     "_isFrameMiss", "execInAllFrames", "_deepQueryScript",
   ].map(fnSource).join("\n");
   const cases = [
@@ -180,7 +180,7 @@ function harness({ bridge = "live", frameOf = ["about:blank", "http://127.0.0.1:
   };
   const handle = new Function(
     ...Object.keys(deps),
-    `${helpers}\nreturn async (type, payload) => { switch (type) { ${cases} } };`
+    `${HAND}\n${helpers}\nreturn async (type, payload) => { switch (type) { ${cases} } };`
   )(...Object.values(deps));
 
   return {

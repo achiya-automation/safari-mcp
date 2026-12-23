@@ -15,6 +15,7 @@ import { readFileSync } from "node:fs";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
+const hand = readFileSync(new URL("../extension/hand.js", import.meta.url), "utf8");
 
 function commandCase(name, nextName) {
   const start = background.indexOf(`case "${name}":`);
@@ -46,29 +47,21 @@ test("get_element and wait_for inspect child frames", () => {
 });
 
 test("a snapshot ref can be clicked inside a child frame", () => {
-  const click = commandCase("click", "click_and_read");
-  const iframeFallback = click.slice(click.indexOf("Fallback: the content bridge"));
-  assert.match(iframeFallback, /const target = \[payload\.selector, payload\.text, payload\.ref\]/);
+  assert.match(commandCase("click", "click_and_read"), /await _byHand\(tabId, "click", \{ selector, text, x, y, ref \}\)/);
   assert.match(
-    iframeFallback,
-    /execInFirstMatchingFrameMutating\(\s*_clickFrameAction, \[\.\.\.target, "probe"\],\s*_clickFrameAction, \[\.\.\.target, "click"\]/,
+    background,
+    /execInFirstMatchingFrameMutating\(mcpHand, \[\{ \.\.\.it, probe: true \}\], mcpHand, \[it\], tabId\)/,
     "probe and dispatch must be the same resolver, so they agree on the element"
   );
-
-  const action = background.slice(
-    background.indexOf("function _clickFrameAction("),
-    background.indexOf("function _popupClickFrameAction(")
-  );
-  assert.match(action, /data-mcp-ref/);
-  assert.match(action, /window\.__mcpGetShadowRoot \|\| \(\(host\) => host\.shadowRoot\)/, "open roots everywhere, closed roots from MAIN");
-  assert.match(action, /root\.mode === "closed"\) return "MAIN"/, "a closed-root match must name the only world that can click it");
-  assert.match(action, /return value && \(/, "fuzzy text matching must skip empty labels");
+  // What it does there: test/hand-find.test.mjs.
+  assert.match(hand, /data-mcp-ref/);
+  assert.match(hand, /window\.__mcpGetShadowRoot \|\| \(\(host\) => host\.shadowRoot\)/, "open roots everywhere, closed roots from MAIN");
+  assert.match(hand, /root\.mode === "closed"\) return "MAIN"/, "a closed-root match must name the only world that can click it");
 });
 
 test("mutating iframe fallbacks target one proven frame and never auto-retry", () => {
-  for (const [name, nextName] of [["click", "click_and_read"], ["fill", "type_text"], ["type_text", "press_key"]]) {
-    assert.match(commandCase(name, nextName), /execInFirstMatchingFrameMutating/);
-  }
+  for (const [name, nextName] of [["click", "click_and_read"], ["fill", "type_text"]]) assert.match(commandCase(name, nextName), /_byHand\(/);
+  assert.match(commandCase("type_text", "press_key"), /execInFirstMatchingFrameMutating/);
 
   const start = background.indexOf("async function execInFirstMatchingFrameMutating(");
   const end = background.indexOf("function _popupClickFrameAction(", start);
@@ -118,9 +111,8 @@ test("background page text falls back when WebKit innerText is empty", () => {
 });
 
 test("fill can use a snapshot ref inside an iframe shadow root", () => {
-  const fill = commandCase("fill", "type_text");
-  assert.match(fill, /localDeepQuery/);
-  assert.ok((fill.match(/host\.shadowRoot/g) || []).length >= 2, "fill probe and dispatch must traverse open shadow roots");
+  // How it finds the field there: test/hand-find.test.mjs.
+  assert.match(commandCase("fill", "type_text"), /await _byHand\(tabId, "fill", \{ selector, ref, value \}\)/);
 });
 
 test("a semantic element miss is not reported as an unavailable profile extension", () => {

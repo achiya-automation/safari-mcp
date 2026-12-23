@@ -1,0 +1,81 @@
+#!/usr/bin/env node
+/**
+ * Which element a click or a fill means, in each of the ways into a page (extension/hand.js).
+ *
+ * Measured in WebKit on 2026-12-23, beside the press of a person: a page had its cart button twice, once in the shut
+ * menu for a telephone, and a click on it was "Element not visible", so a script paid for an empty cart. A form had its
+ * e-mail field twice, the fill went into the one nobody sees, and the form was sent without an address. By their words
+ * "Sign in" (an <input type=submit>), "Next&nbsp;step" and "Pay<br>now" were not found, and "Pay" pressed "Paynow".
+ */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { handLab, inEveryWay, WAYS } from "./hand-lab.mjs";
+
+const SHOP = `
+  <nav style="display:none"><button class="add" id="menuAdd">Add to cart</button><input name="email" id="menuMail"></nav>
+  <input type="hidden" name="day" id="sentDay" value="2026-12-25">
+  <button class="add" id="add">Add to cart</button>
+  <input name="email" id="mail"><input name="day" id="day">
+  <p style="visibility:hidden"><button class="gone" id="gone1">Gone</button></p><button class="gone" id="gone2" hidden>Gone</button>
+  <input type="hidden" class="note" id="sentNote"><input class="note" id="note" style="display:none">`;
+
+test("of two that a selector means, the one that shows is clicked and filled", () => inEveryWay(SHOP, async (lab, way) => {
+  lab.hears(".add", "click");
+  assert.match(await lab.run("click", { selector: ".add" }), /^(?:Clicked|Scheduled)/);
+  assert.match(await lab.run("click", { text: "Add to cart" }), /^(?:Clicked|Scheduled)/);
+  assert.deepEqual(lab.seen, ["click #add", "click #add"]);
+  if (way === "AppleScript") return;
+  assert.match(await lab.run("fill", { selector: "[name=email]", value: "dana@example.com" }), /^(?:Filled|Scheduled)/);
+  await lab.run("fill", { selector: "[name=day]", value: "2026-12-26" });
+  assert.deepEqual(["#menuMail", "#mail", "#sentDay", "#day"].map((id) => lab.$(id).value), ["", "dana@example.com", "2026-12-25", "2026-12-26"]);
+}));
+
+test("of two that both are hidden, the first is meant, and the answer is the one of ever", () => inEveryWay(SHOP, async (lab, way) => {
+  lab.hears(".gone", "click");
+  assert.match(await lab.run("click", { selector: ".gone" }), /^Element not visible/);
+  assert.deepEqual(lab.seen, []);
+  if (way === "AppleScript") return;
+  // A page may read a field that it draws by other means. The one of type hidden is nobody's.
+  assert.match(await lab.run("fill", { selector: ".note", value: "By the door" }), /^(?:Filled|Scheduled)/);
+  assert.deepEqual(["#sentNote", "#note"].map((id) => lab.$(id).value), ["", "By the door"]);
+}));
+
+const WORDS = `
+  <form onsubmit="return false"><input type="submit" id="signIn" value="Sign in"><input type="button" id="calculate" value="Calculate"><input id="typed" value="Calculate it"></form>
+  <button id="next">Next&nbsp;step</button><button id="now">Pay<br>now</button><button id="glued">Paynow</button><button id="pay">
+     Pay
+  </button>
+  <button id="save"><b>Save</b> draft</button><button id="saveAll">Save all</button><button id="saved">Saved</button>
+  <span id="shut" aria-label="Close">x</span><a id="mark">\u200fCheck\u2060out</a>`;
+
+test("words are found as they are read, on every kind of button", () => inEveryWay(WORDS, async (lab) => {
+  const all = ["#signIn", "#calculate", "#next", "#now", "#glued", "#pay", "#save", "#saveAll", "#saved", "#shut", "#mark"];
+  for (const id of all) lab.hears(id, "click");
+  for (const [text, id] of [
+    ["Sign in", "#signIn"], ["Calculate", "#calculate"], ["Next step", "#next"], ["Pay now", "#now"], ["Paynow", "#glued"],
+    ["Pay", "#pay"], ["  Save   draft ", "#save"], ["Save all", "#saveAll"], ["Close", "#shut"], ["Checkout", "#mark"],
+  ]) {
+    lab.seen.length = 0;
+    assert.match(await lab.run("click", { text }), /^(?:Clicked|Scheduled)/, text);
+    assert.deepEqual(lab.seen, [`click ${id}`], text);
+  }
+}));
+
+test("words that nothing has exactly are looked for among others, and the answer says so", () => inEveryWay(WORDS, async (lab, way) => {
+  lab.hears("button", "click");
+  const answer = await lab.run("click", { text: "Save" });
+  assert.deepEqual(lab.seen, ["click #saveAll"], "the shortest, and no part of a word");
+  if (/^Clicked/.test(answer) && way !== "AppleScript") assert.match(answer, /Save all" \(nothing here is called just "Save"\)$/);
+  assert.match(await lab.run("click", { text: "Delete" }), /^Element not found/);
+}, WAYS.filter((way) => way !== "the bridge is gone")));
+
+test("exact words in a frame come before longer ones on the page around it", async () => {
+  const lab = handLab("a frame", '<button id="save">Save</button>');
+  try {
+    lab.window.parent.document.body.insertAdjacentHTML("afterbegin", '<button id="saveDraft">Save draft</button>');
+    lab.hears("#save", "click");
+    lab.window.parent.document.getElementById("saveDraft").addEventListener("click", () => lab.seen.push("click #saveDraft"));
+    assert.equal(await lab.run("click", { text: "Save" }), 'Clicked (iframe): BUTTON "Save"');
+    assert.deepEqual(lab.seen, ["click #save"]);
+  } finally { lab.close(); }
+});

@@ -15,6 +15,7 @@
       "popup/state.js",
       "popup/control.js",
       "face.js",
+      "hand.js",
       "background.js"
     ],
     "persistent": false
@@ -68,6 +69,7 @@
         "<all_urls>"
       ],
       "js": [
+        "hand.js",
         "command-content.js"
       ],
       "run_at": "document_start"

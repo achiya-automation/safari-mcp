@@ -117,7 +117,7 @@ for (const [op, call] of Object.entries(CALLS)) {
     for (const script of scripts) {
       assert.doesNotThrow(() => new vm.Script(script), "it does not parse as eval runs it");
       // The helpers other scripts call: loaded before them, and their reply is dropped.
-      if (script.trimStart().startsWith("// MCP Click/Interaction Helpers")) continue;
+      if (script.includes("window.__mcpVersion !== ")) continue;
       assert.doesNotThrow(() => new vm.Script(`(function(){return (${script.replace(/[\s;]+$/, "")}\n);})`),
         `not an expression, so a page that refuses eval would give no reply: ${script.slice(0, 120)}`);
     }

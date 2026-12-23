@@ -25,7 +25,7 @@ const json = (path) => JSON.parse(readFileSync(join(root, path), "utf8"));
 // What the npm package carries and this file has no use for. Whatever else package.json lists comes
 // along, so a module that somebody adds to the server tomorrow is not forgotten here.
 const LEFT_OUT = [
-  "extension/", // Safari takes it from the app
+  "extension/", // Safari takes it from the app, and the server reads one file of it
   "safari-helper", "safari-helper.swift", "safari-helper.entitlements", // never started in the extension-only mode
   "cli.js", "client.js", "commands.js", "tab-names.js", "control-client.js", "scripts/postinstall.cjs", // for the terminal
   "skills/safari/SKILL.md", "skills/safari/references/cli.md", "skills/safari/references/editors.md", // for Claude Code
@@ -104,7 +104,7 @@ export function build(folder = join(root, "build")) {
   const stage = mkdtempSync(join(tmpdir(), "safari-mcpb-"));
   try {
     const { files } = json("package.json");
-    for (const name of ["package.json", ...files.filter((file) => !LEFT_OUT.includes(file))]) {
+    for (const name of ["package.json", "extension/hand.js", ...files.filter((file) => !LEFT_OUT.includes(file))]) {
       cpSync(join(root, name), join(stage, name), { recursive: true });
     }
     cpSync(join(root, "scripts/mcpb-entry.mjs"), join(stage, "mcpb-entry.mjs"));

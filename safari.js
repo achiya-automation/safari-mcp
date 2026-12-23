@@ -2759,8 +2759,9 @@ export async function getPageSource({ maxLength = 200000 } = {}) {
 
 // Inject click helpers ONCE per page (cached on window.__mcp)
 // Includes: mcpClick (full event sequence), mcpFindText (fast TreeWalker)
-// Loaded from mcp-helpers.js at startup — enables syntax highlighting, linting, and easier maintenance
-const INJECT_MCP_HELPERS = readFileSync(join(__dirname, 'mcp-helpers.js'), 'utf8');
+// Loaded from mcp-helpers.js at startup — enables syntax highlighting, linting, and easier maintenance.
+// Which element is meant, the extension's hand says for both ways.
+const INJECT_MCP_HELPERS = readFileSync(join(__dirname, 'extension/hand.js'), 'utf8') + readFileSync(join(__dirname, 'mcp-helpers.js'), 'utf8');
 // The version the file sets on window.__mcpVersion. ensureHelpers compares it, so a tab
 // that still holds an older copy (injected before an upgrade) gets the current one.
 export const MCP_HELPERS_VERSION = Number((INJECT_MCP_HELPERS.match(/window\.__mcpVersion !== (\d+)\)/) || [])[1]) || 0;
