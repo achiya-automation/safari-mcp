@@ -434,5 +434,5 @@ test("AppleScript never re-runs an evaluate the extension may have started", () 
   assert.match(ends, /if \(pending\.startedAt\) _failCommand\(id, _lostError\(pending\)\)/);
   assert.match(index, /const _lostError = [^;]*lineError\(noAnswer\(\{ [^}]*dispatched: true, gone: true[^;]*\), true\);/);
   assert.match(send, /const expire = \(\) => \{[\s\S]*?noAnswer\(\{ [^}]*dispatched: true/, "its time is up only once a worker has it");
-  assert.match(ends, /_failCommand\(command\.id, lineError\(noAnswer\(\{[^}]*dispatched: false/, "in line, nothing ran");
+  assert.match(ends, /_failCommand\(command\.id, lineError\(\{ final: Boolean\(wait\), \.\.\.noAnswer\(\{[^}]*dispatched: false/, "in line, nothing ran");
 });

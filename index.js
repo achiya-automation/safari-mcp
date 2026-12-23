@@ -49,7 +49,7 @@ import {
   LINE_TICK_MS, MAX_LANES, MAX_WAIT_MS, WAKE_WAIT_MS,
   createLine, emptyAnswer, endingAnswer, failureLine, hasNoPage, inOneRow, isFinal, lineError, lineReport, noAnswer, patience, pausedAnswer, takenBackAnswer, tooLargeAnswer, withAnswer,
 } from "./lane.js";
-import { PIECE_MS, PROXIED_PIECE_MS, keepsItsPlace, waitInPieces } from "./long-wait.js";
+import { PIECE_MS, PROXIED_PIECE_MS, staysBehind, waitInPieces } from "./long-wait.js";
 import {
   createLedger as createWorkerLedger,
   noteConnect as ledgerNoteConnect,
@@ -1284,7 +1284,7 @@ function _dequeueHttpCommand(workerId) {
     if (!pending || pending.dispatchedWorkerId) _commandQueue.splice(i, 1);
   }
   const command = _line.take(_commandQueue, workerId, {
-    now, atOnce: _commandsAtOnce(), nameOf: ({ id }) => _pendingRequests.get(id).as,
+    now, atOnce: _commandsAtOnce(), nameOf: ({ id }) => _pendingRequests.get(id).as, held: (one) => Boolean(_itsWait(one)),
   });
   if (!command) return null;
   _startRun(_pendingRequests.get(command.id), workerId, now);
@@ -1409,20 +1409,22 @@ function _lookAtTheLine() {
   for (const command of [..._commandQueue]) {
     const pending = _pendingRequests.get(command.id);
     if (!pending) continue;
-    const holder = _line.inTheWay(command, _activeHttpWorkerId, { now, atOnce });
-    const left = patience({ since: pending.since, budget: pending.budget, holder, now });
+    const wait = _itsWait(command);
+    const holder = wait ?? _line.inTheWay(command, _activeHttpWorkerId, { now, atOnce });
+    // Its agent hears of both together, so a call that comes after its own wait is not told early that it is not done.
+    const left = patience({ since: pending.since, budget: pending.budget, holder: wait ? null : holder, now });
     if (left > 0) {
       next = Math.min(next, left);
       continue;
     }
-    _failCommand(command.id, lineError(noAnswer({
+    _failCommand(command.id, lineError({ final: Boolean(wait), ...noAnswer({
       type: pending.as, session: pending.session, reads: pending.reads, dispatched: false, waited: now - pending.since,
       running: holder && {
         type: holder.as, session: holder.command.payload.sessionId || "", at: holder.at,
         sameTab: Boolean(command.payload.receipt) && command.payload.receipt === holder.command.payload.receipt,
       },
-      waiting, lanes: _line.lanesOf(_activeHttpWorkerId), pollAgo: _pollAgo(now), now,
-    })));
+      waiting: wait ? 0 : waiting, lanes: _line.lanesOf(_activeHttpWorkerId), pollAgo: _pollAgo(now), now,
+    }) }));
   }
   // Time alone lets some commands start: a stuck tab may be closed, a session is alone again.
   _wakeHttpPolls();
@@ -2267,9 +2269,9 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow", provenId)}
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ result, waited: tellWait ? call.waited : undefined }));
         } catch (err) {
-          const { message, dispatched, code, ran } = withAnswer(err, { type: call.as, reads: call.reads });
+          const { message, dispatched, code, ran, final } = withAnswer(err, { type: call.as, reads: call.reads });
           res.writeHead(200, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: message, dispatched, code, ran, waited: tellWait ? call.waited : undefined }));
+          res.end(JSON.stringify({ error: message, dispatched, code, ran, final, waited: tellWait ? call.waited : undefined }));
         } finally {
           _peersCalls.delete(id);
           _peerCalls -= 1;
@@ -2400,8 +2402,8 @@ async function _proxyToExtension(type, payload, timeoutMs = 30000, call = {}, si
     const reply = await _askPrimary({ type, payload, profile: process.env.SAFARI_PROFILE || "", as, reads, waited: before, callId, ..._control.aboutCall() }, timeoutMs);
     if (reply.waited > before) call.waited = reply.waited;
     if (!reply.error) return reply.result;
-    const { error: message, dispatched, code, ran } = reply;
-    throw withAnswer(Object.assign(new Error(message), { dispatched, code, ran }), { type: as, reads });
+    const { error: message, dispatched, code, ran, final } = reply;
+    throw withAnswer(Object.assign(new Error(message), { dispatched, code, ran, final }), { type: as, reads });
   } catch (error) {
     const took = Date.now() - from;
     const waited = error.dispatched === false ? took : (call.waited || 0) - before;
@@ -2795,18 +2797,40 @@ function sendToExtension(type, payload = {}, timeoutMs = 30000, call = {}) {
     : redactFieldValues(type, result));
 }
 
+/**
+ * The waits that go on. While its page is busy or has not come yet, a wait rests between two pieces and nothing of it is in
+ * the line. What its agent sent in one go with it must not go first even then.
+ */
+const _waits = new Set();
+/** The wait that a call in the line comes after, as the run that is in its way, or null. A wait that has begun goes on beside others. */
+function _itsWait(command) {
+  const { call, since } = _pendingRequests.get(command.id) ?? {};
+  if (!call || call.wait?.began) return null;
+  for (const { its, as, command: first } of _waits) {
+    if (staysBehind(its.wait, since) && inOneRow(first, command)) return { as, command: first, at: its.wait.began, its };
+  }
+  return null;
+}
+
 /** A wait for something on a page goes in pieces, so that others have their turn between them (long-wait.js). */
-function _sendWait(type, payload, timeoutMs, call) {
-  return waitInPieces({
-    payload, call, now: Date.now,
-    piece: () => (!_isExtensionHost && _primaryHasExtension ? PROXIED_PIECE_MS : PIECE_MS),
-    async send(part, its) {
-      // It can go away between two of them. The first goes at once: what came in one go with the wait is right behind it.
-      if (_preferAppleScript && call.wait?.began) await _untilExtensionIsBack(type, its);
-      return await _sendToExtension(type, part, timeoutMs, its);
-    },
-    sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
-  });
+async function _sendWait(type, payload, timeoutMs, call) {
+  const going = { its: call, as: call.as || type, command: { type, payload } };
+  _waits.add(going);
+  try {
+    return await waitInPieces({
+      payload, call, now: Date.now,
+      piece: () => (!_isExtensionHost && _primaryHasExtension ? PROXIED_PIECE_MS : PIECE_MS),
+      async send(part, its) {
+        // It can go away between two of them. The first goes at once: what came in one go with the wait is right behind it.
+        if (_preferAppleScript && call.wait?.began) await _untilExtensionIsBack(type, its);
+        return await _sendToExtension(type, part, timeoutMs, its);
+      },
+      sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
+    });
+  } finally {
+    _waits.delete(going);
+    _wakeHttpPolls(); // what stayed behind it may go now
+  }
 }
 
 function _sendToExtension(type, payload = {}, timeoutMs = 30000, call = {}) {
@@ -2885,8 +2909,7 @@ function _sendToExtension(type, payload = {}, timeoutMs = 30000, call = {}) {
       _extensionWs.send(JSON.stringify(command));
     } else {
       // Otherwise, queue for HTTP polling: at the end, or in its old place when it is the next piece of a wait
-      const keeps = (other) => inOneRow(other, command) && keepsItsPlace(call.wait, _pendingRequests.get(other.id)?.since, now);
-      const place = call.wait?.began ? _commandQueue.findIndex(keeps) : -1;
+      const place = call.wait?.began ? _commandQueue.findIndex((other) => _itsWait(other)?.its.wait === call.wait) : -1;
       _commandQueue.splice(place < 0 ? _commandQueue.length : place, 0, command);
       _wakeHttpPolls();
       if (_commandQueue.length) _lookAtTheLine();
@@ -3998,9 +4021,10 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
         } else if (hardCspBlock) {
           console.error(`[Safari MCP] ${extensionType} CSP blocked: ${result?.substring(0, 100)} (${Date.now() - t0}ms) — falling back to AppleScript`);
         } else if (isFailed && _nullMeansFailure.has(extensionType)) {
-          if (isElementMiss && (_preferAppleScript || await safari.appleScriptJSAllowed() === false)) {
+          if (isElementMiss && (_preferAppleScript || await safari.appleScriptJSAllowed() !== true)) {
             // In a profile-scoped session AppleScript is intentionally forbidden, and on a Mac
-            // whose Safari refuses it page scripts it cannot look for the element either. An
+            // whose Safari refuses it page scripts it cannot look for the element either. Nor where
+            // macOS does not let this server control Safari: it said there that the tab is lost. An
             // exhaustive DOM lookup returning no element is a semantic miss from a
             // healthy extension, not evidence that its backend disconnected. Preserve
             // the exact result so callers can correct their selector instead of hearing

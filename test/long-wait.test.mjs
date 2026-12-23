@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { lineError, pausedAnswer, takenBackAnswer } from "../lane.js";
-import { PIECE_MS, PROXIED_PIECE_MS, keepsItsPlace, waitInPieces } from "../long-wait.js";
+import { PIECE_MS, PROXIED_PIECE_MS, staysBehind, waitInPieces } from "../long-wait.js";
 import { pageLab } from "./page-lab.mjs";
 import { fakeExtension, fakeMac, freePort, serverCopy, startServer } from "./server-lab.mjs";
 
@@ -148,12 +148,13 @@ test("another server gets longer pieces, which it cuts itself", async () => {
   assert.deepEqual(w.pieces(), [100_000, 100_000, 50_000]);
 });
 
-test("a call that was sent together with a wait stays behind it while the wait is young", () => {
-  const wait = { since: 1000, began: 3000, notYet: "" };
-  assert.equal(keepsItsPlace(wait, 1200, 8000), true);
-  assert.equal(keepsItsPlace(wait, 1200, 23_000), false, "nobody waits for a command older than 20 s in silence");
-  assert.equal(keepsItsPlace(wait, 4000, 8000), false, "it came later, and has its turn between two pieces");
-  assert.equal(keepsItsPlace(wait, undefined, 8000), false);
+test("a call that was sent together with a wait stays behind it, however old the wait is", () => {
+  const wait = { since: 5000, began: 7000, notYet: "" };
+  assert.equal(staysBehind(wait, 5200), true);
+  assert.equal(staysBehind(wait, 4999), true, "both waited for the extension, and their clocks were read a moment apart");
+  assert.equal(staysBehind(wait, 8000), false, "it came later, and has its turn between two pieces");
+  assert.equal(staysBehind({ ...wait, began: 0 }, 5200), false, "a wait that has not begun is before it in the line, or never will be");
+  assert.equal(staysBehind(undefined, 5200), false);
 });
 
 test("without the extension a pause, or its caller, ends a wait at its next look as well", async () => {

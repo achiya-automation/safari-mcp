@@ -300,6 +300,7 @@ test("HTTP command dispatch and results stay bound to exactly one worker", () =>
     `const _pendingRequests = new Map();
      const _commandQueue = [];
      let _reloadHttpWorkerHandoff = null;
+     const _itsWait = () => null; // nobody waits for something on a page here
      ${dequeueSource}
      ${responseSource}
      const request = (cmd) => ({
