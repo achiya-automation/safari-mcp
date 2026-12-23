@@ -517,7 +517,7 @@ function mcpHand(order) {
       if (longer(at) && /auto|scroll/.test(getComputedStyle(at).overflowY)) boxes.push(at);
     }
     // A page that is held still behind a dialog, or that shows all it has in one box, moves for no wheel.
-    const still = [page, document.body].some((el) => el && /hidden|clip/.test(getComputedStyle(el).overflowY));
+    const still = boxes.length > 0 && [page, document.body].some((el) => el && /hidden|clip/.test(getComputedStyle(el).overflowY));
     // At the end of a page that does scroll, a small list that happens to stand in the middle is not what is meant.
     if (longer(page) && !still) boxes = order.to ? [] : boxes.filter((box) => box.clientHeight > innerHeight / 2);
     let box, from, asked;
