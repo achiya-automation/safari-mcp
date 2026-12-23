@@ -101,6 +101,54 @@ test("paragraphs, line breaks and other white space are the same text", async ()
   assert.equal((await held('<div id="editor" contenteditable="true"><b>First</b><i>line</i></div>', { expected: "First line" })).match, false);
 });
 
+test("an emoji drawn as a picture is text, and a photo is none", async () => {
+  const shown = (alt, expected) => held(`<div id="editor" contenteditable="true">Yes <img alt="${alt}"> 12</div>`, { expected });
+  for (const emoji of ["🎉", "❤️", "🇮🇱", "1️⃣", "🏴󠁧󠁢󠁥󠁮󠁧󠁿", "🧑‍💻"]) {
+    const answer = await shown(emoji, `Yes ${emoji} 12`);
+    assert.equal(answer.match, true, `${emoji}: ${answer.hint}`);
+  }
+  for (const photo of ["", "Our office, 2026", "Photo © Dana", "12"]) {
+    const answer = await shown(photo, "Yes 12");
+    assert.equal(answer.match, true, `${photo}: ${answer.hint}`);
+  }
+  // Slack gives the name of the emoji. Whoever reads the hint sees that it is there.
+  assert.equal((await shown(":tada:", "Yes 🎉 12")).hint, 'The first difference is at character 5: expected "🎉 12", the field holds ":tada: 12".');
+});
+
+test("a mention in a ProseMirror document is read from the page, a card beside the text is not", async () => {
+  const mention = { isLeaf: true, isInline: true, type: { spec: {} } };
+  const card = { isLeaf: true, type: { spec: {} } };
+  const page = '<div id="editor" class="ProseMirror" contenteditable="true"><p>Hi <span class="mention" contenteditable="false">@Dana</span>, see:</p>' +
+    '<div class="card" contenteditable="false">Watch on YouTube</div></div>';
+  const give = (el) => {
+    el.pmViewDesc = { node: node(true, node(true, text("Hi "), mention, text(", see:")), card) };
+    el.querySelector(".mention").pmViewDesc = { node: mention };
+    el.querySelector(".card").pmViewDesc = { node: card };
+  };
+  const answer = await held(page, { expected: "Hi @Dana, see:", give });
+  assert.equal(answer.match, true, answer.hint);
+  assert.equal((await held(page, { expected: "Hi @Dan, see:", give })).match, false);
+});
+
+test("an editor made with Slate that shows its placeholder holds nothing", async () => {
+  const page = (words) => '<div id="editor" data-slate-editor="true" contenteditable="true"><p><span data-slate-zero-width="n">' +
+    `${words}<br></span><span data-slate-placeholder="true" contenteditable="false">Enter some text…</span></p></div>`;
+  const empty = await held(page("\ufeff"), { expected: "" });
+  assert.deepEqual([empty.match, empty.actual], [true, ""]);
+  // Slate draws it only while it holds nothing, so words beside it stand on the page alone.
+  const shownOnly = await held(page("Yes"), { expected: "Yes" });
+  assert.deepEqual([shownOnly.match, shownOnly.hint], [false, "The field is empty."]);
+});
+
+test("what is no field is not called an empty one", async () => {
+  const page = '<div id="editor"><div contenteditable="true">Old draft</div></div>';
+  for (const expected of ["", "Yes"]) {
+    const answer = await held(page, { expected });
+    assert.deepEqual([answer.match, answer.mode], [false, "no-field"]);
+    assert.equal(answer.hint, "This DIV is no field, and no editor that can be asked for its text. Name the element that takes the typing.");
+  }
+});
+
 test("an emoji is not cut in half where two texts part", async () => {
   const answer = await held('<div id="editor" contenteditable="true">Well done 🎊</div>', { expected: "Well done 🎉" });
   assert.equal(answer.hint, 'The first difference is at character 11: expected "🎉", the field holds "🎊".');

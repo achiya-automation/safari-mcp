@@ -3423,7 +3423,7 @@ function _lockedPasteResult(out, failure, why = "screen locked") {
 // friendly first line is no match, and neither is one that stands there twice or under an old draft. `hint` says where the
 // two first part.
 //
-// Returns JSON: { match: boolean, mode: 'input'|'prosemirror'|'lexical'|'codemirror'|'closure'|'contenteditable',
+// Returns JSON: { match: boolean, mode: 'input'|'prosemirror'|'lexical'|'codemirror'|'closure'|'contenteditable'|'not-found'|'no-field',
 //                 actual: string, expected: string, hint?: string }
 export async function verifyState({ selector, expected, ref }) {
   if (ref) selector = refSelector(ref);
@@ -3459,7 +3459,7 @@ export async function verifyState({ selector, expected, ref }) {
         }
         // Without the view, the document it drew last hangs on the page's element.
         var pmDoc = (v && v.state && v.state.doc) || (pm.pmViewDesc && pm.pmViewDesc.node);
-        return editorHolds('prosemirror', pmDoc ? docText(pmDoc) : shownText(pm));
+        return editorHolds('prosemirror', pmDoc ? docText(pmDoc, pm) : shownText(pm));
       }
 
       // Lexical — read editor state
@@ -3494,13 +3494,17 @@ export async function verifyState({ selector, expected, ref }) {
         return editorHolds('closure', shownText(el));
       }
 
-      // Generic contenteditable
+      // Generic contenteditable. Slate draws its placeholder in the editor's own text, and only while it holds nothing
       if (el.isContentEditable) {
-        return editorHolds('contenteditable', shownText(el));
+        return editorHolds('contenteditable', el.querySelector('[data-slate-placeholder]') ? '' : shownText(el));
+      }
+      if (el.value === undefined) {
+        return JSON.stringify({ match: false, mode: 'no-field', actual: '', expected: expected.substring(0, 200), hint: 'This ' + el.tagName +
+          ' is no field, and no editor that can be asked for its text. Name the element that takes the typing.' });
       }
 
       // Standard input/textarea/select
-      var actualVal = el.value !== undefined ? String(el.value) : '';
+      var actualVal = String(el.value);
       var match = actualVal === expected;
       // Of a field that holds a secret, not even the place where a guess goes wrong
       var hint = __mcpValue(el, 'x') === 'x' ? textDiff(expected, actualVal, true) : '';
