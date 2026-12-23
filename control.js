@@ -178,6 +178,11 @@ function pausedError(hold, { started = false, ...extra } = /** @type {any} */ ({
   return Object.assign(new Error(`Tab safety: ${pauseText(untilWords(hold), { started })}`), { code: "PAUSED_BY_USER", dispatched: false, ...extra });
 }
 
+// A call that a server cannot do any more, because it ends. The next server is there a moment later.
+export function endingText() {
+  return "Nothing ran. The Safari MCP server is ending, for an update or a restart. Repeat this call in a few seconds.";
+}
+
 // "until 14:30" out of a pause reply, whichever process wrote it, else "".
 const pausedUntil = (text) => /PAUSED_BY_USER (until [^.]+)\./.exec(String(text || ""))?.[1] || "";
 
@@ -636,8 +641,18 @@ export function createControl(deps) {
     return pausedError(hold, { uncounted: true, started: run?.started > 0 });
   }
 
+  // This process ends, and nobody would ever close what a call of its own still opens. So nothing more is sent for one. The
+  // commands of other processes, which have no call here, go on until the last moment, and so do those that close pages.
+  let ending = false;
+  function stopWhenEnding(type = "") {
+    if (ending && currentCall.getStore() && !HARMLESS.has(type)) {
+      throw Object.assign(new Error(`Tab safety: ${endingText()}`), { code: "ENDING", ran: "no", dispatched: false });
+    }
+  }
+
   // Before a command goes to the extension, however it got there: null, or the error to refuse it with.
   function refuseCommand(type) {
+    try { stopWhenEnding(type); } catch (err) { return err; }
     if (!HARMLESS.has(type) && !currentCall.getStore()?.exempt) {
       const hold = pauseHold();
       if (hold) return stopped(hold);
@@ -648,6 +663,7 @@ export function createControl(deps) {
   }
 
   function stopWhenPaused() {
+    stopWhenEnding();
     const hold = currentCall.getStore()?.exempt ? null : pauseHold();
     if (hold) throw stopped(hold);
   }
@@ -669,6 +685,7 @@ export function createControl(deps) {
   // for a call that waited and has not come to its act yet.
   async function beforeAppleScript({ acts = true } = {}) {
     deps.endIfTakenBack?.();
+    stopWhenEnding();
     if (currentCall.getStore()?.exempt) return;
     const hold = pauseHold() || (extensionIsHere() ? null : await pauseHoldWithSwitch());
     if (hold) throw stopped(hold);
@@ -1063,6 +1080,8 @@ export function createControl(deps) {
     asking: jobs.asking, holder: jobs.holder,
     routes: (req, res) => personRoutes(req, res) || peerRoute(req, res),
     sessionEnded: (key) => { jobs.sessionEnded(key); changed(true); },
+    // This process ends: its own calls do nothing more.
+    end() { ending = true; },
     // Null, or { by, until } while the person has paused the agents.
     hold() {
       const hold = pauseHold();

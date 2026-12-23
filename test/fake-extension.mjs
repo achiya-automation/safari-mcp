@@ -4,8 +4,9 @@
  * startSafari() runs this checkout's index.js from a copy, with a home folder of its own, free ports, and a stand-in for
  * every program through which the server could reach the Mac (the native helper, osascript, pgrep, open, ioreg,
  * screencapture, the clipboard): to it, Safari runs, and only the extension answers. A scripted extension connects to
- * the bridge as the real one does, takes one command at a time, and answers for tabs that live in this file. Its evaluate
- * is the extension's own code, cut out of background.js, and its refusals are the extension's own words.
+ * the bridge as the real one does, takes one command at a time (several side by side with `lanes`), and answers for tabs
+ * that live in this file. Its evaluate is the extension's own code, cut out of background.js, and its refusals are the
+ * extension's own words.
  */
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
@@ -358,7 +359,7 @@ const JPEG = "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP////////////////////////////////
 
 // ---------- the extension's side of the bridge ----------
 
-function connectExtension({ port, token, profile, safari }) {
+function connectExtension({ port, token, profile, safari, lanes }) {
   const newWorker = () => randomBytes(16).toString("hex");
   const headers = { Origin: "safari-web-extension://0123ABCD-test", "X-Safari-MCP-Token": token, "X-Safari-MCP-Worker": newWorker() };
   const line = new AbortController();
@@ -367,11 +368,20 @@ function connectExtension({ port, token, profile, safari }) {
     signal: line.signal,
   });
   const connect = async () => {
-    const hello = await request("POST", `/connect?verifier=existing-tab-v1&protocol=popup-opener-lease-v2&build=${EXTENSION_BUILD}`);
+    const hello = await request("POST", `/connect?verifier=existing-tab-v1&protocol=popup-opener-lease-v2&build=${EXTENSION_BUILD}${lanes ? "&can=lanes" : ""}`);
     assert.equal(hello.status, 200, `the bridge refused the extension: ${hello.status}`);
     if (profile) assert.equal((await request("POST", "/extension-verified")).status, 200);
   };
   let stopped = false;
+  // Side by side: one row for each lane, and a beat that names what runs.
+  const rows = new Map();
+  const running = new Set();
+  let beat = null;
+  const beside = (id, lane, work) => {
+    running.add(id);
+    beat ??= setInterval(() => { if (running.size) request("POST", "/heartbeat", { running: [...running] }).catch(() => {}); }, 5000).unref();
+    rows.set(lane, (rows.get(lane) || Promise.resolve()).then(work).finally(() => running.delete(id)));
+  };
   const loop = async (worker = headers["X-Safari-MCP-Worker"]) => {
     const isGone = () => stopped || worker !== headers["X-Safari-MCP-Worker"];
     while (!isGone()) {
@@ -379,15 +389,19 @@ function connectExtension({ port, token, profile, safari }) {
       if (!answer) { if (stopped) return; await sleep(50); continue; }
       if (answer.status === 409) { await connect(); continue; }
       if (answer.status !== 200) continue;
-      const { id, type, payload } = await answer.json();
-      let reply;
-      try {
-        const result = await (type === "evaluate" ? evaluateFor(safari, payload) : safari.handle(type, payload));
-        reply = { type: "response", id, result: result ?? null };
-      } catch (error) {
-        reply = { type: "response", id, error: String(error?.message || error) };
-      }
-      if (!isGone()) await request("POST", "/result", reply).catch(() => {});
+      const { id, type, payload, lane } = await answer.json(); // a lane only where several run side by side
+      const work = async () => {
+        let reply;
+        try {
+          const result = await (type === "evaluate" ? evaluateFor(safari, payload) : safari.handle(type, payload));
+          reply = { type: "response", id, result: result ?? null };
+        } catch (error) {
+          reply = { type: "response", id, error: String(error?.message || error) };
+        }
+        if (!isGone()) await request("POST", "/result", reply).catch(() => {});
+      };
+      if (lane) beside(id, lane, work);
+      else await work();
     }
   };
   const start = () => { void loop(); };
@@ -463,9 +477,10 @@ const outcome = (reply) => ({
 
 /**
  * Starts the server and its Safari. `profile` names a Safari profile (SAFARI_PROFILE); `http` runs the shared daemon, whose
- * clients come from client(); `extension: false` leaves the bridge without an extension.
+ * clients come from client(); `extension: false` leaves the bridge without an extension; `lanes` gives it one that runs
+ * several commands side by side.
  */
-export async function startSafari({ profile = "", http = false, extension = true, env = {}, ...options } = {}) {
+export async function startSafari({ profile = "", http = false, extension = true, lanes = false, env = {}, ...options } = {}) {
   const root = mkdtempSync(join(tmpdir(), "safari-mcp-whole-"));
   const { app, bin } = installServer(root);
   const [port, wsPort, httpPort] = [await freePort(), await freePort(), await freePort()];
@@ -527,7 +542,7 @@ export async function startSafari({ profile = "", http = false, extension = true
     }
     if (extension) {
       const token = readFileSync(join(root, "home", ".safari-mcp-bridge-token"), "utf8").trim();
-      worker = connectExtension({ port, token, profile, safari });
+      worker = connectExtension({ port, token, profile, safari, lanes });
       await worker.connect();
       worker.start();
     }
@@ -541,6 +556,16 @@ export async function startSafari({ profile = "", http = false, extension = true
         else { const gone = new Promise((resolve) => child.once("exit", resolve)); child.kill("SIGTERM"); await gone; }
         return Date.now() - from;
       },
+      /** The app crashes: both pipes are closed at once, and nobody is left to send a signal. The time as above. */
+      crash: async () => {
+        const from = Date.now();
+        const server = first.transport._process;
+        const gone = new Promise((resolve) => server.once("exit", resolve));
+        server.stdout.destroy();
+        server.stdin.destroy();
+        await gone;
+        return Date.now() - from;
+      },
       /** A second server beside this one, as another app or another chat starts it. Its calls reach Safari through the first. */
       another: async () => {
         const transport = new StdioClientTransport({ command: process.execPath, args: [join(app, "index.js")], cwd: app, env: serverEnv, stderr: "pipe" });
@@ -549,6 +574,7 @@ export async function startSafari({ profile = "", http = false, extension = true
         const made = new Client({ name: "another-app", version: "0.0.0" });
         clients.push(made);
         await made.connect(transport);
+        if (worker) await until("the way through the first server", () => said.includes("proxy mode enabled"));
         return { client: made, quit: () => made.close(), log: () => said };
       },
       call: async (name, args = {}, by = first, options = undefined) => outcome(await by.callTool({ name, arguments: args }, undefined, options)),

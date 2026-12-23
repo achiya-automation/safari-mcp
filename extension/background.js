@@ -1925,13 +1925,15 @@ function _beatWhileRunning(bridgeUrl) {
 // for minutes, and whoever waits behind it is better off with an answer while it is still certain
 // that nothing ran.
 const _TURN_WAIT_MS = 10000;
+// The same for the close of a page whose agent is gone: what has just begun there may end, and nobody waits for the rest.
+const _LAST_TURN_WAIT_MS = 1000;
 // These two are how a stuck command is ended, so they stop waiting and go ahead.
 const _ENDS_A_STUCK_COMMAND = new Set(["close_tab", "reload_extension"]);
 
 async function _runInTurn(entry, ahead, type, payload) {
   // A person asked to see the tab, perhaps because the command in it takes so long.
   if (type === "show_tab") return _inItsPage(type, payload);
-  const until = Date.now() + _TURN_WAIT_MS;
+  const until = Date.now() + (payload.agentGone === true ? _LAST_TURN_WAIT_MS : _TURN_WAIT_MS);
   const follow = async (before) => {
     const free = Promise.all(before.map((other) => other.done)).then(() => true);
     if (await Promise.race([free, sleep(Math.max(0, until - Date.now()))])) return;
