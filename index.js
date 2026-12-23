@@ -3461,13 +3461,17 @@ async function _runExtensionBatchAction(action, args = {}) {
   }
 }
 
-// The run_script steps whose result names the page a tab is on: that URL is masked as the
-// tools mask it (url-redact.js). Other steps return what the batch asked to read.
+// The run_script steps whose result names the page a tab is on, or a frame of it: that URL is masked as
+// the tools mask it (url-redact.js). Other steps return what the batch asked to read.
 const _PAGE_URL_STEPS = new Set([
   "navigate", "navigateAndRead", "readPage", "reload", "goBack", "goForward",
   "newTab", "switchTab", "listTabs", "getReceipt", "clickAndOpenPopup",
+  "clickAndWait", "fillAndSubmit", "analyzePage", "querySelectorAll",
 ]);
 function _redactStepResult(action, result) {
+  if (action === "getAccessibilityTree") return redactLinks(result);
+  // A click that followed a link, as safari_click has it.
+  if (action === "click" && typeof result === "string") return result.replace(/^(Navigated to: )(\S+)/, (_, lead, url) => lead + redactUrl(url));
   return _PAGE_URL_STEPS.has(action) ? redactUrlFields(result) : result;
 }
 // The legacy runScript answers with JSON text: [{action, result}…].
@@ -4265,9 +4269,11 @@ function _toolsToRegister(spec) {
   return new Set(names.flatMap((name) => (name === "core" ? [name, ..._CORE_TOOLS] : [name])));
 }
 const _registeredTools = _toolsToRegister(process.env.SAFARI_MCP_TOOLS);
-// A list of names is the person's word on what an agent may use, so the steps of safari_run_script hold to it too. They reach
-// every tool with "core", which is there to be short, and with safari_run_script alone, which would have no step left.
-const _stepsHoldTo = _registeredTools?.size > 1 && !_registeredTools.has("core") ? _registeredTools : null;
+// A list of names is the person's word on what an agent may use, so the steps of safari_run_script and the commands of a shell
+// hold to it too. They reach every tool with "core", which is there to be short, and with safari_run_script alone, which would
+// have no step left. A shell may always ask what is wrong, and close what it opened.
+const _stepsHoldTo = _registeredTools?.has("core") || (_registeredTools?.size === 1 && _registeredTools.has("safari_run_script")) ? null : _registeredTools;
+const _shellHoldsTo = _stepsHoldTo && new Set([..._stepsHoldTo, "safari_doctor", "safari_close_tab"]);
 
 // Read version from package.json to avoid hardcoded mismatch
 const _pkgVersion = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'package.json'), 'utf8')).version;
@@ -4356,7 +4362,7 @@ function _shellTools() {
 }
 const _commandLine = createCommandLine({
   authorized: (req) => _tokenMatches(req.headers["x-local-token"]), maxBody: MAX_BODY_SIZE, context: sessionCtx, wall: _wall,
-  hostFor: (signal) => { _noteWork(); return _batchHost(_shellTools(), { signal }); },
+  hostFor: (signal) => { _noteWork(); return _batchHost(_shellTools(), { signal }, _shellHoldsTo); },
   tabsOf: (session) => _sessionTabs(`${SESSION_ID}:${session}`), asks: (session) => _control.hasAsk(`${SESSION_ID}:${session}`),
   forget: (receipt) => { for (const [key, info] of _openedTabs) if (receipt && _receiptToken(info.receipt) === receipt) _untrackTab(key); },
   fresh: _receiptToken, howItClosed: _howItClosed, safeUrl: _safeUrlForOutput, endSession: _endLook,

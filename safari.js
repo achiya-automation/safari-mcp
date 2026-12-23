@@ -4015,6 +4015,7 @@ async function _pasteText(text, windowId) {
     await _withTargetTabFronted(async () => {
       if (!held) await prepare(); // the section was open already
       await held.lend(text);
+      await _mayAct(); // the clipboard can take seconds to answer
       // keyCode 9 = V key, flags: ["cmd"]
       await _helperNativeKeyboard(9, ["cmd"], windowId);
       await held.taken();
@@ -4238,6 +4239,7 @@ export async function replaceEditorContent({ text }) {
       await new Promise(r => setTimeout(r, 300));
       return 'Monaco(native-paste): replaced ' + text.split('\n').length + ' lines';
     } catch(e) {
+      if (/^Tab safety:/.test(e.message)) throw e; // such as a pause: the ways below are none around it
       // Fall through to remaining editor-type checks
       if (/^CLIPBOARD_KEPT/.test(e.message)) note = ` (${NOT_PUT_BACK}, so this was no real paste: look whether the page kept it)`;
     }
@@ -6398,13 +6400,14 @@ export async function resetEmulation() {
 // What a page says or asks for is recorded by a hook in the page, from the moment it is set until the page is left or
 // reloaded. Whoever asks a page without one for its record sets it, and is told so: an empty list would read as a page that
 // was silent, and an agent with the usual tools only (SAFARI_MCP_TOOLS=core) has no other tool that starts a recording.
+// So a hook never throws: that would end the page's own code, on a page that somebody only looked at.
 const NOT_RECORDED = "Nothing was recorded in this page yet. Recording starts now";
 const _whatWasRecorded = (list, record, pick = '') =>
   runJS(`window.${list}?JSON.stringify(window.${list}${pick}):(${record},'${NOT_RECORDED}: call again after the page has done something.')`);
 const _forgetWhatWasRecorded = (list, record, done) => runJS(`window.${list}?(window.${list}=[],'${done}'):(${record},'${NOT_RECORDED}.')`);
 
 const RECORD_CONSOLE_JS =
-  "(function(){if(!window.__mcp_console){window.__mcp_console=[];var orig={log:console.log,warn:console.warn,error:console.error,info:console.info};['log','warn','error','info'].forEach(function(level){console[level]=function(){window.__mcp_console.push({level:level,message:[].slice.call(arguments).map(String).join(' '),time:Date.now()});if(window.__mcp_console.length>2000)window.__mcp_console.shift();orig[level].apply(console,arguments);};});window.addEventListener('error',function(e){window.__mcp_console.push({level:'error',message:e.message,time:Date.now()});if(window.__mcp_console.length>2000)window.__mcp_console.shift();});}})()";
+  "(function(){if(!window.__mcp_console){window.__mcp_console=[];var orig={log:console.log,warn:console.warn,error:console.error,info:console.info};['log','warn','error','info'].forEach(function(level){console[level]=function(){window.__mcp_console.push({level:level,message:[].slice.call(arguments).map(function(said){try{return String(said);}catch(e){return Object.prototype.toString.call(said);}}).join(' '),time:Date.now()});if(window.__mcp_console.length>2000)window.__mcp_console.shift();orig[level].apply(console,arguments);};});window.addEventListener('error',function(e){window.__mcp_console.push({level:'error',message:e.message,time:Date.now()});if(window.__mcp_console.length>2000)window.__mcp_console.shift();});}})()";
 
 export async function startConsoleCapture() {
   await runJS(RECORD_CONSOLE_JS);
@@ -7001,26 +7004,28 @@ export async function waitForTime({ ms }) {
 // ========== NETWORK CAPTURE (Detailed) ==========
 
 const RECORD_NETWORK_JS = `(function(){if(!window.__mcp_network){window.__mcp_network=[];
+    var note=function(entry){try{window.__mcp_network.push(entry());if(window.__mcp_network.length>5000)window.__mcp_network.shift();}catch(e){}};
     var origFetch=window.fetch;
-    window.fetch=function(){var url=arguments[0];var opts=arguments[1]||{};var start=Date.now();
+    window.fetch=function(){var asked=arguments[0]||'';var opts=arguments[1]||{};var start=Date.now();
+      var url=String(asked.url||asked);var method=opts.method||asked.method||'GET';
       return origFetch.apply(this,arguments).then(function(resp){
-        var entry={url:typeof url==='string'?url:url.url,method:opts.method||'GET',status:resp.status,statusText:resp.statusText,
-          type:'fetch',duration:Date.now()-start,headers:Object.fromEntries([...resp.headers.entries()].slice(0,20)),time:new Date().toISOString()};
-        window.__mcp_network.push(entry);if(window.__mcp_network.length>5000)window.__mcp_network.shift();return resp;
+        note(function(){return {url:url,method:method,status:resp.status,statusText:resp.statusText,
+          type:'fetch',duration:Date.now()-start,headers:Object.fromEntries([...(resp.headers||new Map()).entries()].slice(0,20)),time:new Date().toISOString()};});
+        return resp;
       }).catch(function(err){
-        window.__mcp_network.push({url:typeof url==='string'?url:url.url,method:opts.method||'GET',error:err.message,type:'fetch',time:new Date().toISOString()});if(window.__mcp_network.length>5000)window.__mcp_network.shift();
+        note(function(){return {url:url,method:method,error:err.message,type:'fetch',time:new Date().toISOString()};});
         throw err;
       });
     };
     var origXHR=XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open=function(method,url){
-      this.__mcp_method=method;this.__mcp_url=url;this.__mcp_start=Date.now();
+      this.__mcp_method=method;this.__mcp_url=String(url);this.__mcp_start=Date.now();
       this.addEventListener('load',function(){
-        window.__mcp_network.push({url:this.__mcp_url,method:this.__mcp_method,status:this.status,statusText:this.statusText,
-          type:'xhr',duration:Date.now()-this.__mcp_start,responseSize:this.responseText.length,time:new Date().toISOString()});if(window.__mcp_network.length>5000)window.__mcp_network.shift();
+        var xhr=this;note(function(){var got=xhr.response;return {url:xhr.__mcp_url,method:xhr.__mcp_method,status:xhr.status,statusText:xhr.statusText,
+          type:'xhr',duration:Date.now()-xhr.__mcp_start,responseSize:typeof got==='string'?got.length:got?{blob:got.size,arraybuffer:got.byteLength}[xhr.responseType]:undefined,time:new Date().toISOString()};});
       });
       this.addEventListener('error',function(){
-        window.__mcp_network.push({url:this.__mcp_url,method:this.__mcp_method,error:'Network error',type:'xhr',time:new Date().toISOString()});if(window.__mcp_network.length>5000)window.__mcp_network.shift();
+        var xhr=this;note(function(){return {url:xhr.__mcp_url,method:xhr.__mcp_method,error:'Network error',type:'xhr',time:new Date().toISOString()};});
       });
       return origXHR.apply(this,arguments);
     };}})()`;
@@ -7151,12 +7156,15 @@ export async function extractTables({ selector, limit = 10 }) {
   const sel = selector ? `'${escJsSingleQuote(selector)}'` : "'table'";
   return runJS(
     `(function(){
+      ${PAGE_EDITOR_TEXT_JS}
       // A selector may name the box around a table. A set, because it may name the table as well.
       var tables = new Set();
       document.querySelectorAll(${sel}).forEach(function(el) {
         (/^(TABLE|THEAD|TBODY|TFOOT)$/.test(el.tagName) ? [el] : el.querySelectorAll('table')).forEach(function(table) { tables.add(table); });
       });
-      function cells(tr) { return [...tr.cells].map(function(cell){ return cell.textContent.trim(); }); }
+      // What a cell shows: a <br> parts two words, and a style sheet or a hidden key to sort by is none. The cell itself may
+      // be hidden, as a column that a narrow window leaves out.
+      function cells(tr) { return [...tr.cells].map(function(cell){ return [...cell.childNodes].map(shownText).join('').replace(/\\s+/g, ' ').trim(); }); }
       return JSON.stringify([...tables].slice(0, ${Number(limit)}).map(function(table, ti) {
         // The table's own rows, those of its head first, and not those of a table inside one of its cells.
         var rows = [...table.rows];
@@ -7694,15 +7702,25 @@ export async function fillAndSubmit({ fields, submitSelector }) {
   // tab at one index while the polls read the tab at another.
   tab.since = since;
   const selectors = Array.from(fields, (field) => field.selector);
-  const answer = await _inTab(tab,
-    `(function(){${PAGE_SUBMIT_JS}return __mcpSubmitFields(${JSON.stringify(selectors)},${JSON.stringify(submitSelector || "")});})()`,
-    { markerOnly: true, timeout: 15000 }
-  );
-  let sent = {};
-  try { sent = JSON.parse(answer) || {}; } catch { /* the page left before it could say which button it was */ }
+  const press = async () => {
+    await _mayAct(); // the fields are filled by now: a pause that began meanwhile keeps them from being sent
+    const answer = await _inTab(tab,
+      `(function(){${PAGE_SUBMIT_JS}return __mcpSubmitFields(${JSON.stringify(selectors)},${JSON.stringify(submitSelector || "")});})()`,
+      { markerOnly: true, timeout: 15000 }
+    );
+    try { return JSON.parse(answer) || {}; } catch { return {}; /* the page left before it could say which button it was */ }
+  };
+  let sent = await press();
+  // A page that checks what was typed switches its button on only then.
+  if (sent.off) {
+    await new Promise(r => setTimeout(r, 700));
+    sent = await press();
+  }
   const written = `Filled: ${selectors.join(", ")}`;
   if (sent.no) {
-    throw new Error(`Nothing was submitted: ${sent.no}.\n${written}\nSay which button sends them with submitSelector, or click it with safari_click.`);
+    throw new Error(`Nothing was submitted: ${sent.no}.\n${written}\n${sent.off
+      ? "The page wants something else first: see what with safari_snapshot, then press the button with safari_click."
+      : "Say which button sends them with submitSelector, or click it with safari_click."}`);
   }
   if (sent.held) {
     throw new Error(`Nothing was submitted: ${sent.clicked} was pressed, but the browser holds the form back while a field is not valid: ${sent.held}.\n${written}\nCorrect that field and call again.`);

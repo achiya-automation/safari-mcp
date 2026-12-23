@@ -309,6 +309,29 @@ test("a pause that comes while the tab is being shown sends nothing, and the cal
   }
 });
 
+test("a pause that comes while the clipboard makes a paste wait sends no key, and what the user had copied comes back", async () => {
+  for (const paste of [EDITOR, FRAME]) {
+    for (const step of ["hold", "lend"]) {
+      const app = withFrame().after(new RegExp(`^${step} the clipboard$`), (now) => { now.paused = true; });
+      assert.equal(await refusal(app.call(paste)), PAUSED);
+      untouched(app, `${step}: ${paste}`);
+      assert.deepEqual(app.took, []);
+    }
+  }
+});
+
+test("a pause before the paste into a code editor does not send the text there another way", async () => {
+  const app = mac().after(/^lend the clipboard$/, (now) => { now.paused = true; });
+  const { page } = app.window(11).tabs[1];
+  page.document.body.insertAdjacentHTML("beforeend", '<div class="monaco-editor"><textarea class="inputarea"></textarea></div>');
+  const given = [];
+  page.monaco = { editor: { getModels: () => [{ setValue: (text) => given.push(text) }] } };
+  const text = "a first line\nand another";
+  assert.equal(await refusal(app.call((s) => s.replaceEditorContent({ text }))), PAUSED);
+  assert.deepEqual([given, app.events, app.took], [[text], ["key cmd+0 in 7"], []], "what came before the pause: the editor's own way, then Cmd+A");
+  assert.deepEqual([app.clipboard, app.shows()], [COPIED, app.shownBefore]);
+});
+
 test("index.js lets the pause answer before each act of safari.js", () => {
   assert.match(readFileSync(new URL("../index.js", import.meta.url), "utf8"), /^safari\.setPauseCheck\(\(how\) => _control\.beforeAppleScript\(how\)\);$/m);
 });

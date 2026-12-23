@@ -22,6 +22,9 @@ export function submitFields(selectors, named) {
   const told = (el) => `${el.tagName} "${words(el)}"`;
   const no = (why) => JSON.stringify({ no: why });
   const press = (el, form) => {
+    if (el && (el.matches(":disabled") || el.disabled === true || el.getAttribute("aria-disabled") === "true")) {
+      return JSON.stringify({ no: `${told(el)} is disabled`, off: true });
+    }
     const clicked = el ? told(el) : "no button: the form has none, so it was submitted as Enter would";
     /* The browser holds a form back while a field of it is not valid, and says so only to the eye. */
     let field = null;
@@ -62,27 +65,37 @@ export function submitFields(selectors, named) {
       (el.tagName === "BUTTON" || submits(el) || (el.tagName === "INPUT" && el.type === "button") ||
         el.getAttribute("role") === "button" || /-(button|btn)$/.test(el.localName)) &&
       !el.matches('[type="reset"],[aria-expanded],[aria-haspopup],[aria-pressed],[aria-checked],[aria-selected]') &&
-      !/^((cancel|close|clear|reset(?!.*password)|back|previous|delete|remove|dismiss|skip|undo|show|hide|toggle|menu|help)\b|[x\u00D7\u2715\u2716]$)/i.test(words(el)) &&
+      !/^((cancel|close|clear|reset(?!.*password)|back|previous|delete|remove|dismiss|skip|undo|show|hide|toggle|menu|help|forgot|lost|browse|attach|resend)\b|[x\u00D7\u2715\u2716]$)/i.test(words(el)) &&
       shown(el));
     /* A button in a wrapper that calls itself one is one button. */
     return group.filter((el) => !group.some((inner) => inner !== el && el.contains(inner)));
   };
+  /* The words that stand on it. A picture is none, drawn or as a letter of an icon font, nor is what only a screen reader
+     gets. Of the fonts only the first counts: "Segoe UI Symbol" stands at the end of many lists. */
+  const written = (node) => {
+    if (node.nodeType === 3) return node.nodeValue;
+    if (node.nodeType !== 1 || node.localName === "svg") return "";
+    const { display, width, fontFamily } = getComputedStyle(node);
+    return display === "none" || width === "1px" || /icon|symbol/i.test(fontFamily.split(",")[0]) ? "" : Array.from(node.childNodes, written).join("");
+  };
+  /* A button that shows no word may as well show the password, take a file or delete the line. Its name helps only in English. */
+  const known = (el) => /^(submit|image)$/.test(el.getAttribute("type")) || /\p{L}/u.test(el.tagName === "INPUT" ? el.value : written(el)) ||
+    [words(el), el.textContent.trim()].some((name) =>
+      /^(send|submit|search|go|post|reply|comment|save|next|continue|done|enter|log ?in|sign ?(in|up))( (a |the )?(message|prompt|question|reply|comment|form|query|button|now))?$/i.test(name));
+  const take = (el, where) => (known(el) ? press(el) : no(`${where}, and the one button near the fields is a picture whose name does not say that it sends them: ${told(el)}`));
   const list = (group) => group.slice(0, 6).map(told).join(", ") + (group.length > 6 ? ` and ${group.length - 6} more` : "");
 
   const form = formOf(last);
   if (form) {
     const own = Array.from(form.getRootNode().querySelectorAll('button,input,[type="submit"]')).find((el) => submits(el) && formOf(el) === form);
-    if (own) {
-      const off = own.matches(":disabled") || own.disabled === true || own.getAttribute("aria-disabled") === "true";
-      return off ? no(`the form's button, ${told(own)}, is disabled. The page may want something else first`) : press(own, form);
-    }
+    if (own) return press(own, form);
     /* Enter sends a form without a button only from its one text field. */
     const typed = Array.from(form.elements).filter((el) => el.tagName === "INPUT" &&
       /^(text|search|tel|url|email|password|number|date|month|week|time|datetime-local)$/.test(el.type));
     const enter = typed.length === 1 && typed[0] === last;
     const others = mayMean(form);
     if (enter && !others.length) return press(null, form);
-    if (!enter && others.length === 1) return press(others[0]);
+    if (!enter && others.length === 1) return take(others[0], "the form has no submit button");
     return no(`the form has no submit button${others.length ? `, and ${enter ? "Enter would send it as well as" : "it could be"} ${list(others)}` : ""}`);
   }
 
@@ -94,11 +107,11 @@ export function submitFields(selectors, named) {
     const near = mayMean(scope).filter((el) => !formOf(el));
     if (!near.length) continue;
     const sure = near.filter(submits);
-    const one = near.length === 1 ? near[0] : sure.length === 1 ? sure[0] : null;
+    const one = near.length === 1 ? near[0] : sure.length === 1 && known(sure[0]) ? sure[0] : null;
     /* A button above the fields belongs to something else: the page's menu, its search. */
     let field = last;
     while (field.getRootNode() !== scope.getRootNode()) field = field.getRootNode().host;
-    if (one && field.compareDocumentPosition(one) & Node.DOCUMENT_POSITION_FOLLOWING) return press(one);
+    if (one && field.compareDocumentPosition(one) & Node.DOCUMENT_POSITION_FOLLOWING) return take(one, "the fields are in no form");
     return no(`the fields are in no form, and ${one ? "the only button near them stands above them" : "more than one button near them could send them"}: ${list(near)}`);
   }
   return no("the fields are in no form, and no button near them looks like the one that sends them");

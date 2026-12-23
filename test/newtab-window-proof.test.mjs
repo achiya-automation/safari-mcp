@@ -128,7 +128,7 @@ function safari(windows, front) {
     if (clock && t.next && --t.loads <= 0) arrive(t);
     const page = { name: t.name, __mcpTabMarker: t.marker, __mcpVisSpoof: t.spoof ? 1 : undefined, __mcpHelpers: t.helpers, __written: t.written };
     let move = null;
-    const link = { tagName: "A", textContent: "go", scrollIntoView() {}, click() { move = "click"; } };
+    const link = { tagName: "A", textContent: "go", matches: () => false, getAttribute: () => null, scrollIntoView() {}, click() { move = "click"; } };
     const document = {
       title: app.blockedOnce.includes(t.url) ? "Safari cannot open the page" : `title of ${t.url}`,
       readyState: "complete", body: { innerText: `text of ${t.url}` }, addEventListener() {},
@@ -259,7 +259,7 @@ function loadSafari(app, { fast = app.run } = {}) {
     execFileAsync: async (_cmd, [path]) => ({ stdout: await app.run(files.get(path)) }),
     tmpdir: () => "/tmp", join: (...parts) => parts.join("/"),
     _focusGuardActive: true, _helperGetFrontApp: async () => null, restoreFocusIfStolen: async () => {},
-    ...extensionOnly, PAGE_SUBMIT_JS,
+    _mayAct: async () => {}, ...extensionOnly, PAGE_SUBMIT_JS,
   };
   return new Function(
     "AsyncLocalStorage", "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
