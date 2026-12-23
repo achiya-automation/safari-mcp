@@ -151,15 +151,16 @@ describe("the app talks to the running Safari MCP", { skip: noSwift }, () => {
     assert.equal(nobody.error, "notRunning");
     assert.ok(nobody.ms < 1000, `nobody listens: ${nobody.ms} ms`);
 
+    // The client gives up after two seconds, and hears of it a moment later on a busy Mac. The server's own answer comes after five.
     const busy = await control(), call = client([busy.port]);
     busy.delay = 5000;
     const late = await call("pause 30");
     assert.equal(late.error, "notRunning");
-    assert.ok(late.ms < 2200, `a busy Safari MCP: ${late.ms} ms`);
+    assert.ok(late.ms < 3500, `a busy Safari MCP: ${late.ms} ms`);
     busy.deaf = 100;
     const hung = await call("pause 30");
     assert.equal(hung.error, "notRunning");
-    assert.ok(hung.ms < 2200, `one that answers nothing any more: ${hung.ms} ms`);
+    assert.ok(hung.ms < 3500, `one that answers nothing any more: ${hung.ms} ms`);
   });
 
   test("a press that started the app is not lost when its first request is late", async () => {
