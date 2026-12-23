@@ -145,11 +145,12 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
     if (host.parentNode !== home) home.append(host);
     // Many such dialogs live in a component, and from the document nobody sees what happens in there.
     for (let tree = home.getRootNode(); tree.host; tree = tree.host.getRootNode()) watch.observe(tree, DIALOGS);
-    unzoom();
-    if (!host.showPopover) return;
-    const open = () => host.matches(":popover-open");
-    if (raise && open() && !root.activeElement) host.hidePopover(); // not from under the person's keyboard
-    if (!open()) host.showPopover();
+    if (host.showPopover) {
+      const open = () => host.matches(":popover-open");
+      if (raise && open() && !root.activeElement) host.hidePopover(); // not from under the person's keyboard
+      if (!open()) host.showPopover();
+    }
+    unzoom(); // and not before: on top of everything it no longer counts that the dialog may still grow into place
   }
 
   // A page can enlarge itself, and what is drawn in it too, while every place here is one in the window: so a hundred has to

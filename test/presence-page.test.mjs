@@ -74,7 +74,7 @@ function open({ html = PAGE, visible = true, still = false, times = {}, backgrou
   };
   window.Element.prototype.getAnimations = function () { return running.get(this) || []; };
 
-  // The shadow tree is closed, so the test keeps the key. A popover is a flag.
+  // The shadow tree is closed, so the test keeps the key. A popover is a flag, which a move to another place takes away.
   const attach = window.Element.prototype.attachShadow;
   window.Element.prototype.attachShadow = function (init) {
     const root = attach.call(this, init);
@@ -83,12 +83,12 @@ function open({ html = PAGE, visible = true, still = false, times = {}, backgrou
   };
   window.CSSStyleSheet = class { replaceSync(text) { this.text = text; } };
   const matches = window.Element.prototype.matches;
-  const shown = new Set();
+  const shown = new Map();
   window.Element.prototype.matches = function (selector) {
-    if (selector === ":popover-open") return shown.has(this) && this.isConnected;
+    if (selector === ":popover-open") return this.isConnected && shown.get(this) === this.parentNode;
     return selector === ":modal" ? modals.includes(this) : matches.call(this, selector);
   };
-  window.HTMLElement.prototype.showPopover = function () { shown.add(this); page.raised = (page.raised || 0) + 1; };
+  window.HTMLElement.prototype.showPopover = function () { shown.set(this, this.parentNode); page.raised = (page.raised || 0) + 1; };
   window.HTMLElement.prototype.hidePopover = function () { shown.delete(this); };
 
   // A trusted event cannot be made, so the listeners are kept to be called with one.
@@ -538,11 +538,13 @@ test("the name hangs on the side that has room for it", async () => {
 
 test("on a page that enlarges itself the drawing keeps its size, so every place in it is one in the window", async () => {
   const page = open({ html: `<button id="buy" data-box="100,200,80,40">Buy</button><dialog id="in"></dialog>` });
-  // jsdom knows nothing of `zoom`: here a box counts it as Safari does, its own and that of everything around it.
+  // jsdom knows nothing of `zoom`: here a box counts it as Safari does, its own and that of everything around it. That a
+  // dialog grows into place (`transform`) counts too, but no longer for what lies on top of everything.
   let larger = 1.5;
+  let growing = 1;
   const drawnAt = () => {
     const { host, root } = page.roots[0];
-    return larger * (host.closest("dialog") ? 1.3 : 1) * (root.querySelector(".all").style.zoom || 1);
+    return larger * (host.closest("dialog") ? 1.3 * (host.matches(":popover-open") ? 1 : growing) : 1) * (root.querySelector(".all").style.zoom || 1);
   };
   const { prototype } = page.window.Element;
   const box = prototype.getBoundingClientRect;
@@ -561,6 +563,14 @@ test("on a page that enlarges itself the drawing keeps its size, so every place 
   page.document.getElementById("in").showModal();
   await page.tell({ do: "here", state: "waiting", says: SAYS });
   same("inside a dialog that is larger once more");
+  page.document.getElementById("in").close();
+  await sleep(0);
+  same("on the page again");
+  growing = 0.5;
+  page.document.getElementById("in").showModal();
+  await sleep(0);
+  assert.equal(page.roots[0].host.parentNode.id, "in");
+  same("inside a dialog that still grows into place");
 });
 
 test("a page that throws the pointer out, or opens a dialog over it, has it back on top with the next order", async () => {
