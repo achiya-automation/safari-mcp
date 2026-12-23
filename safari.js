@@ -7620,15 +7620,24 @@ export async function fillAndSubmit({ fields, submitSelector }) {
   // tab at one index while the polls read the tab at another.
   tab.since = since;
   const selectors = Array.from(fields, (field) => field.selector);
-  const answer = await _inTab(tab,
-    `(function(){${PAGE_SUBMIT_JS}return __mcpSubmitFields(${JSON.stringify(selectors)},${JSON.stringify(submitSelector || "")});})()`,
-    { markerOnly: true, timeout: 15000 }
-  );
-  let sent = {};
-  try { sent = JSON.parse(answer) || {}; } catch { /* the page left before it could say which button it was */ }
+  const press = async () => {
+    const answer = await _inTab(tab,
+      `(function(){${PAGE_SUBMIT_JS}return __mcpSubmitFields(${JSON.stringify(selectors)},${JSON.stringify(submitSelector || "")});})()`,
+      { markerOnly: true, timeout: 15000 }
+    );
+    try { return JSON.parse(answer) || {}; } catch { return {}; /* the page left before it could say which button it was */ }
+  };
+  let sent = await press();
+  // A page that checks what was typed switches its button on only then.
+  if (sent.off) {
+    await new Promise(r => setTimeout(r, 700));
+    sent = await press();
+  }
   const written = `Filled: ${selectors.join(", ")}`;
   if (sent.no) {
-    throw new Error(`Nothing was submitted: ${sent.no}.\n${written}\nSay which button sends them with submitSelector, or click it with safari_click.`);
+    throw new Error(`Nothing was submitted: ${sent.no}.\n${written}\n${sent.off
+      ? "The page wants something else first: see what with safari_snapshot, then press the button with safari_click."
+      : "Say which button sends them with submitSelector, or click it with safari_click."}`);
   }
   if (sent.held) {
     throw new Error(`Nothing was submitted: ${sent.clicked} was pressed, but the browser holds the form back while a field is not valid: ${sent.held}.\n${written}\nCorrect that field and call again.`);
