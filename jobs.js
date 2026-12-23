@@ -54,30 +54,65 @@ function looksLikeKey(token) {
       (part.length >= 20 && (part.match(/[a-z][A-Z]/g) || []).length >= 3)) ||
     (token.length >= 20 && parts.filter(mixed).length >= 2);
 }
-const isDate = (text) => /^\d{1,4}([-./ ])\d{1,2}\1\d{1,4}$/.test(text);
+
+// Seven digits and more in a row are a phone, a card or an account. A date with its time and a sum of money are as
+// long, and they are what a person has to read before they answer.
+const LONG_NUMBER = /\+?\d(?:[\s()./-]?\d){6,}/g;
+
+// A date: the day and the month in either order, or the year first, with one sign between them. In a longer row of
+// the same sign it is none ("02.12.34.56.78" is a phone).
+const DAY = "(?:0?[1-9]|[12]\\d|3[01])"; // or a month
+const YEAR = "(?:19|20)\\d\\d";
+const DATES = ["/", "\\.", "-", " "].map((sign) => new RegExp(
+  `(?<!\\d|\\d${sign})(?:${DAY}${sign}${DAY}${sign}(?:${YEAR}|\\d\\d)|${YEAR}${sign}${DAY}${sign}${DAY})(?!\\d|${sign}\\d)`, "g"));
+
+// A sum: a number with a currency beside it, as a sign, as a code, or as Hebrew shortens the shekel.
+const CURRENCY = `(?:\\p{Sc}|(?<!\\p{L})(?:NIS|${Intl.supportedValuesOf("currency").join("|")})(?!\\p{L})|\\u05e9["\\u05f4]\\u05d7)`;
+const AMOUNT = "(?:\\d{1,3}(?:[\\s.]\\d{3})+|\\d{1,9})(?:[.,]\\d{1,2})?";
+const SUM = new RegExp(`${CURRENCY}\\s?${AMOUNT}(?![\\s()./-]?\\d)|(?<!\\d[\\s()./-]?)${AMOUNT}\\s?${CURRENCY}`, "gu");
+
+function withoutLongNumbers(text) {
+  // An unseen mark behind each of its digits keeps a number out of the rule. The agent's own marks are gone by then.
+  const kept = [...DATES, SUM].reduce((rest, rule) => rest.replace(rule, (found) => found.replace(/\d/g, "$&\u2060")), text);
+  return kept.replace(LONG_NUMBER, "…").replace(/\u2060/g, "");
+}
+
+// One line, without the marks that nobody sees and that can turn a sentence around.
+export const oneLine = (value) => String(value ?? "")
+  .replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "")
+  .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ") // eslint-disable-line no-control-regex
+  .replace(/\s+/g, " ").trim();
+
+// The beginning of a text that is too long. It ends with a whole word, unless there is none near its end (one long
+// word, or a language that writes without spaces).
+function beginning(text, max) {
+  const letters = [...text];
+  if (letters.length <= max) return text;
+  const start = letters.slice(0, max - 1).join("");
+  const whole = /^\p{P}*(?:\s|$)/u.test(letters.slice(max - 1).join(""));
+  const words = whole ? start : start.slice(0, Math.max(0, start.lastIndexOf(" ")));
+  return `${(words.length > start.length / 2 ? words : start).replace(/[\s,;:(–—-]+$/, "")}…`;
+}
 
 // Text an agent wrote, made fit to show: one line, addresses cut to their host, and anything that looks
 // like a key, a password in a query, an e-mail address, a phone or card number, or a file path left out.
+// What ends the sentence behind an address stays ("Sign in to example.com?").
 export function plainWords(value, max = 80) {
-  const text = String(value ?? "")
-    .replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "") // invisible marks, which can reorder a line
-    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ") // eslint-disable-line no-control-regex
-    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, (url) => hostOf(url) || "…")
-    .replace(/\b((?:[a-z0-9-]+\.)+[a-z]{2,})(?::\d+)?[/?#][^\s"'<>]*/gi, "$1") // the same without a scheme
-    .replace(/[^\s@,;:<>()"']+@[^\s@,;:<>()"']+/g, "…")
-    .replace(/(^|[\s("'])(?:~|\.{1,2})?\/[^\s"']+/g, "$1…")
-    .replace(/[^\s=]+=[^\s]+/g, "…")
-    .replace(/\+?\d(?:[\s()./-]?\d){6,}/g, (number) => (isDate(number) ? number : "…"))
+  const text = withoutLongNumbers(oneLine(value)
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]*[^\s"'<>?!.,;:)\]]/gi, (url) => hostOf(url) || "…")
+    .replace(/\b((?:[a-z0-9-]+\.)+[a-z]{2,})(?::\d+)?(?:[/?#][^\s"'<>]*[^\s"'<>?!.,;:)\]]|\/)/gi, "$1") // the same without a scheme
+    .replace(/[^\s@,;:<>()"']+@[^\s@,;:<>()"']*[^\s@,;:<>()"'?!.]/g, "…")
+    .replace(/(^|[\s("'])(?:~|\.{1,2})?\/[^\s"']*[^\s"'?!.,;:)]/g, "$1…")
+    .replace(/[^\s=]+=[^\s]+/g, "…"))
     .replace(/[A-Za-z0-9_+/.=~-]+/g, (token) => (looksLikeKey(token) ? "…" : token))
-    .replace(/(?:…[\s,;:]*){2,}/g, "… ")
-    .replace(/\s+/g, " ")
-    .trim();
-  const letters = [...text];
-  return letters.length > max ? `${letters.slice(0, max - 1).join("").trimEnd()}…` : text;
+    .replace(/(?:…[\s,;:]*){2,}/g, "… ").replace(/…\.(?!\S)/g, "…")
+    .replace(/\s+/g, " ").trim();
+  return beginning(text, max);
 }
 
-// What an agent asks of the person. The list shows all of it, the page (control.js) its beginning.
+// What an agent asks of the person. The panel shows all of it, the page its beginning.
 export const askWords = (what) => plainWords(what, 160);
+export const pageWords = (what) => plainWords(what, 80);
 
 // The name to show for a client: "Claude" for every one of Anthropic's, else its own name, cleaned.
 export function agentName(clientName) {

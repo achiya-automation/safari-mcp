@@ -6887,7 +6887,7 @@ function _pointerSays(agent, words, ask) {
   return {
     lang, dir: lang === "he" ? "rtl" : "ltr",
     needs: `${message("ask", `\uE000${name}\uE001`)}.`,
-    what: String(words || "").slice(0, 80),
+    what: FaceState.plain(words, 80),
     when: message("when_done"), go: message("go_on", FaceState.joined(name, lang)), going: `${message("goes_on", `\uE000${name}\uE001`)}.`,
     failed: message("failed"),
     ask: ask ? String(ask) : undefined,

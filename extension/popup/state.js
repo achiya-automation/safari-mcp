@@ -25,12 +25,16 @@
 
   // Task names and questions are written by an agent, which may have read them on a web page. They are shown as
   // plain text on one line: no control characters, nothing that turns the reading direction of our own words, and not
-  // the two signs that mark the agent's tag.
+  // the two signs that mark the agent's tag. What is too long ends with a whole word, when there is one near its end.
   function plain(value, max) {
     const text = String(value ?? "").replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").replace(/[\p{Cf}\uE000\uE001]+/gu, "")
       .normalize("NFC").replace(/\s+/g, " ").trim();
     const characters = [...text];
-    return characters.length <= max ? text : `${characters.slice(0, max - 1).join("").trimEnd()}\u2026`;
+    if (characters.length <= max) return text;
+    const start = characters.slice(0, max - 1).join("");
+    const whole = /^\p{P}*(?:\s|$)/u.test(characters.slice(max - 1).join(""));
+    const words = whole ? start : start.slice(0, Math.max(0, start.lastIndexOf(" ")));
+    return `${(words.length > start.length / 2 ? words : start).replace(/[\s,;:(\u2013\u2014-]+$/, "")}\u2026`;
   }
 
   // The name of a site as people know it, and never an address.
@@ -181,7 +185,7 @@
       const where = site(ask.host);
       const near = Boolean(where) && host(page?.host) === host(ask.host);
       tell("waiting", near ? say("ask_here", tagged) : where ? say("ask_on", tagged, apart(where)) : say("ask", tagged),
-        apart(plain(ask.what, 140)));
+        apart(plain(ask.what, 160)));
       // On the page itself the next thing to press is that it is done; from anywhere else it is the way there.
       if (near) {
         view.lead = say("when_done");
@@ -367,5 +371,5 @@
     view.primary = button("pause", "do_stop");
   }
 
-  root.FaceState = { describe, codeReply, joined };
+  root.FaceState = { describe, codeReply, joined, plain };
 })(globalThis);

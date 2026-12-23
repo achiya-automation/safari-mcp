@@ -129,6 +129,9 @@ test("a question is shown in the page's own sentence, answers whether the person
   made.safari.browser.tabs.update(tab.id, { url: "https://shop.example/code" });
   await until(() => made.orders(tab.id).length > 1 && made.orders(tab.id).at(-1).do === "here", "the question on the new page");
   assert.equal(made.orders(tab.id).at(-1).says?.ask, "a1b2c");
+  const smiles = "\u{1F642}".repeat(60);
+  await tab.send("pointer", { ...ask, words: smiles });
+  assert.equal(made.orders(tab.id).at(-1).says.what, smiles, "letters are counted, and none is cut in half");
   assert.deepEqual((await tab.send("pointer", { state: "working" })).result, { seen: false });
   assert.equal(made.orders(tab.id).at(-1).says, undefined);
 });

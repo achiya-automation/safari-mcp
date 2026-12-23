@@ -625,6 +625,26 @@ test("a question nobody answered yet: the agent hears how to go on, and an answe
   assert.deepEqual(w.control.status().asks, []);
 });
 
+test("the agent hears what the person reads of its question, when that is not all of it", async () => {
+  const w = world({ askHoldMs: 40 });
+  await w.newTab({ url: "https://shop.example" }, {});
+  const ask = w.tool("safari_ask_person", w.control.askPerson);
+  const say = async (what) => text(await ask({ what, receipt: RECEIPT_A }, {}));
+  assert.doesNotMatch(await say("Pay 4,800 ILS\n before 12/01/2027 14:30"), /read only/, "all of it is there");
+  assert.match(await say("Confirm the code sent to 054-123-4567"),
+    /^still waiting: .* On the page they read only this: "Confirm the code sent to …"\. To ask all of it, call again in at most 80 characters/s);
+  assert.match(await say("Open https://shop.example/invoice/17 and sign it"), /only this: "Open shop\.example and sign it"\./);
+  const long = "Sign in to the shop and confirm the payment of 4,800 for the order that waits there since Monday morning";
+  const beginning = "Sign in to the shop and confirm the payment of 4,800 for the order that waits…";
+  assert.ok((await say(long)).includes(`On the page they read only this: "${beginning}".`));
+  const [question] = w.control.status().asks;
+  assert.equal(question.what, long, "the panel has room for more");
+  await press(w, `POST /control/v1/ask/${question.id}/done`);
+  const done = await say(long);
+  assert.match(done, /^done: /);
+  assert.ok(done.endsWith(`On the page they read only this: "${beginning}".`), done);
+});
+
 test("a question and a pause: a new one is not asked, an open one can still be answered", async () => {
   const w = world({ askHoldMs: 3000 });
   await w.newTab({ url: "https://example.com" }, {});

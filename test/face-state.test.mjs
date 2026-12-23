@@ -266,8 +266,11 @@ test("a task, a question and a name from outside stay plain text on one line", (
   assert.equal(view.detail, "\u2068Buy it now and here\u2069.");
   assert.equal(view.sentence, "\ue000\u2068Cursor\u2069\ue001 is working on \u2068example.com\u2069.");
   const long = see({ ...sample("waiting for the person").status, asks: [{ id: "a1", what: "x".repeat(500), host: "example.com", since: NOW }] });
-  assert.equal([...bare(long.detail)].length, 140);
+  assert.equal([...bare(long.detail)].length, 160, "as much as the server sends");
   assert.match(bare(long.detail), /\u2026$/);
+  const cut = see({ ...sample("working in one page").status, jobs: [{ id: "j1", agent: "x", host: "example.com", doing: "running", since: NOW, at: NOW,
+    task: "Comparing the prices of the four hotels near the station, for the night of 12/01/2027 14:30" }] });
+  assert.equal(bare(cut.detail), "Comparing the prices of the four hotels near the station, for the night of\u2026", "with a whole word at the end");
   const named = see({ ...sample("working in one page").status, agent: "An agent whose name goes on and on" });
   assert.match(bare(named.sentence), /^An agent whose name\u2026 is /, "a tag fits one line");
   // The two signs that mark the tag cannot come from outside, or a page could draw a second one.

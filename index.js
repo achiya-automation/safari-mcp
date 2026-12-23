@@ -6264,7 +6264,7 @@ server.tool(
   "safari_ask_person",
   "Ask the person at this Mac for the one thing only they can do in this page: sign in, type the code from their phone, solve a CAPTCHA, confirm a payment. They see your sentence on their screen with a button to press when it is done. Holds up to 50 s and answers \"done\" or \"still waiting\"; call it again with the same receipt to go on waiting. Never ask them to give you a password or a code.",
   {
-    what: z.string().describe("What they should do, in one short sentence that makes sense without this conversation (e.g. 'Sign in to LinkedIn'). No addresses, no secrets"),
+    what: z.string().describe("What they should do, in one short sentence of at most 80 characters that makes sense without this conversation (e.g. 'Sign in to LinkedIn'). No addresses, no secrets"),
     ref: z.string().optional().describe("Ref ID from safari_snapshot of the field or button they need, to point at it on the page"),
     receipt: _RECEIPT_PARAM,
   },
