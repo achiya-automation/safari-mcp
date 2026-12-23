@@ -11,6 +11,9 @@
 
   // Not "<all_urls>": WebKit does not recognise that in a permission it stored as *://*/*.
   const EVERY_SITE = { origins: ["*://*/*"] };
+  // What the person is asked for has to be what the manifest names, letter by letter. Asked for anything else, WebKit
+  // answers yes at once, asks nobody and gives nothing.
+  const ALL_SITES = { origins: browser.runtime.getManifest().host_permissions };
   // Site names and questions stay in memory, never on disk. Safari empties this area when it quits.
   const LAST = "mcpFaceLast"; // written by the background as well (face.js)
   const VISITED = "mcpFaceVisited";
@@ -208,12 +211,16 @@
       if (status?.state === "trouble") connection.repair = "failed";
       return true;
     },
-    // Safari shows its own question, and only as the direct answer to a click: nothing may come before it.
+    // Safari shows its own question, and only as the direct answer to a click: nothing may come before it. It answers yes
+    // also when it asks nobody, because its settings say no, so what counts is what it has written down.
     async allow() {
-      const allowed = await browser.permissions.request(EVERY_SITE);
-      connection.refused = !allowed;
-      connection.sites = allowed;
-      if (allowed) await setSwitch(true);
+      await browser.permissions.request(ALL_SITES);
+      connection.sites = await browser.permissions.contains(EVERY_SITE);
+      connection.refused = !connection.sites;
+      if (connection.sites) {
+        void lookAround().catch(() => {}); // the page in front can be asked about now
+        await setSwitch(true);
+      }
       wake?.();
       return true;
     },

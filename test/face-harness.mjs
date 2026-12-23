@@ -179,6 +179,7 @@ function area(kept) {
 /**
  * The part of the `browser` object these scripts use.
  * `session: null` is a Safari without storage.session; `background` answers runtime.sendMessage.
+ * `sites` true, false (nobody has been asked yet) or "denied" (no, in Safari's settings); `grant` what the person says.
  */
 export function fakeBrowser({
   lang = "en", local = {}, session = {}, sites = true, tabs = [], background = () => undefined, grant = true, native = undefined,
@@ -205,9 +206,16 @@ export function fakeBrowser({
     permissions: {
       contains: async ({ origins }) => {
         assert.deepEqual([...origins], ["*://*/*"], "WebKit does not recognise <all_urls> in a permission it stored");
-        return browser.sites;
+        return browser.sites === true;
       },
-      request: async () => { browser.asked += 1; browser.sites = grant; return grant; },
+      // Safari asks the person only for what the manifest names, letter by letter, and no more once its settings say no.
+      // In both cases it answers yes and gives nothing (measured in WebKit).
+      request: async ({ origins }) => {
+        if (browser.sites === "denied" || !origins.every((one) => manifest.host_permissions.includes(one))) return true;
+        browser.asked += 1;
+        browser.sites = grant;
+        return grant;
+      },
       onAdded: event(), onRemoved: event(),
     },
     tabs: { query: async () => tabs, get: async (id) => tabs.find((tab) => tab.id === id), onRemoved: event(), onUpdated: event(), onCreated: event(), onActivated: event(), onReplaced: event() },

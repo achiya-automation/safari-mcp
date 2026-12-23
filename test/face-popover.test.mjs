@@ -233,6 +233,16 @@ test("when Safari refuses, the way through its settings is told", async () => {
   assert.deepEqual(page.buttons(), ["Try again"]);
 });
 
+test("what Safari has written down counts, not what it answers", async () => {
+  const browser = fakeBrowser({ local: { ...LOCAL }, sites: "denied", background: background({ connected: true, enabled: true, auth: "" }) });
+  const page = await popover({ browser });
+  await page.press("allow all sites");
+  assert.equal(page.sentence(), "Safari didn\u2019t allow it.");
+  browser.sites = true; // the person has been to its settings
+  await page.press("Try again");
+  assert.equal(page.sentence(), "Claude isn\u2019t using Safari now.");
+});
+
 test("without the permission Safari is not even asked which page is in front, since that would make it ask the person", async () => {
   let asked = 0;
   const browser = fakeBrowser({ local: { ...LOCAL }, sites: false });
