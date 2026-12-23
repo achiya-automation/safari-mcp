@@ -4901,7 +4901,7 @@ server.tool(
 
 server.tool(
   "safari_react_select_set",
-  "Choose an option of a react-select v5 dropdown through its component, without opening the menu: for a dropdown where clicking fails. Needs `ref` or `selector`. Returns {ok, selected}, or {ok:false, error, available} with up to 30 of the labels there are.",
+  "Choose an option of a react-select v5 dropdown through its component, without opening the menu: for a dropdown where clicking fails. In a list for several choices each call adds one. Needs `ref` or `selector`. Returns {ok, selected}, with all that is `chosen` in a list for several, or {ok:false, error, available} with up to 30 of the labels that can be chosen.",
   {
     selector: z.string().optional().describe("CSS selector, such as input[name=…] or the .react-select__control container"),
     ref: z.string().optional().describe("Ref from safari_snapshot"),
@@ -4915,7 +4915,7 @@ server.tool(
 
 server.tool(
   "safari_react_select_list_options",
-  "The options of a react-select v5 dropdown, without opening its menu: {ok, total, options:[{label, value}]}. Needs `ref` or `selector`.",
+  "The options of a react-select v5 dropdown, without opening its menu: {ok, total, options:[{label, value}]}, with `chosen` or `disabled` on an option that is. Needs `ref` or `selector`.",
   {
     selector: z.string().optional().describe("CSS selector"),
     ref: z.string().optional().describe("Ref from safari_snapshot"),

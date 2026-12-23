@@ -3,8 +3,8 @@
 // It is also used by the extension's execInTab for the AppleScript fallback path.
 // IMPORTANT: Keep compatible with all browsers — no ES6+ modules, use var where possible.
 
-if (window.__mcpVersion !== 9) {
-  window.__mcpVersion = 9;
+if (window.__mcpVersion !== 10) {
+  window.__mcpVersion = 10;
   window.__mcpCachedRoots = null;
   window.__mcpRootsDirty = true;
   if (!window.__mcpRootsObserver) {
@@ -376,11 +376,9 @@ if (window.__mcpVersion !== 9) {
     }
     return best;
   };
-  // React-Select v5 / Radix-style controlled-select bypass: walks fiber up from the
-  // target element to find a Select component (props.options + props.onChange), then
-  // invokes onChange directly with the matching option. Avoids menu UI entirely —
-  // critical for Cloudflare custom-token forms where the dropdown indicator stops
-  // responding to dispatched clicks after a few rows.
+  // react-select v5: walks the fibers up from an element to the list's component and hands the choice to its
+  // `onChange`, as a click on the option does, without the menu. Critical for Cloudflare custom-token forms,
+  // where the arrow stops responding to dispatched clicks after a few rows.
   window.mcpReactSelectFindInstance = function(el) {
     if (!el) return null;
     var node = el;
@@ -393,9 +391,14 @@ if (window.__mcpVersion !== 9) {
       if (fk) {
         var fiber = node[fk], hops = 0;
         while (fiber && hops < 60) {
-          var p = fiber.memoizedProps || fiber.pendingProps || (fiber.stateNode && fiber.stateNode.props);
-          if (p && Array.isArray(p.options) && typeof p.onChange === 'function') {
-            return { props: p, fiber: fiber };
+          // The list is a class and has its props of now. A fiber can be one drawing old, and a choice
+          // that is added to what a list held then would drop the one made in between.
+          var list = fiber.stateNode && typeof fiber.stateNode.setState === 'function' && fiber.stateNode.props;
+          var p = list || fiber.memoizedProps || fiber.pendingProps;
+          // The parts of a list have `options` too, and the `onChange` of its input is about typing. They
+          // carry the list's props as `selectProps`: the list itself is further up.
+          if (p && !p.selectProps && Array.isArray(p.options) && typeof p.onChange === 'function') {
+            return { props: p, fiber: fiber, isList: Boolean(list) };
           }
           fiber = fiber.return;
           hops++;
@@ -415,51 +418,101 @@ if (window.__mcpVersion !== 9) {
         flat.push(o);
       }
     }
-    return flat;
+    return flat.filter(Boolean);
+  };
+  // What a list says of its options. A page can name, compare and switch them off by rules of its own.
+  window.mcpReactSelectRead = function(p) {
+    function ask(rule, args, otherwise) {
+      var said;
+      try { if (typeof p[rule] === 'function') said = p[rule].apply(p, args); } catch (e) {}
+      return said === undefined ? otherwise : said;
+    }
+    // A label can be a piece of the page, such as a flag and a name, in place of words.
+    function words(label) {
+      if (Array.isArray(label)) return label.map(words).join('');
+      if (label && typeof label === 'object') return label.props ? words(label.props.children) : '';
+      return label === undefined || label === null || typeof label === 'boolean' ? '' : String(label);
+    }
+    var read = {
+      options: window.mcpReactSelectFlatten(p.options),
+      chosen: [].concat(p.value === undefined ? [] : p.value).filter(Boolean),
+      label: function(o) { return words(ask('getOptionLabel', [o], typeof o === 'object' ? o.label : o)) || words(read.value(o)); },
+      value: function(o) { return ask('getOptionValue', [o], typeof o === 'object' ? o.value : o); },
+      isOff: function(o) { return Boolean(ask('isOptionDisabled', [o, read.chosen], o.isDisabled || o.disabled)); },
+      isChosen: function(o) {
+        var value = read.value(o);
+        return read.chosen.indexOf(o) >= 0 || Boolean(ask('isOptionSelected', [o, read.chosen], value !== undefined &&
+          read.chosen.some(function(held) { return read.value(held) === value; })));
+      },
+      // By its label, else its value, else its label in any case and spacing.
+      named: function(name) {
+        var loose = window.mcpNormalizeText(name).toLowerCase();
+        var ways = [
+          function(o) { return read.label(o) === name; },
+          function(o) { var value = read.value(o); return typeof value !== 'object' && String(value) === name; },
+          function(o) { return window.mcpNormalizeText(read.label(o)).toLowerCase() === loose; }
+        ];
+        for (var i = 0; i < ways.length; i++) {
+          var those = read.options.filter(ways[i]);
+          if (those.length) return those;
+        }
+        return [];
+      }
+    };
+    return read;
   };
   window.mcpReactSelectSet = function(el, optionLabel) {
+    function nothing(error, more) { return JSON.stringify(Object.assign({ ok: false, error: error }, more)); }
     var found = window.mcpReactSelectFindInstance(el);
-    if (!found) return JSON.stringify({ ok: false, error: 'no react-select Select component found in fiber tree' });
-    var p = found.props;
-    var flat = window.mcpReactSelectFlatten(p.options);
-    if (!flat.length) return JSON.stringify({ ok: false, error: 'Select component has no options (try opening the menu first to populate)' });
-    var needle = String(optionLabel);
-    var target = null;
-    for (var i = 0; i < flat.length; i++) {
-      if (flat[i] && (flat[i].label === needle || flat[i].value === needle)) { target = flat[i]; break; }
-    }
+    if (!found) return nothing('No react-select list is around this element, so nothing was chosen. Name the input or the box of the list; for another kind of dropdown there are safari_select_option and safari_click.');
+    var p = found.props, list = window.mcpReactSelectRead(p), needle = String(optionLabel);
+    if (p.isDisabled || p.disabled) return nothing('This list is switched off, so nothing was chosen.');
+    if (!list.options.length) return nothing('This list has no options yet, so nothing was chosen. Some lists fetch them when they are opened or typed into.');
+    var those = list.named(needle);
+    // In a list for several, a click on an option that is chosen takes it away again.
+    var held = p.isMulti && those.filter(list.isChosen)[0];
+    if (held) return JSON.stringify({ ok: true, selected: list.label(held), note: 'It was chosen already.' });
+    var target = those.filter(function(o) { return !list.isOff(o); })[0];
     if (!target) {
-      var lcNeedle = needle.toLowerCase();
-      for (var k = 0; k < flat.length; k++) {
-        var lab = String(flat[k] && (flat[k].label !== undefined ? flat[k].label : flat[k].value) || '').toLowerCase();
-        if (lab === lcNeedle) { target = flat[k]; break; }
-      }
-    }
-    if (!target) {
-      return JSON.stringify({
-        ok: false,
-        error: 'option not found',
+      return nothing(those.length ? 'This option is switched off in the list now, so nothing was chosen.' : 'option not found', {
         searched: needle,
-        total: flat.length,
-        available: flat.slice(0, 30).map(function(o) { return o && (o.label !== undefined ? o.label : o.value); })
+        total: list.options.length,
+        available: list.options.filter(function(o) { return !list.isOff(o); }).slice(0, 30).map(list.label)
       });
     }
-    var action = { action: 'select-option', option: target, name: p.name };
-    try {
-      p.onChange(target, action);
-      return JSON.stringify({ ok: true, selected: target.label !== undefined ? target.label : target.value });
-    } catch (e) {
-      return JSON.stringify({ ok: false, error: 'onChange threw: ' + e.message });
+    var label = list.label(target), choice = target;
+    if (p.isMulti) {
+      // Such a list is handed all that is to be chosen, so the choices that are there have to be known.
+      if (!found.isList || list.chosen.some(function(o) { return typeof o !== typeof target; })) {
+        return nothing('This list takes several choices, and which it holds already cannot be told from here, so nothing was chosen. Name the input of the list, or open the list and click the option.');
+      }
+      choice = list.chosen.concat([target]);
     }
+    try {
+      p.onChange(choice, { action: 'select-option', option: target, name: p.name });
+      return JSON.stringify({ ok: true, selected: label });
+    } catch (e) {
+      return nothing('The page failed when it was handed the choice: ' + e.message);
+    }
+  };
+  // Whether the list shows the option as chosen, and what it shows. Empty where it does not say.
+  window.mcpReactSelectShows = function(el, optionLabel) {
+    var found = window.mcpReactSelectFindInstance(el);
+    if (!found || !found.isList) return '{}';
+    var list = window.mcpReactSelectRead(found.props), chosen = list.chosen.map(list.label);
+    return JSON.stringify({ chosen: chosen, several: Boolean(found.props.isMulti), it: chosen.indexOf(optionLabel) >= 0 || list.named(optionLabel).some(list.isChosen) });
   };
   window.mcpReactSelectListOptions = function(el) {
     var found = window.mcpReactSelectFindInstance(el);
-    if (!found) return JSON.stringify({ ok: false, error: 'no react-select Select component found' });
-    var flat = window.mcpReactSelectFlatten(found.props.options);
+    if (!found) return JSON.stringify({ ok: false, error: 'No react-select list is around this element. Name the input or the box of the list.' });
+    var list = window.mcpReactSelectRead(found.props);
     return JSON.stringify({
       ok: true,
-      total: flat.length,
-      options: flat.map(function(o) { return { label: o && o.label, value: o && o.value }; })
+      disabled: Boolean(found.props.isDisabled || found.props.disabled) || undefined,
+      total: list.options.length,
+      options: list.options.map(function(o) {
+        return { label: list.label(o), value: list.value(o), disabled: list.isOff(o) || undefined, chosen: list.isChosen(o) || undefined };
+      })
     });
   };
 }

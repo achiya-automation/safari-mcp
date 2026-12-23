@@ -3597,35 +3597,37 @@ export async function selectOption({ selector, value, ref }) {
 export async function reactSelectSet({ selector, ref, value }) {
   await ensureHelpers();
   if (value === undefined || value === null) throw new Error("reactSelectSet requires 'value' (option label)");
-  let finder;
-  if (ref) {
-    const safeRef = escJsSingleQuote(ref);
-    finder = `mcpFindRef('${safeRef}')`;
-  } else if (selector) {
-    const sel = escJsSingleQuote(selector);
-    finder = `mcpQuerySelectorDeep('${sel}')`;
-  } else {
-    throw new Error("reactSelectSet requires 'ref' or 'selector'");
+  const at = _atList("reactSelectSet", { selector, ref });
+  const said = await runJS(`${at}return window.mcpReactSelectSet(el,'${escJsSingleQuote(value)}');})()`);
+  let answer = null;
+  try { answer = JSON.parse(said); } catch {}
+  if (!answer?.ok) return said;
+  // The page may refuse a choice, and React draws the list anew only a moment after it was handed one. So the list is asked
+  // what it shows before anybody is told what is selected.
+  let shows = {};
+  for (const wait of [20, 80, 200, 300]) {
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    shows = await runJS(`${at}return window.mcpReactSelectShows(el,'${escJsSingleQuote(answer.selected)}');})()`).then(JSON.parse).catch(() => ({}));
+    if (shows.it !== false) break;
   }
-  const safeValue = String(value).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
-  const js = `(function(){var el=${finder};if(!el)return JSON.stringify({ok:false,error:'element not found'});return window.mcpReactSelectSet(el,'${safeValue}');})()`;
-  return runJS(js);
+  if (shows.it === false && shows.chosen.length) {
+    return JSON.stringify({ ok: false, error: `The list was handed "${answer.selected}" and shows "${shows.chosen.join(", ")}": the page has not taken the choice.` });
+  }
+  if (shows.it === false) answer.note = "The list shows no choice now. Some pages take a choice and empty the list, others refuse it: look at the page.";
+  if (shows.several) answer.chosen = shows.chosen;
+  return JSON.stringify(answer);
 }
 
 export async function reactSelectListOptions({ selector, ref }) {
   await ensureHelpers();
-  let finder;
-  if (ref) {
-    const safeRef = escJsSingleQuote(ref);
-    finder = `mcpFindRef('${safeRef}')`;
-  } else if (selector) {
-    const sel = escJsSingleQuote(selector);
-    finder = `mcpQuerySelectorDeep('${sel}')`;
-  } else {
-    throw new Error("reactSelectListOptions requires 'ref' or 'selector'");
-  }
-  const js = `(function(){var el=${finder};if(!el)return JSON.stringify({ok:false,error:'element not found'});return window.mcpReactSelectListOptions(el);})()`;
-  return runJS(js);
+  return runJS(`${_atList("reactSelectListOptions", { selector, ref })}return window.mcpReactSelectListOptions(el);})()`);
+}
+
+/** How a page script about a react-select list begins: with the element that is named, or the answer that there is none. */
+function _atList(tool, { selector, ref }) {
+  if (!ref && !selector) throw new Error(`${tool} requires 'ref' or 'selector'`);
+  const finder = ref ? `mcpFindRef('${escJsSingleQuote(ref)}')` : `mcpQuerySelectorDeep('${escJsSingleQuote(selector)}')`;
+  return `(function(){var el=${finder};if(!el)return JSON.stringify({ok:false,error:'element not found'});`;
 }
 
 // Every field in one script, instead of one call for each, and a second one that sees what they hold
