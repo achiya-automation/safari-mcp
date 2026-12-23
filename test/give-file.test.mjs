@@ -274,14 +274,14 @@ test("a field that is laid over the page goes back with the click, after a while
   const laid = async (html = HIDDEN, script = "", selector = "#f") => {
     const page = stage(html, script);
     await page.run(placeJS(selector, { name: "a.png", type: "image/png" }));
-    const before = page.window.f.getAttribute("style");
+    const field = page.document.getElementById("f") || page.window.f, before = field.getAttribute("style"); // jsdom does not always know the id as window.f
     // The page's clock stands still, and goes on only when it is told to.
     const waits = new Map();
     page.window.setTimeout = (work, ms = 0) => { waits.set(waits.size + 1, { work, ms }); return waits.size; };
     page.window.clearTimeout = (id) => { waits.get(id).ms = Infinity; };
     const pass = (ms) => { for (const wait of waits.values()) if ((wait.ms -= ms) <= 0) { wait.ms = Infinity; wait.work(); } };
     const at = JSON.parse(await page.run(LAY_JS));
-    return { page, at, before, pass, over: () => page.window.f.style.position === "fixed", field: page.window.f };
+    return { page, at, before, pass, over: () => field.style.position === "fixed", field };
   };
 
   const clicked = await laid();
