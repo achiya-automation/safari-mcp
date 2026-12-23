@@ -3352,7 +3352,7 @@ async function _runExtensionBatchAction(action, args = {}) {
         "snapshot", { selector: args.selector, gen },
         () => safari.takeSnapshot({ selector: args.selector, _gen: gen })
       ));
-      safari.goOnAboveRefsOf(result);
+      safari.stepOverRefsOf(result);
       return result;
     }
 
@@ -4546,7 +4546,7 @@ server.tool(
       () => safari.takeSnapshot({ ...args, _gen: gen })
     ));
     if (typeof result !== "string") return textResult(result);
-    safari.goOnAboveRefsOf(result);
+    safari.stepOverRefsOf(result);
     // Every snapshot is remembered, so the first diff:true after a plain snapshot has a base.
     const previous = _lastSnapshots.swap(`${_receiptSessionKey()}|${tab}|${args.selector || ""}`, result);
     const cap = (text) => textResult(args.toFile ? saveOutput(text, "snapshot") : capSnapshot(text, args.maxChars ?? SNAPSHOT_DEFAULT_MAX_CHARS));

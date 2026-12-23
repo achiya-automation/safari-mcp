@@ -30,7 +30,8 @@
 // A number is given once in a page, also when its element is gone: such a ref then leads nowhere, and
 // a copy of the element does not take its place. A ref begins with the number of the snapshot that
 // first saw its page. So a ref of the page before is never taken for one of this page, as long as
-// every page gets a number nobody has seen yet (getNextSnapshotGen in safari.js).
+// every page gets a number of its own: they go on from look to look, and a server that was started
+// again begins somewhere else (getNextSnapshotGen in safari.js).
 //
 // The extension runs the same function (background.js, "snapshot"), and test/snapshot-refs.test.mjs
 // holds the two together.

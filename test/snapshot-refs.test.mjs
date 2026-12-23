@@ -376,34 +376,57 @@ test("a page that has put a Map of its own in the place of the browser's still g
 
 // ---------- the first number, which tells one page's refs from another's ----------
 
+/** What gives the snapshots of one server process their numbers. `chance` is what Math.random says as it starts. */
+function numbersOf(chance) {
+  const world = chance === undefined ? {} : { Math: Object.assign(Object.create(Math), { random: () => chance }) };
+  const { getNextSnapshotGen, stepOverRefsOf } = wholeSafari({ replaced: "", give: "getNextSnapshotGen, stepOverRefsOf", ...world });
+  return { next: getNextSnapshotGen, saw: stepOverRefsOf };
+}
+
 test("a page that is opened later starts with a number that no page has shown", () => {
-  const numbers = (...snapshots) => {
-    const { getNextSnapshotGen, goOnAboveRefsOf } = wholeSafari({ replaced: "", give: "getNextSnapshotGen, goOnAboveRefsOf" });
-    return [getNextSnapshotGen(), ...snapshots.map((snapshot) => { goOnAboveRefsOf(snapshot); return getNextSnapshotGen(); })];
+  const after = (...snapshots) => {
+    const { next, saw } = numbersOf(0);
+    snapshots.forEach(saw);
+    return Array.from({ length: 6 }, next);
   };
-  assert.deepEqual(numbers("", "Element not found", undefined), [0, 1, 2, 3], "one for each look, as before");
+  assert.deepEqual(after("", "Element not found", undefined), [100, 101, 102, 103, 104, 105], "one for each look");
   // This server was started again, and the page still has the refs of the one before it.
-  assert.deepEqual(numbers('<button ref="7_3">Save</button>\n  <a ref="7_x8Gz01q_1" href="/">Home</a>'), [0, 8]);
-  assert.deepEqual(numbers('ref=12_1 button "Save"\n  ref=9_4 link "Home"', 'ref=3_1 button "Old"'), [0, 13, 14]);
-  assert.deepEqual(numbers('<h1 ref="2_1">Refs</h1>\n<p ref="2_2">Write &lt;a ref="90_1"&gt; or ref=99_1 in a line</p>'), [0, 3], "words of the page are not refs");
+  assert.deepEqual(after('<button ref="102_3">Save</button>\n  <a ref="102_x8Gz01q_1" href="/">Home</a>'), [100, 101, 103, 104, 105, 106]);
+  assert.deepEqual(after('ref=104_1 button "Save"\n  ref=101_4 link "Home"', 'ref=100_1 button "Old"', 'ref=7_1 link "Older"'), [102, 103, 105, 106, 107, 108]);
+  assert.deepEqual(after('<h1 ref="102_1">Refs</h1>\n<p ref="7_2">Write &lt;a ref="101_1"&gt; or ref=103_1 in a line</p>'), [100, 101, 103, 104, 105, 106], "words of the page are not refs");
 });
 
-test("both of the server's ways to a snapshot go on above the refs that the page shows", async (t) => {
+test("a server that was started again gives no page the numbers of the one before it", () => {
+  const { window, look } = open("<button>Cancel</button>");
+  const old = refOf(look(numbersOf(0.3).next()), "Cancel");
+  window.close();
+  // The same tab, on another page: the new server never saw the one before.
+  const later = open("<button>Pay 900</button>");
+  const pay = refOf(later.look(numbersOf(0.7).next()), "Pay 900");
+  assert.deepEqual(later.carries(old), [], `${old} was Cancel, and Pay 900 is ${pay}`);
+  assert.equal(later.carries(pay).length, 1);
+
+  assert.deepEqual([numbersOf(0).next(), numbersOf(1 - Number.EPSILON).next()], [100, 999], "short, wherever it begins");
+  assert.ok(new Set(Array.from({ length: 12 }, () => numbersOf().next())).size > 1);
+});
+
+test("both of the server's ways to a snapshot step over the numbers that a page shows", async (t) => {
   const s = await startSafari({ sites: { "https://app.example/": { title: "App", text: "Hello" } } });
   t.after(() => s.close());
   const { receipt } = JSON.parse((await s.call("safari_new_tab", { url: "https://app.example/" })).text);
-  const asked = () => s.safari.sent("snapshot").at(-1).payload.gen;
-  let shows = "41_1";
-  s.safari._snapshot = () => `<button ref="${shows}">Save</button>`;
-  await s.call("safari_snapshot", { receipt });
-  assert.ok(asked() < 41);
-  await s.call("safari_snapshot", { receipt });
-  assert.equal(asked(), 42);
-  shows = "57_1";
-  await s.call("safari_run_script", { receipt, steps: [{ action: "snapshot" }] });
-  assert.equal(asked(), 43);
-  await s.call("safari_snapshot", { receipt });
-  assert.equal(asked(), 58);
+  let shows = 0;
+  s.safari._snapshot = () => `<button ref="${shows}_1">Save</button>`;
+  const asked = async (tool, more) => {
+    await s.call(tool, { receipt, ...more });
+    return s.safari.sent("snapshot").at(-1).payload.gen;
+  };
+  const first = await asked("safari_snapshot");
+  shows = first + 2;
+  assert.equal(await asked("safari_snapshot"), first + 1);
+  assert.equal(await asked("safari_snapshot"), first + 3);
+  shows = first + 5;
+  assert.equal(await asked("safari_run_script", { steps: [{ action: "snapshot" }] }), first + 4);
+  assert.equal(await asked("safari_snapshot"), first + 6);
 });
 
 test("a snapshot by AppleScript and one by the extension give an element the same ref", async () => {

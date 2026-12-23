@@ -6471,24 +6471,31 @@ export async function savePDF({ path: pdfPath }) {
 // selectors. Much faster, no hallucination risk. An element keeps its ref while it is on the page and
 // in its row, here and through the extension alike (snapshot-refs.js).
 
-let _snapshotGen = 0;
+// Every server process begins somewhere else. If each began at 0, one that was started again would give a
+// new page the number of a page from before it, and a ref of that page, still in an agent's memory, would
+// press a button of the new one.
+let _snapshotGen = 100 + Math.floor(Math.random() * 900);
+const _numbersOfOthers = new Set();
 // getNextSnapshotGen is used by the MCP tool path (index.js) to reserve a gen for the extension.
 // If the extension fails and falls back to takeSnapshot(), takeSnapshot uses _snapshotGen directly
 // (which was already incremented by getNextSnapshotGen) — so no double-increment occurs.
-export function getNextSnapshotGen() { return _snapshotGen++; }
+export function getNextSnapshotGen() {
+  while (_numbersOfOthers.has(_snapshotGen)) _snapshotGen++;
+  return _snapshotGen++;
+}
 
-// A page keeps the number of the snapshot that first saw it. A page that another server process saw
-// first (this one was restarted since) can show a number this process has yet to give. The numbers
-// go on above it, or a later page would get the same refs.
-export function goOnAboveRefsOf(snapshot) {
+// A page keeps the number of the snapshot that first saw it. When another server process saw it first
+// (this one was started again since), it can show a number this process has yet to give. No other page
+// gets that one.
+export function stepOverRefsOf(snapshot) {
   for (const [, seen] of String(snapshot).matchAll(/(?:<[\w-]+ ref="|^\s*ref=)(\d{1,9})_/gm)) {
-    _snapshotGen = Math.max(_snapshotGen, Number(seen) + 1);
+    if (Number(seen) >= _snapshotGen) _numbersOfOthers.add(Number(seen));
   }
 }
 
 export async function takeSnapshot({ selector, _gen } = {}) {
   // Use provided gen (from tool path) or allocate a new one (direct call)
-  const gen = _gen != null ? _gen : _snapshotGen++;
+  const gen = _gen != null ? _gen : getNextSnapshotGen();
   const root = selector ? `document.querySelector('${escJsSingleQuote(selector)}')` : "document.body";
 
   const result = await runJS(
