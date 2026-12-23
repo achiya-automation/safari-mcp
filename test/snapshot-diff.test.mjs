@@ -1,17 +1,17 @@
 #!/usr/bin/env node
 /**
  * safari_snapshot diff:true returns only the lines that changed since that tab's previous
- * snapshot (idea from PR #201 by @fahadjibransheikh). An element keeps its ref, so a line whose
- * words are the same and whose ref is not is told too: a ref the agent knows may lead to other words
- * now. An extension from before that renumbers all refs, as another page does: then the words alone
- * are compared, and the first line says that the earlier refs are gone.
+ * snapshot (idea from PR #201 by @fahadjibransheikh). An element keeps its ref while it is in its row,
+ * so a line whose words are the same and whose ref is not is told too, and a button that has others
+ * like it is told with its row. An extension from before that renumbers all refs, as another page does:
+ * then the words alone are compared, and the first line says that the earlier refs are gone.
  *
  * Run:  node --test test/snapshot-diff.test.mjs
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { diffSnapshots, createSnapshotMemory } from "../snapshot-diff.js";
+import { diffSnapshots, findInSnapshot, createSnapshotMemory } from "../snapshot-diff.js";
 
 test("renumbered refs are no change; an added line keeps its fresh ref", () => {
   const before = '<h1>Inbox</h1>\n<button ref="4_1">Compose</button>\n<li><a ref="4_2" href="/m/1">Hello</a></li>';
@@ -60,6 +60,50 @@ test("elements the page made anew are told with their new ref, the first ten of 
   assert.equal(out[11], "~ … 20 more lines have the same words and a new ref: find shows it");
   // `ref=` in an address of the page is no ref of the snapshot: here not one ref is left.
   assert.match(diffSnapshots('<a ref="3_1" href="/?ref=home">x</a>', '<a ref="4_1" href="/?ref=home">x</a>'), /Earlier refs are gone/);
+});
+
+// A list, a table and cards as the extension writes them, one row for each name; `first` is the ref of the first one.
+const ROWS = {
+  list: (names, first) => `<body><h1>Team</h1>\n<ul>${names.map((name, i) => `<li>${name} <button ref="1_${first + i}">Delete</button></li>`).join("")}</ul><p>Bye</p></body>`,
+  table: (names, first) => `<main><h1>Team</h1>\n${names.map((name, i) => `${name} <button ref="1_${first + i}">Delete</button>`).join("\n")}\n</main>`,
+  cards: (names, first) => `<main><h1>Team</h1>\n${names.map((name, i) => `<h3>${name}</h3><p>Likes tea</p><button ref="1_${first + i}">Delete</button>`).join("\n")}\n</main>`,
+};
+const lineWith = (out, name) => out.split("\n").find((line) => line.includes(name));
+
+test("a button that has others like it is told with its row, by a diff and by find", () => {
+  for (const [shape, page] of Object.entries(ROWS)) {
+    const before = page(["Alice", "Bob", "Carol"], 1);
+    const sorted = diffSnapshots(before, page(["Carol", "Bob", "Alice"], 4));
+    assert.match(sorted, /^Changes since the previous snapshot \(0 added, 0 removed, 3 with a new ref\):/, shape);
+    for (const [name, ref] of [["Carol", "1_4"], ["Alice", "1_6"]]) assert.match(lineWith(sorted, name), new RegExp(`^~ .*${name}.*ref="${ref}">Delete`), shape);
+    const onTop = diffSnapshots(before, page(["Zoe", "Alice", "Bob", "Carol"], 4));
+    assert.match(onTop, /\(1 added, 0 removed, 3 with a new ref\)/, shape);
+    assert.match(lineWith(onTop, "Zoe"), /^\+ .*Zoe.*ref="1_4">Delete/, shape);
+    const gone = diffSnapshots(before, page(["Bob", "Carol"], 4));
+    assert.match(lineWith(gone, "Alice"), /^- .*Alice.*<button>Delete/, shape);
+    // A name leads to the buttons of its row, and a button to its name.
+    assert.match(findInSnapshot(before, "bob"), /^1 line contains "bob":\n.*Bob.*ref="1_2">Delete/, shape);
+    assert.match(findInSnapshot(before, "delete"), /^3 lines contain "delete":\n.*Alice.*1_1.*\n.*Bob.*1_2.*\n.*Carol.*1_3/, shape);
+  }
+  // What is there once is found alone, and so is a text beside no button.
+  const page = '<h1>Inbox</h1><button ref="1_1">Compose</button>\n<p>One</p><p>Two</p>';
+  assert.equal(findInSnapshot(page, "compose"), '1 line contains "compose":\n<button ref="1_1">Compose</button>');
+  assert.equal(findInSnapshot(page, "two"), '1 line contains "two":\n<p>Two</p>');
+});
+
+test("where the page writes no row, a new button is told beside the name that is new", () => {
+  // Name and button stand in boxes of their own: nothing in the text holds a row together.
+  const page = (names, first) => `<h1>Team</h1>\n${names.map((name, i) => `${name}\n<button ref="1_${first + i}">Delete</button>`).join("\n")}\nBye`;
+  const before = page(["Alice", "Bob"], 1);
+  const onTop = diffSnapshots(before, page(["Zoe", "Alice", "Bob"], 3));
+  assert.match(onTop, /\n\+ Zoe\n\+ <button ref="1_3">Delete<\/button>\n~ <button ref="1_4">/);
+  const between = diffSnapshots(before, page(["Alice", "Zoe", "Bob"], 3));
+  assert.match(between, /\n~ <button ref="1_3">Delete<\/button>\n\+ Zoe\n\+ <button ref="1_4">Delete<\/button>\n~ <button ref="1_5">/);
+});
+
+test("a page that made all its elements anew is still that page: their new refs are told", () => {
+  assert.equal(diffSnapshots('<a ref="3_1">x</a>\n<a ref="3_2">y</a>', '<a ref="3_3">x</a>\n<a ref="3_4">y</a>'),
+    'Changes since the previous snapshot (0 added, 0 removed, 2 with a new ref):\n~ <a ref="3_3">x</a>\n~ <a ref="3_4">y</a>');
 });
 
 test("removed lines past 50 are counted, not listed", () => {
