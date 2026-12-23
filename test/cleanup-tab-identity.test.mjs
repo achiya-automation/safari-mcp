@@ -260,6 +260,18 @@ test("a Safari that the person quits first, or at the same moment, is not opened
   assert.deepStrictEqual(together.called().slice(started), []);
 });
 
+test("an agent that closes its page after the person quit Safari does not open Safari again", async (t) => {
+  const s = await safariFor(t, { profile: "Automation" });
+  const receipt = await s.open("a");
+  s.quitSafari();
+  await sleep(1300); // its identity is read again after a second
+  const before = s.called().length;
+  const reply = await s.call("safari_close_tab", { receipt });
+  assert.deepStrictEqual([reply.text, reply.isError], ["Safari is closed, and that tab with it.", false]);
+  assert.deepStrictEqual(s.called().slice(before), []);
+  assert.match((await s.call("safari_close_tab", { receipt })).text, /^(?:Safari is closed|That tab was closed already)/);
+});
+
 test("a server that ends opens no page to wake an extension that sleeps, and says what may be open still", async (t) => {
   const s = await safariFor(t);
   for (const name of ["a", "b"]) await s.open(name);

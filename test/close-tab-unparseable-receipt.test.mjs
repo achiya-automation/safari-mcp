@@ -231,6 +231,7 @@ function setup(mode) {
     safari: fakeSafari(), SESSION_ID: "daemon", currentSessionId: () => "agent",
     process: { env: mode.profile ? { SAFARI_PROFILE: mode.profile } : {} },
     console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS,
+    _safariSessionHint: { closed: () => false },
     sendToExtension: (type, payload) => extension.send(type, payload),
     _evictOldestTab: async () => null, _evictionReport: () => ({}),
     _trackTab: own._trackTab, _untrackTab: own._untrackTab, _openedTabs: own._openedTabs,

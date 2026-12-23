@@ -320,6 +320,7 @@ function setup(mode) {
     ...lineStubs, safari, SESSION_ID: "daemon", currentSessionId: session, sessionCtx: { getStore: () => undefined },
     process: { env: mode.profile ? { SAFARI_PROFILE: mode.profile } : {} },
     console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS,
+    _safariSessionHint: { closed: () => false },
     sendToExtension: (type, payload) => extension.send(type, payload),
     _wakeWorker() {}, // the test itself brings the extension back
     _evictOldestTab: async () => null, _trackTab: own._trackTab, _untrackTab: own._untrackTab,

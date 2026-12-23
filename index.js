@@ -5245,6 +5245,8 @@ server.tool(
     const result = await _oneCloseAtATime(() => {
       closesCurrent = !token || token === _getActiveReceipt();
       marker = safari.getActiveTabMarker();
+      // Asking the extension would open Safari again, only to find that the tab is gone.
+      if (token && _safariSessionHint.closed()) return "Safari is closed, and that tab with it.";
       return extensionOrFallback(
         "close_tab",
         token ? { receipt: token } : {},

@@ -257,6 +257,7 @@ function loadServer(safari, sendToExtension) {
   const deps = {
     safari, sendToExtension, SESSION_ID: "daemon", currentSessionId: () => "s1", ACTS_ON_NO_TAB, toolName,
     process: { env: {} }, console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS,
+    _safariSessionHint: { closed: () => false },
     _evictOldestTab: async () => null, _trackTab: own._trackTab, _untrackTab: own._untrackTab,
     _openedTabs: own._openedTabs, _ownedTabURLs: own._ownedTabURLs, _addOwnedURL: own._addOwnedURL,
     _removeOwnedURL: own._removeOwnedURL, _markBlankTabOpened: own._markBlankTabOpened, _isURLOwned: own._isURLOwned,
