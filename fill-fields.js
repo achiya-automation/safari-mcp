@@ -18,7 +18,7 @@ import { isSensitiveField, maskValue } from "./sensitive-fields.js";
 export function plainText(text) {
   return String(text).normalize("NFKC").replace(/[\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, "")
     .replace(/[\u0660-\u0669\u06F0-\u06F9]/g, (digit) => digit.charCodeAt(0) & 15).replace(/\u066B/g, ".").replace(/\u066C/g, ",")
-    .replace(/\u2212/g, "-").replace(/\s+/g, " ").trim();
+    .replace(/\u2212/g, "-").replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/\s+/g, " ").trim();
 }
 
 /**
@@ -61,7 +61,7 @@ export function bareNumber(number) {
  * The day and the time that a text names: { days: ["2026-12-25"], time: "14:30", zone: "" }. There are two days when nobody
  * can tell the day from the month, as in 3/4/2026: first the one that begins with the day.
  */
-export function readWhen(text, languages) {
+export function readWhen(text, languages, year4) {
   const pad = (some) => String(some).padStart(2, "0");
   let rest = plainText(text).replace(/\u05D0\u05D7\u05D4["'\u05F4]+\u05E6/, "pm").replace(/\u05DC\u05E4\u05E0\u05D4["'\u05F4]+\u05E6/, "am");
   let time = "";
@@ -80,18 +80,20 @@ export function readWhen(text, languages) {
   };
   let days = [];
   const year = /^\D*(\d{4})\s?[-/.\u5E74\uB144]\s?(\d{1,2})\s?[-/.\u6708\uC6D4]\s?(\d{1,2})\D*$/.exec(rest);
-  const short = /^\D*(\d{1,2})\s?([-/.])\s?(\d{1,2})\s?\2\s?(\d{4})\D*$/.exec(rest);
+  const short = /^\D*(\d{1,2})\s?([-/.])\s?(\d{1,2})\s?\2\s?(\d{4}|\d{2})\D*$/.exec(rest);
   if (year) days = [day(year[1], year[2], year[3])];
   else if (short) {
-    const [, a, mark, b, y] = short;
+    const [, a, mark, b, y2] = short;
+    const y = y2.length < 4 ? year4 && `20${y2}` : y2;
+    if (!y) return { days: [], time, zone: (clock && clock[6]) || "" };
     /* With dots the day always comes first. */
     days = [day(y, b, a), day(y, a, b)].filter(Boolean).slice(0, mark === "." ? 1 : 2);
   } else {
     const numbers = rest.match(/\d+/g) || [];
-    const y = numbers.find((one) => one.length === 4);
+    const y = numbers.find((one) => one.length === 4) || (numbers.length === 1 && year4);
     const d = numbers.find((one) => one.length < 3);
     const months = new Set();
-    for (const word of (numbers.length === 2 && y && d && rest.toLowerCase().match(/\p{L}[\p{L}\p{M}]{2,}/gu)) || []) {
+    for (const word of ((numbers.length === 2 || (numbers.length === 1 && year4)) && y && d && rest.toLowerCase().match(/\p{L}[\p{L}\p{M}]{2,}/gu)) || []) {
       /* Hebrew writes "in December" as one word. */
       const own = [word, word.replace(/^\u05D1/, "")].filter((one) => one.length > 2);
       for (const language of languages) for (const beside of [undefined, "numeric"]) {
@@ -123,7 +125,11 @@ export function sameText(wanted, held, { password, phone, comma, languages, lett
   /* What begins with a zero is no amount but a phone number, a postcode or an ID. */
   const worth = /^\D*0\d/.test(asked) ? [] : readNumbers(wanted);
   const shows = readNumbers(held, true);
-  if (worth.length && shows.length) {
+  const [mineCoin, itsCoin] = [wanted, held].map((text) => /\p{Sc}/u.exec(plainText(text))?.[0] || /(?<!\p{L})[A-Z]{3}(?!\p{L})/u.exec(plainText(text))?.[0] || "");
+  const many = (text) => (/\d\s?(k|m|mio|mn|bn|b|tsd|mrd|thousand|million|billion|\u05D0\u05DC\u05E3|\u05DE\u05D9\u05DC\u05D9\u05D5\u05DF)(?!\p{L})/iu.exec(plainText(text)) || ["", ""])[1].toLowerCase();
+  if (worth.length && shows.length && many(wanted) !== many(held)) return "lost";
+  if (mineCoin && itsCoin && mineCoin !== itsCoin && mineCoin.length === itsCoin.length) return "lost";
+  if (worth.length && shows.length && !(letters && !readNumbers(held).length && !/^[^\p{L}]*\d[^\p{L}]*\p{Ll}{1,3}\.?$/u.test(plainText(held)))) {
     const mine = worth.length > 1 && comma ? 1 : 0;
     /* Two numbers with two readings each are read in one way: 1.200 did not stay what it was when it became 1,200. */
     const its = worth.length > 1 && shows.length > 1 ? [shows[mine]] : shows;
@@ -131,7 +137,8 @@ export function sameText(wanted, held, { password, phone, comma, languages, lett
   }
   if (asked.startsWith(now) && /\p{L}/u.test(asked.slice(now.length))) return "lost";
   if (asked.length < 40) {
-    const [when, then] = [wanted, held].map((text) => readWhen(text, languages));
+    const when = readWhen(wanted, languages);
+    const then = readWhen(held, languages, when.days[0] && when.days[0].slice(0, 4));
     const sameDay = when.days.length === then.days.length ? when.days[0] === then.days[0] : when.days.length === 1 && then.days.includes(when.days[0]);
     if ((when.days.length || when.time) && sameDay && when.time === then.time && when.zone === then.zone) return "shown";
   }
@@ -141,13 +148,14 @@ export function sameText(wanted, held, { password, phone, comma, languages, lett
   const bare = (text) => text.replace(/[^\p{L}\p{N}]/gu, "");
   const [a, b] = [bare(asked), bare(now)];
   /* Marks that the page has put in take nothing away. Marks that it has taken out do, but not from a number. */
-  if (!words && a === b && (a === asked.replace(/ /g, "") || (!asked.includes("@") && a.replace(/\D/g, "").length * 2 >= a.length))) return "shown";
-  if (phone || /^[+0]/.test(asked)) {
+  if (!words && a === b && (a === asked.replace(/ /g, "") || (!asked.includes("@") && !/[<>:]/.test(asked) && a.replace(/\D/g, "").length > 5 && a.replace(/\D/g, "").length * 2 >= a.length))) return "shown";
+  if (phone || /^\+/.test(asked) || (/^0[1-9]/.test(asked) && bare(now).replace(/^0+/, "").length > bare(asked).replace(/^0+/, "").length)) {
     /* The country in front of the number, or the zero that stands for it at home. */
     const [one, other] = [a, b].map((text) => text.replace(/^0+/, "")).sort((x, y) => x.length - y.length);
     if (/^\d{7,}$/.test(one) && /^\d+$/.test(other) && other.endsWith(one) && other.length - one.length < 4 &&
         (phone || a !== `0${b}`)) return "shown";
   }
+  if (!letters && /\p{L}/u.test(asked) && !/\d/.test(asked) && now.startsWith(asked) && /^ ?[,(]/.test(now.slice(asked.length))) return "shown";
   const site = (text) => text.replace(/^https?:\/\/|\/$/g, "");
   const around = site(now).split(site(asked));
   return !words && around.length === 2 && !/[\p{L}\p{N}]/u.test(around.join("")) ? "shown" : "lost";
@@ -230,7 +238,12 @@ export function fieldOf(selector) {
     return { no: `Not found: ${selector} is no CSS selector${id ? `. Such an id is written [id=${JSON.stringify(id)}]` : ""}` };
   }
   const found = bestOf(all);
-  if (!found) return { no: `Not found: ${selector}`, later: true, nowhere: true };
+  if (!found) {
+    /* What was meant for this page is not given to another site that has a frame in it: that takes a call of its own. */
+    const sites = everyMatch("iframe,frame").filter((one) => !one.contentDocument && isShown(one)).map((one) => { try { return new URL(one.src).host; } catch { return ""; } });
+    const there = Array.from(new Set(sites.filter(Boolean))).slice(0, 3).join(", ");
+    return { no: `Not found: ${selector}${there ? ` in this page. If it stands in the frame of ${there}, fill it there with safari_fill` : ""}`, later: true, nowhere: true };
+  }
   const el = fieldIn(found);
   /* A code editor catches the keys in a small field, and its text is not in there. */
   if (el && el.matches(".monaco-editor .inputarea, .CodeMirror > div > textarea, .ace_text-input")) {
@@ -404,7 +417,7 @@ export function textPlan(selector, wanted, { el, type, asked }) {
 
   /* A code in boxes for one character each. */
   let boxes = [el];
-  const most = /^(text|search|tel|url|email|password|)$/.test(type) ? Number(el.getAttribute("maxlength")) : 0;
+  const most = /^(text|search|tel|url|email|password|)$/.test(type) ? Math.max(0, Number(el.getAttribute("maxlength")) || 0) : 0;
   if (most && value.length > most) {
     const bare = /^\(?\d[\d ()/-]*\d$/.test(is) ? is.replace(/[ ()/-]/g, "") : is;
     const row = Array.from(el.getRootNode().querySelectorAll("input")).filter((one) => one.type === type && one.form === el.form && Number(one.getAttribute("maxlength")) === 1);
@@ -438,6 +451,11 @@ export function textPlan(selector, wanted, { el, type, asked }) {
     look() {
       const held = now();
       if (held === wanted) return "kept";
+      if (held && boxes.length === 1 && is.length > held.length && is.startsWith(held)) {
+        const row = Array.from(el.getRootNode().querySelectorAll("input")).filter((one) => one.type === type && one.form === el.form);
+        const after = row.slice(row.indexOf(el), row.indexOf(el) + is.length);
+        if (after.length === is.length && after.every((one, at) => one.value === is[at])) return "kept";
+      }
       if (number) return held && value && bareNumber(held) === bareNumber(value) ? "shown" : "lost";
       const minutes = (text) => text.replace(/(:\d\d):00(\.0+)?$/, "$1");
       if (moment || type === "color") return held && minutes(held) === minutes(value) ? "shown" : "lost";
@@ -546,15 +564,21 @@ export async function fillFields(fields, { run, editor, wait, last = "" }) {
   const waits = [300, 700];
   let sent = null;
   let anew = false;
+  let begun = false;
+  let gone = false;
+  /* What the page does by itself once it has the values: it sends a form, leaves, or switches a button off that was on. */
+  const watch = "if(!window.__mcpHears&&window.addEventListener){window.__mcpHears=true;window.addEventListener('submit',function(){window.__mcpGone=true;},true);if(window.navigation)navigation.addEventListener('navigate',function(event){if(!event.destination.sameDocument)window.__mcpGone=true;});}" +
+    "window.__mcpGone=false;window.__mcpOff=new WeakSet(everyMatch('button,input').filter(function(el){return el.disabled;}));";
   for (;;) {
     const asked = all.map(({ selector, value, state }) => ({
       selector, value, state: /^(no|done)$/.test(state) ? "done" : state && state !== "later" ? "set" : "",
     }));
     const ready = last && !all.some(({ state }) => !state || /^(no|later)$/.test(state));
     const wrote = all.some(({ state }) => state && !/^(no|later)$/.test(state));
-    const answer = await run(`(function(){${PAGE_FILL_JS}var told=fillPass(${JSON.stringify(asked)});${ready
-      ? `if(told.every(function(one){return /^(kept|shown|done)$/.test(one.state);})){${last}}` : ""}` +
-      "var anew=!document.__mcpFilled;document.__mcpFilled=true;return JSON.stringify({told:told,anew:anew});})()");
+    const answer = await run(`(function(){${PAGE_FILL_JS}${begun ? "" : watch}var told=fillPass(${JSON.stringify(asked)});${ready
+      ? `if(!window.__mcpGone&&told.every(function(one){return /^(kept|shown|done)$/.test(one.state);})){${last}}` : ""}` +
+      "var anew=!document.__mcpFilled;document.__mcpFilled=true;return JSON.stringify({told:told,anew:anew,gone:window.__mcpGone===true});})()");
+    begun = true;
     let said = null;
     try { said = JSON.parse(answer); } catch { /* the page left before it could answer */ }
     if (!said || !Array.isArray(said.told)) {
@@ -564,9 +588,10 @@ export async function fillFields(fields, { run, editor, wait, last = "" }) {
     said.told.forEach((one, i) => { if (one.state !== "done") Object.assign(all[i], { nowhere: false }, one); });
     sent = said.sent || null;
     if (wrote && said.anew) anew = true;
+    if (said.gone) { gone = true; if (last) break; }
 
-    // An editor has a way of its own. A field that no part of the page has may stand in a frame of another site.
-    const other = all.find(({ state, nowhere }) => state === "editor" || (nowhere && !waits.length));
+    // An editor has a way of its own.
+    const other = all.find(({ state }) => state === "editor");
     if (other) {
       const reply = String(await editor(other.selector, other.value));
       const took = /^(?:Filled|Emptied)\b/.test(reply);
@@ -576,11 +601,13 @@ export async function fillFields(fields, { run, editor, wait, last = "" }) {
       Object.assign(other, { state: took ? "done" : "no", nowhere: false });
       continue;
     }
-    if (all.some(({ state }) => state === "set")) continue;
+    /* A page that sends by itself begins to leave a moment after the writing. */
+    if (all.some(({ state }) => state === "set")) { if (last) await wait(20); continue; }
+    if (sent && sent.turned) break;
     if (!waits.length || !((sent && sent.off) || all.some(({ state }) => /^(later|lost|gone)$/.test(state)))) break;
     await wait(waits.shift());
   }
-  const went = all.every(({ state }) => state === "gone") ? "the filled fields are not on the page any more"
+  const went = gone && !sent ? "the page has sent the form by itself" : all.every(({ state }) => state === "gone") ? "the filled fields are not on the page any more"
     : anew && all.some(({ state }) => /^(lost|gone)$/.test(state)) ? "the page has loaded anew since they were filled"
       : all.every(({ emptied }) => emptied) ? "the page has emptied the fields again" : "";
   return { fields: all, sent, went };

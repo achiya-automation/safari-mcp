@@ -4517,9 +4517,13 @@ const _FIELDS_PARAM = z.array(z.object({
     .describe("Text; true or false for a check box; the words beside a radio button or of an option; a date as 2026-12-25"),
 })).describe("Fields to fill, in this order");
 // A rich text editor in a form is filled as safari_fill fills it, and so is a field in a frame of another site.
-const _fillerOfEditors = (args) => (selector, value) => extensionOrFallback(
-  "fill", { selector, value, ..._explicitReceipt(args) }, () => safari.fill({ selector, value })
-);
+const _fillerOfEditors = (args) => async (selector, value) => {
+  const said = await extensionOrFallback("fill", { selector, value, ..._explicitReceipt(args) }, () => safari.fill({ selector, value }));
+  // The extension of an earlier version writes the line breaks as text, and the editor shows one line.
+  if (!/\n./.test(value)) return said;
+  const lines = Number(await safari.runJSQuick(`(function(){var el=document.querySelector(${JSON.stringify(selector)});return el&&el.isContentEditable?String(el.innerText.split("\\n").filter(function(one){return one.trim();}).length):"0";})()`));
+  return lines === 1 && value.split("\n").filter((one) => one.trim()).length > 1 ? safari.fill({ selector, value }) : said;
+};
 // The gate around every tool keeps it (control.js).
 const _TASK_PARAM = z.string().optional().describe("What this is for, in a few plain words (at most 80 characters, no addresses or secrets): the person at the Mac sees it");
 

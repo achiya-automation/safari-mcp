@@ -7011,7 +7011,7 @@ export async function extractTables({ selector, limit = 10 }) {
         var head = table.tHead ? table.tHead.rows.length : 0;
         if (!head && rows[0] && rows[0].cells.length && [...rows[0].cells].every(function(cell){ return cell.tagName === 'TH'; })) head = 1;
         return {
-          index: ti, headers: rows.slice(0, head).flatMap(function(tr) { return [...tr.cells].map(words); }),
+          index: ti, headers: head ? lines(rows.slice(0, head)).reduce(function(all, line) { line.forEach(function(text, at) { if (!(at in all)) all[at] = ''; if (text && !all[at].endsWith(text)) all[at] = (all[at] + ' ' + text).trim(); }); return all; }, []) : rows.slice(0, head).flatMap(function(tr) { return [...tr.cells].map(words); }),
           rows: lines(rows.slice(0, head + 100)).slice(head),
           rowCount: rows.length - head
         };

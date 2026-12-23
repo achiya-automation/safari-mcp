@@ -162,11 +162,18 @@ const AGREES = "ok|okay|aceptar|\u05D0\u05D9\u05E9\u05D5\u05E8|\u0645\u0648\u062
 // To another site, or by something else than what was typed.
 const OTHER_SITES = "google|facebook|apple|microsoft|github|gitlab|linkedin|twitter|discord|slack|amazon|yahoo|sso|passkey|qr";
 
+// Of the words that leave: what only shows, fetches or gives. As the one button of a form they are what sends it.
+const OPENS = "show|view|preview|open|browse|attach|upload|download|resend|unsubscribe|report|copy|share|print|edit|more|help|afficher|mostrar|\u043F\u043E\u043A\u0430\u0437\u0430\u0442\u044C|\u05D4\u05E6\u05D2|\u05D4\u05E6\u05D2\u05EA";
+const OPENS_LAST = "anzeigen|hochladen|herunterladen|anh\u00E4ngen|kopieren|teilen|drucken|bearbeiten";
+const OPENS_ANYWHERE = "\u8868\u793A|\u663E\u793A|\u986F\u793A";
 const all = (place, side) => LANGUAGES[place].map((language) => language[side]).join("|");
 const [before, after] = ["(?:^|[^\\p{L}\\p{N}])", "(?![\\p{L}\\p{N}])"];
 const WORDS = {
   sends: new RegExp(`^(?:${all("first", "sends")})${after}|${before}(?:${all("last", "sends")})$|^(?:${all("anywhere", "sends")})|(?:${all("anywhere", "sends")})(?:\u3059\u308B)?$|^(?:${ALONE})$`, "u"),
   agrees: new RegExp(`^(?:${AGREES})$`, "u"),
+  opens: new RegExp(`^(?:${OPENS})${after}|${before}(?:${OPENS_LAST})$|^(?:${OPENS_ANYWHERE})|(?:${OPENS_ANYWHERE})(?:\u3059\u308B)?$`, "u"),
+  finds: new RegExp(`${before}(?:search|suche|buscar|rechercher|\u043F\u043E\u0438\u0441\u043A|\u05D7\u05D9\u05E4\u05D5\u05E9)${after}`, "u"),
+  sites: new RegExp(`${before}(?:${OTHER_SITES})`, "gu"),
   leaves: new RegExp(`^(?:${all("first", "leaves")})${after}|${before}(?:${all("last", "leaves")})$|${all("anywhere", "leaves")}`, "u"),
   other: new RegExp(`${before}(?:${all("first", "other")}|${all("last", "other")})${after}|${before}(?:${OTHER_SITES})|${all("anywhere", "other")}`, "u"),
 };
@@ -181,7 +188,8 @@ export function buttonMeans(text) {
   const words = said.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
   /* "Save and close" saves. */
   const first = words.split(/ (?:and|und|&) |\u3057\u3066/)[0];
-  if (WORDS.leaves.test(first)) return "leaves";
+  if (WORDS.leaves.test(first)) return WORDS.opens.test(first) ? "opens" : "leaves";
+  if (WORDS.finds.test(words) && !WORDS.other.test(words.replace(WORDS.sites, " "))) return "sends";
   if (WORDS.other.test(words)) return "";
   return WORDS.sends.test(first) ? "sends" : WORDS.agrees.test(first) ? "agrees" : "";
 }

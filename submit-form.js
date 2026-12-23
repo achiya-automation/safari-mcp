@@ -37,7 +37,7 @@ export function submitFields(selectors, named) {
     const parts = given ? inside(given) : [];
     const el = parts.length === 1 ? parts[0] : given;
     const name = el && told(buttonWords(el) ? el : given);
-    if (el && (isOff(el) || isOff(given))) return JSON.stringify({ no: `${name} is disabled`, off: true });
+    if (el && (isOff(el) || isOff(given))) return JSON.stringify({ no: `${name} is disabled`, off: true, turned: Boolean(el.disabled && window.__mcpOff && !window.__mcpOff.has(el)) });
     const clicked = el ? name : "no button: the form has none, so it was submitted as Enter would";
     /* The browser holds a form back while a field of it is not valid, and says so only to the eye. */
     let field = null;
@@ -54,7 +54,15 @@ export function submitFields(selectors, named) {
   const typed = (el) => el.tagName === "TEXTAREA" || el.isContentEditable || (el.tagName === "INPUT" && types.test(el.type));
   if (named) {
     let el;
-    try { el = oneMatch(named); } catch { return no(`the submitSelector ${named} is no CSS selector`); }
+    let group;
+    try { group = everyMatch(named).filter(isShown); } catch { return no(`the submitSelector ${named} is no CSS selector`); }
+    if (group.length > 1) {
+      const field = selectors.map(oneMatch).filter(Boolean).pop();
+      const mine = field ? group.filter((one) => formOf(one) && formOf(one) === formOf(field)) : [];
+      if (mine.length !== 1) return no(`the submitSelector ${named} fits more than one: ${list(mine.length ? mine : group)}`);
+      group = mine;
+    }
+    el = group[0] || oneMatch(named);
     if (!el) return no(`nothing on the page matches the submitSelector ${named}`);
     if (typed(el)) return no(`the submitSelector ${named} is a field and no button`);
     const parts = inside(el);
@@ -80,7 +88,7 @@ export function submitFields(selectors, named) {
     if (!meant.has(el)) {
       const text = el.tagName === "INPUT" ? el.value : written(el);
       const all = (/\p{L}/u.test(text) ? [text] : [buttonWords(el), el.textContent]).map(buttonMeans);
-      meant.set(el, ["leaves", "sends", "agrees"].find((one) => all.includes(one)) || "");
+      meant.set(el, ["leaves", "opens", "sends", "agrees"].find((one) => all.includes(one)) || "");
     }
     return meant.get(el);
   };
@@ -113,6 +121,8 @@ export function submitFields(selectors, named) {
 
   const form = formOf(last);
   const sent = fields.filter((field) => formOf(field) === form);
+  const rest = selectors.filter((selector) => { const field = oneMatch(selector); return field && formOf(field) !== form && !(form && !formOf(field)); });
+  if (rest.length) return no(`the fields stand in more than one form, and a button sends only its own: ${rest.join(", ")} ${rest.length > 1 ? "are" : "is"} not in the form of the last one`);
   const holds = (box, node) => { while (node && node !== box) node = up(node); return Boolean(node); };
   /* The boxes around all of these fields, from the nearest one up to the form. Without a form a dialog ends them, also one
      that only its class calls so, and else a part of the page. */
@@ -142,7 +152,7 @@ export function submitFields(selectors, named) {
         (el.tagName === "BUTTON" || isSubmit(el) || (el.tagName === "INPUT" && el.type === "button") || el.getAttribute("role") === "button" ||
           /-(button|btn)$/.test(el.localName) || (el.tagName === "A" && /^javascript:/i.test(el.getAttribute("href")))) &&
         !el.matches('[type="reset"],[aria-expanded],[aria-haspopup],[aria-pressed],[aria-checked],[aria-selected]') &&
-        formOf(el) === form && means(el) !== "leaves" && isShown(el))));
+        formOf(el) === form && !/^(leaves|opens)$/.test(means(el)) && isShown(el))));
     }
     return pools.get(root).filter((el) => box.contains(el));
   };
@@ -160,7 +170,10 @@ export function submitFields(selectors, named) {
       if (sure.length === 1 && (!page || near.length === 1)) return press(sure[0], form);
       if (sure.length > 1) return none(`${where}, and more than one button near them could send them`, sure);
     }
-    if (!met.length) return no(`${where}, and no button near them looks like the one that sends them`);
+    if (!met.length) {
+      const out = inmost(Array.from((boxes[boxes.length - 1] || document).querySelectorAll('button,[role="button"],input[type="button"]'))).filter((el) => isShown(el) && formOf(el) === form && below(el));
+      return no(`${where}, and no button near them looks like the one that sends them${out.length ? `. There ${out.length > 1 ? "are" : "is"} only ${list(out)}` : ""}`);
+    }
     if (met.some(below)) return none(`${where}, and it is not certain that a button near them sends them`, met);
     return no(`${where}, and the only button${met.length > 1 ? "s near them stand" : " near them stands"} above them: ${list(met)}`);
   };
@@ -175,20 +188,31 @@ export function submitFields(selectors, named) {
   }
   const all = inmost(Array.from(form.getRootNode().querySelectorAll('button,input,[type="submit"]')).filter((el) => isSubmit(el) && formOf(el) === form));
   const own = all.filter(isShown);
-  const wide = Boolean(form.querySelector('main,nav,header,footer,[role="main"],[role="navigation"],[role="banner"],[name="__VIEWSTATE"],[name="__EVENTTARGET"]'));
-  /* Enter presses a hidden one as well. */
-  if (all.length && !own.length && !wide) return press(all[0], form);
-  const stay = own.filter((el) => means(el) !== "leaves");
+  const wide = Boolean(form.querySelector('main,nav,header,footer,[role="main"],[role="navigation"],[role="banner"],[name="__VIEWSTATE"],[name="__EVENTTARGET"],[name="javax.faces.ViewState"],[name="jakarta.faces.ViewState"]'));
+  /* Enter presses a hidden one as well. One in a box that is hidden waits for a later step, or for an answer: there what
+     stands on the page is asked. */
+  if (all.length && !own.length && !wide) {
+    if (means(all[0]) !== "leaves" && (styleOf(all[0]).display === "none" || !could(form).length)) return press(all[0], form);
+    return could(form).length ? nearest("nobody sees the form's submit button now") : no(`the form has no other submit button than ${list(all)}, which nobody sees now`);
+  }
+  const stay = own.filter((el) => means(el) !== "leaves" && (own.length === 1 || means(el) !== "opens"));
+  if (own.length && !stay.length && could(form).length) return nearest(`the form has no other submit button than ${list(own)}`);
   if (own.length && !stay.length) return no(`the form has no other button to send it than ${list(own)}`);
-  if (own.length === 1 && !wide) return press(own[0], form);
+  if (own.length === 1 && !wide && (sends(own[0]) || !foreign(own[0]) || !could(form).some((el) => el !== own[0] && below(el)))) return press(own[0], form);
   const free = stay.filter((el) => !foreign(el) && (!wide || below(el) || sends(el)));
   const pool = free.some(below) ? free.filter(below) : free;
-  if (pool.length === 1) return press(pool[0], form);
+  if (pool.length === 1 && (!wide || sends(pool[0]))) return press(pool[0], form);
+  if (pool.length === 1) return no(`one form is around the whole page, and it is not certain that its button there sends the fields: ${list(pool)}`);
   if (pool.length) {
     const near = boxes.map((box) => pool.filter((el) => holds(box, el))).find((group) => group.length) || pool;
     const sure = near.filter((el) => sends(el) && forAll(el));
     /* The first one is what Enter presses. */
-    if (near.length === 1 || sure[0] === near[0] || sure.length === 1) return press(near.length === 1 ? near[0] : sure[0], form);
+    const lone = near.length === 1 && near[0];
+    const others2 = pool.filter((el) => sends(el) && el !== lone);
+    if (lone && sends(lone)) return press(lone, form);
+    if (lone && others2.length === 1) return press(others2[0], form);
+    if (lone) return none("the form has more than one button that sends it", pool);
+    if (!lone && (sure[0] === near[0] || sure.length === 1)) return press(sure[0], form);
     return none("the form has more than one button that sends it", near);
   }
   if (all.length) return nearest("no submit button of the form stands with the fields");
