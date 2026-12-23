@@ -167,7 +167,8 @@ function mcpHand(order) {
     if (query) {
       // The page may have copied the mark of a ref to another element since the snapshot, or dropped it. Its book of refs
       // (snapshot-refs.js) sets that right first, and hears this event in every world.
-      try { document.dispatchEvent(new InputEvent("__mcp_ref", { data: query, cancelable: true })); } catch (_) {} // the page's own InputEvent can be no event
+      // The page's own InputEvent can be no event. (No comment behind code here: AppleScript gets this file in one line.)
+      try { document.dispatchEvent(new InputEvent("__mcp_ref", { data: query, cancelable: true })); } catch (_) {}
       try { return firstShown(query); } catch (_) { return null; }
     }
     if (text) return byWords(plain(text));

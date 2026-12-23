@@ -632,7 +632,7 @@ function handleClick(payload) {
 }
 
 // The agent's pointer asks these (presence.js), to arrive where the click will.
-let atPoint = null; // what stands at the point of the window that the last target named, and that point
+var atPoint = null; // what stands at the point of the window that the last target named, and that point
 function clickTarget(target) {
   const { el } = mcpHand({ ...target, do: "find" });
   atPoint = el && !target.ref && !target.selector && !target.text ? [el, new DOMRect(target.x, target.y)] : null;
