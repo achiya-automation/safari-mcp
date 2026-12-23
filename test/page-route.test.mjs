@@ -303,6 +303,11 @@ test("a script that may have run is never run again; one that only reads may be"
   const lost = () => Object.assign(new Error("Extension timeout"), { dispatched: true });
   await assert.rejects(routing({ replies: [lost()], allowed: true }).call("set_cookie"), /safari_set_cookie: Extension timeout/);
   assert.equal((await routing({ replies: [lost()], allowed: true }).call("extract_meta")).content[0].text, "AppleScript ran document.title");
+  // The page keeps the script in line and runs it when it frees up; AppleScript would fill, and send, a second time.
+  for (const op of ["fill_form", "fill_and_submit"]) for (const profile of [true, false]) {
+    const busy = new Error("execInTab failed: (the page is not answering)");
+    await assert.rejects(routing({ profile, replies: [busy], allowed: true }).call(op), { message: `safari_${op}: ${busy.message}` });
+  }
 });
 
 test("what the person does not allow, or has stopped, is not done another way", async () => {
