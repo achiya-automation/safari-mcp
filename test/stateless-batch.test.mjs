@@ -216,7 +216,7 @@ test("receipt resolution rejects forged, cross-origin, stale, and changed-tab-id
       "_persistOwnedTabs",
       "_withReceiptMutationLock",
       "_ensureBrowserSessionEpoch",
-      `${source}; return _resolveReceiptTab;`
+      `const _missedReceipts = new Map(); ${source}; return _resolveReceiptTab;`
     )(
       receiptByToken,
       tokenByTabId,
@@ -297,7 +297,7 @@ test("receipt rotation is durable before publication and rolls back on persisten
     "_persistOwnedTabs",
     "_withReceiptMutationLock",
     "_ensureBrowserSessionEpoch",
-    `${source}; return _issueTabReceipt;`
+    `const _pageOfTab = new Map(); ${source}; return _issueTabReceipt;`
   )(
     (url) => new URL(url).origin,
     async (url) => `digest:${url}`,
@@ -350,7 +350,7 @@ test("receipt rotation is globally serialized across failed and successful persi
     "_receiptByToken",
     "_persistOwnedTabs",
     "_ensureBrowserSessionEpoch",
-    `${lockSource}\n${issueSource}; return _issueTabReceipt;`
+    `const _pageOfTab = new Map();\n${lockSource}\n${issueSource}; return _issueTabReceipt;`
   )(
     Promise.resolve(),
     (url) => new URL(url).origin,
@@ -396,7 +396,7 @@ test("receipt rotation prevents an older successful write from landing after a n
   const issue = Function(
     "_receiptMutationTail", "_receiptOrigin", "_digestTabUrl", "_mintMcpTabMarker",
     "_tokenByTabId", "_receiptByToken", "_persistOwnedTabs", "_ensureBrowserSessionEpoch",
-    `${lockSource}\n${issueSource}; return _issueTabReceipt;`
+    `const _pageOfTab = new Map();\n${lockSource}\n${issueSource}; return _issueTabReceipt;`
   )(
     Promise.resolve(),
     (url) => new URL(url).origin,
@@ -624,6 +624,7 @@ test("a session epoch generation change prevents stale hydration from repopulati
     const _sessionOwnedTabs = new Map();
     const _receiptByToken = new Map();
     const _tokenByTabId = new Map();
+    let _missedReceipts = new Map();
     const _ensureBrowserSessionEpoch = async () => _browserSessionEpoch;
     const _digestTabUrl = async (url) => "digest:" + url;
     const _isValidReceiptRecord = () => true;
@@ -688,6 +689,7 @@ test("worker hydration retries after live-tab or durable-storage read failures",
     const _sessionOwnedTabs = new Map();
     const _receiptByToken = new Map();
     const _tokenByTabId = new Map();
+    let _missedReceipts = new Map();
     const _ensureBrowserSessionEpoch = async () => browserEpoch;
     const _digestTabUrl = async (url) => "digest:" + url;
     const _isValidReceiptRecord = () => false;

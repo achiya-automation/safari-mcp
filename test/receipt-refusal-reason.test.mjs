@@ -66,7 +66,7 @@ function resolver({ records = [record()], tabs = [], owned = [] } = {}) {
   return Function(
     "_receiptByToken", "_tokenByTabId", "browser", "_digestTabUrl", "_isTabOwnedByAnySession",
     "_persistOwnedTabs", "_withReceiptMutationLock", "_ensureBrowserSessionEpoch",
-    `${validSource}\n${originSource}\n${resolveSource}\nreturn _resolveReceiptTab;`
+    `const _missedReceipts = new Map();\n${validSource}\n${originSource}\n${resolveSource}\nreturn _resolveReceiptTab;`
   )(
     receiptByToken,
     tokenByTabId,

@@ -823,6 +823,7 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     _watchTabs();
     return _hydrateOwnedTabs().catch(() => {}).then(async () => {
       const owned = _tokenByTabId.has(tabId) || [..._sessionOwnedTabs.values()].some((ids) => ids.has(tabId));
+      if (owned) _notePage(tabId, sender.documentId);
       if (owned) await _bringPageScript(tabId, sender.url || sender.tab.url).catch(() => {});
       return { owned };
     });
@@ -4024,8 +4025,10 @@ const _BROWSER_SESSION_EPOCH_KEY = "mcpBrowserSessionEpochV1";
 const _ENVELOPE_WRITER = _bridgeWorkerId.slice(0, 8);
 // Receipts are bearer capabilities stored entirely out of band. They are never added
 // to a live page URL: doing so corrupts signed queries and application hash routers.
-const _receiptByToken = new Map(); // token → { tabId, windowId, receiptOrigin, identityDigest, issuedAt }
+const _receiptByToken = new Map(); // token → { tabId, windowId, receiptOrigin, identityDigest, documentId, issuedAt }
 const _tokenByTabId = new Map(); // concrete live tab id → token
+const _pageOfTab = new Map(); // tab id → Safari's name for the page in it (_notePage)
+let _missedReceipts = new Map(); // token → a record whose page has not said yet in which tab it is (_findAgain)
 let _receiptMutationTail = Promise.resolve(); // serialize every mutation covered by the full persisted envelope
 let _ownedTabsHydrated = false;
 let _ownedTabsEpoch = ""; // the browser session the maps above were last read under
@@ -4083,6 +4086,63 @@ function _resolveHydratedReceiptTab(liveTabsById, claimedTabIds, record, browser
   if (Number(record.windowId) !== Number(direct.windowId)) return null;
   if (claimedTabIds.has(direct.id)) return null;
   return direct;
+}
+
+// ---- When the extension is started anew ----
+// After an update of the app, or when the person switches the extension off and on, every tab and every window has another
+// number, and no receipt finds its tab by it. The pages stay as they were. Safari's own name for a page (documentId, a random
+// one for each page, which no website sees) stands beside the receipt, and that is the proof. A tab whose page gives another
+// name, or none, is not taken.
+
+/** Keeps which page is in an agent's tab. It is written once for each page, with whatever else is written until then. */
+function _notePage(tabId, documentId) {
+  if (!documentId) return; // an older Safari
+  _pageOfTab.set(tabId, documentId);
+  const record = _receiptByToken.get(_tokenByTabId.get(tabId));
+  if (!record || record.documentId === documentId) return;
+  record.documentId = documentId;
+  _persistSoon();
+}
+let _persistTimer = null;
+function _persistSoon() {
+  _persistTimer ??= setTimeout(() => _withReceiptMutationLock(() => _persistTimer && _persistOwnedTabs()).catch(() => {}), 300);
+}
+
+/**
+ * Looks for the tabs of _missedReceipts among `tabs`. It asks the pages that show the address of one of them, and then the
+ * others in the windows where one was found, because an address can change while this script sleeps. A page behind others
+ * can take long to answer on a busy Mac. It is taken when it does, and its receipt is kept until then.
+ */
+const _PAGES_SAY_MS = 3000; // for so long everybody waits
+const _PAGE_SAYS_LATE_MS = 8000; // and for so long a command for a page that has not answered then
+const _MAX_LOOKS = 10;
+async function _findAgain(tabs, digests) {
+  const missed = _missedReceipts; // the next reading of the storage makes another one
+  const asked = new Set();
+  const windows = new Set();
+  let open = 1;
+  const answered = () => { if (!--open) missed.clear(); }; // every page has: the tabs of what is left are closed
+  const ask = (some) => Promise.race([sleep(_PAGES_SAY_MS), Promise.all(some.map(async (tab) => {
+    asked.add(tab);
+    open++;
+    const [page] = await browser.scripting.executeScript({ target: { tabId: tab.id }, func: () => 0 }).catch(() => []);
+    if (!page) return; // Safari lets nobody in just now
+    const record = [...missed.values()].find((one) => one.documentId === page.documentId);
+    if (record && missed === _missedReceipts && !_tokenByTabId.has(tab.id)) {
+      windows.add(tab.windowId);
+      missed.delete(record.token);
+      const { owners, looks, ...rest } = record;
+      _receiptByToken.set(record.token, { ...rest, tabId: tab.id, windowId: tab.windowId, identityDigest: digests.get(tab.id) });
+      _tokenByTabId.set(tab.id, record.token);
+      for (const sid of owners) _sessionOwnedTabs.set(sid, (_sessionOwnedTabs.get(sid) || new Set()).add(tab.id));
+      _persistSoon();
+    }
+    answered();
+  }))]);
+  const shown = new Set([...missed.values()].map((record) => record.identityDigest));
+  await ask(tabs.filter((tab) => shown.has(digests.get(tab.id))));
+  if (missed.size) await ask(tabs.filter((tab) => windows.has(tab.windowId) && !asked.has(tab)));
+  if (tabs.every((tab) => tab.url)) answered(); // one without an address may be on a website that the person has not allowed yet
 }
 
 function _withBrowserEpochStorageLock(operation) {
@@ -4316,6 +4376,7 @@ async function _hydrateOwnedTabs() {
     const recoveredReceipts = new Map();
     const recoveredTokens = new Map();
     const recoveredOwners = new Map();
+    const missed = new Map();
 
     for (const storedRecord of records) {
       const token = String(storedRecord?.token || "");
@@ -4326,6 +4387,7 @@ async function _hydrateOwnedTabs() {
         browserEpoch: String(storedRecord?.browserEpoch || ""),
         receiptOrigin: String(storedRecord?.receiptOrigin || ""),
         identityDigest: String(storedRecord?.identityDigest || ""),
+        documentId: String(storedRecord?.documentId || ""),
         issuedAt: Number(storedRecord?.issuedAt) || Date.now(),
       };
       if (!_isValidReceiptRecord(token, record)) continue;
@@ -4333,7 +4395,13 @@ async function _hydrateOwnedTabs() {
       const resolved = _resolveHydratedReceiptTab(
         liveTabsById, claimedTabIds, record, browserEpoch
       );
-      if (!resolved) continue;
+      if (!resolved) {
+        const looks = (Number(storedRecord.looks) || 0) + 1; // a page that never answers is not waited for each time
+        if (!record.documentId || record.browserEpoch !== browserEpoch || looks > _MAX_LOOKS) continue;
+        const owners = storedRecord.owners || [...storedOwners].filter(([, ids]) => ids.has(record.tabId)).map(([sid]) => sid);
+        missed.set(token, { ...record, owners, looks });
+        continue;
+      }
 
       const oldTabId = record.tabId;
       record.tabId = resolved.id;
@@ -4374,6 +4442,12 @@ async function _hydrateOwnedTabs() {
     for (const [token, record] of recoveredReceipts) _receiptByToken.set(token, record);
     for (const [tabId, token] of recoveredTokens) _tokenByTabId.set(tabId, token);
     for (const [sid, restored] of recoveredOwners) _sessionOwnedTabs.set(sid, restored);
+    _missedReceipts = missed;
+    if (missed.size) {
+      await _findAgain(liveTabs.filter((tab) => !claimedTabIds.has(tab.id)), liveDigests);
+      if (missed.size) _persistSoon();
+      if (generation !== _browserEpochGeneration) throw new Error("Browser session changed during tab ownership recovery");
+    }
     _recoverSessionWindowsFromOwnedTabs(liveTabsById);
     _ownedTabsHydrated = true;
     _ownedTabsEpoch = browserEpoch;
@@ -4396,6 +4470,8 @@ function _mayPersistOwnership(requireDurableReceipt) {
 }
 
 async function _persistOwnedTabs(requireDurableReceipt = false) {
+  clearTimeout(_persistTimer);
+  _persistTimer = null;
   if (!_mayPersistOwnership(requireDurableReceipt)) {
     if (requireDurableReceipt) {
       throw new Error("Could not persist tab receipt: this worker no longer holds the bridge lease");
@@ -4411,7 +4487,7 @@ async function _persistOwnedTabs(requireDurableReceipt = false) {
     browserEpoch,
     writer: _ENVELOPE_WRITER,
     at: Date.now(),
-    records: [..._receiptByToken.values()].map((record) => ({ ...record })),
+    records: [..._receiptByToken.values(), ..._missedReceipts.values()].map((record) => ({ ...record })),
   };
 
   return _withBrowserEpochStorageLock(async () => {
@@ -4483,6 +4559,7 @@ async function _issueTabReceipt(tab, options = {}) {
       browserEpoch,
       receiptOrigin,
       identityDigest,
+      documentId: _pageOfTab.get(tabId) || oldRecord?.documentId || "",
       issuedAt: Date.now(),
     };
     if (oldToken) _receiptByToken.delete(oldToken);
@@ -4568,8 +4645,15 @@ async function _refreshAllReceiptIdentities() {
 // advice for an origin change to anything that says "not valid for this origin" — so a
 // receipt this worker had simply never seen was told to rotate a tab that never moved.
 async function _resolveReceiptTab(token, { allowOriginChange = false } = {}) {
+  const normalized = String(token || "");
+  if (_missedReceipts.has(normalized)) { // outside the lock, so nobody else waits for this page
+    const end = Date.now() + _PAGE_SAYS_LATE_MS;
+    while (_missedReceipts.has(normalized) && Date.now() < end) await sleep(100);
+  }
   return _withReceiptMutationLock(async () => {
-    const normalized = String(token || "");
+    if (_missedReceipts.has(normalized)) {
+      throw new Error("Tab safety: nothing ran. The Safari extension was started again, and the page of that receipt has not answered since, so it is not known which tab it is in. Repeat the call in a moment.");
+    }
     if (!_receiptByToken.has(normalized) && /^[A-Za-z0-9_-]{24,}$/.test(normalized)) {
       // Another worker instance may have minted it after this one hydrated: read the
       // shared envelope again before refusing (#143). Every mutation persists before it
@@ -4752,6 +4836,7 @@ function _watchTabs() {
 
 function _onTabRemoved(tabId) {
   _hadPage.delete(tabId);
+  _pageOfTab.delete(tabId);
   _shutTabs.delete(tabId);
   _statusSeen.delete(tabId);
   _ownPages.delete(tabId);
@@ -6661,6 +6746,7 @@ const _isKnownAsSafarisOwn = (tab) => tab.status === "complete" && _ownPages.get
 async function _look(tabId) {
   try {
     const [first] = await _withInjectionDeadline(browser.scripting.executeScript({ target: { tabId }, func: _lookAtPage }));
+    _notePage(tabId, first?.documentId); // also a page that Safari kept and shows again, which asks nothing by itself
     return first?.result || (_REFUSED.test(first?.error || "") ? false : null);
   } catch (error) {
     return _REFUSED.test(error?.message || "") ? false : null;

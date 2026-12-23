@@ -81,7 +81,8 @@ function makeExtension() {
     "_persistOwnedTabs", "_withReceiptMutationLock", "_ensureBrowserSessionEpoch", "_mintMcpTabMarker",
     "_setSessionTab", "_adoptWindowForSession", "_windowForSession", "_windowQuery", "getTargetTab",
     "_getReceiptTargetTab", "_hydrateOwnedTabs", "_extractMcpTabMarker", "_DEFAULT_SESSION",
-    `${extensionParts}
+    `const _pageOfTab = new Map(), _missedReceipts = new Map(); // nothing was started anew
+    ${extensionParts}
     return {
       _issueTabReceipt, _addOwnedTab,
       async handleCommand(type, payload, ran) {

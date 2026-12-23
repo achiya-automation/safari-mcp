@@ -196,6 +196,7 @@ function persistHarness(flags) {
     let _browserEpochStorageTail = Promise.resolve();
     const _sessionOwnedTabs = new Map([["s", new Set([7])]]);
     const _receiptByToken = new Map([["t".repeat(32), { token: "t".repeat(32), tabId: 7 }]]);
+    let _persistTimer = null; const _missedReceipts = new Map();
     async function _ensureBrowserSessionEpoch() { return _browserSessionEpoch; }
     ${fnSource("_withBrowserEpochStorageLock")}
     ${fnSource("_mayPersistOwnership")}
@@ -253,6 +254,7 @@ function resolver({ envelopeHas }) {
     "use strict";
     let _ownedTabsHydrated = true;
     let _ownedTabsHydrationPromise = null;
+    const _missedReceipts = new Map();
     ${fnSource("_isValidReceiptRecord")}
     ${fnSource("_resolveReceiptTab")}
     return _resolveReceiptTab;`;

@@ -171,7 +171,8 @@ function makeExtension() {
     "_isTabOwnedBySession", "_addOwnedTab", "_sessionOwnedTabs", "_getSessionCache", "_setSessionTab",
     "_adoptWindowForSession", "_windowForSession", "getTargetTab", "_hydrateOwnedTabs",
     "_extractMcpTabMarker", "_DEFAULT_SESSION", "_pageArrives", "_LINK_WAIT_MS", "_GAVE_NO_PAGE",
-    `${extensionParts}
+    `const _pageOfTab = new Map(), _missedReceipts = new Map(); // nothing was started anew
+    ${extensionParts}
     return {
       _issueTabReceipt,
       async handleCommand(type, payload, pageCommand) {

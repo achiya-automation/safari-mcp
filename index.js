@@ -278,7 +278,8 @@ async function _closeTrackedTab(info) {
           }
         } catch {}
       }
-      return msg.includes("Tab safety:") ? "lost" : "failed";
+      // One that "has not answered since" the extension was started again is found as soon as it does.
+      return msg.includes("Tab safety:") && !msg.includes("has not answered since") ? "lost" : "failed";
     }
   }
   // Opened through AppleScript: prove it by its marker, in the script that closes it. Never by

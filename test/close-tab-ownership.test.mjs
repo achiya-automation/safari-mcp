@@ -59,7 +59,7 @@ function makeReceiptResolver({ records = new Map(), tabs = [] } = {}) {
     "_receiptOrigin",
     "_withReceiptMutationLock",
     "_ensureBrowserSessionEpoch",
-    `"use strict"; return (${resolveReceiptSource});`
+    `"use strict"; const _missedReceipts = new Map(); return (${resolveReceiptSource});`
   )(
     records,
     (token, record) => !!record && record.token === token,

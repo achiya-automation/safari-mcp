@@ -110,7 +110,7 @@ function makeProfile(userUrls = []) {
     "_persistOwnedTabs", "_withReceiptMutationLock", "_ensureBrowserSessionEpoch",
     "_isTabOwnedBySession", "_addOwnedTab", "_removeOwnedTab",
     "_windowForSession", "_windowQuery", "_safeTabUrl",
-    `${extensionSource}\nreturn { _resolveReceiptTab, _closeTabForSession };`
+    `const _missedReceipts = new Map();\n${extensionSource}\nreturn { _resolveReceiptTab, _closeTabForSession };`
   )(
     browser, receipts, tokenByTab, async (url) => digest(url), anyOwner,
     async () => {}, (operation) => operation(), async () => EPOCH,
@@ -338,6 +338,13 @@ test("a close that fails keeps the tab counted and closes the next oldest instea
   assert.equal(evicted?.url, q2.url, "the report names the tab that actually closed");
   assert.ok(p.urls().includes(q1.url) && !p.urls().includes(q2.url));
   assert.equal(own._openedTabs.has(q1.receipt), true, "q1 may still be open: it stays counted");
+});
+
+test("a tab whose page has not answered since the extension was started again stays on the list, and a tab nobody knows leaves it", async () => {
+  const refusal = background.match(/"(Tab safety: nothing ran\. The Safari extension was started again[^"]*)"/)[1];
+  const close = (says) => makeServer({ send: async () => { throw new Error(says); } })._closeTrackedTab({ receipt: "r".repeat(36), sessionId: SESSION });
+  assert.equal(await close(refusal), "failed", "it is closed later");
+  assert.equal(await close("Tab safety: this extension has no record of that receipt"), "lost");
 });
 
 test("below the cap nothing is closed", async () => {
