@@ -117,6 +117,50 @@ describe("the line to Safari", TOGETHER, () => {
       }
     });
 
+    test("a tab that opens after its call had ended is closed again, unless the agent found it and works in it", async (t) => {
+      const { server, worker } = await ready(t);
+      const agent = await server.agent();
+      const late = async (n) => {
+        const opening = agent("safari_new_tab", { url: "https://example.com/" });
+        const command = await worker.take();
+        const { isError, text } = await opening;
+        assert.equal(isError, true);
+        assert.match(text, /The Safari extension took the new tab and did not answer within 3\d s\. If the tab still opens, it is closed again\. Repeat this call\./);
+        await worker.connect(); // it was silent for so long that it lost its place
+        return { command, tab: opened(command, n) };
+      };
+
+      const first = await late(1);
+      assert.equal((await worker.answer(first.command, first.tab)).code, 200);
+      const close = await worker.take();
+      assert.deepEqual([close.type, close.payload.receipt, close.payload.sessionId], ["close_tab", first.tab.receipt, first.command.payload.sessionId]);
+      await worker.answer(close, "Tab closed");
+      await server.until("the line in the log", () => /A tab opened after its call had ended: closed it again/.test(server.log()));
+      assert.equal((await worker.answer(first.command, first.tab)).code, 409, "once");
+
+      const second = await late(2);
+      const reading = agent("safari_read_page", { receipt: second.tab.receipt });
+      await worker.answer(await worker.take(), JSON.stringify({ title: "Example", url: "https://example.com/", text: "Hello" }));
+      assert.equal((await reading).isError, false);
+      assert.equal((await worker.answer(second.command, second.tab)).code, 200);
+      assert.equal((await worker.poll()).code, 204, "nothing closes it");
+    });
+
+    test("a tab whose client took its call back is closed as soon as it is there", async (t) => {
+      const { server, worker } = await ready(t);
+      const agent = await server.agent();
+      const cancel = new AbortController();
+      const opening = agent("safari_new_tab", { url: "https://example.com/" }, { signal: cancel.signal });
+      const command = await worker.take();
+      cancel.abort("the client's own time was over");
+      await assert.rejects(opening);
+      await server.secs(2);
+      await worker.answer(command, opened(command));
+      const close = await worker.take();
+      assert.deepEqual([close.type, close.payload.receipt], ["close_tab", opened(command).receipt]);
+      await worker.answer(close, "Tab closed");
+    });
+
     test("a worker that says for minutes that it is at work, and never ends, loses its place", async (t) => {
       const { server, worker } = await ready(t, { step: 500 });
       const reply = server.send("A", "click");

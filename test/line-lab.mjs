@@ -262,14 +262,14 @@ export async function startServer(t, { step = 100, mac = makeMac(t, step), port 
       return { status: code, ...body, took: clock.now() - started };
     },
 
-    /** An agent with the MCP tools: tool(name, args) resolves to { text, isError, took }. */
+    /** An agent with the MCP tools: tool(name, args) resolves to { text, isError, took }. `signal` takes the call back. */
     async agent(name = "test-agent") {
       const client = new Client({ name, version: "0.0.0" });
       await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${httpPort}/mcp`)));
       clients.push(client);
-      return async (tool, args = {}) => {
+      return async (tool, args = {}, { signal } = {}) => {
         const started = clock.now();
-        const reply = /** @type {any} */ (await client.callTool({ name: tool, arguments: args }));
+        const reply = /** @type {any} */ (await client.callTool({ name: tool, arguments: args }, undefined, { signal }));
         return { text: reply.content.map((part) => part.text).join("\n"), isError: Boolean(reply.isError), took: clock.now() - started };
       };
     },

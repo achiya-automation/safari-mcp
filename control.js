@@ -1025,6 +1025,8 @@ export function createControl(deps) {
     // The name to show for the agent of a session, or "" when it gave none.
     agentOf: (session) => jobs.agentOf(session) || "",
     hasAsk: jobs.hasAsk,
+    // Whether a call runs in the tab of a receipt, or ran there a moment ago.
+    inUse: jobs.inUse,
     extensionIsBack,
     routes: (req, res) => personRoutes(req, res) || peerRoute(req, res),
     sessionEnded: (key) => { jobs.sessionEnded(key); changed(true); },

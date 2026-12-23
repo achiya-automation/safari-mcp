@@ -1113,6 +1113,7 @@ test("new_tab navigates with the caller's exact raw URL and returns only safe me
   let ownedTabId = null;
   let rejectNavigation = false;
   let receiptCalls = 0;
+  const closed = [];
   const issuedReceipt = "issued_receipt_abcdefghijklmnopqrstuvwxyz";
   const newTabForSession = Function(
     "_DEFAULT_SESSION",
@@ -1127,6 +1128,7 @@ test("new_tab navigates with the caller's exact raw URL and returns only safe me
     "_waitForNavigatedTab",
     "_receiptOrigin",
     "_safeTabUrl",
+    "_closeTabForSession",
     `${newTabCase}; return _newTabForSession;`
   )(
     "default",
@@ -1165,7 +1167,8 @@ test("new_tab navigates with the caller's exact raw URL and returns only safe me
     (url) => {
       const parsed = new URL(url);
       return parsed.origin + parsed.pathname;
-    }
+    },
+    async (sessionId, tab) => { closed.push([sessionId, tab.id]); }
   );
   const exactUrl = "https://example.test/p?X-Signature=ab%2fCD%2Bef&x=a%20b&dup=1&dup=2#/route?next=%2F";
   const result = await newTabForSession("session-a", { url: exactUrl });
@@ -1181,6 +1184,7 @@ test("new_tab navigates with the caller's exact raw URL and returns only safe me
   assert.equal("url" in result, false);
   assert.equal("requestedUrl" in result, false);
   assert.equal(receiptCalls, 1);
+  assert.deepEqual(closed, []);
 
   rejectNavigation = true;
   await assert.rejects(
@@ -1188,6 +1192,7 @@ test("new_tab navigates with the caller's exact raw URL and returns only safe me
     /did not accept the new tab navigation/
   );
   assert.equal(receiptCalls, 1, "a rejected nonblank navigation must not publish an about:blank receipt");
+  assert.deepEqual(closed, [["session-a", 42]], "nobody could close it without one");
 });
 
 test("new_tab waits out Safari's transient about:blank before minting a receipt", async () => {

@@ -1240,11 +1240,34 @@ function _failCommand(id, error) {
   if (!pending) return;
   clearTimeout(pending.timer);
   _pendingRequests.delete(id);
+  if (pending.startedAt && _OPENS_A_TAB.has(pending.command?.type)) _expectNobodysTab(id, pending.session);
   // Out of the queue as well, or the extension could take a click long after its caller gave up.
   const at = _commandQueue.findIndex((command) => command.id === id);
   if (at >= 0) _commandQueue.splice(at, 1);
   if (pending.reloadHandoff) _cancelReloadHttpWorkerHandoff(pending.reloadHandoff);
   pending.reject(error);
+}
+
+// A tab can open after its caller gave up. Only the late answer says which one it is, and nobody would ever close it.
+const _OPENS_A_TAB = new Set(["new_tab", "click_open_popup"]);
+const _nobodysTabs = new Map(); // the id of the command -> the session it was for
+function _expectNobodysTab(id, session) {
+  _nobodysTabs.set(id, session);
+  setTimeout(() => _nobodysTabs.delete(id), 600_000).unref?.(); // the extension ends every command within six minutes
+}
+
+/** A late answer, which nobody waits for any more. True when it was about such a tab, which is then closed. */
+function _closeNobodysTab({ id, result }) {
+  if (!_nobodysTabs.has(id)) return false;
+  const sessionId = _nobodysTabs.get(id);
+  _nobodysTabs.delete(id);
+  const receipt = _receiptToken(result?.receipt);
+  // The agent may have found it in the list of tabs, and work in it.
+  if (receipt && !_control.inUse(receipt)) {
+    void _closeTrackedTab({ receipt, sessionId })
+      .then((outcome) => console.error(`[Safari MCP] A tab opened after its call had ended: ${outcome === "closed" ? "closed it again" : `not closed (${outcome})`}`));
+  }
+  return true;
 }
 
 /** Takes the commands that no worker has yet out of the line. They never run, and `error()` is what their callers get. */
@@ -2537,7 +2560,7 @@ function _handleExtensionResponse(msg, respondingWorkerId = "") {
   }
   if (msg.type !== "response" || !msg.id) return false;
   const pending = _pendingRequests.get(msg.id);
-  if (!pending) return false;
+  if (!pending) return _closeNobodysTab(msg);
   if ((pending.dispatchedWorkerId || "") !== respondingWorkerId) return false;
   clearTimeout(pending.timer);
   _pendingRequests.delete(msg.id);
@@ -5044,7 +5067,7 @@ server.tool(
   "safari_new_tab",
   "Open a background tab, with a URL or blank. It never takes the focus. Returns {tabIndex, safeUrl, receipt}: pass that `receipt` to every later call on this tab. It holds through reconnects and restarts, and for subagents. For one look at a page safari_run_script {url} is a single call.",
   { url: z.string().optional().describe("URL to open (empty for blank tab)"), task: _TASK_PARAM },
-  async ({ url }) => {
+  async ({ url }, extra) => {
     // Safari may suspend the profile worker between calls. Give it one full wake
     // cycle; once connected, the extension creates a background profile window
     // itself when the previous last window was closed.
@@ -5068,6 +5091,11 @@ server.tool(
       try { result = JSON.parse(rawResult); } catch {}
     }
     const safeResult = _sanitizeTabResult(result);
+    // The client has taken its call back, so nobody will ever read this receipt.
+    if (extra?.signal?.aborted && _receiptToken(safeResult?.receipt)) {
+      void _closeTrackedTab({ receipt: safeResult.receipt, sessionId: mySession });
+      return textResult("The call was taken back before the tab was there, so the tab is closed again.");
+    }
     // Sync safari.js tracking when extension handled new_tab. The raw navigation URL
     // remains internal and is never copied into the MCP response.
     if (safeResult?.tabIndex) {

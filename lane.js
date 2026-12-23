@@ -340,6 +340,8 @@ function taken({ type, reads, gone, waited }) {
   const happened = gone
     ? `The connection to the Safari extension was lost during the ${what}.`
     : `${aboutTabs ? "The Safari extension" : "The page"} took the ${what} and did not answer within ${secs(waited)}.`;
+  // The late answer names the tab, and the server closes it (index.js). A lost connection brings no answer.
+  if (type === "new_tab" && !gone) return { code: "MAYBE_RAN", ran: "maybe", message: `${happened} If the tab still opens, it is closed again. Repeat this call.` };
   const next = type === "reload_extension"
     ? "wait a few seconds, then run safari_doctor."
     : `look at ${aboutTabs ? "safari_list_tabs" : "the page"} before repeating it.`;

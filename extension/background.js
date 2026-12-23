@@ -502,7 +502,9 @@ async function _newTabForSession(sessionId, payload) {
       return null;
     });
     if (!acceptedTab) {
-      throw new Error("Safari did not accept the new tab navigation");
+      // Nobody gets a receipt for it, so nobody could close it later.
+      await _closeTabForSession(sessionId, newTab, {}).catch(() => {});
+      throw new Error("Safari did not accept the new tab navigation, so no tab stays open. Check the address and call again");
     }
     // Never throw the tab away here. By this point it exists, this session owns it,
     // and tabs.update() has accepted the destination — Safari is merely slow
