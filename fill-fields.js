@@ -132,7 +132,7 @@ export function sameText(wanted, held, { password, phone, comma, languages, lett
   const worth = /^\D*0\d/.test(asked) ? [] : readNumbers(wanted);
   const shows = readNumbers(held, !letters);
   if (worth.length && shows.length) {
-    const [mineIn, itsIn] = [wanted, held].map((text) => (/\p{Lu}{0,3}\p{Sc}|\b[A-Z]{3}\b/u.exec(plainText(text)) || [""])[0]);
+    const [mineIn, itsIn] = [wanted, held].map((text) => (/\p{Lu}{0,3}\p{Sc}|%|\b[A-Z]{3}\b/u.exec(plainText(text)) || [""])[0]);
     if (mineIn && itsIn && mineIn !== itsIn) return "lost";
     const mine = worth.length > 1 && comma ? 1 : 0;
     /* Two numbers with two readings each are read in one way: 1.200 did not stay what it was when it became 1,200. */
