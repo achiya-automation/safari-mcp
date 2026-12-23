@@ -1,9 +1,9 @@
 // What a person has to do next so that an agent can work in their Safari, one step at a time.
 //
-// Four things have to be true: the Safari MCP app is on the Mac, its extension is turned on in
-// Safari, the extension holds this Mac's key, and it runs in the right Safari profile. Someone who
-// never opened a terminal cannot tell which one is missing, and an agent used to guess. This module
-// looks for itself and answers with the one next step, in words for that person.
+// Five things have to be true: the Safari MCP app is on the Mac, its extension is turned on in
+// Safari, the extension holds this Mac's key, it runs in the right Safari profile, and Safari lets it
+// work on websites. Someone who never opened a terminal cannot tell which one is missing, and an agent
+// used to guess. This module looks for itself and answers with the one next step, in words for that person.
 //
 // It only looks. Nothing here changes a setting, asks macOS for a permission or reads Safari's own
 // files, and it opens something only when it is told to.
@@ -26,7 +26,7 @@ export const QUIET_WAIT_MS = 20_000;
 // How long the extension gets to connect after the right code was typed.
 const PAIRED_WAIT_MS = 30_000;
 // How long a report waits for an extension that may only be asleep.
-const GLANCE_MS = 5000;
+export const GLANCE_MS = 5000;
 const LOOK_EVERY_MS = 1000;
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -105,6 +105,18 @@ const TURN_ON = "tick Safari MCP, click Turn On, then Always Allow on Every Webs
 export function nextStep(facts, told = new Set()) {
   const { profile = "", extension, signs = {} } = facts;
   const extensionList = profile ? `Safari > Settings > Profiles > ${profile} > Extensions` : "Safari > Settings > Extensions";
+  const toolbar = profile ? `in the toolbar of a "${profile}" window of Safari` : "in Safari's toolbar";
+  const inFront = (say) => ({ what: "Safari", args: ["-a", "Safari"], say: `Safari is in front: ${say[0].toLowerCase()}${say.slice(1)}` });
+
+  if (facts.connected && facts.sites === false) {
+    const say = `Click the Safari MCP icon ${toolbar}, then "allow all sites", and agree when Safari asks.`;
+    return {
+      id: "sites", step: "turn_on", say, open: inFront(say),
+      detail: "Safari MCP is connected, but Safari does not let it work on websites yet, so no tool can do anything. Safari forgets this " +
+        "permission when the app is replaced. The agent still acts only in tabs it opened.",
+      hint: `Safari's settings have it too: ${extensionList}, choose Safari MCP, then Always Allow on Every Website.`,
+    };
+  }
 
   if (facts.connected) {
     const where = profile
@@ -223,10 +235,8 @@ export function nextStep(facts, told = new Set()) {
     };
   }
 
-  const toolbar = profile ? `in the toolbar of a "${profile}" window of Safari` : "in Safari's toolbar";
   const notOnYet = `If there is no Safari MCP icon in the toolbar, it is not turned on: ${extensionList}, ${TURN_ON}.`;
   const spelling = `The name has to be the profile's name in Safari, letter by letter: "${profile}".`;
-  const inFront = (say) => ({ what: "Safari", args: ["-a", "Safari"], say: `Safari is in front: ${say[0].toLowerCase()}${say.slice(1)}` });
   const typeCode = () => {
     const { code, expiresAt, lockedUntil } = facts.code();
     if (lockedUntil) {
@@ -269,8 +279,9 @@ export function nextStep(facts, told = new Set()) {
     return {
       id: "unproven", step: "turn_on",
       say: `Safari MCP is on, but I cannot reach it in the Safari profile "${profile}" yet. Open any web page in a "${profile}" window, ` +
-        "and check that the Safari MCP icon is in its toolbar.",
-      detail: `The extension proves its Safari profile on a page of that profile. The one to find is "${profile}" (SAFARI_PROFILE).`,
+        'click the Safari MCP icon in its toolbar, and then "allow all sites" if it offers that.',
+      detail: `The extension proves its Safari profile on a page of that profile, and it may touch one only when it is allowed on every ` +
+        `website. The one to find is "${profile}" (SAFARI_PROFILE).`,
       hint: `${notOnYet} ${spelling} While the Mac is locked, Safari does not say which profile a window has.`,
     };
   }
@@ -380,9 +391,10 @@ const STILL_WAITING = "The person was told this before, and nothing changed whil
  *   run?: (file: string, args: string[]) => Promise<string>,
  *   now?: () => number,
  *   sleep?: (ms: number) => Promise<unknown>,
- * }} deps `connection` says how this server stands with the extension: { connected, signs }, and
+ * }} deps `connection` says how this server stands with the extension: { connected, sites, signs }, and
  * from a second server also { profileMatch, hostProfile, hostVersion }. A host knows it first hand,
- * a second server asks the host.
+ * a second server asks the host. `sites` is false when Safari does not let the extension work on
+ * websites, and undefined when nobody could say.
  */
 export function createSetup({
   connection, version = () => "", profile = "", key = () => "", wake = () => {}, locked = () => false,
@@ -551,7 +563,7 @@ export function createSetup({
       next = nextStep(facts, mine.told);
     }
     return {
-      connected: next.step === "ready", quiet: next.quiet === true, say: next.say, where: next.where || "",
+      connected: facts.connected === true, noSites: next.id === "sites", quiet: next.quiet === true, say: next.say, where: next.where || "",
       note: facts.hostVersion === undefined ? "" : hostVersionNote(facts.hostVersion, version()),
     };
   }
@@ -566,13 +578,13 @@ export function createSetup({
  * An error with a `status` means that something else answered there.
  */
 export async function askHost({ port, token, profile = "" }) {
-  const response = await fetch(`http://127.0.0.1:${port}/proxy-check?profile=${encodeURIComponent(profile)}`, {
+  const response = await fetch(`http://127.0.0.1:${port}/proxy-check?profile=${encodeURIComponent(profile)}&sites`, {
     headers: { "x-local-token": token },
-    signal: AbortSignal.timeout(2000),
+    signal: AbortSignal.timeout(2000 + 2 * GLANCE_MS), // the host asks the extension, which may be asleep and then busy
   });
   if (!response.ok) throw Object.assign(new Error(`Port ${port} answered ${response.status}`), { status: response.status, port });
-  const { extensionConnected, profileMatch, profile: hostProfile, version = "", signs } = await response.json();
-  return { connected: extensionConnected === true, profileMatch, hostProfile, hostVersion: String(version), signs };
+  const { extensionConnected, profileMatch, profile: hostProfile, version = "", sites, signs } = await response.json();
+  return { connected: extensionConnected === true, profileMatch, hostProfile, hostVersion: String(version), sites, signs };
 }
 
 /**

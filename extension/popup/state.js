@@ -96,7 +96,9 @@
    *   link     "live" | "old" | "none" | "code" | "connecting" | "moment"
    *   enabled  false when the switch of an earlier version is still off
    *   here     true when the agents work through this Safari profile
-   *   sites    false when Safari still asks on every site and this profile needs it not to
+   *   perhaps  true when an agent waits for a profile that this one may be: only access to websites can show it
+   *   idle     true when no agent works in this profile, so it has nothing to ask the person for
+   *   sites    false when Safari still asks on every site
    *   auth     "" | "unpaired" | "rejected", as the background reports it
    *   agent    the last agent's name, for sentences without a status
    *   shown    ids of questions whose page the person has already been taken to
@@ -197,7 +199,7 @@
     }
 
     // Safari would stop an agent at every new site. That is this profile's own matter, which the server cannot see.
-    if (connection.sites === false && connection.here) return asksPerSite(kit, status.state === "working");
+    if (connection.sites === false && (connection.here || connection.perhaps)) return asksPerSite(kit, status.state === "working");
 
     if (status.state === "trouble") {
       const code = String(status.trouble?.code || "");
@@ -345,7 +347,7 @@
   function describeBefore(link, kit) {
     const { say, tagged, button, tell, view, connection } = kit;
     if (!["old", "none", "code", "connecting"].includes(link)) return tell("moment", say("moment"));
-    if (connection.sites === false) return asksPerSite(kit);
+    if (connection.sites === false && !connection.idle) return asksPerSite(kit);
     if (link === "connecting") return tell("connecting", say("connecting"));
     if (link === "none") {
       // Nobody answers. Before the first connection the app may be open and simply not know Safari MCP yet.

@@ -85,7 +85,7 @@ safari-mcp fill "#note" - < note.txt
 | 1 | it is not on the page, or the message says what else went wrong | the message says |
 | 2 | the command is not written right | no |
 | 3 | no server is running, or one of another version | no |
-| 4 | Safari's extension is asleep or off | no |
+| 4 | Safari's extension is asleep, off, or not allowed on websites yet | no |
 | 5 | there is no such tab, or it is not clear which | no |
 | 6 | the script made an error | up to the error |
 | 7 | the site refuses scripts | no |

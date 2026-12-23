@@ -35,13 +35,14 @@ const CALL = z.object({
 
 const CODES = new Set([
   "USAGE", "BUSY", "ASLEEP", "TAB", "MISS", "TIMEOUT", "THREW", "SYNTAX", "CSP", "MAYBE_RAN", "SCRIPT_RUNNING", "PAUSED_BY_USER", "BLOCKED",
+  "SITE_ACCESS",
 ]);
 // Where an error has none of these, its words say which it is. FAILED is everything else.
 const BY_ITS_WORDS = [
   [/^(?:Tab safety: )?PAUSED_BY_USER\b.*\balready started\b/m, "PAUSED_BY_USER", "maybe"],
   [/^(?:Tab safety: )?PAUSED_BY_USER\b/m, "PAUSED_BY_USER", "no"],
   [/\bExtension (?:timeout|disconnected)\b/, "MAYBE_RAN", "maybe"],
-  [/\bextension (?:is )?(?:unavailable|not connected)\b/i, "ASLEEP", "no"],
+  [/\bextension (?:is )?not connected\b/i, "ASLEEP", "no"],
   [/\brefused every JavaScript injection strategy\b/, "CSP", "no"],
   [/\bTab safety:/, "TAB", "no"],
 ];

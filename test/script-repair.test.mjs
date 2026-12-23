@@ -211,13 +211,13 @@ test("a script Safari could not read did not run, and the error says so", () => 
 test("a script that ran out of time says how to do it right", () => {
   const says = "evaluate: the page gave no result within 25s. The script was started at most once and may still be running there; it was not run again - check the page before retrying.";
   assert.ok(background.includes("the page gave no result within "), "the extension's words changed: update scriptTookTooLong");
-  const error = scriptTookTooLong(new Error(`Safari profile extension unavailable for "evaluate": ${says}`));
+  const error = scriptTookTooLong(new Error(`safari_evaluate: ${says}`));
   assert.match(error.message, /^The script gave no result in 25 s\. It may still be running/);
   // The example is right as it stands: it starts the work, gives a value at once, and leaves the result on window.
   const example = error.message.match(/return at once, (.+? 1), and then wait/)[1];
   assert.equal(runnableScript(example), example);
   assert.match(error.message, /\{do:"wait", js:"window\.done"\}/);
-  assert.doesNotMatch(error.message, /extension unavailable/);
+  assert.doesNotMatch(error.message, /extension|safari_evaluate/);
   assert.equal(error.ran, "maybe");
   assert.match(scriptTookTooLong(new Error("safari_evaluate: async script did not settle within 35s")).message, /in 35 s/);
   const other = new Error("Extension not connected");

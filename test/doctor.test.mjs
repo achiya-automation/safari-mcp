@@ -51,6 +51,15 @@ test("an extension that does not answer for a moment is not called missing", () 
   assert.match(step, /Call safari_setup: it waits for the extension/);
 });
 
+test("connected, and Safari does not let it work on websites: not a pass, and not \"not connected\"", () => {
+  const say = 'Click the Safari MCP icon in Safari\'s toolbar, then "allow all sites".';
+  assert.deepEqual(checks(report({ extension: { ...connected, noSites: true, say } })), [
+    "❌ Safari extension: connected, but Safari does not let it work on websites yet.",
+    `   → Call safari_setup: it goes through it with the person. The next step is: ${say}`,
+    "✅ Safari: open.",
+  ]);
+});
+
 test("Safari is closed: one thing to do, not two", () => {
   const said = checks(report({ extension: missing, safariOpen: false, automation: { state: "closed" } }));
   assert.equal(said.filter((line) => line.startsWith("   →")).length, 1);

@@ -522,10 +522,42 @@ test("the extension is on, but not in the profile this server is set to", () => 
   const elsewhere = nextStep({ ...facts, signs: { otherProfile: true } });
   assert.match(elsewhere.say, /on in another Safari profile, and I work in "Work"\. Open Safari > Settings > Profiles > Work > Extensions and tick/);
   const silent = nextStep({ ...facts, signs: { unproven: true, otherProfile: true } });
-  assert.match(silent.say, /Open any web page in a "Work" window/, "a page may be all it needs");
+  assert.match(silent.say, /Open any web page in a "Work" window, click the Safari MCP icon in its toolbar, and then "allow all sites" if it offers that\./,
+    "a page may be all it needs, or that Safari lets it look at one");
   const turnOn = nextStep(facts);
   assert.match(turnOn.say, /^In Safari open Settings > Profiles > Work > Extensions, tick/);
   assert.equal(turnOn.open, undefined, "the app's button opens the list of another profile");
+});
+
+test("connected, but not allowed on websites: one click, and the wait ends with it", async (t) => {
+  const mac = aMac(t);
+  mac.link = { connected: true, sites: false };
+  const first = await mac.ask();
+  assert.deepEqual([first.step, first.seconds], ["turn_on", 0]);
+  assert.equal(first.say, 'Click the Safari MCP icon in Safari\'s toolbar, then "allow all sites", and agree when Safari asks.');
+  assert.match(first.detail, /no tool can do anything\. Safari forgets this permission when the app is replaced\./);
+  assert.match((await mac.ask({ open: true })).say, /^Safari is in front: click the Safari MCP icon/);
+  assert.deepEqual(mac.opened, [["-a", "Safari"]]);
+
+  mac.after(7, () => { mac.link = { connected: true, sites: true }; });
+  const done = await mac.ask();
+  assert.deepEqual([done.step, done.seconds], ["ready", 7]);
+  // Whoever could not find out does not send the person anywhere.
+  mac.link = { connected: true, sites: undefined };
+  assert.equal((await mac.ask()).step, "ready");
+
+  const step = nextStep({ connected: true, sites: false, profile: "Work" });
+  assert.match(step.say, /^Click the Safari MCP icon in the toolbar of a "Work" window of Safari, then "allow all sites"/);
+  assert.match(step.hint, /Safari > Settings > Profiles > Work > Extensions, choose Safari MCP, then Always Allow on Every Website/);
+});
+
+test("a report says that Safari keeps the extension from websites, and does not call it missing", async (t) => {
+  const mac = aMac(t, { link: { connected: true, sites: false } });
+  const { connected, noSites, say } = await mac.setup.glance();
+  assert.deepEqual([connected, noSites], [true, true]);
+  assert.match(say, /then "allow all sites"/);
+  mac.link = { connected: true, sites: true };
+  assert.equal((await mac.setup.glance()).noSites, false);
 });
 
 test("more than one Safari profile has the extension on", () => {
@@ -540,7 +572,7 @@ test("a person hears one or two sentences without a word from our workshop", () 
   const app = { app: "/Applications/Safari MCP.app" };
   const base = { platform: "darwin", safariRunning: true, extension: app, code: () => ({ code: "1234-5678", expiresAt: 1 }) };
   const states = {
-    ready: { connected: true }, "not-a-mac": { platform: "linux" }, "in-the-way": { refused: 403, port: 9224 },
+    ready: { connected: true }, sites: { connected: true, sites: false }, "not-a-mac": { platform: "linux" }, "in-the-way": { refused: 403, port: 9224 },
     "other-app": { profileMatch: false }, "old-safari": { extension: null, safariVersion: "17.6" },
     "get-app": { extension: null, safariVersion: "27.3" }, "move-app": { extension: { ...app, misplaced: true } },
     "safari-closed": { safariRunning: false }, "old-copy": { signs: { oldCopy: true } }, paired: { paired: true },
@@ -656,14 +688,15 @@ test("two versions on one Mac: which is which, and what to do", async (t) => {
 // ── npx safari-mcp setup ────────────────────────────────────────────────────
 
 /** Another Safari MCP on this Mac, which holds the connection. Its state may change while it is asked. */
-async function aHost(t, { home, state, token = "cd".repeat(32) }) {
+async function aHost(t, { home, state, token = "cd".repeat(32), asked = [] }) {
   writeFileSync(join(home, ".safari-mcp-proxy-token"), token);
   writeFileSync(join(home, ".safari-mcp-bridge-token"), KEY);
   const server = createServer((req, res) => {
     const mine = req.headers["x-local-token"] === token;
-    const asked = new URL(req.url, "http://localhost").searchParams.get("profile");
+    asked.push(req.url);
+    const wanted = new URL(req.url, "http://localhost").searchParams.get("profile");
     res.writeHead(mine ? 200 : 403, { "Content-Type": "application/json" });
-    res.end(JSON.stringify(mine ? { ...state, profileMatch: asked === (state.ownProfile ?? state.profile ?? "") } : { error: "Forbidden" }));
+    res.end(JSON.stringify(mine ? { ...state, profileMatch: wanted === (state.ownProfile ?? state.profile ?? "") } : { error: "Forbidden" }));
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -698,16 +731,18 @@ function aMacWithATerminal(t, options = {}) {
 
 test("askHost reads the host's answer, and tells a stranger from silence", async (t) => {
   const home = temporaryFolder(t);
-  const port = await aHost(t, { home, state: { extensionConnected: true, profile: "Work", version: "2.26.0", signs: { alsoOn: 0 } } });
+  const asked = [];
+  const port = await aHost(t, { home, asked, state: { extensionConnected: true, profile: "Work", version: "2.26.0", sites: false, signs: { alsoOn: 0 } } });
   assert.deepEqual(await askHost({ port, token: "cd".repeat(32), profile: "Work" }),
-    { connected: true, profileMatch: true, hostProfile: "Work", hostVersion: "2.26.0", signs: { alsoOn: 0 } });
+    { connected: true, profileMatch: true, hostProfile: "Work", hostVersion: "2.26.0", sites: false, signs: { alsoOn: 0 } });
+  assert.deepEqual(asked, ["/proxy-check?profile=Work&sites"], "a host looks into that only when it is asked to");
   await assert.rejects(askHost({ port, token: "wrong" }), { status: 403, port });
   await assert.rejects(askHost({ port: 1, token: "" }), (error) => /** @type {any} */ (error).status === undefined);
 
   // A host from before this change sends two fields.
   const older = await aHost(t, { home: temporaryFolder(t), state: { extensionConnected: false } });
   assert.deepEqual(await askHost({ port: older, token: "cd".repeat(32) }),
-    { connected: false, profileMatch: true, hostProfile: undefined, hostVersion: "", signs: undefined });
+    { connected: false, profileMatch: true, hostProfile: undefined, hostVersion: "", sites: undefined, signs: undefined });
 });
 
 test("the command says the same step, once, to a program that reads it", async (t) => {

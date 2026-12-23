@@ -13,7 +13,7 @@ const usedBy = (permission) => NEEDS_MORE_THAN_THE_EXTENSION.filter(({ needs }) 
 
 /**
  * @param {{
- *   extension?: { connected: boolean, quiet: boolean, say: string, where: string, note?: string } | null,
+ *   extension?: { connected: boolean, noSites?: boolean, quiet: boolean, say: string, where: string, note?: string } | null,
  *   safariOpen: boolean,
  *   profile?: string,
  *   provesProfile?: boolean,
@@ -45,7 +45,10 @@ export function doctorReport({
   const allowAutomation = `${PRIVACY} > Automation: turn on Safari under ${launcher}, or under safari-helper if that is in the list.`;
   const offUntil = (place) => `. To turn it on: ${place}`;
 
-  if (extension?.connected) {
+  const goesThroughIt = `Call safari_setup: it goes through it with the person. The next step is: ${extension?.say}`;
+  if (extension?.noSites) {
+    check(false, "Safari extension", "connected, but Safari does not let it work on websites yet.", goesThroughIt);
+  } else if (extension?.connected) {
     check(true, "Safari extension", `connected. ${extension.where}`.trim());
     if (extension.note) checks.at(-1).lines.push(`   ${extension.note}`);
   } else if (extension && !safariOpen) {
@@ -53,7 +56,7 @@ export function doctorReport({
   } else if (extension?.quiet) {
     check(false, "Safari extension", "no answer right now.", "Call safari_setup: it waits for the extension, and says what to do if it stays away.");
   } else if (extension) {
-    check(false, "Safari extension", "not connected.", `Call safari_setup: it goes through it with the person. The next step is: ${extension.say}`);
+    check(false, "Safari extension", "not connected.", goesThroughIt);
   }
   check(safariOpen, "Safari", safariOpen ? "open." : "closed.", "Open Safari. The extension connects by itself then.");
 

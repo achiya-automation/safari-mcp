@@ -212,6 +212,18 @@ test("\"allow all sites\" asks Safari as the direct answer to the click", async 
   assert.equal(page.sentence(), "Claude isn\u2019t using Safari now.");
 });
 
+test("a profile an agent may be waiting for offers it as well, also after it went to rest", async () => {
+  const state = { connected: false, perhaps: true, enabled: true, auth: "", role: "idle" };
+  const browser = fakeBrowser({ local: { ...LOCAL, mcpRole: "idle" }, sites: false, background: background(state) });
+  const page = await popover({ browser });
+  assert.deepEqual([page.sentence(), page.buttons()], ["Safari asks on every site.", ["allow all sites"]]);
+  await page.press("allow all sites");
+  assert.equal(page.sentence(), "Claude isn\u2019t using Safari now.");
+
+  const other = fakeBrowser({ local: { ...LOCAL, mcpRole: "idle" }, sites: false, background: background({ ...state, perhaps: false }) });
+  assert.equal((await popover({ browser: other })).sentence(), "Claude isn\u2019t using Safari now.", "nobody waits for this one");
+});
+
 test("when Safari refuses, the way through its settings is told", async () => {
   const browser = fakeBrowser({ local: { ...LOCAL }, sites: false, grant: false, background: background({ connected: true, enabled: true, auth: "" }) });
   const page = await popover({ browser });

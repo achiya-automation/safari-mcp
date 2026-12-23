@@ -221,6 +221,15 @@ test("the permission question is shown only where agents work", () => {
   assert.equal(asks(true), "sites");
   assert.equal(asks(false), "resting", "a profile nobody automates has nothing to allow");
   assert.equal(see(null, { connection: { link: "code", sites: false } }).kind, "sites", "before the first connection it is the first step");
+  assert.equal(see(null, { connection: { link: "code", sites: false, idle: true } }).kind, "code");
+});
+
+test("a profile that may be the one an agent waits for asks too: only with the permission can it be told", () => {
+  const status = sample("resting, connected for the first time").status;
+  for (const idle of [false, true]) {
+    assert.equal(see(status, { connection: { link: "live", perhaps: true, idle, sites: false } }).kind, "sites", `idle: ${idle}`);
+    assert.equal(see(status, { connection: { link: "live", perhaps: true, idle, sites: true } }).kind, "resting", "it is allowed: it needs a page now, not a click");
+  }
 });
 
 test("the way in by a code is offered when there is something to connect to, and never on its own", () => {

@@ -58,7 +58,7 @@ import {
 import { Socket } from "node:net";
 import { ignoreTypeOfServiceEinval } from "./node-compat.js";
 import { consumePairingCode, pairingReply } from "./pairing.js";
-import { askHost, connectionSigns, createSetup, hostVersionNote } from "./setup.js";
+import { askHost, connectionSigns, createSetup, GLANCE_MS, hostVersionNote } from "./setup.js";
 import { CHALLENGE_PATH, createChallengeStore, issueChallenge, nonceIsCurrent, verifyRequest } from "./bridge-challenge.js";
 import { profileWindowTest } from "./injected-escape.js";
 import { WAKE_PAGE_PATH, WAKE_PAGE_HTML, wakePageUrl } from "./wake-page.js";
@@ -685,8 +685,8 @@ const _preferAppleScript = !!process.env.SAFARI_PROFILE || safari.EXTENSION_ONLY
 let _profileExtensionVerified = !process.env.SAFARI_PROFILE;
 // A same-version .appex replacement leaves Safari running the OLD service worker,
 // which this server refuses by design (see EXTENSION_BRIDGE_PROTOCOL). The refusal is
-// silent: workers keep POSTing /connect forever and every tool call fails with the
-// generic "profile extension unavailable". Count distinct never-verified workers so
+// silent: workers keep POSTing /connect forever and every tool call fails as if there
+// were no extension. Count distinct never-verified workers so
 // the operator is told the one thing that fixes it instead of debugging the bridge.
 const _unverifiedWorkerIds = new Set();
 let _staleWorkerAdviceShown = false;
@@ -745,12 +745,21 @@ function _connectionSigns() {
     ledger: _workerLedger, keyless: _setup.keyless, profile: process.env.SAFARI_PROFILE || "", activeWorkerId: _activeHttpWorkerId,
   });
 }
+// Whether Safari lets the extension work on websites. Only the extension can tell, and it does when it gets a
+// command (background.js, _requireSites): false is that answer. One that sleeps or is busy has said nothing.
+async function _worksOnSites() {
+  return sendToExtension("list_tabs", { sessionId: `${SESSION_ID}:${currentSessionId()}` }, GLANCE_MS)
+    .then(() => true, (error) => (error.code === "SITE_ACCESS" ? false : undefined));
+}
 const _setup = createSetup({
   profile: process.env.SAFARI_PROFILE || "",
   key: () => BRIDGE_TOKEN, version: () => _pkgVersion, session: currentSessionId, locked: safari.isScreenLocked,
   wake: (reason) => _wakeWorker(reason),
   async connection() {
-    if (_isExtensionHost) return { connected: _extensionConnected && _profileExtensionVerified, signs: _connectionSigns() };
+    if (_isExtensionHost) {
+      const connected = _extensionConnected && _profileExtensionVerified;
+      return { connected, sites: connected ? await _worksOnSites() : undefined, signs: _connectionSigns() };
+    }
     const host = await askHost({ port: HTTP_PORT, token: PROXY_TOKEN, profile: process.env.SAFARI_PROFILE || "" });
     // The agent's next call may follow at once, and _checkPrimaryExtension asked up to ten seconds ago.
     if (host.connected) _primaryHasExtension = _extensionConnected = _profileExtensionVerified = true;
@@ -1924,7 +1933,8 @@ try {
       const named = can.has("pointer") && process.env.SAFARI_MCP_POINTER !== "off";
       _line.offer(workerId, lanes, { leader: _activeHttpWorkerId, named, rings: wake === "bell" });
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ status: "connected", profile: process.env.SAFARI_PROFILE || null, lanes, wake }));
+      // `known` tells an extension that cannot prove its profile yet whether this server still waits for the first one.
+      res.end(JSON.stringify({ status: "connected", profile: process.env.SAFARI_PROFILE || null, known: _setup.known(), lanes, wake }));
       return;
     }
 
@@ -2114,8 +2124,13 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow", provenId)}
       const profileMatch = requestedProfile === hostProfile;
       const extensionUsable = _extensionConnected && profileMatch && (!_preferAppleScript || _profileExtensionVerified);
       if (requestUrl.searchParams.has("wanted") && profileMatch) _wakeWorker("another server's call waits");
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ extensionConnected: extensionUsable, profileMatch, version: _pkgVersion, profile: hostProfile, signs: _connectionSigns() }));
+      const answer = (sites) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ extensionConnected: extensionUsable, profileMatch, version: _pkgVersion, profile: hostProfile, sites, signs: _connectionSigns() }));
+      };
+      // Asking wakes the extension, so only a setup asks for this, and not the look every ten seconds.
+      if (extensionUsable && requestUrl.searchParams.has("sites")) _worksOnSites().then(answer);
+      else answer();
       return;
     }
 
@@ -3808,8 +3823,8 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
             // whose Safari refuses it page scripts it cannot look for the element either. An
             // exhaustive DOM lookup returning no element is a semantic miss from a
             // healthy extension, not evidence that its backend disconnected. Preserve
-            // the exact result so callers can correct their selector instead of seeing
-            // the misleading generic "profile extension unavailable" error.
+            // the exact result so callers can correct their selector instead of hearing
+            // that the extension gave no answer.
             console.error(`[Safari MCP] ${extensionType} semantic miss via extension: ${result} (${Date.now() - t0}ms)`);
             usedExtension = true;
           } else if (result === null && !call.reads) {
@@ -3840,9 +3855,11 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
         if (lockedDraw && _preferAppleScript) throw err;
         // An answer says what happened, whether anything ran and what to do next: it goes on as it is.
         // Without a profile AppleScript does what surely did not run, and reads again what was only
-        // read. What may have run is not done a second time, and what was paused is not done at all.
-        if (err.ran && (_preferAppleScript || err.ran !== "no" || err.code === "PAUSED_BY_USER")) throw err;
-        if (_preferAppleScript) throw new Error(`Safari profile extension unavailable for "${extensionType}": ${err.message}`);
+        // read. What may have run is not done a second time, and nothing goes around the person: not
+        // around a pause, and not around the websites Safari asks them about.
+        if (err.ran && (_preferAppleScript || err.ran !== "no" || /^(?:PAUSED_BY_USER|SITE_ACCESS)$/.test(err.code))) throw err;
+        // The extension answered, and this is what it said.
+        if (_preferAppleScript) throw new Error(`safari_${extensionType}: ${err.message}`, { cause: err });
         // evaluate runs arbitrary side effects. Once the extension may have started the
         // script — the command reached it and did not come back with "did not start" —
         // AppleScript would run it a second time: every POST in it repeated.
@@ -4197,7 +4214,7 @@ async function _runPageScript(script, viaAppleScript, route) {
       }
       if (message.includes("Tab safety:")) throw err;
       // An answer goes on as it is, as in extensionOrFallback.
-      if (err.ran && (_preferAppleScript || err.ran !== "no" || err.code === "PAUSED_BY_USER" || await safari.appleScriptJSAllowed() === false)) throw err;
+      if (err.ran && (_preferAppleScript || err.ran !== "no" || /^(?:PAUSED_BY_USER|SITE_ACCESS)$/.test(err.code) || await safari.appleScriptJSAllowed() === false)) throw err;
       // Run again only what surely did not run, or only reads. A page that does not answer keeps the
       // script in line and runs it when it frees up; AppleScript would wait in that same line.
       const repeatable = err?.ran === "no" || err?.dispatched === false || /evaluate did not start/.test(message) || _noOwnershipCheck.has(op);
@@ -4241,9 +4258,6 @@ function _noWayIn(op, reason) {
 // AppleScript's own words for a page it may not run scripts in are a hidden Safari setting, or a "lost
 // tab". Neither says what helps: the extension, which needs no setting.
 async function _explainScriptError(err) {
-  // The extension-only mode shares its refusals with a named profile, and here there is no profile.
-  const [, op, why] = (safari.EXTENSION_ONLY && /^Safari profile extension unavailable for "(\w+)"(?:: (.*))?/s.exec(String(err?.message || err))) || [];
-  if (op) return why ? new Error(`safari_${op}: ${why}`, { cause: err }) : _noWayIn(op, _extensionConnected ? "it gave no result" : "the Safari extension is not connected");
   if (!/Allow JavaScript from Apple Events|Tab tracking lost/.test(String(err?.message || err))) return err;
   if (await safari.appleScriptJSAllowed() !== false) return err;
   return new Error(_extensionConnected

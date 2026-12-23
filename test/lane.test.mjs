@@ -447,6 +447,15 @@ describe("errors that come without a code", () => {
     assert.match(given.message, /^Not run: this command comes after/);
   });
 
+  test("websites the person has not allowed yet: nothing ran, and where to wait for them", () => {
+    const words = "SITE_ACCESS_NEEDED: click did not start, because Safari does not let Safari MCP work on websites.";
+    const kept = withAnswer(new Error(words), { type: "click" });
+    assert.deepEqual([kept.code, kept.ran, kept.dispatched], ["SITE_ACCESS", "no", false]);
+    assert.equal(kept.message, `${words} safari_setup tells when it is done.`);
+    const quoted = new Error(`the page says "${words}"`);
+    assert.equal(withAnswer(quoted, { type: "click" }), quoted);
+  });
+
   test("a pause keeps its own words, and nothing ran", () => {
     const paused = Object.assign(new Error("PAUSED_BY_USER until 14:30. The user paused browser agents; nothing was done."), { code: "PAUSED_BY_USER", dispatched: false });
     assert.equal(withAnswer(paused, { type: "click" }), paused);

@@ -14,7 +14,7 @@
  * @typedef {{ command: Command, as: string, at: number, over: boolean, worker?: string, lane?: string }} Run
  *   A command a worker took and has not finished. `as` is the tool's name for it, `at` when it
  *   started, `over` that its caller was answered already: the worker may never finish it.
- * @typedef {{ code: "BUSY" | "ASLEEP" | "MAYBE_RAN" | "PAUSED_BY_USER", ran: "no" | "yes" | "maybe", message: string }} Answer
+ * @typedef {{ code: "BUSY" | "ASLEEP" | "MAYBE_RAN" | "PAUSED_BY_USER" | "SITE_ACCESS" | "BLOCKED", ran: "no" | "yes" | "maybe", message: string }} Answer
  */
 
 /** A command that has held Safari for longer than this is not waited for in silence. */
@@ -419,8 +419,8 @@ export function lineError({ code, ran, message }, dispatched = false) {
 /**
  * An error that says only what broke, with the answer in it. Three senders have no codes: a server
  * from before them that holds the bridge port, the steps of a reload, and an extension that did not
- * start a command, because another one holds its tab or because the person keeps agents out of the
- * site it was for. Any other error comes back as it is.
+ * start a command, because another one holds its tab, because Safari does not let it work on websites
+ * or because the person keeps agents out of the site it was for. Any other error comes back as it is.
  */
 export function withAnswer(error, { type, reads = false }) {
   if (error?.ran) return error;
@@ -438,6 +438,7 @@ export function withAnswer(error, { type, reads = false }) {
   if (/^Extension disconnected/.test(text)) return lineError(noAnswer({ type, reads, dispatched: took, gone: true, waited: 0 }), took);
   if (/^Extension not connected|requires an active HTTP worker/.test(text)) return lineError(noAnswer({ type, dispatched: false, waited: 0 }));
   if (/^Not run: /.test(text)) return lineError({ code: "BUSY", ran: "no", message: text });
+  if (/^SITE_ACCESS_NEEDED: /.test(text)) return lineError({ code: "SITE_ACCESS", ran: "no", message: `${text} safari_setup tells when it is done.` });
   if (/^BLOCKED: nothing ran/.test(text)) return lineError({ code: "BLOCKED", ran: "no", message: text });
   if (/reload is already in progress|reload handoff is unavailable/.test(text)) {
     return lineError({ code: "BUSY", ran: "no", message: "Nothing ran. The Safari extension is already restarting. Wait a few seconds, then run safari_doctor." });

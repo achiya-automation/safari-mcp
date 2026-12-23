@@ -12,6 +12,7 @@ async function lab(t, options) {
   t.after(() => { made.safari.decide("granted"); return made.stop(); });
   return made;
 }
+const POPUP = { url: "safari-web-extension://0123ABCD-test/popup/popup.html" };
 const EVERY_COMMAND = ["new_tab", "list_tabs", "navigate", "read_page", "screenshot", "snapshot", "click", "evaluate", "wait_for", "show_tab", "close_tab"];
 
 test("before the person has decided, every command fails at once and Safari asks nothing", async (t) => {
@@ -63,6 +64,20 @@ test("a profile that was never proven waits for the person, then connects by its
   await connected();
   assert.equal(safari.kept.local.mcpVerifiedProfile, "Work");
   assert.equal(safari.pages.get(mine.id).world.document.title, "title of https://person.example/", "the page kept the mark");
+});
+
+test("the popup hears that such a profile may be the one, unless the server has met its own before", async (t) => {
+  const perhaps = async (known, options) => {
+    const { bridge, safari } = await lab(t, { bridge: { profile: "Work" }, safari: { sites: "unknown" }, ...options });
+    if (known !== undefined) bridge.state.connectExtra = { known };
+    const answer = await safari.deliver({ action: "getStatus" }, POPUP);
+    assert.equal(answer.connected, false);
+    return answer.perhaps;
+  };
+  assert.equal(await perhaps(false), true);
+  assert.equal(await perhaps(true), false, "the one it waits for only sleeps, in another profile");
+  assert.equal(await perhaps(undefined), false, "a server from before this says nothing");
+  assert.equal(await perhaps(false, { stored: { mcpVerifiedProfile: "Private" } }), false, "it is proven to be another one");
 });
 
 test("neither a page's question nor a closed tab brings Safari's question up", async (t) => {

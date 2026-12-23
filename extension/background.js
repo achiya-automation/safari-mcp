@@ -1181,6 +1181,7 @@ function _isServerPage(address) {
 // Whoever opens the popup wants to know how it is now, not how it was when this script was unloaded. So a
 // first attempt to connect is waited for, and while the popup stays open there is another now and then.
 let _popupLookedAt = 0;
+let _perhapsMeant = false; // see connect()
 async function _statusForPopup() {
   await _started();
   const until = Date.now() + 1500;
@@ -1189,7 +1190,7 @@ async function _statusForPopup() {
     await Promise.race([_lookNow(), sleep(1500)]);
   }
   while (!isConnected && _isConnecting() && Date.now() < until) await sleep(25); // the attempt of somebody else
-  return { connected: isConnected, enabled: _enabled, auth: _bridgeAuthProblem, role: _role };
+  return { connected: isConnected, enabled: _enabled, auth: _bridgeAuthProblem, role: _role, perhaps: !isConnected && _perhapsMeant };
 }
 
 // Safari counts the events it gives this script, not its requests, timers, answers or storage writes. With
@@ -1473,6 +1474,7 @@ async function connect({ fresh = false } = {}) {
   let leaseHeld = false;
   let tokenRejected = false;
   let identityRejected = false;
+  let perhapsMeant = false;
   const turnedAway = []; // the servers that did not take this profile: { url, held, wake }
   for (const candidate of candidates) {
     try {
@@ -1512,6 +1514,9 @@ async function connect({ fresh = false } = {}) {
         if (!isCorrectProfile) {
           console.log(`Safari MCP: bridge ${candidate} wants profile "${data.profile}" \u2014 trying next bridge`);
           identityRejected = true;
+          // The server has never met the extension of that profile, and this one could show that it is the one if the
+          // person allowed it on websites. The popup asks for that then.
+          perhapsMeant ||= isCorrectProfile === null && data.known === false;
           turnedAway.push({ url: candidate, wake: data.wake });
           continue;
         }
@@ -1582,6 +1587,7 @@ async function connect({ fresh = false } = {}) {
   if (over()) return;
   isConnected = false;
   HTTP_URL = storedBridge.mcpBridgeUrl || candidates[0]; // the server in use, not the last one that was asked
+  _perhapsMeant = perhapsMeant;
   if (tokenRejected && !leaseHeld) {
     // A stale built-in token, or a pairing older than the bridge's token file: the user has
     // to pair (again). The retry stays on, since the bridge that knows this token may not be up yet.
@@ -4827,6 +4833,7 @@ function _noteProfile(name) {
 // Safari extensions see only their own profile's windows/tabs.
 // If the server expects a specific profile but this worker's windows don't match, we're in the wrong profile.
 // `over` is asked after every step, and says when the attempt that wants to know has been given up.
+// null: only with access to websites could it be told.
 const _TITLE_BACK_MS = 10000; // more than the server and the page may take together
 async function _verifyProfileMatch(expectedProfile, over = () => false) {
   const bridgeUrl = HTTP_URL;
@@ -4866,7 +4873,7 @@ async function _verifyProfileMatch(expectedProfile, over = () => false) {
     // short-lived title change stays out of the user's current page.
     if (!(await _sitesAllowed())) {
       console.log("Safari MCP: which profile this is can only be told with access to websites \u2014 rejecting for now");
-      return false;
+      return null;
     }
     if (over()) return false;
     allWindows = await _ask(() => browser.windows.getAll({ populate: true }));

@@ -142,7 +142,6 @@ test("in a named profile, an evaluate the page's CSP refused names the CSP, not 
   await assert.rejects(call("evaluate"), (error) => {
     assert.match(error.message, /Content-Security-Policy refused every way to run a script string/);
     assert.match(error.message, /safari_read_page/);
-    assert.doesNotMatch(error.message, /extension unavailable/);
     return true;
   });
   assert.equal(appleScript.calls, 0, "a profile session must never fall back to AppleScript");
@@ -162,6 +161,24 @@ for (const mode of MODES) {
     }
   });
 }
+
+for (const mode of MODES) {
+  test(`${mode.name}: what the person has not allowed yet, or has stopped, is not done another way`, async () => {
+    for (const code of ["SITE_ACCESS", "PAUSED_BY_USER"]) {
+      for (const type of ["new_tab", "read_page", "evaluate", "click"]) {
+        const { call, appleScript } = route({ profile: mode.profile, reply: Object.assign(new Error("ask the person"), { code, ran: "no", dispatched: false }) });
+        await assert.rejects(call(type), { code, message: "ask the person" });
+        assert.equal(appleScript.calls, 0, `${type} ran through AppleScript after ${code}`);
+      }
+    }
+  });
+}
+
+test("in a named profile, what the extension answered is passed on, and not called a missing extension", async () => {
+  const { call, appleScript } = route({ profile: "Work", reply: new Error("There is no option \"Red\"") });
+  await assert.rejects(call("select_option"), { message: 'safari_select_option: There is no option "Red"' });
+  assert.equal(appleScript.calls, 0);
+});
 
 test("without SAFARI_PROFILE, a read of a page that is not answering, and an action that failed, still go to AppleScript", async () => {
   for (const [type, message] of [["read_page", "(the page is not answering)"], ["press_key", "Extension not connected"]]) {

@@ -28,7 +28,7 @@
   let seenAt = 0;
   let page = null;
   const connection = {
-    link: "moment", enabled: true, here: false, sites: true, auth: "", agent: "",
+    link: "moment", enabled: true, here: false, perhaps: false, idle: false, sites: true, auth: "", agent: "",
     shown: [], repair: "", refused: false, failed: false,
   };
 
@@ -89,20 +89,21 @@
     draw();
   }
 
-  // The background knows whether agents work through this profile, and whether the switch of an earlier version is off.
+  // The background knows whether agents work through this profile or wait for it, and whether the switch of an earlier
+  // version is off.
   async function askBackground() {
     const reply = await ask({ action: "getStatus" });
     if (!reply) return;
     connection.enabled = reply.enabled !== false;
     connection.here = reply.connected === true;
+    connection.perhaps = reply.perhaps === true;
     connection.auth = String(reply.auth || "");
   }
 
   async function lookAround() {
     const allowed = await browser.permissions.contains(EVERY_SITE).catch(() => true);
-    // A profile no agent works in has nothing to ask the person for.
-    const idle = await browser.storage.local.get("mcpRole").then((kept) => kept?.mcpRole === "idle", () => false);
-    connection.sites = allowed || idle;
+    connection.idle = await browser.storage.local.get("mcpRole").then((kept) => kept?.mcpRole === "idle", () => false);
+    connection.sites = allowed;
     // Without that permission even a question about the page in front would make Safari ask the person first.
     if (allowed) {
       const [tab] = await browser.tabs.query({ active: true, currentWindow: true });

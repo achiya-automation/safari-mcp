@@ -123,6 +123,8 @@ test("what stopped a command has a name, and whether it ran", async () => {
     ["sent, and no answer", fails("Extension timeout (90000ms)"), "MAYBE_RAN", "maybe"],
     ["never sent", fails("The Safari extension is not connected"), "ASLEEP", "no"],
     ["never sent, by its mark", fails("anything", { dispatched: false }), "ASLEEP", "no"],
+    ["not allowed on websites", fails("SITE_ACCESS_NEEDED: click did not start", { code: "SITE_ACCESS", ran: "no", dispatched: false }), "SITE_ACCESS", "no"],
+    ["an error of the extension", fails("safari_click: There is no such option"), "FAILED", "maybe"],
     ["no script runs there", fails("This site refused every JavaScript injection strategy."), "CSP", "no"],
     ["paused by the person", fails("Tab safety: PAUSED_BY_USER until 14:30. The user paused browser agents; nothing was done.", { code: "PAUSED_BY_USER" }), "PAUSED_BY_USER", "maybe"],
     ["paused, as a reply", () => ({ ...text("PAUSED_BY_USER until 14:30. The user paused browser agents; nothing was done."), isError: true }), "PAUSED_BY_USER", "no"],

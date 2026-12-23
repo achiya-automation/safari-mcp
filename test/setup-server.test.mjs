@@ -97,6 +97,7 @@ test("a second server answers for the first one, and a page needs no wait after 
   const ready = await second.ask("safari_setup");
   assert.equal(ready.step, "ready", JSON.stringify(ready));
   assert.doesNotMatch(ready.detail, /copy of Safari MCP/, "both have the same version");
+  assert.deepEqual(commands.splice(0), ["list_tabs"], "whether Safari lets it work on websites, only the extension can say");
   await second.call("safari_list_tabs");
   assert.deepEqual(commands, ["list_tabs"], "the next call goes through the extension");
   assert.equal((await first.ask("safari_setup")).step, "ready");
