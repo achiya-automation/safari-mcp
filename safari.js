@@ -2394,6 +2394,9 @@ async function runJSLarge(js, { tabIndex, timeout = 30000, elsewhere = null } = 
 // Opt-in: agents whose intent is SHOWING a page (voice assistants, demos)
 // can ask navigation to bring the Safari window forward. Off by default —
 // the server's background-operation posture is unchanged.
+// It acts only on this way, without the extension: the extension opens a page
+// behind what the person looks at, whatever this says. safari_doctor tells
+// whoever turned it on.
 const RAISE_ON_NAVIGATE = process.env.SAFARI_MCP_RAISE_ON_NAVIGATE === "1";
 async function raiseWindowForShow() {
   if (!RAISE_ON_NAVIGATE) return;
@@ -7450,6 +7453,7 @@ export async function doctor({ extension = null, provesProfile = false, pause = 
   return doctorReport({
     extension, safariOpen, profile: SAFARI_PROFILE || "", provesProfile, automation, helper, macos, staleNode, locked, resting, pause,
     userTabs: allowUserTabs(),
+    raises: RAISE_ON_NAVIGATE,
     // Of interest only without the extension, and asking Safari would need the permission.
     pageScripts: !connected && automation?.state === "allowed" ? await appleScriptJSAllowed({ fresh: true }) : null,
     // macOS counts what this server does against whoever started it: the terminal or the editor for a

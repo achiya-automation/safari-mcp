@@ -26,17 +26,19 @@ const usedBy = (permission) => NEEDS_MORE_THAN_THE_EXTENSION.filter(({ needs }) 
  *   locked?: boolean,
  *   resting?: boolean,
  *   userTabs?: boolean,
+ *   raises?: boolean,
  *   pause?: string[],
  *   extensionOnly?: boolean,
  * }} facts `extension` is setup.js's glance(). `provesProfile`: this server is the one that asks
  * Safari which window belongs to the profile. `automation.why` is what went wrong when Safari was
  * asked something. `pageScripts` is the hidden setting "Allow JavaScript from Apple Events", or null
  * when nobody looked. `resting`: macOS gives Safari only what background work gets (App Nap).
+ * `raises`: SAFARI_MCP_RAISE_ON_NAVIGATE is on.
  */
 export function doctorReport({
   extension = null, safariOpen, profile = "", provesProfile = false, automation = null, helper = null, pageScripts = null,
   launcher = STARTER, macos = "", staleNode = "",
-  locked = false, resting = false, userTabs = false, pause = [], extensionOnly = EXTENSION_ONLY,
+  locked = false, resting = false, userTabs = false, raises = false, pause = [], extensionOnly = EXTENSION_ONLY,
 }) {
   const checks = [];
   const check = (ok, name, says, todo = "") => checks.push({ ok, lines: [`${ok ? "✅" : "❌"} ${name}: ${says}`, ...(!ok && todo ? [`   → ${todo}`] : [])] });
@@ -110,11 +112,11 @@ export function doctorReport({
   // Neither passes nor fails, but "why did it touch my tab" and "why did a real click become a page
   // event" have to have an answer here, and not in the settings of the app that started the server.
   // The first one acts only where AppleScript does the switching (ownership-state.js, allowUserTabs).
-  const adopts = !extension?.connected && !profile && !extensionOnly;
+  const appleScript = !extension?.connected && !profile && !extensionOnly;
   lines.push("",
     `ℹ️ Tab adoption (SAFARI_MCP_ALLOW_USER_TABS): ${!userTabs
       ? "off (default) — the session acts only on tabs it opened itself."
-      : adopts
+      : appleScript
         ? "ON — while the extension is not connected, safari_switch_tab may take over a tab you already had open. safari_close_tab still refuses that tab."
         : "ON, but it changes nothing here — with the extension, or in a profile, safari_switch_tab goes only to tabs that Safari MCP opened."}`,
     extensionOnly
@@ -122,6 +124,13 @@ export function doctorReport({
       : locked
         ? "🔒 Screen: locked — page tools keep working, screenshots and safari_save_pdf are drawn by the page itself, safari_native_* fall back to page events (isTrusted=false) unless requireTrusted:true."
         : "🔓 Screen: unlocked — every tool, native input and screen captures included.");
+  // So does this one, and it is spoken of only where somebody turned it on: whoever did waits for a
+  // page to come to the front.
+  if (raises) {
+    lines.push(`ℹ️ Safari to the front (SAFARI_MCP_RAISE_ON_NAVIGATE): ${appleScript
+      ? "ON — while the extension is not connected, safari_navigate and safari_navigate_and_read bring Safari to the front."
+      : "ON, but nothing comes to the front here — with the extension, or in a profile, a page opens behind what you look at. `npx safari-mcp show-tabs` brings the page an agent works in to the front."}`);
+  }
   if (resting) {
     lines.push("🐢 Safari: macOS slows it down right now, because the screen is locked or its windows are covered. Every tool works, and a call can take longer.");
   }

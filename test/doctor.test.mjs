@@ -11,7 +11,7 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { doctorReport } from "../doctor.js";
@@ -127,6 +127,19 @@ test("whether the Mac is locked, and whether a tab of the person's may be used",
   assert.match(adoption({ userTabs: false }), /: off \(default\) — the session acts only on tabs it opened itself\.$/);
 });
 
+// SAFARI_MCP_RAISE_ON_NAVIGATE=1 is for agents that show a page to somebody. With the extension nothing came
+// to the front, and nothing said why.
+test("a setting that brings Safari to the front says where it acts, and only when it is on", () => {
+  const front = (facts) => report(facts).split("\n").filter((line) => line.includes("SAFARI_MCP_RAISE_ON_NAVIGATE"));
+  assert.deepEqual(front({}), []);
+  const [acts, ...more] = front({ raises: true, extension: missing });
+  assert.match(acts, /: ON \u2014 while the extension is not connected, safari_navigate and safari_navigate_and_read bring Safari to the front\.$/);
+  assert.deepEqual(more, []);
+  for (const facts of [{}, { extension: missing, profile: "Work" }, { extension: missing, extensionOnly: true }]) {
+    assert.match(front({ raises: true, ...facts }).join("\n"), /: ON, but nothing comes to the front here \u2014 .* `npx safari-mcp show-tabs` /, JSON.stringify(facts));
+  }
+});
+
 test("a Safari that macOS slows down is told apart from one that does not work", () => {
   assert.match(report({ resting: true }), /^🐢 Safari: macOS slows it down right now, .* Every tool works, and a call can take longer\.$/m);
   assert.match(report({ resting: true }), /^Safari MCP doctor — 2\/2 checks passed\n/);
@@ -157,6 +170,35 @@ test("the server's own report: all is well with the extension alone, and the loo
   const asked = mac.started().filter((line) => line.startsWith("osascript"));
   assert.ok(asked.length > 0, "macOS was not asked");
   assert.deepEqual(asked.filter((line) => !line.startsWith("osascript -l JavaScript -e ObjC.import")), []);
+});
+
+test("the server's own report: with the extension a page opens in the background, also where SAFARI_MCP_RAISE_ON_NAVIGATE is on", { timeout: 60_000 }, async (t) => {
+  const mac = fakeMac(t);
+  mac.installApp();
+  mac.allows({ automation: 0 });
+  // What this Mac is asked, in full: the log of the stand-ins keeps only the first line of a script.
+  const asked = join(mac.home, "asked");
+  writeFileSync(asked, "");
+  writeFileSync(join(mac.bin, "osascript"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${asked}"\n`);
+  const port = await freePort();
+  const server = await startServer(t, mac, { port, cwd: serverCopy(t, mac), env: { SAFARI_MCP_RAISE_ON_NAVIGATE: "1" } });
+  const navigate = async () => {
+    writeFileSync(asked, "");
+    await server.call("safari_navigate", { url: "https://shop.example/cart" });
+    return /^\s*activate$/m.test(readFileSync(asked, "utf8"));
+  };
+  await server.call("safari_new_tab", { url: "https://shop.example/" }); // a session without a page navigates nowhere
+  assert.equal(await navigate(), true, "without the extension Safari comes to the front");
+  assert.match(await doctor(server), /SAFARI_MCP_RAISE_ON_NAVIGATE\): ON \u2014 /);
+
+  const sent = [];
+  const run = ({ type }) => { sent.push(type); return { result: { title: "Cart", url: "https://shop.example/cart" } }; };
+  const extension = fakeExtension({ port, key: mac.secret(".safari-mcp-bridge-token"), run });
+  t.after(() => extension.stop());
+  assert.equal(await extension.connect(), 200);
+  assert.equal(await navigate(), false, "with it nothing does");
+  assert.ok(sent.includes("navigate"), "the page went through the extension");
+  assert.match(await doctor(server), /SAFARI_MCP_RAISE_ON_NAVIGATE\): ON, but nothing comes to the front here \u2014 /);
 });
 
 test("the server's own report: a profile needs Automation, and an extension that sleeps is waited for", { timeout: 60_000 }, async (t) => {
