@@ -32,7 +32,7 @@ import { diffSnapshots, findInSnapshot, interactiveOnly, capSnapshot, SNAPSHOT_D
 import { saveOutput, pageAsText } from "./output-file.js";
 import { SERVER_INSTRUCTIONS, annotationsFor } from "./agent-guide.js";
 import { ACTS_ON_NO_TAB, withReceipt } from "./registry.js";
-import { runBatch } from "./batch.js";
+import { holdTo, runBatch, toolName } from "./batch.js";
 import { createBatchHost } from "./host.js";
 import { runnableScript, stayInPage, markedScript, newMark, thrownBy, wasItAValue, scriptThrew, scriptTookTooLong } from "./script-repair.js";
 import { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } from "./text-window.js";
@@ -4192,9 +4192,12 @@ const _CORE_TOOLS = `
 function _toolsToRegister(spec) {
   const names = String(spec || "").split(",").map((name) => name.trim()).filter(Boolean);
   if (!names.length || names.includes("all")) return null;
-  return new Set(names.flatMap((name) => (name === "core" ? _CORE_TOOLS : [name])));
+  return new Set(names.flatMap((name) => (name === "core" ? [name, ..._CORE_TOOLS] : [name])));
 }
 const _registeredTools = _toolsToRegister(process.env.SAFARI_MCP_TOOLS);
+// A list of names is the person's word on what an agent may use, so the steps of safari_run_script hold to it too. They reach
+// every tool with "core", which is there to be short, and with safari_run_script alone, which would have no step left.
+const _stepsHoldTo = _registeredTools?.size > 1 && !_registeredTools.has("core") ? _registeredTools : null;
 
 // Read version from package.json to avoid hardcoded mismatch
 const _pkgVersion = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'package.json'), 'utf8')).version;
@@ -5724,8 +5727,12 @@ server.tool(
     const former = steps?.length > 0 && steps.every((step) => step.action && Object.keys(step).every((key) => key === "action" || key === "args") &&
       !/^(?:read|see|shot|eval|go|wait|help|safari_.*)$/.test(step.action));
     if (!former || Object.values(rest).some((value) => value !== undefined)) {
-      return runBatch({ ...rest, steps, task }, _batchHost(tools, extra));
+      return runBatch({ ...rest, steps, task }, _batchHost(tools, extra, _stepsHoldTo));
     }
+    steps.forEach(({ action }, at) => {
+      const name = toolName(String(action));
+      if (tools.has(name)) holdTo(_stepsHoldTo, `Step ${at + 1} (${action})`, name);
+    });
     // Preserve the full historical action surface for non-profile installations.
     // Named-profile sessions cannot use it because safari.runScript drives Safari via
     // AppleScript and loses the verified profile/tab-id boundary; they use the

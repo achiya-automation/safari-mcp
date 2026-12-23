@@ -10,7 +10,11 @@ import { describe } from "./describe.js";
 // ---------- the steps ----------
 
 const SHORT = { read: "read_page", see: "snapshot", shot: "screenshot", eval: "evaluate", go: "navigate" };
-const FORMER = { getElementInfo: "get_element", querySelectorAll: "query_all", waitForTime: "wait" };
+const FORMER = {
+  getElementInfo: "get_element", querySelectorAll: "query_all", getPageSource: "get_source", waitForTime: "wait",
+  getLocalStorage: "local_storage", getSessionStorage: "session_storage", getAccessibilityTree: "accessibility_snapshot",
+  getPerformanceMetrics: "performance_metrics", replaceEditorContent: "replace_editor", mockNetworkRoute: "mock_route",
+};
 const snake = (verb) => verb.replace(/^.*safari_/, "").replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
 
 /** The tool that a step calls "shot", "readPage" or "safari_read_page". */
@@ -49,8 +53,15 @@ const MOST_PICTURES = 3;
 const unusable = (text) => Object.assign(new Error(`Nothing ran. ${text}`), { code: "USAGE", ran: "no" });
 const sentence = (text) => (/[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`);
 
+// `list` holds the names the person gave with SAFARI_MCP_TOOLS. Without one a step can be any tool.
+const onList = (list, name) => !list || list.has(name) || OWN.has(name);
+/** Refuses a step whose tool is not on the person's list. */
+export function holdTo(list, step, name) {
+  if (!onList(list, name)) throw unusable(`${step} needs ${name}, which the person at this Mac did not give you (SAFARI_MCP_TOOLS): do without it, or ask them to add it.`);
+}
+
 /** The steps as calls of tools, or an error that says which of them cannot be run, and why. */
-function planOf(steps, actions) {
+function planOf(steps, actions, list) {
   if (!steps.length) throw unusable("Give `url` to look at a page, or `steps` to work in your tab.");
   const plan = steps.map(({ do: named, args, ...rest }, at) => {
     const given = { ...args, ...rest };
@@ -61,6 +72,7 @@ function planOf(steps, actions) {
     const action = actions.get(name);
     if (name === "safari_run_script") throw unusable(`${step} cannot be run_script itself. Put its steps in this list.`);
     if (!action) throw unusable(`${step} names no action there is. {do:"help"} lists them all.`);
+    holdTo(list, step, name === "safari_wait" && given.js !== undefined ? "safari_evaluate" : name); // a wait for a script runs one
     if (name === "safari_evaluate" && given.script === undefined && given.js !== undefined) {
       given.script = given.js;
       delete given.js;
@@ -170,7 +182,8 @@ export async function runBatch({ url, receipt, steps, keepOpen, return: tell, ti
   if (url && !/^https?:\/\//i.test(url)) throw unusable(`\`url\` has to be a whole web address, with its https:// or http://. This is "${url.slice(0, 40)}".`);
   const actions = new Map([...host.tools, ...OWN]);
   actions.delete("safari_run_script"); // it runs the steps, and cannot be one
-  const plan = planOf(steps?.length ? steps : url ? [{ do: "read" }] : [], actions);
+  const plan = planOf(steps?.length ? steps : url ? [{ do: "read" }] : [], actions, host.list);
+  for (const name of actions.keys()) if (!onList(host.list, name)) actions.delete(name); // {do:"help"} does not offer them
   const time = timeFor(Math.min(Math.max(Number(timeout) || 45_000, 1000), 110_000), host.cancelled);
   try {
     const place = url && !keepOpen ? await host.look(time.signal) : host.here;

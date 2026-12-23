@@ -7,6 +7,7 @@
  */
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { z } from "zod";
 import { runBatch, toolName } from "../batch.js";
@@ -114,6 +115,17 @@ test("an action goes by its tool's name, with or without the prefix, and by the 
     read: "read_page", see: "snapshot", shot: "screenshot", eval: "evaluate", go: "navigate", readPage: "read_page", safari_read_page: "read_page",
     getElementInfo: "get_element", querySelectorAll: "query_all", waitForTime: "wait", clickAndOpenPopup: "click_and_open_popup",
   })) assert.equal(toolName(verb), `safari_${name}`, verb);
+});
+
+test("every action of the first version goes by its tool, so a list of tools holds for it too", () => {
+  const between = (file, from, to) => readFileSync(new URL(`../${file}`, import.meta.url), "utf8").split(from)[1].split(to)[0];
+  const withoutExtension = between("safari.js", "      const actions = {\n", "\n      };").replace(/\/\/.*|: \(a\) => .*/g, ",").match(/\w+/g);
+  const throughIt = [...between("index.js", "async function _runExtensionBatchAction(", "\n}\n").matchAll(/case "(\w+)":/g)].map(([, name]) => name);
+  assert.ok(withoutExtension.length > 50 && throughIt.length > 25, `${withoutExtension.length} and ${throughIt.length}`);
+  const server = readFileSync(new URL("../index.js", import.meta.url), "utf8");
+  const tools = new Set([...server.matchAll(/(?:server\.tool|finish)\(\s*"(safari_\w+)"/g)].map(([, name]) => name));
+  const others = new Set([...withoutExtension, ...throughIt].filter((action) => !tools.has(toolName(action))));
+  assert.deepEqual([...others], ["getReceipt"], "it only renews a receipt");
 });
 
 test("what the call is for is passed on, whichever tab it works in", async () => {
