@@ -59,6 +59,10 @@ function looksLikeKey(token) {
 // long, and they are what a person has to read before they answer.
 const LONG_NUMBER = /\+?\d(?:[\s()./-]?\d){6,}/g;
 
+// Days, hours and years alone ("Dec 24 2026 19:30", "24.12 10.00-12.00", "2026-2027") are none of those: such a row has
+// no group of three digits and more that is no year, and no three pairs with one sign between them, as some phones have.
+const NO_HOURS = /(?<!\d)(?!(?:19|20)\d\d(?!\d))\d{3}|(?<!\d)\d\d([\s./-])\d\d\1\d\d(?!\d)/;
+
 // A date: the day and the month in either order, or the year first, with one sign between them. In a longer row of
 // the same sign it is none ("02.12.34.56.78" is a phone).
 const DAY = "(?:0?[1-9]|[12]\\d|3[01])"; // or a month
@@ -66,15 +70,16 @@ const YEAR = "(?:19|20)\\d\\d";
 const DATES = ["/", "\\.", "-", " "].map((sign) => new RegExp(
   `(?<!\\d|\\d${sign})(?:${DAY}${sign}${DAY}${sign}(?:${YEAR}|\\d\\d)|${YEAR}${sign}${DAY}${sign}${DAY})(?!\\d|${sign}\\d)`, "g"));
 
-// A sum: a number with a currency beside it, as a sign, as a code, or as Hebrew shortens the shekel.
+// A sum: a number with a currency beside it, as a sign, as a code, or as Hebrew shortens the shekel. Eight digits
+// without a sign between them are an account, whatever stands beside them.
 const CURRENCY = `(?:\\p{Sc}|(?<!\\p{L})(?:NIS|${Intl.supportedValuesOf("currency").join("|")})(?!\\p{L})|\\u05e9["\\u05f4]\\u05d7)`;
-const AMOUNT = "(?:\\d{1,3}(?:[\\s.]\\d{3})+|\\d{1,9})(?:[.,]\\d{1,2})?";
+const AMOUNT = "(?:\\d{1,3}(?:[\\s.]\\d{3})+|\\d{1,7})(?:[.,]\\d{1,2})?";
 const SUM = new RegExp(`${CURRENCY}\\s?${AMOUNT}(?![\\s()./-]?\\d)|(?<!\\d[\\s()./-]?)${AMOUNT}\\s?${CURRENCY}`, "gu");
 
 function withoutLongNumbers(text) {
   // An unseen mark behind each of its digits keeps a number out of the rule. The agent's own marks are gone by then.
   const kept = [...DATES, SUM].reduce((rest, rule) => rest.replace(rule, (found) => found.replace(/\d/g, "$&\u2060")), text);
-  return kept.replace(LONG_NUMBER, "…").replace(/\u2060/g, "");
+  return kept.replace(LONG_NUMBER, (row) => (NO_HOURS.test(row) ? "…" : row)).replace(/\u2060/g, "");
 }
 
 // One line, without the marks that nobody sees and that can turn a sentence around.
