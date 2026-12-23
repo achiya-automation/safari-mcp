@@ -303,8 +303,8 @@ test("a script that may have run is never run again; one that only reads may be"
   assert.equal((await routing({ replies: [lost()], allowed: true }).call("extract_meta")).content[0].text, "AppleScript ran document.title");
 });
 
-test("what the person has not allowed yet, or has stopped, is not done another way", async () => {
-  for (const code of ["SITE_ACCESS", "PAUSED_BY_USER"]) {
+test("what the person does not allow, or has stopped, is not done another way", async () => {
+  for (const code of ["SITE_ACCESS", "PAUSED_BY_USER", "BLOCKED"]) {
     for (const profile of [true, false]) {
       const refused = Object.assign(new Error("ask the person"), { code, ran: "no", dispatched: false });
       await assert.rejects(routing({ profile, replies: [refused], allowed: true }).call("extract_meta"), { code, message: "ask the person" });

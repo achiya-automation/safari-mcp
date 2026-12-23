@@ -163,8 +163,8 @@ for (const mode of MODES) {
 }
 
 for (const mode of MODES) {
-  test(`${mode.name}: what the person has not allowed yet, or has stopped, is not done another way`, async () => {
-    for (const code of ["SITE_ACCESS", "PAUSED_BY_USER"]) {
+  test(`${mode.name}: what the person does not allow, or has stopped, is not done another way`, async () => {
+    for (const code of ["SITE_ACCESS", "PAUSED_BY_USER", "BLOCKED"]) {
       for (const type of ["new_tab", "read_page", "evaluate", "click"]) {
         const { call, appleScript } = route({ profile: mode.profile, reply: Object.assign(new Error("ask the person"), { code, ran: "no", dispatched: false }) });
         await assert.rejects(call(type), { code, message: "ask the person" });

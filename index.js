@@ -3854,8 +3854,8 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn, 
         // An answer says what happened, whether anything ran and what to do next: it goes on as it is.
         // Without a profile AppleScript does what surely did not run, and reads again what was only
         // read. What may have run is not done a second time, and nothing goes around the person: not
-        // around a pause, and not around the websites Safari asks them about.
-        if (err.ran && (_preferAppleScript || err.ran !== "no" || /^(?:PAUSED_BY_USER|SITE_ACCESS)$/.test(err.code))) throw err;
+        // around a pause, a site they keep agents out of, or the websites Safari asks them about.
+        if (err.ran && (_preferAppleScript || err.ran !== "no" || /^(?:PAUSED_BY_USER|SITE_ACCESS|BLOCKED)$/.test(err.code))) throw err;
         // The extension answered, and this is what it said.
         if (_preferAppleScript) throw new Error(`safari_${extensionType}: ${err.message}`, { cause: err });
         // evaluate runs arbitrary side effects. Once the extension may have started the
@@ -4212,7 +4212,7 @@ async function _runPageScript(script, viaAppleScript, route) {
       }
       if (message.includes("Tab safety:")) throw err;
       // An answer goes on as it is, as in extensionOrFallback.
-      if (err.ran && (_preferAppleScript || err.ran !== "no" || /^(?:PAUSED_BY_USER|SITE_ACCESS)$/.test(err.code) || await safari.appleScriptJSAllowed() === false)) throw err;
+      if (err.ran && (_preferAppleScript || err.ran !== "no" || /^(?:PAUSED_BY_USER|SITE_ACCESS|BLOCKED)$/.test(err.code) || await safari.appleScriptJSAllowed() === false)) throw err;
       // Run again only what surely did not run, or only reads. A page that does not answer keeps the
       // script in line and runs it when it frees up; AppleScript would wait in that same line.
       const repeatable = err?.ran === "no" || err?.dispatched === false || /evaluate did not start/.test(message) || _noOwnershipCheck.has(op);
