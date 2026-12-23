@@ -103,19 +103,18 @@ export function mac({ profile = "", setting = false, locked = false, darwin = 27
   // The clipboard as clipboard.js lends it. A page reads it a moment after the key, in the tab that is on show by then:
   // `app.took` says what and where. With `app.busy` it does not read it in time, and `app.kept` is the error of a clipboard
   // that may not be touched.
-  app.hold = async () => {
-    app.log.push("hold the clipboard");
+  app.hold = () => app.step("hold the clipboard", async () => {
     if (app.kept) throw new Error(app.kept);
     return {
-      async lend(text) { app.log.push("lend the clipboard"); app.clipboard = text; app.copies.push(text); },
+      lend: (text) => app.step("lend the clipboard", async () => { app.clipboard = text; app.copies.push(text); }),
       async taken() {
         await new Promise(setImmediate);
         if (app.busy) throw new Error("native paste timeout: nobody read the text from the clipboard within 5 s");
         app.took.push(`${app.clipboard} in ${inFront(app.front).id}`);
       },
-      async giveBack() { app.log.push("give back the clipboard"); app.clipboard = COPIED; },
+      giveBack: () => app.step("give back the clipboard", async () => { app.clipboard = COPIED; }),
     };
-  };
+  });
 
   // The commands of macOS that a picture goes through. `unrecorded`: no Screen Recording permission,
   // or "by id" where macOS captures the screen and no single window.
@@ -173,7 +172,7 @@ export function mac({ profile = "", setting = false, locked = false, darwin = 27
 
   const safari = wholeSafari({
     app, replaced: REPLACED, env: profile ? { SAFARI_PROFILE: profile } : {},
-    give: `nativeClick, nativeHover, nativeType, nativeKeyboard, typeText, resizeWindow, emulate, resetEmulation, screenshot, screenshotElement, savePDF,
+    give: `nativeClick, nativeHover, nativeType, nativeKeyboard, typeText, replaceEditorContent, resizeWindow, emulate, resetEmulation, screenshot, screenshotElement, savePDF,
       domScreenshot, drawnNote, isScreenLocked, appleScriptJSAllowed, hasOwnedTab, isTabFromExtension, saveFrontmostApp, setFocusGuard, restoreFocusIfStolen,
       setPauseCheck, setKeptOut, withPageRoute, state: _st`,
     promisify: () => app.exec, release: () => `${darwin}.0.0`,

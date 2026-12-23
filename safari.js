@@ -4015,6 +4015,7 @@ async function _pasteText(text, windowId) {
     await _withTargetTabFronted(async () => {
       if (!held) await prepare(); // the section was open already
       await held.lend(text);
+      await _mayAct(); // the clipboard can take seconds to answer
       // keyCode 9 = V key, flags: ["cmd"]
       await _helperNativeKeyboard(9, ["cmd"], windowId);
       await held.taken();
@@ -4238,6 +4239,7 @@ export async function replaceEditorContent({ text }) {
       await new Promise(r => setTimeout(r, 300));
       return 'Monaco(native-paste): replaced ' + text.split('\n').length + ' lines';
     } catch(e) {
+      if (/^Tab safety:/.test(e.message)) throw e; // such as a pause: the ways below are none around it
       // Fall through to remaining editor-type checks
       if (/^CLIPBOARD_KEPT/.test(e.message)) note = ` (${NOT_PUT_BACK}, so this was no real paste: look whether the page kept it)`;
     }
