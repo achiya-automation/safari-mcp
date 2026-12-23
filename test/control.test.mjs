@@ -808,6 +808,30 @@ test("a question that nobody waits for any more goes from the page", async (t) =
   assert.deepEqual(pointers(w).map((one) => one.state), ["gone"], "half an hour after the last call, without anybody asking for the status");
 });
 
+test("a question leaves the page with the agent that asked it, at once or as soon as the extension is back", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_766_400_000_000 });
+  for (const asleep of [false, true]) {
+    const w = world({ now: () => Date.now(), askHoldMs: 1000 });
+    w.bridge.pointer = true;
+    await w.newTab({ url: "https://clinic.example" }, {});
+    const reply = w.tool("safari_ask_person", w.control.askPerson)({ what: "Sign in", receipt: RECEIPT_A }, {});
+    await tick(t, 2000);
+    assert.match(text(await reply), /^still waiting/);
+    w.sent.length = 0;
+    w.bridge.present = !asleep;
+    w.control.sessionEnded("s1"); // its page stays open, because the person may be typing there (index.js)
+    await tick(t, 1);
+    if (asleep) {
+      assert.deepEqual(pointers(w), []);
+      w.bridge.present = true;
+      w.control.extensionIsBack();
+      await tick(t, 1);
+    }
+    assert.deepEqual(pointers(w).map(({ receipt, state, agent }) => [receipt, state, agent]), [[RECEIPT_A, "gone", "Claude"]]);
+    assert.deepEqual([w.control.status().state, w.control.status().asks], ["left", []], "and nobody works there any more");
+  }
+});
+
 test("what a page could not be told while the extension slept, it hears when the extension is back", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_766_400_000_000 });
   const w = world({ now: () => Date.now(), askHoldMs: 1000 });

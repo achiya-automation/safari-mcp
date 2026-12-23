@@ -856,14 +856,14 @@ export function createControl(deps) {
   }
 
   // The pages that something changed for while the extension slept, or while another command held them for too long.
-  const untold = new Map(); // receipt → { receipt, sessionId }
+  const untold = new Map(); // receipt → { receipt, sessionId, agent }
 
-  async function point({ receipt, sessionId }) {
+  // `agent`: said for a session that has ended, which may be forgotten by now.
+  async function point({ receipt, sessionId, agent = jobs.agentOf(sessionId) }) {
     const page = newest(receipt);
-    const agent = jobs.agentOf(sessionId);
     untold.delete(page);
     if (!page || !agent || !bridge.isHost()) return;
-    const later = () => { untold.set(page, { receipt: page, sessionId }); };
+    const later = () => { untold.set(page, { receipt: page, sessionId, agent }); };
     if (!extensionIsHere()) {
       if (wasHere()) later();
       return;

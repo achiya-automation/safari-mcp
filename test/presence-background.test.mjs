@@ -144,6 +144,30 @@ test("a question finds its page after the person was led to another site, by a s
   assert.match((await tab.send("click", { selector: "#buy" })).error, /^Tab safety: /, "whoever acts there asks where the tab is first");
 });
 
+test("a question that its server no longer has leaves the page, also when it was asked before Safari unloaded this script", async (t) => {
+  const made = await lab(t);
+  const { work, orders, safari, bridge } = made;
+  const tabs = [];
+  for (const name of ["one", "two", "three"]) tabs.push(await work(`https://${name}.example/`));
+  for (const [index, tab] of tabs.entries()) await tab.send("pointer", { state: "waiting", words: "The code", ask: `a${index}` });
+  await tabs[2].send("pointer", { state: "working" });
+  const told = () => tabs.map((tab) => orders(tab.id).at(-1).do);
+  const says = (open, since = Date.now() + 1, base = bridge.base) =>
+    made.extension.peek(`_endLostAsks(${JSON.stringify({ base, status: { asks: open.map((id) => ({ id })) } })}, ${since})`);
+  await says([], 0); // asked before these questions were
+  await until(() => bridge.held() === 1, "the bell");
+  safari.unload();
+  assert.equal((await tabs[0].send("get_title")).error, null); // it loads the script, and draws nothing
+  await says(["a0", "a1"]);
+  await says([], undefined, "http://127.0.0.1:9236"); // another server, while this one is there
+  assert.deepEqual(told(), ["here", "here", "here"]);
+  await says(["a1"]);
+  await until(() => told()[0] === "gone", "word to the page");
+  await says(["a1"]);
+  assert.deepEqual([told(), orders(tabs[0].id).filter((one) => one.do === "gone").length], [["gone", "here", "here"], 1]);
+  assert.doesNotMatch(JSON.stringify(safari.kept.local.mcpAsksV1), /code/i);
+});
+
 test("a page that no pointer was drawn on is not given one to take away", async (t) => {
   const { work, orders } = await lab(t);
   const tab = await work("https://shop.example/");

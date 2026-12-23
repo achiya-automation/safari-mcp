@@ -6759,7 +6759,7 @@ const _POINTER_WAIT_MS = 900; // longer than its longest way
 const _POINTER_NOTE_MS = 5000;
 const _POINTER_LIFE_MS = 75000; // as in presence.js
 
-// tabId -> { agent, state, says, at: {x, y}, workedAt, toldAt, silent }
+// tabId -> { agent, state, says, askedAt, at: {x, y}, workedAt, toldAt, silent }
 const _pointers = new Map();
 let _pointerOff = false;
 
@@ -6834,6 +6834,8 @@ async function _setPointerState({ state, agent, words, ask, ref, selector }, tab
   entry.workedAt = entry.toldAt = Date.now();
   entry.state = ["waiting", "stopped"].includes(state) ? state : "working";
   entry.says = state === "waiting" ? _pointerSays(entry.agent, words, ask) : null;
+  entry.askedAt = entry.toldAt;
+  _noteAsk(tab.id, entry.says?.ask || "");
   if (entry.silent) return { seen: false };
   const target = ref || selector ? { ref, selector } : undefined;
   const told = state === "gone" ? _tellDrawnPointer(tab.id, { do: "gone" }) : _tellPointer(tab.id, {
@@ -6845,6 +6847,37 @@ async function _setPointerState({ state, agent, words, ask, ref, selector }, tab
   if (state === "gone") _pointers.delete(tab.id);
   return { seen: Boolean(answer?.seen) };
 }
+
+// The questions that stand on a page: tab id -> { ask, from }, the id of the question and the server that asks it, and
+// nothing of what was asked. In the storage as well, because this script may be loaded again before they are over.
+const _ASKS_KEY = "mcpAsksV1";
+let _asksRead = null;
+const _asksOnPages = () => (_asksRead ??= _ask(() => browser.storage.local.get(_ASKS_KEY))
+  .then((kept) => new Map(kept?.[_ASKS_KEY] || []), () => new Map()));
+async function _noteAsk(tabId, ask) {
+  const asks = await _asksOnPages();
+  if ((asks.get(tabId)?.ask || "") === ask) return;
+  if (ask) asks.set(tabId, { ask, from: HTTP_URL });
+  else asks.delete(tabId);
+  browser.storage.local.set({ [_ASKS_KEY]: [...asks] }).catch(() => {});
+}
+
+// A question ends with the server that asks it, when its app is closed or it starts again. Nobody is left to take the
+// answer then, or to give the order that takes the sentence away. face.js gives this what it learned when it asked at
+// `since`: a status, and from which server. A question that was told later than that is not in the status yet.
+async function _endLostAsks({ base, status }, since) {
+  for (const [tabId, { ask, from }] of [...await _asksOnPages()]) {
+    if (_pointers.get(tabId)?.askedAt >= since) continue;
+    if (status && base === from ? (status.asks || []).some(({ id }) => id === ask) : !(await _isGone(from))) continue;
+    _noteAsk(tabId, "");
+    _pointers.delete(tabId);
+    await _hydrateOwnedTabs().catch(() => {});
+    if (_tokenByTabId.has(tabId)) _tellDrawnPointer(tabId, { do: "gone" }).catch(() => {});
+  }
+}
+/** Nobody listens at that address. A server that only takes long is still there. */
+const _isGone = (url) => fetch(`${url}/bell`, { cache: "no-store", signal: AbortSignal.timeout(1500) })
+  .then(() => false, (error) => error?.name === "TypeError");
 
 // The sentence on the page is the one the popover shows. The name stands between two marks, because it is drawn as a tag.
 function _pointerSays(agent, words, ask) {

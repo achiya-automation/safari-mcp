@@ -141,7 +141,7 @@ export const shortId = (letter) => letter + randomBytes(4).toString("hex");
  * @param {() => string | null} [deps.browser] names the running Safari; "" while it is closed, null when unknown
  * @param {(job: { agent: string | null, task: string | null, host: string | null, answered: boolean, tookMs: number }) => void} [deps.ended]
  *   told of every page its agent was done with
- * @param {(ask: { receipt: string, sessionId: string }) => void} [deps.askOver]
+ * @param {(ask: { receipt: string, sessionId: string, agent?: string | null }) => void} [deps.askOver]
  *   told of a question that nobody answered and nobody waits for any more
  */
 export function createJobs({
@@ -351,7 +351,11 @@ export function createJobs({
       session.ended = true;
       session.running = session.closing = 0;
     }
-    for (const ask of [...asks.values()]) if (ask.session === key) settle(ask, "closed");
+    for (const ask of [...asks.values()]) {
+      if (ask.session !== key) continue;
+      settle(ask, "closed");
+      if (!ask.elsewhere) askOver({ receipt: ask.receipt, sessionId: key, agent: ask.agent }); // its page may stay open
+    }
     sync();
     prune();
   }
@@ -375,6 +379,9 @@ export function createJobs({
       asks.set(entry.id, entry);
     }
     entry.at = now();
+    // Whoever asked last waits for it: after a reconnect the same agent has a new session, and the old one ends later.
+    entry.session = session;
+    entry.agent = agent;
     entry.elsewhere = elsewhere;
     entry.what = askWords(what) || entry.what || "Something only you can do";
     entry.ref = ref || entry.ref;
@@ -420,7 +427,7 @@ export function createJobs({
 
   const lastCall = (page) => Math.max(page.at, sessions.get(page.session)?.at || 0);
   const busy = (page) => page.running > 0;
-  const inUse = (page) => busy(page) || now() - page.at < WORKING_MS;
+  const inUse = (page) => busy(page) || (now() - page.at < WORKING_MS && !sessions.get(page.session)?.ended);
   // Left behind: the session that held it has ended or fell silent. A page its agent merely has not touched
   // is idle, not left: the agent may come back to it in the next call.
   const isLeft = (page, t) => {
@@ -451,7 +458,7 @@ export function createJobs({
     const shown = visiblePages();
     const left = shown.filter((page) => isLeft(page, t));
     const open = openAsks();
-    const working = [...sessions.values()].some((session) => session.running > 0 || (session.workedAt && t - session.workedAt < WORKING_MS));
+    const working = [...sessions.values()].some((session) => session.running > 0 || (!session.ended && session.workedAt && t - session.workedAt < WORKING_MS));
     const names = new Set([...sessions.values()].map((session) => session.agent));
     return {
       v: 1,

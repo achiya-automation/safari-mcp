@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
+import { ASK_MS } from "../jobs.js";
 import { openRefBook } from "../snapshot-refs.js";
 
 const read = (name) => readFileSync(new URL(`../extension/${name}`, import.meta.url), "utf8");
@@ -315,6 +316,24 @@ test("a question stays open while the agent reads on, in view or not, and ends w
   assert.equal(page.find(".line").hidden, false);
   await page.tell({ do: "here", state: "working" });
   assert.equal(page.find(".line").hidden, true);
+});
+
+test("a question that nobody takes back, as when the extension is switched off, leaves after the server has given it up", async () => {
+  const page = open();
+  const long = new Map(); // the timers of a minute and more, which no test waits for
+  const { setTimeout: start, clearTimeout: stop } = page.window;
+  page.window.setTimeout = (run, ms, ...rest) => {
+    const id = start(run, ms, ...rest);
+    if (ms >= 60000) long.set(id, { run, ms });
+    return id;
+  };
+  page.window.clearTimeout = (id) => { long.delete(id); stop(id); };
+  for (const _ of [1, 2]) await page.tell({ do: "here", state: "waiting", says: SAYS });
+  const [{ run, ms }, ...others] = long.values();
+  assert.deepEqual(others, [], "asked again, the time begins anew");
+  assert.ok(ms > ASK_MS && ms < ASK_MS + 5 * 60000, `${ms}`);
+  run();
+  await until(() => !page.drawn(), "leaving");
 });
 
 test("the agent asks again about once a minute, and nothing on the page moves; another question is another sentence", async () => {

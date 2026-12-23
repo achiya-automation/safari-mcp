@@ -185,6 +185,7 @@ test("a page is left behind when its session fell silent for ten minutes or ende
   ended.newTab(RECEIPT_A, "https://one.example/");
   ended.jobs.sessionEnded("s1");
   assert.deepEqual(ended.jobs.status().left, { tabs: 1, hosts: ["one.example"] });
+  assert.equal(ended.jobs.status().state, "left", "an agent that has gone does not work, however short ago it did");
 });
 
 test("finished pages: the newest twenty, with their task, and none for a Safari that was restarted", () => {
@@ -396,6 +397,21 @@ test("a question: one per page, open for half an hour after its last call, answe
   assert.deepEqual(heard, ["done"]);
   assert.equal(w.jobs.status().asks.length, 0, "an answered question is off the list at once");
   assert.equal(w.jobs.openAsk("s1", RECEIPT_A).answer, "done", "and its answer waits for the agent");
+});
+
+test("asked again by an agent that reconnected, a question ends with the new session and not with the old one", () => {
+  const w = world();
+  w.newTab(RECEIPT_A, "https://bank.example/");
+  const first = w.jobs.ask({ session: "s1", receipt: RECEIPT_A, what: "Sign in" });
+  w.call("safari_ask_person", { session: "s2", receipt: RECEIPT_A });
+  const again = w.jobs.ask({ session: "s2", receipt: RECEIPT_A, what: "Sign in" });
+  assert.equal(again.id, first.id);
+  let heard = "";
+  again.heard.add((answer) => { heard = answer; });
+  w.jobs.sessionEnded("s1");
+  assert.deepEqual([heard, w.jobs.status().asks.length], ["", 1], "somebody still waits for it");
+  w.jobs.sessionEnded("s2");
+  assert.deepEqual([heard, w.jobs.status().asks.length], ["closed", 0]);
 });
 
 test("closing the page ends the question about it", () => {

@@ -73,7 +73,11 @@
 
   let asking = null;
   function refresh() {
-    asking ??= server().status().then(learn, () => {}).finally(() => { asking = null; });
+    const since = Date.now();
+    asking ??= server().status().then((answer) => {
+      if (typeof _endLostAsks === "function") _endLostAsks(answer, since).catch(() => {}); // in background.js
+      return learn(answer);
+    }, () => {}).finally(() => { asking = null; });
     return asking;
   }
 

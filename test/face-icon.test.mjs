@@ -417,6 +417,71 @@ test("without a server that takes it, the page is told so and nothing changes", 
   }
 });
 
+/** Tab 7 has a question on its page. Returns what that page was told since the last time. */
+async function asking(page, ask = "a3") {
+  const told = [];
+  page.browser.scripting.executeScript = async ({ target, args }) => { told.push([target.tabId, args[0].do]); return []; };
+  await page.message({ type: "mcpFacePage", tabId: 7 }); // reads back what the background owned before it slept
+  runCode(page.window, `_tokenByTabId.set(7, "receipt"); _noteAsk(7, "${ask}")`);
+  await settle();
+  return () => told.splice(0);
+}
+
+test("a question leaves its page once its server has gone, or has started again and knows nothing of it", async () => {
+  const server = fakeServer({ status: at("waiting for the person") });
+  const page = await backgroundPage({ server });
+  const told = await asking(page);
+  server.change({});
+  await page.time.pass(1000);
+  assert.deepEqual(told(), [], "it is still asked");
+  server.mode = "off";
+  server.release();
+  await page.time.pass(2000);
+  assert.deepEqual(told(), [], "perhaps only for a moment");
+  await page.time.pass(60_000);
+  assert.deepEqual(told(), [[7, "gone"]], "once");
+
+  server.mode = "new";
+  await page.time.pass(60_000);
+  await asking(page).then((again) => { assert.deepEqual(again(), []); });
+  const toldLater = await asking(page);
+  server.restart();
+  server.change({ ...at("resting, connected for the first time"), rev: undefined });
+  await page.time.pass(1000);
+  assert.deepEqual(toldLater(), [[7, "gone"]]);
+});
+
+test("another server knows nothing of it, and a server that is only slow still asks it", async () => {
+  const other = fakeServer({ connect: 403, status: at("resting, connected for the first time") });
+  const mine = fakeServer({ port: 9228, mode: "off", status: at("waiting for the person") });
+  let slow = false;
+  const fetch = (address, init) => {
+    if (new URL(address).port !== "9228") return other.fetch(address, init);
+    return slow ? Promise.reject(Object.assign(new Error("The operation timed out."), { name: "TimeoutError" })) : mine.fetch(address, init);
+  };
+  const page = await backgroundPage({ server: { fetch } });
+  await page.message({ type: "mcpRing", n: 1 }); // the button asks the only server there is, and stays with it
+  await page.time.pass(5000);
+  mine.mode = "new";
+  page.browser.runtime.onStartup.fire();
+  await page.time.pass(5000);
+  assert.equal(runCode(page.window, "isConnected && HTTP_URL"), "http://127.0.0.1:9228");
+  const told = await asking(page);
+  const answers = async () => {
+    const before = other.control().length;
+    await page.message({ type: "mcpRing", n: 2 });
+    await page.time.pass(5000);
+    assert.ok(other.control().length > before, "the test needs an answer of the other server");
+    return told();
+  };
+  assert.deepEqual(await answers(), []);
+  slow = true;
+  assert.deepEqual(await answers(), []);
+  slow = false;
+  mine.mode = "off";
+  assert.deepEqual(await answers(), [[7, "gone"]]);
+});
+
 // ---------- what the Mac app is told ----------
 
 test("the app hears about the permission and about a stop when they change, and otherwise nothing", async () => {

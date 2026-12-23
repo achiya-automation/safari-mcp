@@ -155,7 +155,7 @@ test("the page is told anew when the background finds another server", async (t)
   assert.equal(safari.seen.bells, 2);
 });
 
-test("while the server is away the page asks now and then, and lets the background sleep", async (t) => {
+test("the background hears once that the server has gone, and then sleeps while the page asks now and then", async (t) => {
   const lab = await startLab({ safari: { bellPauses: [20, 40, 80, 160] } });
   const { safari, bridge } = lab;
   let next = null;
@@ -163,13 +163,15 @@ test("while the server is away the page asks now and then, and lets the backgrou
   await until(() => bridge.held() === 1, "the page's request");
   safari.unload();
   await bridge.stop();
+  await until(() => safari.background.running, "the news"); // the button and the pages still say what the agents did last
+  safari.unload();
   await sleep(700);
   assert.ok(!safari.background.running, "the page woke the background for nothing");
   assert.ok(safari.kept.bell, "the page gave up");
 
   next = await startBridge({ token: bridge.token, port: Number(new URL(bridge.base).port) });
   await works(next);
-  assert.equal(safari.seen.loaded, 2);
+  assert.equal(safari.seen.loaded, 3);
 });
 
 test("a server that answers at once is not asked without end", async (t) => {

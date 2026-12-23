@@ -17,6 +17,7 @@
   const REST_MS = 20000; // no order for so long: the pointer turns hollow
   const LEAVE_MS = 75000; // and then it goes
   const STOPPED_MS = 6000; // the person took over, so it does not stay in the way
+  const ASKED_MS = 1860000; // the server gives a question up a minute earlier; nobody says so once the extension is switched off
   const AWAY_MS = 20000; // no picture takes so long: whoever takes it is gone
   const STEADY_MS = 500; // nobody has read a question yet that is on the page for less
   const UNDER = 72; // what the pointer and its name need under a field
@@ -470,7 +471,10 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
   function stay() {
     clearTimeout(timer);
     ui.me.classList.toggle("hollow", state === "stopped");
-    if (state === "waiting") return;
+    if (state === "waiting") {
+      timer = setTimeout(() => { state = "working"; void leave(); }, ASKED_MS);
+      return;
+    }
     timer = setTimeout(() => {
       if (state === "stopped") return void leave();
       ui.me.classList.add("hollow");
