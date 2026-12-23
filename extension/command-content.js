@@ -526,7 +526,7 @@ _initializeMcpKeepalive();
     // script and heard only when the time of that script is over, it keeps the script from beginning.
     if (message.type === "mcp-content-ping") {
       if (message.runId) heard.add(message.runId);
-      sendResponse(Date.now() > message.until && claimCommand(message.runId) ? "late" : true);
+      sendResponse(Date.now() > message.until && claimRun(message.runId) ? "late" : true);
       return true;
     }
     return false;
@@ -539,6 +539,15 @@ _initializeMcpKeepalive();
     previousCommandState.cleanup?.();
   }
 })();
+
+// A script begins in one world only. Whoever begins it claims its runId first, and hears here whether another world has:
+// DOM events reach them all. False when it is taken.
+function claimRun(id) {
+  const claim = "__mcp_claim_" + id;
+  if (!document.dispatchEvent(new Event(claim, { cancelable: true }))) return false;
+  document.addEventListener(claim, (e) => e.preventDefault());
+  return true;
+}
 
 // We are in the ISOLATED world: we can talk to the background, but the PAGE's CSP
 // governs eval here, and a hardened page (business.facebook.com) forbids it — an
@@ -573,9 +582,7 @@ function handleEval(payload) {
     // world already claimed the runId: that run is under way, and its answer comes from
     // content.js or from the injected runner, never from a second start.
     const fallback = setTimeout(() => {
-      const claim = "__mcp_claim_" + id;
-      if (!document.dispatchEvent(new Event(claim, { cancelable: true }))) return;
-      document.addEventListener(claim, (e) => e.preventDefault());
+      if (!claimRun(id)) return;
       try { (0, eval)("0"); } catch (_) {
         finish({ ok: false, csp: true, error: "eval is blocked by the page's CSP" });
         return;
