@@ -224,6 +224,53 @@ test("http mode: a positive SAFARI_MCP_SESSION_IDLE_MIN ends only the idle sessi
   }
 });
 
+// Most clients only hang up, and what the server kept of them it kept for as long as it ran.
+test("http mode: a client that hung up a week ago is forgotten, and one that is only quiet is not", async (t) => {
+  const port = await freePort();
+  const ended = [];
+  const handle = await startTransport(makeStubServer, httpEnv(port), { onSessionClosed: (id) => ended.push(id) });
+  const realNow = Date.now;
+  t.after(() => { Date.now = realNow; return handle.close(); });
+  const open = async () => {
+    const client = new Client({ name: "test-client", version: "0.0.0" });
+    let listening = () => {};
+    const listens = new Promise((resolve) => { listening = () => resolve(undefined); });
+    const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+      fetch: async (url, init) => {
+        const reply = await fetch(url, init);
+        if (init?.method === "GET") listening();
+        return reply;
+      },
+    });
+    await client.connect(transport);
+    await listens; // its event stream is open, as that of every client that lives
+    return { client, id: transport.sessionId };
+  };
+  const status = async (id) => (await fetch(`http://127.0.0.1:${port}/mcp`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "Mcp-Session-Id": id },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+  })).status;
+  /** It is so many days later, and another agent comes and goes. */
+  const day = async (n) => {
+    Date.now = () => realNow() + n * 24 * 60 * 60_000;
+    await (await open()).client.close();
+  };
+
+  const gone = await open();
+  const quiet = await open();
+  await gone.client.close();
+  await day(6);
+  assert.equal(await status(gone.id), 200, "six days are no reason to forget anybody");
+  // The server may hear only now that the client hung up, so the days go on until it has.
+  let now = 6;
+  do await day(now += 8); while (await status(gone.id) !== 404 && now < 200);
+  assert.ok(now < 200, "what a client left behind goes");
+  assert.equal((await quiet.client.callTool({ name: "ping", arguments: {} })).content[0].text, "pong", "a client that only waits is still known");
+  assert.deepEqual(ended, [], "no tab is closed for it");
+  await quiet.client.close();
+});
+
 // Tokens long enough for resolveHttpToken (32+ characters).
 const TOKEN = "s3cret-0123456789abcdef0123456789abcdef";
 const FILE_TOKEN = "from-file-0123456789abcdef0123456789abcdef";

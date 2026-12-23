@@ -263,7 +263,8 @@ export async function startServer(t, { step = 100, mac = makeMac(t, step), port 
 
     /**
      * An agent with the MCP tools: tool(name, args) resolves to { text, isError, took }. `signal` takes the call back,
-     * `patience` is how long its client waits for an answer, and tool.leave() ends the agent's session.
+     * `patience` is how long its client waits for an answer. tool.leave() ends the agent's session, and tool.client.close()
+     * only hangs up.
      */
     async agent(name = "test-agent") {
       const client = new Client({ name, version: "0.0.0" });
@@ -275,7 +276,7 @@ export async function startServer(t, { step = 100, mac = makeMac(t, step), port 
         const reply = /** @type {any} */ (await client.callTool({ name: tool, arguments: args }, undefined, { signal, timeout: patience }));
         return { text: reply.content.map((part) => part.text).join("\n"), isError: Boolean(reply.isError), took: clock.now() - started };
       };
-      return Object.assign(use, { leave: () => transport.terminateSession() });
+      return Object.assign(use, { client, leave: () => transport.terminateSession() });
     },
 
     /**

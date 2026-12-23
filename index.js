@@ -5,6 +5,7 @@
 //
 // Extension transport: HTTP polling (Safari — WebSocket blocked by Apple)
 
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { planTransport, settingPath, startTransport } from "./transport.js";
@@ -4451,34 +4452,45 @@ const _batchHost = createBatchHost({
   safeUrl: _safeUrlForOutput, missed: _isBatchSemanticFailure, noteTask, endSession: _endLook,
 });
 
-// The same steps from a shell (endpoint.js). Its tools belong to a server that no client is connected to, so each command
-// says itself who sent it.
-let _toolsOfShells = null;
-function _shellTools() {
-  if (_toolsOfShells) return _toolsOfShells;
-  _toolsOfShells = new Map();
-  buildServer(_toolsOfShells).server.getClientVersion = () => ({ name: sessionCtx.getStore()?.agent || "", version: "" });
-  return _toolsOfShells;
+// One set of the tools for the steps that come from a shell (endpoint.js) and for all agents of a shared server
+// (SAFARI_MCP_HTTP=1). It takes 700 KB: a set for each agent stayed in memory for good when its client only hung up. No client
+// is connected to the server it belongs to, so each call says itself who sent it.
+let _commonSet = null;
+function _commonTools() {
+  if (_commonSet) return _commonSet;
+  _commonSet = { tools: new Map(), answers: [] };
+  buildServer(_commonSet.tools, _commonSet.answers).server.getClientVersion = () => ({ name: sessionCtx.getStore()?.agent || "", version: "" });
+  return _commonSet;
+}
+
+/** What one agent of a shared server is connected to: a line of its own to the tools of all. */
+function _serverOfAgent() {
+  const server = new Server(_SERVER_INFO, { instructions: SERVER_INSTRUCTIONS, capabilities: { tools: { listChanged: true } } });
+  for (const [question, answer] of _commonTools().answers) {
+    server.setRequestHandler(question, (request, extra) =>
+      sessionCtx.run({ ...sessionCtx.getStore(), agent: server.getClientVersion()?.name }, () => answer(request, extra)));
+  }
+  return server;
 }
 const _commandLine = createCommandLine({
   authorized: (req) => _tokenMatches(req.headers["x-local-token"]), maxBody: MAX_BODY_SIZE, context: sessionCtx, wall: _wall,
-  hostFor: (signal) => { _noteWork(); return _batchHost(_shellTools(), { signal }, _shellHoldsTo); },
+  hostFor: (signal) => { _noteWork(); return _batchHost(_commonTools().tools, { signal }, _shellHoldsTo); },
   tabsOf: (session) => _sessionTabs(`${SESSION_ID}:${session}`), asks: (session) => _control.hasAsk(`${SESSION_ID}:${session}`),
   forget: (receipt) => { for (const [key, info] of _openedTabs) if (receipt && _receiptToken(info.receipt) === receipt) _untrackTab(key); },
   fresh: _receiptToken, howItClosed: _howItClosed, safeUrl: _safeUrlForOutput, endSession: _endLook,
 });
 
 // `tools` receives every tool by its name, as a client's call reaches it: what a step of safari_run_script can be. Those that
-// SAFARI_MCP_TOOLS leaves out are among them.
-function buildServer(tools = new Map()) {
-const server = new McpServer(
-  {
-    name: "safari-mcp",
-    version: _pkgVersion,
-    description: "Safari browser automation - lightweight, keeps logins",
-  },
-  { instructions: SERVER_INSTRUCTIONS },
-);
+// SAFARI_MCP_TOOLS leaves out are among them. `answers` receives what the server says to tools/list and tools/call.
+const _SERVER_INFO = {
+  name: "safari-mcp",
+  version: _pkgVersion,
+  description: "Safari browser automation - lightweight, keeps logins",
+};
+function buildServer(tools = new Map(), answers = []) {
+const server = new McpServer(_SERVER_INFO, { instructions: SERVER_INSTRUCTIONS });
+const setAnswer = server.server.setRequestHandler.bind(server.server);
+server.server.setRequestHandler = (question, answer) => { answers.push([question, answer]); setAnswer(question, answer); };
 const finish = (name, definition) => {
   const [description, shape, handler] = withReceipt(name, definition, { param: _RECEIPT_PARAM, useTab: (receipt) => _explicitReceipt({ receipt }) });
   // A pause comes first: while the person has stopped the agents nothing happens, not even the wall's look at where the tab is.
@@ -6703,8 +6715,8 @@ server.tool(
   }
 );
 
-  // HTTP mode builds one server per session; the daily state file keeps the banner
-  // to once a day anyway, and this flag keeps it to once a process.
+  // A process can build two (the commands of a shell have their own beside a stdio client's); the daily state file
+  // keeps the banner to once a day anyway, and this flag keeps it to once a process.
   if (!_bannerShown) { _bannerShown = true; _showStartupBanner(server); }
   return server;
 }
@@ -6757,8 +6769,8 @@ try {
 })();
 
 // Transport is chosen at runtime: default stdio (unchanged), or a shared HTTP instance when
-// SAFARI_MCP_HTTP=1 (many Claude sessions → one process). buildServer is the per-session factory.
-const transportHandle = await startTransport(buildServer, process.env, {
+// SAFARI_MCP_HTTP=1 (many Claude sessions → one process), which asks for a server for each session.
+const transportHandle = await startTransport(_IS_DAEMON ? _serverOfAgent : buildServer, process.env, {
   onSessionClosed: (sessionId) => _endSession(sessionId, "the session that opened it ended"),
 });
 
