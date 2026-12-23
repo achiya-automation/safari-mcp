@@ -426,6 +426,18 @@ test("one of several rows that says something else as a whole is another row, al
   }
 });
 
+test("a row with a tick box for each day of a month is a row too", () => {
+  const { document, look, carries } = open(`<table>${["Ada", "Bob", "Cy"].map((name) => `<tr><td>${name}</td>${'<td><input type="checkbox"></td>'.repeat(31)}</tr>`).join("")}</table>`);
+  const before = look(3);
+  const [ada, bob] = document.querySelectorAll("td:first-child");
+  const ref = document.querySelector("input").getAttribute("data-mcp-ref");
+  assert.equal(look(4), before);
+  [ada.textContent, bob.textContent] = ["Bob", "Ada"];
+  assert.deepEqual(carries(ref), [], "without a look");
+  look(5);
+  assert.deepEqual(carries(ref), [], "after a look");
+});
+
 test("a search box whose placeholder shows one example after the other keeps its ref, and a field with another label does not", () => {
   const { document, look, carries } = open('<header><input id="q" type="text" placeholder="Pizza"><button>Search</button></header><label for="f">Street</label><input id="f" placeholder="Main Road 1">');
   look(3);

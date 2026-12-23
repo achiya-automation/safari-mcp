@@ -3095,9 +3095,11 @@ async function handleCommand(type, payload) {
                 const isBeside = (places) => places.some((place) => place.side);
                 let [before, after, rows, places, silent] = [i - 1, i + 1, 0, [], []];
                 for (let part = alike.length > 1 || isCard ? el : line; part && rows < 2; part = alike.length > 1 && part.parentElement) {
-                  while (after - before < 20 && alike[before] && part.contains(alike[before])) before--;
-                  while (after - before < 20 && alike[after] && part.contains(alike[after])) after++;
-                  if (after - before === 20) break;
+                  /* What holds more than that is no row. But the row of a table can hold a tick box for each day of a month. */
+                  const most = part === line ? 100 : 20;
+                  while (after - before < most && alike[before] && part.contains(alike[before])) before--;
+                  while (after - before < most && alike[after] && part.contains(alike[after])) after++;
+                  if (after - before === most) break;
                   const others = [alike[before], alike[after]].filter(Boolean);
                   const listed = others.some((other) => isTwin(part, other));
                   if (!listed && part !== line && !(isCard && part === el)) continue;
