@@ -224,10 +224,43 @@ function mcpHand(order) {
     return () => press(el);
   }
 
+  // Each row of a list has a "Delete", and between a look and a click the page may have put another row there. So where
+  // more controls have the same words, the answer also says what stands in the row of the one that was pressed.
+  function rowOf(el) {
+    const isAlike = (one) => one !== el && one.childElementCount === el.childElementCount && one.textContent === el.textContent
+      && namesOf(one).join() === namesOf(el).join();
+    const root = el.getRootNode();
+    const alike = [...root.querySelectorAll(el.localName)].filter(isAlike);
+    if (!alike.length) return "";
+    const isRow = "tr, li, article, [role=row], [role=listitem], [role=article]";
+    let row = el.closest(isRow) || el;
+    while (!row.matches(isRow) && row.parentElement && !alike.some((one) => row.parentElement.contains(one))) row = row.parentElement;
+    // The first columns of a wide table can stand still in a table of their own: the row goes on there, at the same height.
+    const { top, bottom } = row.getBoundingClientRect();
+    const isLevel = (box) => Math.abs(box.top - top) < 2 && Math.abs(box.bottom - bottom) < 2;
+    const parts = top === bottom || !row.matches("tr, [role=row]") ? [row]
+      : [...root.querySelectorAll("tr, [role=row]")].filter((one) => one === row || isLevel(one.getBoundingClientRect()));
+    const words = [];
+    for (const part of parts) {
+      const walker = el.ownerDocument.createTreeWalker(part, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode() && words.length < 20) {
+        const node = walker.currentNode;
+        if (plain(node.data) && !el.contains(node) && !node.parentElement.closest("button, [role=button], option, script, style")) words.push(plain(node.data));
+      }
+    }
+    return words.join(" ").substring(0, 60).trim();
+  }
+
   function press(el) {
     const page = el.ownerDocument, view = page.defaultView;
     const rect = reach(el);
     const clientX = rect.left + rect.width / 2, clientY = rect.top + rect.height / 2;
+    // The words are read before the press: with it a "Continue" can become the "Pay" of the next step.
+    const label = (wordsOn(el).find(Boolean) || "").substring(0, 50);
+    let row = "";
+    try { row = rowOf(el); } catch (_) {}
+    const words = el.tagName + (label && ` "${label}"`) + (row && ` beside "${row}"`)
+      + (order.near ? ` (nothing here is called just "${plain(text).substring(0, 50)}")` : "");
     // A real click comes from the deepest thing under the pointer, the label inside the button. Pages that look at where
     // it comes from (Meta's rel=dialog links, the routers of some apps) refuse one that comes from the button itself.
     let from = topmost(clientX, clientY, page);
@@ -267,8 +300,6 @@ function mcpHand(order) {
     const allowed = mouse("click");
     // Safari follows the link by itself. The address is asked for only now: what listens to the click may have given the
     // link another one.
-    const label = (wordsOn(el).find(Boolean) || "").substring(0, 50);
-    const words = el.tagName + (label && ` "${label}"`) + (order.near ? ` (nothing here is called just "${plain(text).substring(0, 50)}")` : "");
     if (view !== top) return said("Clicked (iframe): " + words);
     const to = allowed ? leavesFor(link) : "";
     return said(to ? "__MCP_NAVIGATE__:" + to + "\n" + words : "Clicked: " + words);

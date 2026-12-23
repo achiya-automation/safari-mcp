@@ -265,6 +265,9 @@ const LISTS = {
   "rows told by a number": rows(({ id }) => `<li>Invoice ${id} ${press("Pay", "pay", id)}</li>`, ["<ul>", "</ul>"]),
   "a form whose labels change": rows(({ name }, i) => `<div><label for="f${i}">${name}</label><input id="f${i}" data-does="ask ${name}"></div>`, ["<form>", "</form>"]),
   "rows of fields": rows(({ name }) => `<div class="line"><input placeholder="Item" value="${name}">${press("Remove", "remove", name)}</div>`),
+  "names that one can write over": rows(({ name }) => `<li><span contenteditable>${name}</span> ${press("Delete", "delete", name)}</li>`, ["<ul>", "</ul>"]),
+  "tick boxes called by the name": rows(({ name }) => `<div class="line"><input type="checkbox" aria-label="${name}" data-does="tick ${name}">${press("Delete", "delete", name)}</div>`),
+  "pictures called by the name": rows(({ name }) => `<figure aria-label="${name}"><img src="/i/portrait.jpg">${press("Delete", "delete", name)}</figure>`),
   "a menu": rows(({ name }) => press(name, "go to", name), ["<nav>", "</nav>"]),
   "rows to click, one chosen": rows(({ name, city }, i) => `<div class="row${i ? "" : " chosen"}" tabindex="0" data-does="open ${name}">${name} <i>${city}</i></div>`),
   "comments within comments": (people) => people.reduceRight((below, { name }) => `<div class="comment"><p>${name} says hello</p>${press("Reply", "reply", name)}${below}</div>`, ""),
@@ -280,6 +283,9 @@ const CHANGES = {
   "the next page": () => OTHERS,
 };
 
+/** What stands in a field may have been typed there: when every row says something else, nothing tells before the next look. */
+const TYPED = ["rows of fields", "names that one can write over"];
+
 for (const [name, html] of Object.entries(LISTS)) {
   test(`${name}: filled by place, and no ref leads to what another row shows now`, () => {
     const page = drawing(html);
@@ -289,8 +295,7 @@ for (const [name, html] of Object.entries(LISTS)) {
         const given = page.take();
         page.draw(next(PEOPLE));
         const later = looks ? page.take() : [];
-        // What stands in a field may have been typed there: before the next look nothing tells.
-        if (name === "rows of fields" && change === "the next page" && !looks) continue;
+        if (TYPED.includes(name) && change === "the next page" && !looks) continue;
         for (const [ref, does] of given) {
           assert.ok([does, undefined].includes(page.leadsTo(ref)), `${change}, ${looks ? "after" : "without"} a look: ${does} leads to ${page.leadsTo(ref)}`);
         }
@@ -299,7 +304,7 @@ for (const [name, html] of Object.entries(LISTS)) {
     }
     // One alone, and another comes on top of it.
     for (const looks of [false, true]) {
-      if (name === "rows of fields" && !looks) continue;
+      if (TYPED.includes(name) && !looks) continue;
       page.draw(PEOPLE.slice(0, 1));
       const given = page.take();
       page.draw([OTHERS[0], PEOPLE[0]]);
@@ -363,6 +368,107 @@ test("fields that only what stands in them tells apart keep their refs while an 
   const refs = all.map((el) => el.getAttribute("data-mcp-ref"));
   document.querySelectorAll("input").forEach((field, i) => { field.value = `Typed ${i}`; });
   refs.forEach((ref, i) => assert.deepEqual(carries(ref), [all[i]]));
+});
+
+/** A control that is used again and again by the ref of one look: the page, the control, and what stands beside it, time after time. */
+const DRAWN = '<svg viewBox="0 0 9 9"><path d="M0 0h9"/></svg>';
+const AGAIN = {
+  "the + of a quantity": ['<div><button>-</button><span>1</span><button id="it">+</button></div><button>Add to cart</button>', "span", ["2", "3", "12"]],
+  "the - of a quantity": ['<div><button id="it">-</button><span>1</span><button>+</button></div>', "span", ["2", "3", "12"]],
+  "the arrow of a calendar": ['<div><button>\u2039</button><span>November 2026</span><button id="it">\u203a</button></div>', "span", ["December 2026", "January 2027"]],
+  "the drawn arrow of a carousel": [`<div><button>${DRAWN}</button><div><h2>Summer sale</h2></div><button id="it">${DRAWN}</button></div>`, "h2", ["Free delivery", "Gift cards"]],
+  "the star beside the state of a document": [`<header><span>Saved</span><button id="it">${DRAWN}</button><button>${DRAWN}</button></header>`, "span", ["Saving", "Synced", "Offline"]],
+  "the button beside the name of a song": [`<footer><p>Yesterday</p><button id="it">${DRAWN}</button><button>${DRAWN}</button><button>${DRAWN}</button></footer>`, "p", ["Imagine", "Hallelujah"]],
+};
+
+for (const [name, [html, beside, words]] of Object.entries(AGAIN)) {
+  test(`${name}: one ref for every press, whatever stands beside it`, () => {
+    const { document, look, carries } = open(`<main>${html}</main>`);
+    look(3);
+    const it = document.getElementById("it");
+    const ref = it.getAttribute("data-mcp-ref");
+    for (const [i, said] of words.entries()) {
+      document.querySelector(beside).textContent = said;
+      assert.deepEqual(carries(ref), [it], `beside "${said}", without a look`);
+      look(4 + i);
+      assert.deepEqual(carries(ref), [it], `beside "${said}", after a look`);
+    }
+  });
+}
+
+test("the only row of a list may say something else as a whole, and is still that row", () => {
+  const month = (second = "") => `<table><thead><tr><th><button aria-label="Previous month">\u2039</button></th><th class="says">December 2026</th><th><button class="it" aria-label="Next month">\u203a</button></th></tr>${second}</thead></table>`;
+  for (const [html, words] of [
+    ['<ul><li><b class="says">Off</b> <button class="it">Switch</button></li></ul>', ["On", "Off", "Not reachable"]],
+    [month(), ["January 2027", "February 2028"]],
+    [month("<tr><th>Su</th><th>Mo</th><th>Tu</th></tr>"), ["January 2027", "February 2028"]],
+    ['<article><p class="says">hello</p><button class="it">Next</button></article>', ["goodbye", "please"]],
+  ]) {
+    const { document, look, carries } = open(html);
+    look(3);
+    const it = document.querySelector(".it");
+    const ref = it.getAttribute("data-mcp-ref");
+    for (const said of words) {
+      document.querySelector(".says").textContent = said;
+      assert.deepEqual(carries(ref), [it], `"${said}" in ${html}`);
+    }
+  }
+});
+
+test("one of several rows that says something else as a whole is another row, also when its button is the only one of its name", () => {
+  for (const button of [(name) => `<button aria-label="Delete ${name}">x</button>`, (name) => `<button>${name === "Bob" ? "Following" : "Follow"}</button>`]) {
+    const { document, look, carries } = open(`<ul>${["Ada", "Bob", "Cy"].map((name) => `<li><span>${name}</span> ${button(name)}</li>`).join("")}</ul>`);
+    look(3);
+    const it = document.querySelectorAll("button")[1];
+    document.querySelectorAll("span")[1].textContent = "Dee";
+    if (it.getAttribute("aria-label")) it.setAttribute("aria-label", "Delete Dee");
+    assert.deepEqual(carries(it.getAttribute("data-mcp-ref")), []);
+  }
+});
+
+test("a row with a tick box for each day of a month is a row too", () => {
+  const { document, look, carries } = open(`<table>${["Ada", "Bob", "Cy"].map((name) => `<tr><td>${name}</td>${'<td><input type="checkbox"></td>'.repeat(31)}</tr>`).join("")}</table>`);
+  const before = look(3);
+  const [ada, bob] = document.querySelectorAll("td:first-child");
+  const ref = document.querySelector("input").getAttribute("data-mcp-ref");
+  assert.equal(look(4), before);
+  [ada.textContent, bob.textContent] = ["Bob", "Ada"];
+  assert.deepEqual(carries(ref), [], "without a look");
+  look(5);
+  assert.deepEqual(carries(ref), [], "after a look");
+});
+
+test("a search box whose placeholder shows one example after the other keeps its ref, and a field with another label does not", () => {
+  const { document, look, carries } = open('<header><input id="q" type="text" placeholder="Pizza"><button>Search</button></header><label for="f">Street</label><input id="f" placeholder="Main Road 1">');
+  look(3);
+  const [box, field] = document.querySelectorAll("input");
+  const [ref, other] = [box, field].map((el) => el.getAttribute("data-mcp-ref"));
+  for (const example of ["Sushi", "Falafel with salad", ""]) {
+    box.placeholder = example;
+    assert.deepEqual(carries(ref), [box], example);
+  }
+  document.querySelector("label").textContent = "Card holder";
+  assert.deepEqual(carries(other), []);
+});
+
+test("a button that says how many liked it keeps its ref when one more does", () => {
+  const { document, look, carries } = open(`<div><p>Hello all</p>${[3, 5, 8].map((n) => `<button>${DRAWN} ${n}</button>`).join("")}</div>`);
+  look(3);
+  const like = document.querySelector("button");
+  like.lastChild.data = " 4";
+  assert.deepEqual(carries(like.getAttribute("data-mcp-ref")), [like]);
+});
+
+test("when a line changes in every list of a long page, the next look reads each list once, not once for each of its buttons", () => {
+  const tasks = (project) => rows(({ name, id }) => `<li>Call ${name} about ${project * 1000 + id} <button>Edit</button><button>Done</button></li>`, ["<ul>", "</ul>"])(PEOPLE);
+  const { window, document } = open(Array.from({ length: 30 }, (_, i) => `<section class="project"><h2>Project ${i}</h2><p class="who">Changed by Ada</p>${tasks(i)}</section>`).join(""));
+  const openBook = window.eval(`(${openRefBook})`);
+  const count = window.eval("(() => { const { match } = String.prototype; let read = 0; String.prototype.match = function (...how) { read++; return match.apply(this, how); }; return () => { const times = read; read = 0; return times; }; })()");
+  const look = (gen) => { const refOf = openBook(gen, ""); document.querySelectorAll("button").forEach(refOf); return count(); };
+  const first = look(1);
+  document.querySelectorAll(".who").forEach((line, i) => { line.textContent = `Changed by ${i % 2 ? "Bob" : "Cy"}`; });
+  const second = look(2);
+  assert.ok(second < 10 * first, `the first look read ${first} texts, the second one ${second}`); // it was 83 times as many
 });
 
 test("a page that has put a Map of its own in the place of the browser's still gets refs that work", () => {
@@ -663,6 +769,24 @@ for (const [how, only, options] of [
     }
   });
 }
+
+test("a page with an InputEvent of its own, that is no event, can still be worked in", async (t) => {
+  const page = open(ROW);
+  const send = await inExtension(t, page);
+  page.window.eval("window.InputEvent = class InputEvent { constructor(point) { this.point = point; } }");
+  const heard = [];
+  page.window.Element.prototype.scrollIntoView = function () { heard.push(`scroll ${this.id}`); };
+  for (const type of ["mouseover", "focusin", "input"]) page.document.addEventListener(type, ({ target }) => heard.push(`${type} ${target.id}`), true);
+  page.document.execCommand = (_command, _ui, words) => { page.document.activeElement.value += words; return true; };
+  await send("snapshot", { gen: 3 });
+  for (const command of ["hover", "scroll_to_element", "type_text", "clear_field"]) {
+    const [id, args, wanted] = COMMANDS[command];
+    page.document.activeElement.blur();
+    heard.length = 0;
+    const reply = await send(command, { ...args("3_1"), selector: `#${id}` });
+    assert.ok(heard.includes(wanted), `${command}: ${reply}`);
+  }
+});
 
 test("in a frame of the page too", async (t) => {
   const page = copied("<p>Outside</p><iframe></iframe>");

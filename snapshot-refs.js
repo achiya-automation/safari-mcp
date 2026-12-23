@@ -7,8 +7,8 @@
 // keeps its ref by its name. Short numbers count only where no word tells the rows apart, so a clock,
 // a price or "3 minutes ago" changes no ref; one like 1042 counts as a word. A ref that is used
 // without another look is refused only when the page shows that it filled its rows anew: this row says
-// now what another one said, another says what this one said, or nothing is left of what only this one
-// said.
+// now what another one said, another says what this one said, or it is one of several and nothing is
+// left of what only this one said.
 //
 // Why the element alone is not enough: a page that fills a list by place (React without keys, a
 // table that uses its rows again) keeps the button that was Alice's and writes Carol beside it. A
@@ -89,12 +89,15 @@ export function openRefBook(first, frame) {
       const [labels, labelled, kinds, lists] = [new Map(), new Map(), new Map(), new Map()];
       const once = (map, key, make) => map.has(key) ? map.get(key) : map.set(key, make()).get(key);
 
+      /* What stands in a field, or in a text of the page that one can write in. */
+      const heldIn = (field) => !/^(?:input|select|textarea)$/.test(field.localName) ? field.textContent.trim().slice(0, 40)
+        : /^(?:password|checkbox|radio|file)$/.test(field.type) ? "" : String(field.value || "").slice(0, 40);
       /* The words of a node. With `more` also what is on buttons, and where links and pictures lead; with 2, what is in fields too. */
       const hear = (node, more = 0) => {
         if (node.nodeType === 3) return node.data.trim();
         if (node.nodeType !== 1 || /^(?:script|style|noscript|template|svg)$/.test(node.localName)) return "";
         if (!node.hasAttributes() && !/^(?:button|input|select|textarea)$/.test(node.localName)) return textOf(node, more);
-        if (isField(node)) return more > 1 && !/^(?:password|checkbox|radio|file)$/.test(node.type) ? String(node.value || "").slice(0, 40) : "";
+        if (isField(node)) return [node.getAttribute("aria-label"), more > 1 && heldIn(node)].filter(Boolean).join(" ");
         if (isButton(node) && !isLong(node)) return more ? labelOf(node) : "";
         const called = node.getAttribute("aria-label") || node.getAttribute("alt");
         const leads = more && (node.getAttribute("href") || node.getAttribute("src") || "").replace(/^\w+:\/\/[^/]+/, "").slice(0, 60);
@@ -159,7 +162,7 @@ export function openRefBook(first, frame) {
       /* What a place says: a part of the page, what stands on one side of it up to the next of `others`, or an element itself. */
       const read = ({ part, side, others }, more) => {
         if (side === "=") return isField(part) ? labelOf(part) : hear(part, 1);
-        if (!side) return textOf(part, more);
+        if (!side) return [part.getAttribute("aria-label") || part.getAttribute("title"), textOf(part, more)].filter(Boolean).join(" ");
         let text = "";
         for (let [node, i] = [part, 0]; i < 40 && text.length < LONGEST; i++) {
           node = side === "<" ? node.previousSibling : node.nextSibling;
@@ -187,15 +190,17 @@ export function openRefBook(first, frame) {
         const isBeside = (places) => places.some((place) => place.side);
         let [before, after, rows, places, silent] = [i - 1, i + 1, 0, [], []];
         for (let part = alike.length > 1 || isCard ? el : line; part && rows < 2; part = alike.length > 1 && part.parentElement) {
-          while (after - before < 20 && alike[before] && part.contains(alike[before])) before--;
-          while (after - before < 20 && alike[after] && part.contains(alike[after])) after++;
-          if (after - before === 20) break;
+          /* What holds more than that is no row. But the row of a table can hold a tick box for each day of a month. */
+          const most = part === line ? 100 : 20;
+          while (after - before < most && alike[before] && part.contains(alike[before])) before--;
+          while (after - before < most && alike[after] && part.contains(alike[after])) after++;
+          if (after - before === most) break;
           const others = [alike[before], alike[after]].filter(Boolean);
           const listed = others.some((other) => isTwin(part, other));
           if (!listed && part !== line && !(isCard && part === el)) continue;
-          const bare = part === el ? !whole : textOf(part) === own;
-          const found = !bare ? [{ el, part, side: "", others }] : listed ? besides(part, others) : [];
-          if (!bare || isBeside(found)) {
+          const bare = part === el ? !whole : read({ part, side: "" }) === own;
+          const found = !bare ? [{ el, part, side: "", others }] : listed ? besides(part, others).filter((place) => place.side) : [];
+          if (found.length) {
             places.push(...found);
             rows++;
           } else if (listed) silent = besides(part, others, 2);
@@ -204,7 +209,7 @@ export function openRefBook(first, frame) {
         for (let [part, twin] = [el, neighbours[0]]; twin && !places.length;) {
           const [up, itsUp] = [part.parentElement, twin.parentElement];
           if (!up || !itsUp || up === itsUp || !isLike(up, itsUp)) break;
-          if (isBeside(besides(part, neighbours))) places = besides(part, neighbours);
+          if (isBeside(besides(part, neighbours))) places = besides(part, neighbours).map((place) => ({ ...place, nested: true }));
           [part, twin] = [up, itsUp];
         }
         return places.length || isField(el) ? places : silent;
@@ -212,6 +217,12 @@ export function openRefBook(first, frame) {
       /* The places of all elements that nothing else tells apart. */
       const listOf = (alike, whole) => once(lists, alike, () => {
         const rows = new Map(alike.map((el, i) => [el, placesOf(alike, i, whole)]));
+        /* Words beside a part name its row only where another part beside it has words on the same side. The number in
+           "- 1 +" names neither button, nor does the month between two arrows, or the title beside the buttons of a head. */
+        const sides = new Map();
+        const partsAt = ({ part, side }) => once(once(sides, part.parentNode, () => new Map()), side, () => new Set());
+        for (const place of [...rows.values()].flat()) if (place.side) partsAt(place).add(place.part);
+        for (const [el, places] of rows) rows.set(el, places.filter((place) => !place.side || place.nested || partsAt(place).size > 1));
         const list = [...rows.values()].flat();
         const saidBy = new Map();
         for (const place of list) {
@@ -257,17 +268,45 @@ export function openRefBook(first, frame) {
     };
 
     const said = (place) => place.told ? place.lasting : place.full;
-    /* What the others of a list say, in the way of this place. */
-    const othersOf = (place, list) => list
-      .filter((one) => one.part !== place.part && one.side === place.side && one.el.localName === place.el.localName)
-      .map((one) => place.told ? one.lasting : one.full);
+    /* Which texts and which words are said, and by whom. */
+    const countSaid = (sayings) => {
+      const [texts, words] = [new Map(), new Map()];
+      const add = (map, key, who) => map.has(key) ? map.get(key).add(who) : map.set(key, new Set([who]));
+      for (const [text, who] of sayings) {
+        if (text === undefined || texts.get(text)?.has(who)) continue;
+        add(texts, text, who);
+        for (const word of wordsOf(text)) add(words, word, who);
+      }
+      return { texts, words };
+    };
+    /* The same without what only `self` says. */
+    const without = ({ texts, words }, self) => {
+      const isSaid = (map, key) => map.has(key) && (map.get(key).size > 1 || !map.get(key).has(self));
+      return {
+        says: (text) => isSaid(texts, text), hasWord: (word) => isSaid(words, word),
+        texts: () => [...texts.keys()].filter((text) => isSaid(texts, text)),
+      };
+    };
+    /* What the others of a list say, in the way of this place. Each place of a list asks, and there may be thousands: the
+       list is read once for all of them. */
+    const counted = new WeakMap();
+    const othersOf = (place, list) => {
+      const way = [place.side, place.told, place.el.localName].join();
+      if (!counted.has(list)) counted.set(list, new Map());
+      const ways = counted.get(list);
+      if (!ways.has(way)) {
+        const alike = list.filter((one) => one.side === place.side && one.el.localName === place.el.localName);
+        ways.set(way, countSaid(alike.map((one) => [place.told ? one.lasting : one.full, one.part])));
+      }
+      return without(ways.get(way), place.part);
+    };
     /* Whether one says what another said, or another says what it said. */
     const isSwapped = (was, now, among, theirs) => was !== now &&
-      ((!!was && theirs.includes(was) && !among.includes(was)) || (!!now && among.includes(now) && !theirs.includes(now)));
+      ((!!was && theirs.says(was) && !among.says(was)) || (!!now && among.says(now) && !theirs.says(now)));
     /* How much is left of the words that only this one had. */
     const leftOf = (was, now, among) => {
-      const [shared, still, words] = [new Set(among.flatMap(wordsOf)), new Set(wordsOf(now)), wordsOf(was)];
-      const own = words.filter((word) => !shared.has(word));
+      const [still, words] = [new Set(wordsOf(now)), wordsOf(was)];
+      const own = words.filter((word) => !among.hasWord(word));
       const telling = own.length ? own : words;
       return telling.length ? telling.filter((word) => still.has(word)).length / telling.length : 1;
     };
@@ -296,6 +335,14 @@ export function openRefBook(first, frame) {
         return !isSwapped(said(place), again, among, theirs) && leftOf(said(place), again, among) > 0.5;
       });
     };
+    /* Whether a row is the only one: none beside it is built like it and has one of the same kind. What it says may
+       change as a whole, and it is still that row: "Off" becomes "On", and "December 2026" becomes "January 2027". */
+    const isAlone = ({ el, part }) => {
+      for (let one = part.parentNode && part.parentNode.firstElementChild; one; one = one.nextElementSibling) {
+        if (one !== part && isLike(part, one) && (one.localName === el.localName || one.querySelector(el.localName))) return false;
+      }
+      return true;
+    };
     /* Whether an element stands for something else than it did. A word that changed is no reason: it takes
        a sign that the page filled its rows anew. */
     const hasMoved = (el, was) => {
@@ -308,25 +355,30 @@ export function openRefBook(first, frame) {
       }
       if (page.nameOf(el) === was.name && !changed.length && page.aroundOf(el, was.told ? 0 : 2) === was.around) return false;
       const now = page.describe(el);
-      const isGoneFrom = (theirs) => (one) => !theirs.includes(one);
-      /* "Play" that is called "Pause" now is still that button. It is another when what stood beside it is gone too, or when it leads elsewhere. */
-      const isToggle = isButton(el) || (el.localName === "a" && was.href === now.href);
+      const [isSomeGone, areAllGone] = [
+        (among, theirs) => among.texts().some((text) => !theirs.says(text)),
+        (among, theirs) => among.texts().length > 0 && !among.texts().some((text) => theirs.says(text)),
+      ];
+      /* "Play" that is called "Pause" now is still that button. It is another when what stood beside it is gone too, or when it leads elsewhere.
+         And a field that only its placeholder names may show another example there. */
+      const isHinted = isField(el) && page.labelOf(el) === (el.getAttribute("placeholder") || "").trim();
+      const isToggle = isButton(el) || isHinted || (el.localName === "a" && was.href === now.href);
       for (const [place, again] of changed) {
         const [among, theirs] = [othersOf(place, place.list), othersOf(place, now.list)];
         if (isSwapped(said(place), again, among, theirs)) return true;
         if (isTyped(place, page)) continue;
         const left = leftOf(said(place), again, among);
-        if (!left && (place.side !== "=" || !isToggle || among.some(isGoneFrom(theirs)))) return true;
+        if (!left && (place.side !== "=" ? among.texts().length > 0 || !isAlone(place) : !isToggle || isSomeGone(among, theirs))) return true;
         /* Little is left, and none of the others is as it was. */
-        if (place.told && left < 0.5 && among.length && among.every(isGoneFrom(theirs))) return true;
+        if (place.told && left < 0.5 && areAllGone(among, theirs)) return true;
       }
-      const namesOf = (one, near) => one.names.filter((name, i) => i !== one.at && Math.abs(i - one.at) <= near);
+      const namesOf = (one, near) => without(countSaid(one.names.map((name, i) => [name, i]).filter(([, i]) => Math.abs(i - one.at) <= near)), one.at);
       if (isSwapped(was.name, now.name, namesOf(was, Infinity), namesOf(now, Infinity))) return true;
       if (!stays.some((place) => place.told)) {
         const [among, theirs] = [namesOf(was, 3), namesOf(now, 3)];
         const left = leftOf(was.name, now.name, among);
-        if (!left && (!isToggle || among.some(isGoneFrom(theirs)))) return true;
-        if (left < 0.5 && among.length && among.every(isGoneFrom(theirs))) return true;
+        if (!left && (!isToggle || isSomeGone(among, theirs))) return true;
+        if (left < 0.5 && areAllGone(among, theirs)) return true;
       }
       /* A list has grown around it, and one that is new there says what stood here. */
       const more = was.told ? 0 : 1;

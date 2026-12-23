@@ -461,7 +461,10 @@ export function textPlan(selector, wanted, { el, type, asked }) {
         /* React keeps the value that it saw last beside the field, and hears only of another one. */
         if (one._valueTracker) one._valueTracker.setValue(text ? "" : "x");
         Object.getOwnPropertyDescriptor(kind.prototype, "value").set.call(one, text);
-        one.dispatchEvent(new InputEvent("input", { inputType: "insertReplacementText", data: text, bubbles: true, composed: true }));
+        const how = { bubbles: true, composed: true };
+        /* A page can have an InputEvent of its own (a game, a drawing board) that is no event. */
+        try { one.dispatchEvent(new InputEvent("input", { inputType: "insertReplacementText", data: text, ...how })); }
+        catch { one.dispatchEvent(new Event("input", how)); }
         fire(one, "change");
       });
     },

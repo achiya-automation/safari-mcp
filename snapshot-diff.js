@@ -18,7 +18,7 @@ const MAX_REMOVED_SHOWN = 50;
 const MAX_REMADE_SHOWN = 10;
 const MAX_ROW_CHARS = 400;
 
-const _BLOCK_START = /(?=<(?:li|p|h[1-6]|form|section|article|nav|header|footer|main|aside|dialog|ul|ol|button|label|tr|td|th|div)\b)/;
+const _BLOCK_START = /(?=<(?:li|p|h[1-6]|form|section|article|nav|header|footer|main|aside|dialog|ul|ol|button|label|tr|td|th|div|dt|dd|figure|fieldset|details|summary|[a-z]\w*-[\w-]*)\b)/;
 const _TAG = /<\/?([a-z][\w-]*)[^>]*>/gi;
 const _ROW_START = /^<(?:(?:li|tr|article)\b|[^>]* role="(?:row|listitem|article)")/;
 // ref="3_12" from the extension, ref=3_12 from the AppleScript snapshot.
