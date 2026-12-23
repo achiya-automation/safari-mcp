@@ -11,22 +11,37 @@
 //
 // It runs in the page, as one line, so it has no comment that ends with its line. page-find.js and button-words.js go with it.
 /* global Node -- the page's own. */
-import { forPage, isShown, oneMatch, outOf, selectorOf, styleOf } from "./page-find.js";
+import { everyMatch, forPage, isShown, oneMatch, outOf, selectorOf, styleOf } from "./page-find.js";
 import { PAGE_WORDS_JS, buttonMeans } from "./button-words.js";
 
+/**
+ * Presses the button that sends the fields of `selectors`, or the one that is `named`. The answer has `clicked`, what was
+ * pressed, with `held` when the browser holds the form back; or `no`, why nothing was, with `off` when the button is disabled.
+ */
 export function submitFields(selectors, named) {
   const submits = (el) => (/^(BUTTON|INPUT)$/.test(el.tagName) ? /^(submit|image)$/.test(el.type) : el.getAttribute("type") === "submit");
   const words = (el) => String(el.ariaLabel || (el.tagName === "INPUT" ? el.value || el.alt : el.textContent) || el.title || "")
     .replace(/\s+/g, " ").trim().slice(0, 50);
   const told = (el) => `${el.tagName} "${words(el)}"`;
   const no = (why) => JSON.stringify({ no: why });
-  const list = (group) => group.slice(0, 6).map((el) => told(el) + ((way) => (way ? ` (${way})` : ""))(selectorOf(el))).join(", ") +
-    (group.length > 6 ? ` and ${group.length - 6} more` : "");
-  const press = (el, form) => {
-    if (el && (el.matches(":disabled") || el.disabled === true || el.getAttribute("aria-disabled") === "true")) {
-      return JSON.stringify({ no: `${told(el)} is disabled`, off: true });
-    }
-    const clicked = el ? told(el) : "no button: the form has none, so it was submitted as Enter would";
+  const isOff = (el) => el.matches(":disabled") || el.disabled === true || el.getAttribute("aria-disabled") === "true";
+  const list = (group) => group.slice(0, 6).map((el) => {
+    const more = [selectorOf(el), isOff(el) && "disabled"].filter(Boolean).join(", ");
+    return told(el) + (more && ` (${more})`);
+  }).join(", ") + (group.length > 6 ? ` and ${group.length - 6} more` : "");
+  /* Why none of these buttons was pressed. When all are disabled, that is why. */
+  const none = (why, group) => (group.every(isOff)
+    ? JSON.stringify({ no: `${group.map(told).join(" and ")} ${group.length > 1 ? "are" : "is"} disabled`, off: true }) : no(`${why}: ${list(group)}`));
+  /* A component around a button, such as <p-button>, is not what the page listens to: a click on it does not get to the
+     button inside. */
+  const inside = (el) => (/^(BUTTON|INPUT|A)$/.test(el.tagName) ? [] :
+    everyMatch('button,input[type="submit"],input[type="image"],input[type="button"]', el).filter(isShown));
+  const press = (given, form) => {
+    const parts = given ? inside(given) : [];
+    const el = parts.length === 1 ? parts[0] : given;
+    const name = el && told(words(el) ? el : given);
+    if (el && (isOff(el) || isOff(given))) return JSON.stringify({ no: `${name} is disabled`, off: true });
+    const clicked = el ? name : "no button: the form has none, so it was submitted as Enter would";
     /* The browser holds a form back while a field of it is not valid, and says so only to the eye. */
     let field = null;
     let went = false;
@@ -46,14 +61,22 @@ export function submitFields(selectors, named) {
     return null;
   };
 
+  const types = /^(text|search|tel|url|email|password|number|date|month|week|time|datetime-local)$/;
+  const typed = (el) => el.tagName === "TEXTAREA" || el.isContentEditable || (el.tagName === "INPUT" && types.test(el.type));
   if (named) {
     let el;
     try { el = oneMatch(named); } catch { return no(`the submitSelector ${named} is no CSS selector`); }
-    return el ? press(el, submits(el) ? formOf(el) : null) : no(`nothing on the page matches the submitSelector ${named}`);
+    if (!el) return no(`nothing on the page matches the submitSelector ${named}`);
+    if (typed(el)) return no(`the submitSelector ${named} is a field and no button`);
+    const parts = inside(el);
+    if (parts.length > 1) return none(`the submitSelector ${named} is no button but a ${el.tagName} with more than one in it`, parts);
+    /* A click on a form itself sends nothing. */
+    if (el.tagName === "FORM" && !parts.length) return press(null, el);
+    return press(el, submits(parts[0] || el) ? formOf(el) : null);
   }
   const fields = selectors.map(oneMatch).filter(Boolean);
   const last = fields[fields.length - 1];
-  if (!last) return no(selectors.length ? "the filled fields are gone. The page may have moved on by itself: look at it first" : "no field was given");
+  if (!last) return no(selectors.length ? "the filled fields are in a frame of another site, or gone from the page" : "no field was given");
 
   /* The words that stand on it. A picture is none, drawn or as a letter of an icon font, nor is what only a screen reader
      gets. Of the fonts only the first counts: "Segoe UI Symbol" stands at the end of many lists. */
@@ -80,8 +103,6 @@ export function submitFields(selectors, named) {
   /* Every box with a filled field in it. */
   const around = new Set();
   for (const field of fields) for (let at = field; at; at = up(at)) around.add(at);
-  const types = /^(text|search|tel|url|email|password|number|date|month|week|time|datetime-local)$/;
-  const typed = (el) => el.tagName === "TEXTAREA" || el.isContentEditable || (el.tagName === "INPUT" && types.test(el.type));
   /* The search box of the header, the newsletter in the footer, another row of a table: such a button is in one box with a
      field that was not filled, and with none that was. */
   const others = new Map();
@@ -116,7 +137,7 @@ export function submitFields(selectors, named) {
   ];
   const end = ends.find((at) => at >= 0);
   if (end !== undefined) boxes.length = end + 1;
-    /* A button beside only one of the fields may do something with that one: "Apply" beside a coupon. */
+  /* A button beside only one of the fields may do something with that one: "Apply" beside a coupon. */
   const forAll = (el) => {
     let box = el;
     while (box && !around.has(box)) box = up(box);
@@ -148,10 +169,11 @@ export function submitFields(selectors, named) {
       const agrees = (el) => means(el) === "agrees" && !page && box.tagName !== "BODY";
       const sure = (named.length === 1 ? named : near.filter((el) => !foreign(el) && (sends(el) || agrees(el)))).filter(below);
       if (sure.length === 1 && (!page || near.length === 1)) return press(sure[0], form);
-      if (sure.length > 1) return no(`${where}, and more than one button near them could send them: ${list(sure)}`);
+      if (sure.length > 1) return none(`${where}, and more than one button near them could send them`, sure);
     }
     if (!met.length) return no(`${where}, and no button near them looks like the one that sends them`);
-    return no(`${where}, and ${met.some(below) ? "it is not certain that a button near them sends them" : `the only button${met.length > 1 ? "s" : ""} near them stand${met.length > 1 ? "" : "s"} above them`}: ${list(met)}`);
+    if (met.some(below)) return none(`${where}, and it is not certain that a button near them sends them`, met);
+    return no(`${where}, and the only button${met.length > 1 ? "s near them stand" : " near them stands"} above them: ${list(met)}`);
   };
 
   if (!form) return nearest("the fields are in no form");
@@ -178,7 +200,7 @@ export function submitFields(selectors, named) {
     const sure = near.filter((el) => sends(el) && forAll(el));
     /* The first one is what Enter presses. */
     if (near.length === 1 || sure[0] === near[0] || sure.length === 1) return press(near.length === 1 ? near[0] : sure[0], form);
-    return no(`the form has more than one button that sends it: ${list(near)}`);
+    return none("the form has more than one button that sends it", near);
   }
   if (all.length) return nearest("no submit button of the form stands with the fields");
   /* Enter sends a form without a button only from its one text field. */

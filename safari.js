@@ -7663,7 +7663,7 @@ export async function fillAndSubmit({ fields, submitSelector }, editor = _editor
   // session's marker (_inTab). A click that proved its tab by a scan of its own could submit in the
   // tab at one index while the polls read the tab at another. It is in one script with the look
   // that saw every field hold its value: nothing can change one in between.
-  const { fields: told, sent } = await fillFields(fields, {
+  const { fields: told, sent, went } = await fillFields(fields, {
     run: async (script) => {
       await _mayAct(); // a pause that begins while the fields are filled keeps them from being sent
       return _inTab(tab, script, { markerOnly: true, timeout: 15000 });
@@ -7673,15 +7673,23 @@ export async function fillAndSubmit({ fields, submitSelector }, editor = _editor
     last: `${PAGE_SUBMIT_JS}return JSON.stringify({told:told,sent:JSON.parse(__mcpSubmitFields(${JSON.stringify(selectors)},${JSON.stringify(submitSelector || "")}))});`,
   });
   if (!sent) {
-    const others = told.some(({ state }) => /^(kept|shown|gone|done)$/.test(state));
-    throw new Error(`The form was not submitted, because a field did not take its value:\n${told.map(({ line }) => line).join("\n")}\n` +
+    const lines = told.map(({ line }) => line).join("\n");
+    if (went) {
+      throw new Error(`No button was pressed: ${went}.\n${lines}\nIt may have sent them by itself: look at it with safari_snapshot before you send anything again.`);
+    }
+    const others = told.some(({ state }) => /^(kept|shown|done)$/.test(state));
+    const why = told.every(({ state }) => /^(kept|shown|gone|done)$/.test(state)) ? "is gone from the page since it was filled" : "did not take its value";
+    throw new Error(`The form was not submitted, because a field ${why}:\n${lines}\n` +
       `${others ? "The other fields are filled. " : ""}Correct what is not and call again, or press the button with safari_click if the form is right as it is.`);
   }
   const written = `Filled: ${selectors.join(", ")}`;
+  // A page may have switched its button off because it sends by itself. A button pressed after that sends a second time.
+  if (sent.off) {
+    throw new Error(`No button was pressed: ${sent.no}.\n${written}\nThe page wants something else first, or it has sent them by itself: ` +
+      "look at it with safari_snapshot, and press the button with safari_click only when nothing was sent.");
+  }
   if (sent.no) {
-    throw new Error(`Nothing was submitted: ${sent.no}.\n${written}\n${sent.off
-      ? "The page wants something else first: see what with safari_snapshot, then press the button with safari_click."
-      : "Say which button sends them with submitSelector, or click it with safari_click."}`);
+    throw new Error(`Nothing was submitted: ${sent.no}.\n${written}\nSay which button sends them with submitSelector, or click it with safari_click.`);
   }
   if (sent.held) {
     throw new Error(`Nothing was submitted: ${sent.clicked} was pressed, but the browser holds the form back while a field is not valid: ${sent.held}.\n${written}\nCorrect that field and call again.`);

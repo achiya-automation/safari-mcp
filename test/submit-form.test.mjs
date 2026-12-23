@@ -145,12 +145,70 @@ test("a button that is disabled is not pressed, and the reply says it is", async
   const off = async (page, submitSelector) => {
     const { pressed, said } = await submit(page, ["#a"], { submitSelector });
     assert.deepEqual(pressed, []);
-    assert.match(String(said), /^Nothing was submitted: BUTTON "Send" is disabled\.\nFilled: #a\nThe page wants something else first: see what with safari_snapshot, then press the button with safari_click\.$/);
+    assert.equal(said, 'No button was pressed: BUTTON "Send" is disabled.\nFilled: #a\nThe page wants something else first, or it has sent them by itself: ' +
+      "look at it with safari_snapshot, and press the button with safari_click only when nothing was sent.");
   };
   await off(`<form><input id="a"><button disabled>Send</button><button>Send later</button></form>`);
   await off(`<form><input id="a"><button aria-disabled="true">Send</button></form>`);
   await off(`<div><input id="a"><button disabled>Send</button></div>`);
   await off(`<form><input id="a"><button>Search</button></form><button id="send" disabled>Send</button>`, "#send");
+  await off(`<form><input id="a"><p-button type="submit"><button disabled>Send</button></p-button></form>`, "p-button");
+});
+
+test("a component around the button is not what the page listens to: the button inside is pressed", async () => {
+  // The page sends when the button inside is pressed, and hears nothing of a click on the component around it.
+  const own = (type) => `${HEADER}<form id="f"><input id="a"><input id="b"><app-button type="submit"><button type="${type}" id="in">Log in</button></app-button></form>`;
+  const prepare = ({ document }) => document.querySelector("#in").addEventListener("click", (event) => { if (event.target.type === "button") document.querySelector("#f").requestSubmit(); });
+  for (const type of ["submit", "button"]) {
+    for (const submitSelector of [undefined, "app-button"]) {
+      const { pressed, sent, said } = await submit(own(type), ["#a", "#b"], { submitSelector, prepare });
+      assert.deepEqual([pressed, sent, said.clicked], [["in"], ["f"], 'BUTTON "Log in"'], `${type}, ${submitSelector}`);
+    }
+  }
+  // Drawn in the shadow of the component, whose name is all there is to tell.
+  let heard = "";
+  const drawn = await submit(`<form id="f"><input id="a"><my-button type="submit" id="host">Send</my-button></form>`, ["#a"], { submitSelector: "my-button", prepare: ({ document }) => {
+    const inside = document.querySelector("my-button").attachShadow({ mode: "open" });
+    inside.innerHTML = "<button><slot></slot></button>";
+    inside.firstChild.addEventListener("click", () => { heard = "inside"; });
+  } });
+  assert.deepEqual([drawn.pressed, heard, drawn.said.clicked], [["host"], "inside", 'MY-BUTTON "Send"']);
+});
+
+test("a submitSelector that names something else than a button is no blind click", async () => {
+  const page = `<form id="f"><input id="a"><div id="row"><button type="button" id="back">Back</button><button id="next">Next</button></div></form>`;
+  const box = await submit(page, ["#a"], { submitSelector: "#row" });
+  assert.deepEqual([box.pressed, box.sent], [[], []]);
+  assert.match(box.said, /^Nothing was submitted: the submitSelector #row is no button but a DIV with more than one in it: BUTTON "Back" \(#back\), BUTTON "Next" \(#next\)\.\nFilled: #a\n/);
+  // A form is no button either, but there is no doubt about what is meant.
+  const form = await submit(`<form id="f"><input id="a"><button id="go">Go</button></form>`, ["#a"], { submitSelector: "#f" });
+  assert.deepEqual([form.pressed, form.sent, form.said.clicked], [["go"], ["f"], 'BUTTON "Go"']);
+  const bare = await submit(`<form id="f"><input id="a"><input id="b"></form>`, ["#a", "#b"], { submitSelector: "#f" });
+  assert.deepEqual([bare.pressed, bare.sent], [[], ["f"]]);
+  const field = await submit(page, ["#a"], { submitSelector: "#a" });
+  assert.deepEqual([field.pressed, field.sent], [[], []]);
+  assert.match(field.said, /^Nothing was submitted: the submitSelector #a is a field and no button\.\n/);
+});
+
+test("a page that sends by itself at the last digit is not pressed once more, and the reply does not say that nothing was sent", async () => {
+  const code = `<h1>Code</h1><input id="a" maxlength="1"><button id="go" type="button" disabled>Continue</button>`;
+  const typed = (then) => ({ document }) => document.getElementById("a").addEventListener("input", () => then(document));
+  const ask = async (then, submitSelector) => {
+    const { pressed, said } = await submit(code, ["#a"], { submitSelector, prepare: typed(then) });
+    assert.deepEqual(pressed, [], said);
+    return said;
+  };
+  const checking = (document) => { document.getElementById("go").textContent = "Checking"; };
+  for (const submitSelector of [undefined, "#go"]) assert.match(await ask(checking, submitSelector), /^No button was pressed: BUTTON "Checking" is disabled\.\nFilled: #a\n.* it has sent them by itself: look at it /);
+
+  // The next page has a button too: "button" was a good selector for the one before.
+  const welcome = (document) => { document.body.innerHTML = '<h1>Welcome</h1><button id="out">Log out</button>'; };
+  for (const submitSelector of [undefined, "button"]) {
+    assert.equal(await ask(welcome, submitSelector), "No button was pressed: the filled fields are not on the page any more.\nFilled: #a, which is gone from the page now\n" +
+      "It may have sent them by itself: look at it with safari_snapshot before you send anything again.");
+  }
+  const again = (document) => { document.getElementById("a").value = ""; document.getElementById("go").disabled = false; };
+  assert.match(await ask(again, "#go"), /^No button was pressed: the page has emptied the fields again\.\nNot filled: #a was given "x" and is empty now\..*\nIt may have sent them by itself: /);
 });
 
 test("a button that the page switches on a moment after the typing is waited for", async () => {

@@ -364,6 +364,41 @@ test("a page that is gone before it answers is not reported as filled", async ()
   assert.deepEqual((await through("<input id=a>", [{ selector: "#a" }])).lines, ["Not filled: #a was given no value"]);
 });
 
+test("a page that has loaded anew has the fields of another page, and nothing is pressed there", async () => {
+  // The first script runs in one page, and all others in the one that came after it.
+  const then = (html) => { const [here, next] = ["<input id=a><input id=b>", html].map((page) => pageLab(page, []).window); let asked = 0; return async (script) => (asked++ ? next : here).eval(script); };
+  const fields = [{ selector: "#a", value: "1" }, { selector: "#b", value: "2" }];
+  const last = "return JSON.stringify({told:told,sent:{clicked:1}});";
+  const reply = async (html) => { const { sent, went } = await through("", fields, { run: then(html), last }); return [sent, went]; };
+  assert.deepEqual(await reply("<button>Log out</button>"), [null, "the filled fields are not on the page any more"]);
+  assert.deepEqual(await reply("<input id=a><input id=b>"), [null, "the page has loaded anew since they were filled"], "the same page, for the next try");
+  assert.deepEqual(await reply("<input id=a value=1><input id=b>"), [null, "the page has loaded anew since they were filled"]);
+  // A page that loads anew when a country is chosen, and keeps what was typed, is the same form.
+  assert.deepEqual(await reply("<input id=a value=1><input id=b value=2>"), [{ clicked: 1 }, ""]);
+});
+
+test("a field that goes away while the others stay stops the submit", async () => {
+  const { sent, said } = await submit('<input id="who"><span id="more"><input id="back"></span><input id="way">', [["#back", "2027-01-05"], ["#who", "Dana"], ["#way", "one way"]], {
+    prepare: ({ document }) => document.getElementById("way").addEventListener("input", () => { document.getElementById("more").innerHTML = ""; }),
+  });
+  assert.equal(sent, null);
+  assert.equal(said, "The form was not submitted, because a field is gone from the page since it was filled:\nFilled: #back, which is gone from the page now\nFilled: #who\nFilled: #way\n" +
+    "The other fields are filled. Correct what is not and call again, or press the button with safari_click if the form is right as it is.");
+});
+
+test("a field that the page draws anew within a moment is waited for", async () => {
+  const { sent } = await submit('<div id="box"><input id="who" name="who"></div>', [["#who", "Dana"]], {
+    prepare: ({ document }) => document.getElementById("who").addEventListener("change", () => {
+      const box = document.getElementById("box");
+      const [field] = box.children;
+      box.textContent = "Checking the address";
+      setTimeout(() => box.replaceChildren(field), 200);
+    }),
+    setTimeout: (done, ms) => (ms <= 1000 ? setTimeout(done, ms) : 0), // in this test the tool's short waits last as long as they say
+  });
+  assert.deepEqual(sent, { who: "Dana" });
+});
+
 test("the whole server: true and 5 need no quotes, and an editor in the form is filled as safari_fill fills it", async (t) => {
   const { window } = new JSDOM('<form><input id="seats" type="number"><input id="agree" type="checkbox"><div id="note" contenteditable></div><button>Book</button></form>');
   const { document, Event, InputEvent, Node, navigator } = window;

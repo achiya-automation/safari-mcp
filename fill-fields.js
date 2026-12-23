@@ -499,7 +499,8 @@ export function fieldHolds({ el, alone, type }, wanted) {
 /**
  * Goes over the fields once, in their order: gives its value to each that has none yet, and looks at the others again. It
  * stops at an editor. The answer has a `state` for each field that it came to: "set" just now; "kept", "shown" or "lost";
- * "gone" from the page; "later" or "no" when something stands in the way; "editor"; "done" for one that needs no look.
+ * "gone" from the page; "later" or "no" when something stands in the way; "editor"; "done" for one that needs no look. One
+ * that is lost and holds nothing at all is `emptied`.
  */
 export function fillPass(fields) {
   const told = [];
@@ -509,7 +510,10 @@ export function fillPass(fields) {
     if (plan.editor) { told.push({ state: "editor" }); break; }
     if (state === "set") {
       const now = plan.nowhere ? "gone" : plan.no ? "lost" : plan.look();
-      told.push({ state: now, line: plan.nowhere ? `Filled: ${selector}, which is gone from the page now` : plan.no || plan.line(now) });
+      told.push({
+        state: now, emptied: now === "lost" && Boolean(plan.now) && !plan.now(),
+        line: plan.nowhere ? `Filled: ${selector}, which is gone from the page now` : plan.no || plan.line(now),
+      });
     } else if (plan.no) told.push({ state: plan.later ? "later" : "no", line: plan.no, nowhere: plan.nowhere });
     else if (plan.off) told.push({ state: "later", line: `Not filled: ${selector} ${plan.off}` });
     else { plan.set(); told.push({ state: "set" }); }
@@ -525,13 +529,15 @@ export const PAGE_HOLDS_JS = PAGE_FILL_JS + PAGE_EDITOR_TEXT_JS + forPage(fieldH
 // ---------- the server's part ----------
 
 /**
- * Fills the fields and answers with what became of each: { fields: [{ selector, state, line }], sent }.
+ * Fills the fields and answers with what became of each: { fields: [{ selector, state, line }], sent, went }.
  *   run(script)              runs a script in the page
  *   editor(selector, value)  fills a rich text editor, or a field in a frame of another site
  *   last                     statements for the page once every field holds its value, in one breath with the look that saw it:
  *                            they answer { told, sent }
+ * `went` says how the page has gone on by itself, as one does that sends a code at its last digit. Nothing is pressed then:
+ * it would be a button of the next page, or the code would go a second time.
  * The first look comes a round trip after the writing. A field that is not there yet, is switched off or lacks the option, and
- * one that lost its value, are looked at twice more within a second: the page may be at work on them.
+ * one that lost its value or is gone, are looked at twice more within a second: the page may be at work on them.
  */
 export async function fillFields(fields, { run, editor, wait, last = "" }) {
   const all = Array.from(fields, ({ selector, value }) => (value === undefined || value === null
@@ -539,13 +545,16 @@ export async function fillFields(fields, { run, editor, wait, last = "" }) {
     : { selector, value: String(value), state: "", line: `Not filled: ${selector}, because the page gave no answer` }));
   const waits = [300, 700];
   let sent = null;
+  let anew = false;
   for (;;) {
     const asked = all.map(({ selector, value, state }) => ({
       selector, value, state: /^(no|done)$/.test(state) ? "done" : state && state !== "later" ? "set" : "",
     }));
     const ready = last && !all.some(({ state }) => !state || /^(no|later)$/.test(state));
+    const wrote = all.some(({ state }) => state && !/^(no|later)$/.test(state));
     const answer = await run(`(function(){${PAGE_FILL_JS}var told=fillPass(${JSON.stringify(asked)});${ready
-      ? `if(told.every(function(one){return /^(kept|shown|gone|done)$/.test(one.state);})){${last}}` : ""}return JSON.stringify({told:told});})()`);
+      ? `if(told.every(function(one){return /^(kept|shown|done)$/.test(one.state);})){${last}}` : ""}` +
+      "var anew=!document.__mcpFilled;document.__mcpFilled=true;return JSON.stringify({told:told,anew:anew});})()");
     let said = null;
     try { said = JSON.parse(answer); } catch { /* the page left before it could answer */ }
     if (!said || !Array.isArray(said.told)) {
@@ -554,6 +563,7 @@ export async function fillFields(fields, { run, editor, wait, last = "" }) {
     }
     said.told.forEach((one, i) => { if (one.state !== "done") Object.assign(all[i], { nowhere: false }, one); });
     sent = said.sent || null;
+    if (wrote && said.anew) anew = true;
 
     // An editor has a way of its own. A field that no part of the page has may stand in a frame of another site.
     const other = all.find(({ state, nowhere }) => state === "editor" || (nowhere && !waits.length));
@@ -567,8 +577,11 @@ export async function fillFields(fields, { run, editor, wait, last = "" }) {
       continue;
     }
     if (all.some(({ state }) => state === "set")) continue;
-    if (!waits.length || !((sent && sent.off) || all.some(({ state }) => /^(later|lost)$/.test(state)))) break;
+    if (!waits.length || !((sent && sent.off) || all.some(({ state }) => /^(later|lost|gone)$/.test(state)))) break;
     await wait(waits.shift());
   }
-  return { fields: all, sent };
+  const went = all.every(({ state }) => state === "gone") ? "the filled fields are not on the page any more"
+    : anew && all.some(({ state }) => /^(lost|gone)$/.test(state)) ? "the page has loaded anew since they were filled"
+      : all.every(({ emptied }) => emptied) ? "the page has emptied the fields again" : "";
+  return { fields: all, sent, went };
 }
