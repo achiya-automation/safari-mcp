@@ -19,14 +19,17 @@ const COLOURS = [RED, GREEN, BLUE, YELLOW];
 // What a script of the page made is of the page's own Array and Object.
 const plain = (made) => JSON.parse(JSON.stringify(made));
 
-/** A page with one list. `takes` is what the page makes of a value it is handed; the list is drawn anew a moment later. */
+/**
+ * A page with one list. `takes` is what the page makes of a value it is handed. The list is drawn anew after the tool has
+ * looked at it once: its short waits pass at once here (whole-safari.mjs), so that no clock decides who is first.
+ */
 function page({ options = COLOURS, value = null, takes = (handed) => handed, asOneLine = false, ...given } = {}) {
   const { document, tools } = pageLab(`<div id="box" class="s__control"><input id="typing" role="combobox"></div>`, ["reactSelectSet", "reactSelectListOptions"], { asOneLine });
   const list = { setState() {}, props: null }, turns = [{ stateNode: list, return: null }, { stateNode: list, return: null }];
   const here = { holds: value, handed: [] };
   let drawn = 0;
   const draw = () => {
-    const onChange = (next, action) => { here.handed.push([next, action]); here.holds = takes(next, here.holds); setTimeout(draw, 1); };
+    const onChange = (next, action) => { here.handed.push([next, action]); here.holds = takes(next, here.holds); setImmediate(setImmediate, draw); };
     list.props = { ...DEFAULTS, name: "colour", ...given, options, value: here.holds, onChange };
     turns[drawn++ % 2].memoizedProps = list.props;
     const part = { memoizedProps: { options, isMulti: list.props.isMulti, selectProps: list.props }, return: turns[0] };
