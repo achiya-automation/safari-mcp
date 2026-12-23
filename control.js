@@ -741,6 +741,7 @@ export function createControl(deps) {
     };
     if (!deps.peerTokenMatches(req.headers["x-local-token"])) { req.resume(); send(403); return true; }
     let body = "";
+    req.setEncoding("utf8");
     req.on("data", (chunk) => {
       body += chunk;
       if (body.length > PEER_BODY_MAX) { send(413); req.destroy(); }

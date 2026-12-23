@@ -71,6 +71,7 @@ export function statusLine(status, now = Date.now()) {
 const http = (port, method, path, headers = {}, timeout = ANSWER_MS) => new Promise((resolve) => {
   const req = request({ host: "127.0.0.1", port, method, path, headers, timeout }, (res) => {
     let text = "";
+    res.setEncoding("utf8");
     res.on("data", (part) => { text += part; });
     res.on("error", () => resolve(null));
     res.on("end", () => {

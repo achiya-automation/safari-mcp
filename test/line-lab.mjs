@@ -44,6 +44,7 @@ function call(port, method, path, headers = {}, body = undefined) {
   const reply = new Promise((resolve, reject) => {
     const req = request({ host: "127.0.0.1", port, method, path, headers, agent: false }, (res) => {
       let text = "";
+      res.setEncoding("utf8");
       res.on("data", (chunk) => { text += chunk; });
       res.on("end", () => {
         let parsed = text;

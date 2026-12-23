@@ -137,8 +137,9 @@ function startHelper() {
     // Before its pipes are touched: with too many files open it has none, and says why a moment later. Unheard, that ends the server.
     _helperProc.on("error", () => { _drainHelperQueue("helper process error"); _helperProc = null; _scheduleRestart(); });
     let _buf = "";
+    _helperProc.stdout.setEncoding("utf8"); // a letter of a long text can fall on the border of two chunks
     _helperProc.stdout.on("data", (chunk) => {
-      _buf += chunk.toString();
+      _buf += chunk;
       const lines = _buf.split("\n");
       _buf = lines.pop(); // Keep incomplete line
       for (const line of lines) {

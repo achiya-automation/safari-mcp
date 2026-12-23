@@ -1702,6 +1702,7 @@ try {
       }
       let body = "";
       let bodyTooLarge = false;
+      req.setEncoding("utf8");
       req.on("data", (chunk) => {
         if (bodyTooLarge) return;
         body += chunk;
@@ -1846,6 +1847,7 @@ try {
       if (!respondingWorkerId) return;
       let body = "";
       let bodyTooLarge = false; // 'end' can still fire after destroy() — never parse/respond then
+      req.setEncoding("utf8");
       req.on("data", (chunk) => { if (bodyTooLarge || res.headersSent) return; body += chunk; if (body.length > MAX_BODY_SIZE) { bodyTooLarge = true; res.writeHead(413); res.end("Payload too large"); req.destroy(); } });
       req.on("end", () => {
         if (bodyTooLarge) return;
@@ -1964,6 +1966,7 @@ try {
       const heartbeatingWorkerId = _requireActiveHttpWorker(req, res);
       if (!heartbeatingWorkerId) return;
       let body = "";
+      req.setEncoding("utf8");
       req.on("data", (chunk) => { if (body.length < 4096) body += chunk; });
       req.on("end", () => {
         const named = _namedInBeat(body);
@@ -2051,6 +2054,7 @@ try {
       }
       let body = "";
       let bodyTooLarge = false; // 'end' can still fire after destroy() — never parse/respond then
+      req.setEncoding("utf8");
       req.on("data", (chunk) => { if (bodyTooLarge || res.headersSent) return; body += chunk; if (body.length > MAX_BODY_SIZE) { bodyTooLarge = true; res.writeHead(413); res.end("Payload too large"); req.destroy(); } });
       req.on("end", async () => {
         if (bodyTooLarge) return;
@@ -2164,6 +2168,7 @@ ${profileWindowTest(safeProfile, "w", "isProfileWindow", provenId)}
       }
       let body = "";
       let bodyTooLarge = false; // 'end' can still fire after destroy() — never parse/respond then
+      req.setEncoding("utf8");
       req.on("data", (chunk) => { if (bodyTooLarge || res.headersSent) return; body += chunk; if (body.length > MAX_BODY_SIZE) { bodyTooLarge = true; res.writeHead(413); res.end("Payload too large"); req.destroy(); } });
       req.on("end", async () => {
         if (bodyTooLarge) return;
