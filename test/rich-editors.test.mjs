@@ -71,8 +71,8 @@ function editorOn(el, { text = "", lateCut = false } = {}) {
   const editor = { text, pastes: 0, all: false };
   const draw = () => { el.innerHTML = ""; for (const line of editor.text.split("\n")) el.append(Object.assign(document.createElement("p"), { textContent: line })); };
   document.addEventListener("selectionchange", () => {
-    const { anchorNode, focusOffset } = window.getSelection();
-    editor.all = anchorNode === el && focusOffset === el.childNodes.length;
+    const { anchorNode, anchorOffset, focusOffset, isCollapsed } = window.getSelection();
+    editor.all = !isCollapsed && anchorNode === el && !anchorOffset && focusOffset === el.childNodes.length;
   });
   el.addEventListener("paste", (e) => {
     e.preventDefault();
