@@ -191,6 +191,43 @@ for (const [mode, options] of [["with a profile", { profile: "Automation" }], ["
       }
     });
 
+    // Such a wait is made of pieces, and each piece renewed the receipt for the site it began on. The last step of a
+    // sign-in falls into the last piece as often as not: the next action was refused on the very page the wait had found.
+    test("a wait goes along over every site of a sign-in, and the next action runs where it ended", async () => {
+      for (const [sites, end, words, texts] of [[1, SHOP, "Your basket", 1], [1, BANK, "Your money", 2], [7, SHOP, "Your basket", 1]]) {
+        const { receipt, tab } = await moved(s);
+        let seen = 0;
+        s.safari.before = (type) => {
+          if (type !== "get_tab_receipt") return;
+          const next = ++seen < sites ? (tab.url === LOGIN ? BANK : LOGIN) : end;
+          setTimeout(() => s.safari.load(tab, next), next === end ? 300 : 0);
+          if (next === end) s.safari.before = null;
+        };
+        const wait = fine(await s.call("safari_wait_for", { receipt, text: words, timeout: 20_000 }));
+        assert.match(wait.text, new RegExp(`^Found text: ${words}$`));
+        assert.deepEqual(wait.texts.slice(1), texts === 1 ? [] : [`The tab had moved from https://shop.test to ${end}, so this call ran there; its receipt still works.`]);
+        const click = fine(await s.call("safari_click", { receipt, selector: "#go" }));
+        assert.deepEqual([click.texts.length, s.safari.effects], [1, [`Go on ${end}`]]);
+      }
+    });
+
+    test("what an agent sent in one go with such a wait is answered with it, and never runs on a page in between", async () => {
+      const receipt = await open(s, SHOP);
+      const tab = s.safari.opened.at(-1);
+      s.safari.effects.length = 0;
+      const began = Date.now();
+      const wait = s.call("safari_wait_for", { receipt, text: "Your money", timeout: 20_000 });
+      const click = s.call("safari_click", { receipt, selector: "#go" });
+      for (const [after, to] of [[200, LOGIN], [500, BANK]]) setTimeout(() => s.safari.load(tab, to), after);
+      assert.match(fine(await wait).text, /^Found text: Your money$/);
+      const { isError, text } = await click;
+      assert.ok(Date.now() - began < 10_000, "neither waits for the other");
+      if (isError) assert.match(text, /nothing ran\./i);
+      assert.deepEqual(s.safari.effects, isError ? [] : [`Go on ${BANK}`]);
+      fine(await s.call("safari_click", { receipt, selector: "#go" }));
+      assert.equal(s.safari.effects.at(-1), `Go on ${BANK}`);
+    });
+
     test("a tab that left the web, and a renewal that failed, say what to do", async () => {
       const gone = await moved(s, "about:blank");
       const left = await s.call("safari_read_page", { receipt: gone.receipt });

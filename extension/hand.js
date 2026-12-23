@@ -173,8 +173,10 @@ function mcpHand(order) {
 
   // One order can come by two ways: the bridge is slow to answer, and background.js has the page do the same through
   // another one (#270). Whoever comes first claims the order's id. DOM events reach every world, so it holds in all.
+  // A page that writes itself anew in a click loses its listeners. What has begun in it is known to the bridge.
   function claimed() {
     if (!order.commandId) return true;
+    if (globalThis.__mcpContentCommandState?.begun?.has(order.commandId)) return false;
     const claim = "__mcp_claim_" + order.commandId;
     if (!document.dispatchEvent(new Event(claim, { cancelable: true }))) return false;
     document.addEventListener(claim, (event) => event.preventDefault());

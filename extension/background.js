@@ -6605,6 +6605,9 @@ async function _untilPageShows(tabId, url, page) {
 //   - one at an address that Safari could not open has that address, and shows a page of Safari's own.
 // A command that meets one of these says which. One that comes before its page waits for it.
 const _REFUSED = /does not have access|Invalid call to scripting\.executeScript/i;
+// What it says of a script whose page, or whose tab, went away before it was done. All that is sent into a page answers in
+// plain words, so there is no other reason for it.
+const _LEFT_IN_THE_MIDDLE = /returned a result of an unsupported type/i;
 const _NO_PAGE_YET = "This extension does not have access to this tab: it has no page yet";
 const _PAGE_COMES_MS = 15000; // how long a command waits for the page of its tab
 const _LINK_WAIT_MS = 25000; // and for the page of a link, or of the way back
@@ -6681,7 +6684,7 @@ async function _inItsPage(type, payload) {
       if (round === 1 && why.includes(_ANSWER_LOST) && _readOnlyCommands.has(type)) continue;
       // What Safari says of a frame inside the page says nothing of the page.
       const ofAFrame = !["", "0"].includes(String(payload.frame ?? "")) && why !== _NO_PAGE_YET;
-      if (!_REFUSED.test(why) || ofAFrame || !Number.isInteger(payload._tabId)) throw error;
+      if (!(_REFUSED.test(why) || _LEFT_IN_THE_MIDDLE.test(why)) || ofAFrame || !Number.isInteger(payload._tabId)) throw error;
       await _untilItMayRun(type, payload, error, { began, last: round > 3 });
     }
   }

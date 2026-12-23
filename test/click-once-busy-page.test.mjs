@@ -46,6 +46,13 @@ function openPage(seen, name = "") {
     runtime: { connect: () => ({ postMessage() {}, disconnect() {}, onDisconnect: events }), onMessage: events, sendMessage: async () => ({ owned: false }) },
     storage: { local: { get: async () => ({ mcpEnabled: false }), set: async () => {} }, onChanged: events },
   };
+  // The page writes itself anew (document.open): it loses its listeners, and gets the content script once more.
+  const listening = [], listen = window.document.addEventListener.bind(window.document);
+  window.document.addEventListener = (...what) => { listening.push(what); listen(...what); };
+  window.writesItself = () => {
+    for (const [type, listener] of listening.splice(0)) window.document.removeEventListener(type, listener);
+    window.eval(COMMAND_CONTENT);
+  };
   window.eval(COMMAND_CONTENT);
   return window;
 }
@@ -56,8 +63,9 @@ function openPage(seen, name = "") {
  * asked: what Safari makes of the question whether a bridge listens: "arrives", or "lost".
  * deaf: the page is open since before the extension was renewed. All of it is there, and its listener hears nothing.
  * leaves: the page takes the order and makes way for the next one before it can answer.
+ * writes: the order makes the page write itself anew, with the same button in it.
  */
-function busyPage({ first = "message", reply = "arrives", asked = "arrives", busy = true, deaf = false, leaves = false } = {}) {
+function busyPage({ first = "message", reply = "arrives", asked = "arrives", busy = true, deaf = false, leaves = false, writes = false } = {}) {
   const seen = [];
   const window = openPage(seen);
   const pages = [window];
@@ -77,6 +85,7 @@ function busyPage({ first = "message", reply = "arrives", asked = "arrives", bus
           if (way === "empty" || way === "lost") resolve(undefined);
         });
         if (leaves && pages.length === 1) pages.push(openPage(seen, "next page: "));
+        if (writes && message.type !== "mcp-content-ping") window.writesItself();
       }))),
     },
     scripting: {
@@ -187,6 +196,12 @@ for (const [type, payload, events, words] of [
       assert.deepEqual(page.seen, events);
     }));
   }
+
+  test(`${type}: a page that writes itself anew with it is not given it again`, () => withPage({ reply: "never", writes: true, busy: false }, async (page) => {
+    const reply = await page.run(type, payload);
+    assert.deepEqual(page.seen, events);
+    assert.match(reply.result, new RegExp(`^Scheduled ${type} \\(unconfirmed\\)`));
+  }));
 
   test(`${type}: a page that is open since before the extension was renewed is still worked on`, () => withPage({ deaf: true, busy: false }, async (page) => {
     const reply = await page.run(type, payload);

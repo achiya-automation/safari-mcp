@@ -300,6 +300,15 @@ test("an action whose page went away in the middle is not done again in the page
   assert.deepEqual(did, ["step 3"]);
 });
 
+test("a tab that is closed in the middle of a script is said to be closed", async (t) => {
+  const { open, tab, safari } = await lab(t, HELD);
+  const { says } = await open(HOME);
+  const id = tab().id;
+  const answer = says("evaluate", { script: "new Promise((done) => setTimeout(done, 300, 'done'))" });
+  setTimeout(() => safari.browser.tabs.remove(id), 100);
+  assert.equal(await answer, "NO_PAGE: the tab was closed while this was at work, or Safari gives no answer for it any more.");
+});
+
 test("what only reads is asked again of the page that is there now", async (t) => {
   const { open, page, tab, safari } = await lab(t, HELD);
   const { says } = await open("https://shop.test/step-1");

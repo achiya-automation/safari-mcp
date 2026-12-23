@@ -87,6 +87,8 @@ function extensionEvaluate(browser, budgetMs) {
  *
  * page.hangs() keeps the page busy until the function it returns is called: what comes for it waits, in the order it came.
  * page.goesTo(other) shows the other page in the tab: what this one has not answered by then is never answered.
+ * page.opensItself() and page.isWritten() are document.open() and what is written after it: the page keeps its worlds and
+ * loses every listener, and with its first words it gets the content scripts once more (measured in the WebKit of macOS 27.3).
  */
 function fakePage({ injection = "answers", mainBridge = true, evalRefused = false, nonce = "", answersLost = false, budgetMs } = {}) {
   const effects = [];
@@ -94,6 +96,9 @@ function fakePage({ injection = "answers", mainBridge = true, evalRefused = fals
   const commandListeners = [];
   const messageListeners = [];
   const document = new EventTarget();
+  const listening = [];
+  const listen = document.addEventListener.bind(document);
+  document.addEventListener = (...what) => { listening.push(what); listen(...what); };
 
   const world = (name, globals) => {
     const w = vm.createContext({ Event, EventTarget, MessageChannel, setTimeout, clearTimeout, crypto, console, ...globals });
@@ -157,8 +162,11 @@ function fakePage({ injection = "answers", mainBridge = true, evalRefused = fals
       try { vm.runInContext(String(s.textContent), worlds.MAIN); } catch (e) { if (!(e instanceof SyntaxError)) throw e; }
     },
   };
-  if (mainBridge) vm.runInContext(CONTENT, worlds.MAIN);
-  vm.runInContext(COMMAND_CONTENT, worlds.ISOLATED);
+  const begins = () => {
+    if (mainBridge) vm.runInContext(CONTENT, worlds.MAIN);
+    vm.runInContext(COMMAND_CONTENT, worlds.ISOLATED);
+  };
+  begins();
 
   const injections = [];
   let next = null; // the page that is in the tab by now, in place of this one
@@ -209,6 +217,11 @@ function fakePage({ injection = "answers", mainBridge = true, evalRefused = fals
     effects, injections, bridgeMessages, injection, browser,
     evaluate: extensionEvaluate(browser, budgetMs),
     goesTo(other) { next = other; },
+    opensItself() {
+      for (const [type, listener] of listening.splice(0)) document.removeEventListener(type, listener);
+      messageListeners.length = 0;
+    },
+    isWritten: begins,
     hangs() {
       let free;
       idle = new Promise((resolve) => { free = () => { idle = null; resolve(); }; });
@@ -399,6 +412,26 @@ describe("a script that led its tab on to another page", { concurrency: true }, 
     assert.equal(await page.evaluate('__post("draft"); "saved"'), "saved");
     assert.deepEqual([page.effects, other.effects], [[], ["MAIN:draft"]]);
   });
+});
+
+// Such a page has not moved, and the script goes on in it. But its new content script had heard of nothing: after three
+// seconds the caller was told that the page was gone. Before the first new words came, the script was even begun a second
+// time, because the claim had been a listener too (23.12.2026).
+describe("a page that writes itself anew while a script is at work", { concurrency: true }, () => {
+  for (const [when, writtenAfter] of [["at once", 0], ["later than the bridge is asked", 6000]]) {
+    for (const [which, options] of [["an ordinary page", {}], ["one without content.js in its own world", { mainBridge: false }]]) {
+      test(`runs it once and brings its answer: written ${when}, ${which}`, async () => {
+        const page = fakePage(options);
+        const answer = page.evaluate(`(async () => { __post("draft"); await new Promise((r) => setTimeout(r, 9000)); return "saved"; })()`);
+        await sleep(300);
+        page.opensItself();
+        await sleep(writtenAfter);
+        page.isWritten();
+        assert.equal(await answer, "saved");
+        assert.deepEqual(page.effects, ["MAIN:draft"]);
+      });
+    }
+  }
 });
 
 test("safari_eval_file takes a receipt and hands it on, like safari_evaluate", () => {

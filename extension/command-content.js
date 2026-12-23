@@ -483,10 +483,18 @@ _initializeMcpKeepalive();
 (() => {
   const previousCommandState = globalThis.__mcpContentCommandState;
   const commandEvent = browser.runtime.onMessage;
-  const heard = new Set(); // what this page was told of: each click, each fill, and each script right before it came
+  // What this page was told of: each click, each fill, and each script right before it came; and which of them have begun.
+  // A page that writes itself anew (document.open) is still the same page, but it loses every listener, and the claims
+  // with them, and it gets this file once more.
+  const { heard = new Set(), begun = new Set() } = previousCommandState || {};
+  const hear = (id) => {
+    heard.add(id);
+    document.addEventListener("__mcp_claim_" + id, () => begun.add(id), { once: true });
+  };
   const commandState = {
     active: true,
     heard, // for the hand that comes when this bridge was slow (hand.js)
+    begun,
     event: commandEvent,
     listener: null,
     cleanup() {
@@ -500,7 +508,7 @@ _initializeMcpKeepalive();
     if (!message) return false;
     if (message.type === "mcp-content-click" || message.type === "mcp-content-fill") {
       const order = message.payload || {};
-      heard.add(order.commandId);
+      hear(order.commandId);
       sendResponse(message.type === "mcp-content-click" ? handleClick(order) : handleFill(order));
       return true;
     }
@@ -525,7 +533,7 @@ _initializeMcpKeepalive();
     // bridge that took an evaluate and then failed (the script may have run). Asked right before a
     // script and heard only when the time of that script is over, it keeps the script from beginning.
     if (message.type === "mcp-content-ping") {
-      if (message.runId) heard.add(message.runId);
+      if (message.runId) hear(message.runId);
       sendResponse(Date.now() > message.until && claimRun(message.runId) ? "late" : true);
       return true;
     }
@@ -544,7 +552,7 @@ _initializeMcpKeepalive();
 // DOM events reach them all. False when it is taken.
 function claimRun(id) {
   const claim = "__mcp_claim_" + id;
-  if (!document.dispatchEvent(new Event(claim, { cancelable: true }))) return false;
+  if (globalThis.__mcpContentCommandState.begun.has(id) || !document.dispatchEvent(new Event(claim, { cancelable: true }))) return false;
   document.addEventListener(claim, (e) => e.preventDefault());
   return true;
 }
