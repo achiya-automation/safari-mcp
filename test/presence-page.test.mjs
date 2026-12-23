@@ -251,7 +251,7 @@ test("without orders it turns hollow, then leaves, and nothing of it stays behin
 });
 
 test("a question: one sentence with one word to press, and only a real press counts", async () => {
-  const page = open();
+  const page = open({ times: { STEADY_MS: 0 } });
   const answer = await page.tell({ do: "here", state: "waiting", says: SAYS });
   assert.equal(answer.seen, true);
   const line = page.find(".line");
@@ -268,8 +268,21 @@ test("a question: one sentence with one word to press, and only a real press cou
   assert.equal(text(page.find(".line")), "Claude goes on.");
 });
 
+test("a press that comes before the question can have been read is not an answer to it", async () => {
+  const page = open({ times: { STEADY_MS: 300 } });
+  await page.tell({ do: "here", state: "waiting", says: SAYS });
+  page.press(); // the second click of a double click, or one that was meant for the page
+  await sleep(5);
+  assert.deepEqual(page.sent, []);
+  await page.tell({ do: "here", state: "waiting", says: { ...SAYS } }); // the same question again is no new one
+  await sleep(310);
+  page.press();
+  await sleep(5);
+  assert.equal(page.sent.length, 1);
+});
+
 test("a press that did not arrive says so once, and can be tried again", async () => {
-  const page = open({ background: () => ({ ok: false }) });
+  const page = open({ background: () => ({ ok: false }), times: { STEADY_MS: 0 } });
   await page.tell({ do: "here", state: "waiting", says: SAYS });
   const word = page.find("button");
   for (const _ of [1, 2]) {
@@ -282,7 +295,7 @@ test("a press that did not arrive says so once, and can be tried again", async (
 });
 
 test("a press for a question that is over takes the sentence away, and says of nothing that it didn\u2019t work", async () => {
-  const page = open({ background: () => ({ ok: false, over: true }), times: { REST_MS: 500, LEAVE_MS: 700 } });
+  const page = open({ background: () => ({ ok: false, over: true }), times: { REST_MS: 500, LEAVE_MS: 700, STEADY_MS: 0 } });
   await page.tell({ do: "here", state: "waiting", says: SAYS });
   page.press();
   await until(() => page.find(".line").hidden, "the end of the sentence");
@@ -305,7 +318,7 @@ test("a question stays open while the agent reads on, in view or not, and ends w
 });
 
 test("the agent asks again about once a minute, and nothing on the page moves; another question is another sentence", async () => {
-  const page = open();
+  const page = open({ times: { STEADY_MS: 0 } });
   const ask = (says = SAYS) => page.tell({ do: "here", state: "waiting", says });
   await ask();
   const [line, word] = [page.find(".line"), page.find("button")];
@@ -480,7 +493,7 @@ test("a page that throws the pointer out, or opens a dialog over it, has it back
 const SHOP = `<!doctype html><title>Shop</title><dialog id="in"><input id="mail" data-box="300,100,400,30"></dialog><dialog id="code"></dialog>`;
 
 test("the word to press is inside the dialog that a page has open: outside of it a press would go to the page", async () => {
-  const page = open({ html: SHOP });
+  const page = open({ html: SHOP, times: { STEADY_MS: 0 } });
   const [signIn, code] = ["in", "code"].map((id) => page.document.getElementById(id));
   signIn.showModal();
   await page.tell({ do: "point", how: "write", target: { selector: "#mail" } });

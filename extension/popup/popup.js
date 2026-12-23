@@ -19,6 +19,7 @@
   const VISITED = "mcpFaceVisited";
   const FRESH_MS = 2 * 60 * 1000;
   const PATIENCE_MS = 3000;
+  const STEADY_MS = 500; // two clicks of a double click are not further apart
 
   const message = (key, values) => browser.i18n.getMessage(key, values);
   const lang = message("lang") || "en";
@@ -38,7 +39,7 @@
   // ---------- drawing ----------
 
   let acts = [];
-  let steadyAt = 0;
+  const steadyAt = [0, 0];
   let at = null;
   function draw() {
     const view = FaceState.describe(status, {
@@ -46,9 +47,12 @@
       connection: connection.shut ? { ...connection, sites: false, refused: true } : connection,
     });
     // A button that has just turned into another one is not pressed by the click that was meant for the first:
-    // two quick clicks on Stop would otherwise stop and continue.
-    const now = [view.primary?.act, view.secondary?.act];
-    if (now.some((act, index) => act && acts[index] && act !== acts[index])) steadyAt = Date.now() + 500;
+    // two quick clicks on Stop would otherwise stop and continue. Every question is another one. And nobody can say of
+    // one that it is done before they have read it, so its answer needs that moment wherever it appears.
+    const now = [view.primary, view.secondary].map((button) => (button ? `${button.act} ${button.id || ""}` : ""));
+    now.forEach((act, index) => {
+      if (act && act !== acts[index] && (acts[index] || act.startsWith("done"))) steadyAt[index] = Date.now() + STEADY_MS;
+    });
     acts = now;
     at = FaceRender.render(view, container, press);
     at.face.toggleAttribute("data-busy", busy);
@@ -241,7 +245,7 @@
   };
 
   async function press(button) {
-    if (busy || Date.now() < steadyAt) return;
+    if (busy || Date.now() < steadyAt[[at?.primary.view, at?.secondary.view].indexOf(button)]) return;
     busy = true;
     connection.failed = false;
     at?.face.toggleAttribute("data-busy", true);
@@ -279,6 +283,7 @@
   }
 
   document.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && event.repeat) return event.preventDefault(); // held down, it is one press
     const sign = typed(event);
     if (event.target === at?.field) {
       if (sign && !LATIN.test(event.key)) {

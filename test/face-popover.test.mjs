@@ -147,10 +147,48 @@ test("\"Take me there\" goes there and closes; back in the popover it is possibl
 
   const second = await popover({ server, browser });
   assert.deepEqual(second.buttons(), ["Take me there", "let Claude go on"]);
+  await second.time.pass(600);
   server.order = () => server.change({ state: "working", asks: [], jobs: at("working in one page").jobs });
   await second.press("let Claude go on");
   assert.ok(server.asked.includes("POST /control/v1/ask/a3/done"));
   assert.equal(second.sentence(), "Claude is filling in a form on facebook.com.");
+});
+
+test("a double click answers the question that was there, and not the next one, which nobody has read", async () => {
+  const [one, two] = [["a3", "Sign in"], ["b7", "Pay 4,800"]].map(([id, what]) => ({ id, what, host: "shop.example", since: NOW }));
+  const server = fakeServer({ status: at("waiting for the person", { asks: [one, two] }) });
+  server.order = (path) => {
+    if (path.startsWith("ask/")) server.change({ asks: server.status.asks.filter((ask) => path !== `ask/${ask.id}/done`) });
+  };
+  const browser = fakeBrowser({
+    local: { ...LOCAL }, tabs: [{ id: 7, url: "https://shop.example/pay" }], background: background({ connected: true, enabled: true }, () => ({ owned: true })),
+  });
+  const page = await popover({ server, browser });
+  const answered = () => server.asked.filter((asked) => asked.includes("/ask/")).map((asked) => asked.split("/")[4]);
+  const go = "let Claude go on";
+  await page.press(go);
+  assert.deepEqual(answered(), [], "it has only just appeared");
+  await page.time.pass(600);
+  await page.press(go);
+  await page.time.pass(200);
+  await page.press(go);
+  assert.deepEqual([answered(), page.detail()], [["a3"], "Pay 4,800."]);
+  await page.time.pass(400);
+  await page.key("Enter", { repeat: true }); // the key is still held down
+  assert.deepEqual(answered(), ["a3"]);
+  await page.key("Enter");
+  assert.deepEqual(answered(), ["a3", "b7"]);
+});
+
+test("Stop is never kept waiting by a question that changes beside it", async () => {
+  const [one, two] = [["a3", "Sign in"], ["b7", "Pay 4,800"]].map(([id, what]) => ({ id, what, host: "shop.example", since: NOW }));
+  const server = fakeServer({ status: at("waiting for the person", { asks: [one] }) });
+  const page = await popover({ server });
+  server.change({ asks: [two] });
+  await settle();
+  await page.press("Take me there");
+  await page.press("stop everything");
+  assert.deepEqual(server.asked.filter((asked) => asked.startsWith("POST")), ["POST /control/v1/pause/0"]);
 });
 
 test("\"let Claude go on\" is true also when everything was stopped a moment before", async () => {
@@ -158,6 +196,7 @@ test("\"let Claude go on\" is true also when everything was stopped a moment bef
   const browser = fakeBrowser({ local: { ...LOCAL } });
   await (await popover({ server, browser })).press("Take me there");
   const page = await popover({ server, browser });
+  await page.time.pass(600);
   server.order = (path) => {
     // Stopped with the keys or in the terminal, and the news is still on its way here.
     if (path === "ask/a3/done") server.change({ state: "paused", paused: { by: "user", until: null, since: NOW }, asks: [], jobs: [] });

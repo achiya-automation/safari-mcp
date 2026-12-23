@@ -18,6 +18,7 @@
   const LEAVE_MS = 75000; // and then it goes
   const STOPPED_MS = 6000; // the person took over, so it does not stay in the way
   const AWAY_MS = 20000; // no picture takes so long: whoever takes it is gone
+  const STEADY_MS = 500; // nobody has read a question yet that is on the page for less
   const UNDER = 72; // what the pointer and its name need under a field
   const ARROW = "M0 0v16.4l3.8-3.6 2.6 6.1 3-1.3-2.6-5.9h5.6z";
   // The agent's name in a sentence comes between these two, and is drawn as its tag: the same one as in the popover.
@@ -409,7 +410,9 @@ button:focus-visible{outline:2.5px solid var(--ink);outline-offset:2px}
       const word = document.createElement("button");
       word.type = "button";
       word.textContent = says.go;
-      ui.go = () => { if (!word.disabled) void goOn(says, word); };
+      // A click that was meant for the page, or for the question before this one, is no answer.
+      const since = Date.now();
+      ui.go = () => { if (!word.disabled && Date.now() - since >= STEADY_MS) void goOn(says, word); };
       const then = make("span", "then"); // kept together at the end of a line
       then.append(`${says.when} `, word);
       parts.push(" ", then);
