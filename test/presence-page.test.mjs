@@ -74,7 +74,7 @@ function open({ html = PAGE, visible = true, still = false, times = {}, backgrou
   };
   window.Element.prototype.getAnimations = function () { return running.get(this) || []; };
 
-  // The shadow tree is closed, so the test keeps the key. A popover is a flag.
+  // The shadow tree is closed, so the test keeps the key. A popover is a flag, which a move to another place takes away.
   const attach = window.Element.prototype.attachShadow;
   window.Element.prototype.attachShadow = function (init) {
     const root = attach.call(this, init);
@@ -83,12 +83,12 @@ function open({ html = PAGE, visible = true, still = false, times = {}, backgrou
   };
   window.CSSStyleSheet = class { replaceSync(text) { this.text = text; } };
   const matches = window.Element.prototype.matches;
-  const shown = new Set();
+  const shown = new Map();
   window.Element.prototype.matches = function (selector) {
-    if (selector === ":popover-open") return shown.has(this) && this.isConnected;
+    if (selector === ":popover-open") return this.isConnected && shown.get(this) === this.parentNode;
     return selector === ":modal" ? modals.includes(this) : matches.call(this, selector);
   };
-  window.HTMLElement.prototype.showPopover = function () { shown.add(this); page.raised = (page.raised || 0) + 1; };
+  window.HTMLElement.prototype.showPopover = function () { shown.set(this, this.parentNode); page.raised = (page.raised || 0) + 1; };
   window.HTMLElement.prototype.hidePopover = function () { shown.delete(this); };
 
   // A trusted event cannot be made, so the listeners are kept to be called with one.
@@ -538,11 +538,13 @@ test("the name hangs on the side that has room for it", async () => {
 
 test("on a page that enlarges itself the drawing keeps its size, so every place in it is one in the window", async () => {
   const page = open({ html: `<button id="buy" data-box="100,200,80,40">Buy</button><dialog id="in"></dialog>` });
-  // jsdom knows nothing of `zoom`: here a box counts it as Safari does, its own and that of everything around it.
+  // jsdom knows nothing of `zoom`: here a box counts it as Safari does, its own and that of everything around it. That a
+  // dialog grows into place (`transform`) counts too, but no longer for what lies on top of everything.
   let larger = 1.5;
+  let growing = 1;
   const drawnAt = () => {
     const { host, root } = page.roots[0];
-    return larger * (host.closest("dialog") ? 1.3 : 1) * (root.querySelector(".all").style.zoom || 1);
+    return larger * (host.closest("dialog") ? 1.3 * (host.matches(":popover-open") ? 1 : growing) : 1) * (root.querySelector(".all").style.zoom || 1);
   };
   const { prototype } = page.window.Element;
   const box = prototype.getBoundingClientRect;
@@ -561,6 +563,14 @@ test("on a page that enlarges itself the drawing keeps its size, so every place 
   page.document.getElementById("in").showModal();
   await page.tell({ do: "here", state: "waiting", says: SAYS });
   same("inside a dialog that is larger once more");
+  page.document.getElementById("in").close();
+  await sleep(0);
+  same("on the page again");
+  growing = 0.5;
+  page.document.getElementById("in").showModal();
+  await sleep(0);
+  assert.equal(page.roots[0].host.parentNode.id, "in");
+  same("inside a dialog that still grows into place");
 });
 
 test("a page that throws the pointer out, or opens a dialog over it, has it back on top with the next order", async () => {
@@ -611,12 +621,57 @@ test("a dialog that goes away with the sentence inside does not take the questio
   await sleep(0);
   assert.equal(host.parentNode, page.document.documentElement);
   assert.equal(host.matches(":popover-open"), true);
-  // A page that throws out what is not its own does not get into a fight.
-  host.remove();
-  await sleep(0);
-  assert.equal(host.isConnected, false);
+});
+
+test("the word stays within reach through every step of a sign-in, whatever the page does with its dialog", async () => {
+  const steps = [1, 2, 3].map((n) => `<p>Step ${n}</p><input>`);
+  const kinds = {
+    "written anew for each step": { step: (dialog, n) => { dialog.innerHTML = steps[n]; } },
+    "emptied first, and filled a moment later": { step: async (dialog, n) => { dialog.innerHTML = ""; await sleep(0); dialog.innerHTML = steps[n]; } },
+    // As pages do that a server renders: what it did not send is taken out, and nothing else.
+    "patched in place": { step: (dialog, n) => { dialog.querySelector("p").textContent = `Step ${n + 1}`; for (const other of [...dialog.children].slice(2)) other.remove(); } },
+    "another one for each step": { step: (dialog, n) => { const next = dialog.cloneNode(); next.innerHTML = steps[n]; dialog.replaceWith(next); next.showModal(); return next; } },
+    "in a component": { trees: 1 },
+    "in a component of a component, that is thrown out at the end": { trees: 2, end: (dialog) => dialog.getRootNode().host.remove() },
+  };
+  for (const [kind, { step, trees = 0, end = (dialog) => dialog.close() }] of Object.entries(kinds)) {
+    const page = open({ html: "<p>The shop</p>", times: { STEADY_MS: 0 } });
+    let tree = page.document.body;
+    for (let n = 0; n < trees; n++) tree = tree.appendChild(page.document.createElement("x-window")).attachShadow({ mode: "open" });
+    let dialog = tree.appendChild(page.document.createElement("dialog"));
+    dialog.innerHTML = steps[0];
+    dialog.showModal();
+    await page.tell({ do: "here", state: "waiting", says: SAYS });
+    const { host } = page.roots.at(-1);
+    assert.equal(host.parentNode, dialog, kind);
+    for (const n of step ? [1, 2] : []) {
+      dialog = await step(dialog, n) || dialog;
+      await sleep(0);
+      assert.equal(host.parentNode, dialog, `${kind}: step ${n + 1}`);
+    }
+    end(dialog);
+    await sleep(0);
+    assert.equal(host.parentNode, page.document.documentElement, `${kind}: signed in`);
+    assert.equal(host.matches(":popover-open"), true, kind);
+    page.press();
+    await until(() => page.sent.length, `${kind}: the answer`);
+    assert.deepEqual(page.sent.map((one) => one.ask), ["a1b2c"], kind);
+  }
+});
+
+test("a page that throws it out every time gets its way, and is not fought for ever", async () => {
+  const page = open({ times: { PUT_BACK: 4 } });
+  let thrown = 0;
+  new page.window.MutationObserver((changes) => {
+    for (const { addedNodes } of changes) for (const node of addedNodes) if (node.localName === "safari-mcp-pointer") { thrown++; node.remove(); }
+  }).observe(page.document, { subtree: true, childList: true });
   await page.tell({ do: "here", state: "waiting", says: SAYS });
-  assert.equal(host.isConnected, true, "with the next order it is back");
+  await sleep(20);
+  assert.equal(page.roots[0].host.isConnected, false);
+  assert.equal(thrown, 5, "once when it came, and then as often as it was put back");
+  await page.tell({ do: "here", state: "waiting", says: SAYS });
+  await sleep(20);
+  assert.equal(thrown, 10, "each order tries again");
 });
 
 test("a page does not hear of a press on the word, so it can neither close its window nor swallow the press", async () => {
@@ -652,6 +707,24 @@ test("nor of the key that presses the word, whose end comes when the word is gon
   for (const name of ["Tab", "Escape"]) key(page.find("button"), "keydown", name); // the way out of the sentence, and out of a window of the page's
   for (const type of ["keydown", "keyup"]) key(page.document.getElementById("mail"), type, "Enter");
   assert.deepEqual(heard, ["keydown Tab", "keydown Escape", "keydown Enter", "keyup Enter"]);
+});
+
+test("a search field that a script wakes with a key that has no name hears it, while the pointer is drawn and after the word was pressed", async () => {
+  const page = open();
+  const heard = [];
+  const mail = page.document.getElementById("mail");
+  for (const type of ["keydown", "keyup"]) mail.addEventListener(type, () => heard.push(type));
+  const { Event, KeyboardEvent } = page.window;
+  const wake = () => {
+    heard.length = 0;
+    for (const event of [new KeyboardEvent("keydown", { bubbles: true }), new KeyboardEvent("keyup", { bubbles: true }), new Event("keyup", { bubbles: true })]) mail.dispatchEvent(event);
+    return heard;
+  };
+  await page.tell({ do: "point", how: "write", target: { selector: "#mail" } });
+  assert.deepEqual(wake(), ["keydown", "keyup", "keyup"]);
+  await page.tell({ do: "here", state: "waiting", says: SAYS });
+  for (const type of ["keydown", "keyup"]) page.find("button").dispatchEvent(new KeyboardEvent(type, { key: "Enter", bubbles: true, composed: true }));
+  assert.deepEqual(wake(), ["keydown", "keyup", "keyup"]);
 });
 
 test("put into the same page twice, there is still one pointer", async () => {

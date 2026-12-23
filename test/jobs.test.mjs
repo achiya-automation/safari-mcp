@@ -136,6 +136,7 @@ test("a date with its time and a sum of money are not taken for a phone or a car
     "Pick a date: 12/01/2027 14:30 or 13/01/2027 9:00", "Choose a table for 24.12.2026 20:00", "Confirm the flight 2027-01-12 06:45",
     "Is 14.30 on 3-2-27 good for you?", "Book the room 12/01/2027-15/01/2027", "Book the room 12-15.1.2027", "\u05dc\u05d1\u05d7\u05d5\u05e8 24/12/2026 20:00",
     "Approve the transfer of 1250000 ILS", "Pay $1250000.50 now?", "Pay 1 234 567 USD", "Pay 1.250.000,50 €", "Pay 4,800 ₪ at the shop", "\u05dc\u05e9\u05dc\u05dd 1250000 \u05e9\"\u05d7",
+    "Pick a time: Dec 24 2026 19:30 or Dec 25 2026 20:00", "Book a table for Dec 24 2026 10am", "Pick: 12.1.2027 14.30-15.30", "Pick 24.12 10.00-12.00", "Renew the 2026-2027 pass",
   ]) assert.equal(plainWords(text), text);
 });
 
@@ -148,6 +149,9 @@ test("phones, cards and accounts stay out of a question, also beside a date or a
     assert.equal(plainWords(`On 12/01/2027 14:30 use ${number}, pay 1250000 ILS`), "On 12/01/2027 14:30 use …, pay 1250000 ILS");
   }
   assert.equal(plainWords("On 12/01/2027 0541234567"), "On 12/01/2027 …", "only the phone goes, not the date before it");
+  for (const beside of ["USD 500", "ILS 4,800", "\u05e9\u05f4\u05d7 500", "₪", "ALL pages", "TRY again"]) {
+    assert.equal(plainWords(`Use account 12345678 ${beside}`), `Use account … ${beside}`, "a currency beside an account makes no sum of it");
+  }
 });
 
 test("the end of a question stays behind an address", () => {
