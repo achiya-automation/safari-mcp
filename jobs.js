@@ -87,7 +87,7 @@ export function agentName(clientName) {
 
 const DOING = new Map(Object.entries({
   opening: "new_tab navigate navigate_and_read go_back go_forward reload switch_tab",
-  reading: `read_page get_source get_url get_title get_element query_all get_computed_style extract_links extract_tables
+  reading: `read_page read_file get_source get_url get_title get_element query_all get_computed_style extract_links extract_tables
     extract_images extract_meta list_tabs list_frames get_console console_filter network network_details get_cookies
     local_storage session_storage export_storage list_indexed_dbs get_indexed_db clipboard_read performance_metrics
     css_coverage webkit_compat check_pwa detect_forms analyze_page verify_state react_select_list_options`,

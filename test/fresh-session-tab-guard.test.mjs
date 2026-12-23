@@ -55,6 +55,7 @@ const scriptRepair = await import("../script-repair.js");
 const { ACTS_ON_NO_TAB, toolName } = await import("../registry.js");
 const { redactPath, redactUrlFields, redactRequestList } = await import("../url-redact.js");
 const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../text-window.js");
+const { showsPdf, textOfTab } = await import("../pdf-text.js");
 const { escJsSingleQuote, escAppleScriptString } = await import("../injected-escape.js");
 after(() => rmSync(tmpHome, { recursive: true, force: true }));
 
@@ -293,7 +294,7 @@ function loadServer(safari, extension = NO_EXTENSION, profile = "") {
   const commands = [];
   const deps = {
     ...lineStubs, safari, SESSION_ID: "daemon", currentSessionId: () => sid, toolName, ACTS_ON_NO_TAB,
-    process: { env: profile ? { SAFARI_PROFILE: profile } : {} }, console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS, evalResult, ...scriptRepair,
+    process: { env: profile ? { SAFARI_PROFILE: profile } : {} }, console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS, showsPdf, textOfTab, evalResult, ...scriptRepair,
     sendToExtension: async (type, payload) => {
       commands.push({ type, payload });
       return extension.send(type, payload);

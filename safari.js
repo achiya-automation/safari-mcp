@@ -23,6 +23,7 @@ import { PAGE_SUBMIT_JS } from "./submit-form.js";
 import { PAGE_EDITOR_TEXT_JS } from "./editor-text.js";
 import { holdClipboard } from "./clipboard.js";
 import { openRefBook } from "./snapshot-refs.js";
+import { askForFile } from "./pdf-text.js";
 import { currentSessionId } from "./session-context.js";
 import { parses } from "./script-repair.js";
 import { allowUserTabs } from "./ownership-state.js";
@@ -2600,8 +2601,10 @@ function _injectHelpersAfterLoad(idx, win) {
 }
 
 // In a page: what is to be told of a document without elements, or null. Safari shows a PDF in a document of its
-// own, which holds none of its words, only its style. One that is only data (XML, a picture in SVG) has its source.
+// own, which holds none of its words, only its style: this stands for them until pdf-text.js has read them. One that is
+// only data (XML, a picture in SVG) has its source.
 const _SHOWS_PDF = "[This tab shows a PDF, not a page, and its text cannot be read here. safari_screenshot with exact: true takes a picture of the part in view.]";
+const _PDF_HAS_NO_ELEMENTS = "[This tab shows a PDF, not a page with elements. safari_read_page gives its text, and safari_screenshot with exact: true takes a picture of the part in view.]";
 const _SHOWS_DATA = "[This is a file of data (XML), not a page with elements. safari_read_page gives its text.]";
 const _SHOWS_NOTHING_YET = "[The page is still coming and has no content yet. Take the snapshot again in a moment.]";
 const _NO_ELEMENTS_JS = `(document.contentType==='application/pdf'?'${_SHOWS_PDF}':document.body||document.documentElement instanceof HTMLElement?null:new XMLSerializer().serializeToString(document))`;
@@ -2676,6 +2679,9 @@ export async function reload(hardReload = false) {
 }
 
 // ========== PAGE INFO ==========
+
+/** A part of the file that the tab shows, for the text of a PDF. The page that is there has to be `url`. */
+export const fileInTab = (url, from) => _evaluateAsync(askForFile(url, from));
 
 export async function readPage({ selector, maxLength = 50000 } = {}) {
   if (selector) {
@@ -6505,7 +6511,7 @@ export async function takeSnapshot({ selector, _gen } = {}) {
   const result = await runJS(
     `(function(){
       ${PAGE_FIELD_JS}
-      if (document.contentType === 'application/pdf') return '${_SHOWS_PDF}';
+      if (document.contentType === 'application/pdf') return '${_PDF_HAS_NO_ELEMENTS}';
       if (!document.body && !(document.documentElement instanceof HTMLElement)) return '${_SHOWS_DATA}';
       var gen = ${gen};
       var id = 0;

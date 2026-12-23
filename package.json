@@ -108,6 +108,7 @@
     "describe.js",
     "script-repair.js",
     "text-window.js",
+    "pdf-text.js",
     "url-redact.js",
     "output-file.js",
     "control.js",

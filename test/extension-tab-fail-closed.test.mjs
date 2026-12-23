@@ -40,6 +40,7 @@ const own = await import("../ownership-state.js");
 const { textResult, errorResult } = await import("../response.js");
 const { redactPath, redactUrlFields, redactRequestList } = await import("../url-redact.js");
 const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../text-window.js");
+const { showsPdf, textOfTab } = await import("../pdf-text.js");
 after(() => rmSync(tmpHome, { recursive: true, force: true }));
 beforeEach(() => {
   own._openedTabs.clear();
@@ -169,6 +170,7 @@ const indexParts = [
   between(index, "function _originOf(", "\nfunction _isBatchSemanticFailure"),
   between(index, "function _untrackClosedTab(", "\n// Close all MCP-opened tabs on process exit"),
   between(index, "const _noOwnershipCheck = new Set([", "\n// run_script action names"),
+  between(index, "function _asPage(", "\nasync function _runExtensionBatchAction("),
   between(index, "async function _runExtensionBatchAction(", "\n// The cookie / localStorage / sessionStorage tools"),
   between(index, "// safari.js lets AppleScript act only on a tab", "\n// Read version from package.json"),
 ].join("\n");
@@ -184,7 +186,7 @@ function toolHandler(name) {
 function loadServer(safari, sendToExtension) {
   const deps = {
     safari, sendToExtension, SESSION_ID: "daemon", currentSessionId: () => "s1", sessionCtx: { getStore: () => undefined },
-    process: { env: {} }, console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS,
+    process: { env: {} }, console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS, showsPdf, textOfTab,
     _safariSessionHint: { closed: () => false },
     _evictOldestTab: async () => null, _trackTab: own._trackTab, _untrackTab: own._untrackTab,
     _openedTabs: own._openedTabs, _ownedTabURLs: own._ownedTabURLs, _addOwnedURL: own._addOwnedURL,

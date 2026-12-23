@@ -48,7 +48,7 @@ Steps with no decision between them go in one `safari_run_script`. With `url` it
 
 | Question | Tool |
 |---|---|
-| What does it say? | `safari_read_page`: 20,000 characters, the next with `{offset:20000}`, or all of it in a file to grep with `{toFile:true}` |
+| What does it say, page or PDF? | `safari_read_page`: 20,000 characters, the next with `{offset:20000}`, or all of it in a file to grep with `{toFile:true}` |
 | Is X there, which button is it? | `safari_snapshot {find:"X"}` |
 | Is this element visible, how big, where? | `safari_get_element {selector}` |
 | The same for many elements, or any sum | one `safari_evaluate` that returns one small JSON |

@@ -42,9 +42,10 @@ const inPage = (kind, script) => {
 };
 
 // The scripts of the AppleScript way, as safari.js puts them together.
-const parts = new Function(`${between(server, "const _SHOWS_PDF", "// Poll document.readyState")} return { _SHOWS_PDF, _SHOWS_DATA, _SHOWS_NOTHING_YET, _NO_ELEMENTS_JS };`)();
+const parts = new Function(`${between(server, "const _SHOWS_PDF", "// Poll document.readyState")} return { _SHOWS_PDF, _PDF_HAS_NO_ELEMENTS, _SHOWS_DATA, _SHOWS_NOTHING_YET, _NO_ELEMENTS_JS };`)();
 const filled = (text) => text.replace(/\$\{(\w+)\}/g, (_, name) => parts[name]);
-const PDF = /^\[This tab shows a PDF, not a page, and its text cannot be read here\. safari_screenshot with exact: true takes a picture/;
+const PDF = /^\[This tab shows a PDF, not a page, and its text cannot be read here\. safari_screenshot with exact: true takes a picture/; // until the server has read its file (pdf-text.js)
+const PDF_HAS_NONE = /^\[This tab shows a PDF, not a page with elements\. safari_read_page gives its text, and safari_screenshot with exact: true takes a picture/;
 const DATA = /^\[This is a file of data \(XML\), not a page with elements\. safari_read_page gives its text\.\]$/;
 const COMING = /^\[The page is still coming and has no content yet\. Take the snapshot again in a moment\.\]$/;
 
@@ -65,7 +66,7 @@ test("a snapshot of a tab without elements says why it has none", () => {
   const begin = extension.indexOf("(rootSelector, snapshotGen) => {", extension.indexOf('case "snapshot":'));
   const byExtension = extension.slice(begin, extension.indexOf("}, [payload.selector || null", begin) + 1);
   const seen = (kind) => inPage(kind, `(${byExtension})(null, 0)`);
-  assert.match(seen("pdf"), PDF);
+  assert.match(seen("pdf"), PDF_HAS_NONE);
   assert.match(seen("data"), DATA);
   assert.match(seen("coming"), COMING);
   // One inside a page is told of by nobody: the page around it is what the snapshot shows.
@@ -76,8 +77,8 @@ test("a snapshot of a tab without elements says why it has none", () => {
   window.close();
   // The words are the same on the AppleScript way.
   const script = between(server, "export async function takeSnapshot(", "\n}");
-  assert.match(script, /if \(document\.contentType === 'application\/pdf'\) return '\$\{_SHOWS_PDF\}';\s*if \(!document\.body && !\(document\.documentElement instanceof HTMLElement\)\) return '\$\{_SHOWS_DATA\}';/);
-  assert.match(parts._SHOWS_PDF, PDF);
+  assert.match(script, /if \(document\.contentType === 'application\/pdf'\) return '\$\{_PDF_HAS_NO_ELEMENTS\}';\s*if \(!document\.body && !\(document\.documentElement instanceof HTMLElement\)\) return '\$\{_SHOWS_DATA\}';/);
+  assert.match(parts._PDF_HAS_NO_ELEMENTS, PDF_HAS_NONE);
   assert.match(parts._SHOWS_DATA, DATA);
   assert.match(parts._SHOWS_NOTHING_YET, COMING);
 });

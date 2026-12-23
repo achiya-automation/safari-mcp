@@ -39,6 +39,7 @@ import { announce, createCommandLine } from "./endpoint.js";
 import { olderSkill } from "./skill-install.js";
 import { runnableScript, stayInPage, markedScript, newMark, thrownBy, wasItAValue, scriptThrew, scriptTookTooLong } from "./script-repair.js";
 import { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } from "./text-window.js";
+import { showsPdf, textOfTab } from "./pdf-text.js";
 import { redactUrl, redactPath, redactUrlFields, redactRequestList, redactLinks } from "./url-redact.js";
 import { safariSessionHint } from "./safari-session-hint.js";
 import { createStaleWorkerPolicy, leaseBuildVerdict, LEASE_BUILD_PREFERENCE_MS, HOME_CONTEXT_ALIVE_MS } from "./worker-upgrade.js";
@@ -2851,7 +2852,7 @@ const _nullMeansFailure = new Set([
   "press_key", "hover", "clear_field", "select_option", "fill_form",
   // NOTE: "type_text" intentionally NOT here — execCommand always returns a string,
   // and double execution would duplicate text in contenteditable editors.
-  "read_page", "get_source", "snapshot", "get_element", "query_all",
+  "read_page", "read_file", "get_source", "snapshot", "get_element", "query_all",
   "scroll", "scroll_to",
   // NOTE: "evaluate" intentionally NOT here — null is a valid return value.
   // Its CSP fallback is handled separately, by the ladder's terminal marker (hardCspBlock).
@@ -2868,7 +2869,7 @@ const _noOwnershipCheck = new Set([
   // Extension self-management (doesn't touch tabs)
   "reload_extension",
   // Read-only — don't modify the page
-  "read_page", "get_source", "snapshot", "accessibility_snapshot",
+  "read_page", "read_file", "get_source", "snapshot", "accessibility_snapshot",
   "list_frames",
   "get_element", "query_all", "screenshot", "screenshot_element",
   // Console, network and IndexedDB reads are not here: they return what the page logged, the
@@ -3164,6 +3165,29 @@ function _isBatchSemanticFailure(result) {
     /(?:^|\n)\s*Selected:\s*(?:\(index -1\))?\s*$/im.test(result);
 }
 
+function _asPage(result) {
+  if (typeof result !== "string") return result;
+  try { return JSON.parse(result); } catch { return { text: result }; }
+}
+
+// What a tool that gives the text of a page gives for a tab that shows a PDF: the text of that (pdf-text.js).
+async function _withPdfText(result, receipt, most = READ_FETCH_CHARS) {
+  const page = _asPage(result);
+  if (!showsPdf(page?.text)) return result;
+  const target = { ..._explicitReceipt({ receipt }), url: page.url };
+  const { title, text } = await textOfTab(async (from) => {
+    try {
+      const part = _asPage(await extensionOrFallback("read_file", { ...target, from }, () => safari.fileInTab(page.url, from)));
+      return part.text ? { error: part.text } : part;
+    } catch (error) {
+      if (error.code) throw error;
+      return { error: /Unknown command/.test(error.message) ? "the Safari extension is too old for that: update the Safari MCP app"
+        : error.message.replace(/^safari_read_file: (?:execInTabIsolated failed: )?/, "") };
+    }
+  }, { most });
+  return { ...page, title: page.title || title || "", text };
+}
+
 async function _runExtensionBatchAction(action, args = {}) {
   const mySession = `${SESSION_ID}:${currentSessionId()}`;
   const normalize = (value) => {
@@ -3339,14 +3363,16 @@ async function _runExtensionBatchAction(action, args = {}) {
         async () => { await safari.navigate(url); return safari.readPage({ maxLength: args.maxLength }); }
       );
       safari.setActiveTabURL(url);
-      return _rotateReceiptAfterNavigate(normalize(raw), usedReceipt, oldUrl);
+      return _withPdfText(await _rotateReceiptAfterNavigate(normalize(raw), usedReceipt, oldUrl), usedReceipt, args.maxLength || 50000);
     }
 
-    case "readPage":
-      return normalize(await extensionOrFallback(
+    case "readPage": {
+      const page = await extensionOrFallback(
         "read_page", { selector: args.selector, maxLength: args.maxLength },
         () => safari.readPage(args)
-      ));
+      );
+      return normalize(args.selector ? page : await _withPdfText(page, "", args.maxLength || 50000));
+    }
 
     case "snapshot": {
       const gen = safari.getNextSnapshotGen();
@@ -4496,7 +4522,7 @@ server.tool(
 
 server.tool(
   "safari_read_page",
-  "The page's text, with its title and address. Long text comes in parts: the reply's `part` says which characters it holds and the offset of the next part. To act on the page, safari_snapshot gives refs.",
+  "The text of a page or a PDF, with its title and address. Long text comes in parts: the reply's `part` says which characters it holds and the offset of the next part. To act on the page, safari_snapshot gives refs.",
   {
     receipt: _RECEIPT_PARAM,
     selector: z.string().optional().describe("CSS selector: read only this element"),
@@ -4509,8 +4535,9 @@ server.tool(
       "read_page", { selector, maxLength: READ_FETCH_CHARS, ..._explicitReceipt({ receipt }) },
       () => safari.readPage({ selector, maxLength: READ_FETCH_CHARS })
     );
-    if (toFile) return textResult(saveOutput(pageAsText(redactUrlFields(result)), "page"));
-    return textResult(pageTextWindow(redactUrlFields(result), { offset, maxLength, selector }));
+    const page = redactUrlFields(selector ? result : await _withPdfText(result, receipt));
+    if (toFile) return textResult(saveOutput(pageAsText(page), "page"));
+    return textResult(pageTextWindow(page, { offset, maxLength, selector }));
   }
 );
 
@@ -4591,7 +4618,8 @@ server.tool(
     );
     if (oldUrl && oldUrl !== url && oldUrl !== 'about:blank') _removeOwnedURL(oldUrl);
     _pinNavigatedUrl(url, usedReceipt);
-    return textResult(pageTextWindow(redactUrlFields(await _rotateReceiptAfterNavigate(result, usedReceipt, oldUrl)), { maxLength }));
+    const page = await _withPdfText(await _rotateReceiptAfterNavigate(result, usedReceipt, oldUrl), usedReceipt);
+    return textResult(pageTextWindow(redactUrlFields(page), { maxLength }));
   }
 );
 
@@ -4637,10 +4665,6 @@ async function _clickForPage(args, payload, viaAppleScript) {
   // The click may have led to another site, where the receipt has to be renewed as after safari_navigate.
   return { ..._asPage(await _rotateReceiptAfterNavigate(result, usedReceipt, oldUrl)), began };
 }
-function _asPage(result) {
-  if (typeof result !== "string") return result;
-  try { return JSON.parse(result); } catch { return { text: result }; }
-}
 
 server.tool(
   "safari_click_and_read",
@@ -4678,7 +4702,7 @@ server.tool(
       }
     );
     if (typeof page === "string") return textResult(page);
-    const { title, url, clicked, note, receipt, text } = page;
+    const { title, url, clicked, note, receipt, text } = await _withPdfText(page, args.receipt);
     return textResult(pageTextWindow(redactUrlFields({ title, url, clicked, note, receipt, text }), { maxLength: args.maxLength }));
   }
 );

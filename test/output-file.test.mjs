@@ -106,6 +106,7 @@ test("a folder another account could read is made private; a link in its place i
 test("a read_page reply is saved as plain text with real line breaks", () => {
   const reply = JSON.stringify({ title: "Docs", url: "https://example.com/a", text: "one\ntwo" });
   assert.equal(pageAsText(reply), "Title: Docs\nURL: https://example.com/a\n\none\ntwo");
+  assert.equal(pageAsText(JSON.parse(reply)), pageAsText(reply), "also one that the server has put together itself");
   assert.equal(pageAsText("Element not found: main"), "Element not found: main");
 });
 

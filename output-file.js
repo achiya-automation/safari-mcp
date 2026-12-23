@@ -67,10 +67,10 @@ export function saveOutput(text, kind, options = {}) {
 /** Writes a picture ("jpg" or "png") that a shell command took and gave no name, and returns its path. */
 export const savePicture = (data, type, options = {}) => _save(data, "picture", type, options);
 
-/** A read_page reply ({title, url, text}) as plain text, so a search tool sees real line breaks. */
+/** A read_page reply ({title, url, text}, or that as JSON) as plain text, so a search tool sees real line breaks. */
 export function pageAsText(reply) {
-  let page;
-  try { page = JSON.parse(reply); } catch { return String(reply ?? ""); }
+  let page = reply;
+  try { if (typeof reply === "string") page = JSON.parse(reply); } catch { return reply; }
   if (!page || typeof page !== "object" || typeof page.text !== "string") return String(reply ?? "");
   const head = [page.title && `Title: ${page.title}`, page.url && `URL: ${page.url}`].filter(Boolean).join("\n");
   return head ? `${head}\n\n${page.text}` : page.text;

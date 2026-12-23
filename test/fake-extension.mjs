@@ -229,7 +229,7 @@ export class FakeSafari {
     const tab = this._target(type, payload);
     const run = this[`_${type}`];
     if (!run) throw new Error(`Unknown command: ${type}`);
-    const reads = ["read_page", "get_source", "snapshot", "screenshot", "wait_for", "get_element", "query_all", "list_tabs", "new_tab", "get_tab_receipt", "extract_links", "list_frames"];
+    const reads = ["read_page", "read_file", "get_source", "snapshot", "screenshot", "wait_for", "get_element", "query_all", "list_tabs", "new_tab", "get_tab_receipt", "extract_links", "list_frames"];
     if (tab && !reads.includes(type) && !payload.receipt && !tab.session) {
       throw new Error(`Tab safety: refusing "${type}" - not opened by this MCP session. Use safari_new_tab first or provide its receipt.`);
     }
@@ -429,6 +429,8 @@ echo "execution error: Safari got an error: You must enable 'Allow JavaScript fr
   }
   for (const file of readdirSync(CHECKOUT)) {
     if (!/\.js$/.test(file) || file === "eslint.config.js") continue;
+    // What reads a PDF reaches no Safari and nothing else of this Mac, and runs as it is.
+    if (file === "pdf-text.js") { copyFileSync(join(CHECKOUT, file), join(app, file)); continue; }
     writeFileSync(join(app, file), readFileSync(join(CHECKOUT, file), "utf8")
       .replace(/"\/(?:usr\/s?bin|bin)\/(\w+)"/g, (path, name) => (STAND_INS.includes(name) ? JSON.stringify(join(bin, name)) : path))
       .replaceAll("/tmp/safari-mcp-profile.log", join(root, "profile.log")));

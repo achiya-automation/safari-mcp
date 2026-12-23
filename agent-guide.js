@@ -25,7 +25,7 @@ export const SERVER_INSTRUCTIONS = [
   "- One look at a page is one call: safari_run_script {url, steps:[{do:\"read\"}]} opens a tab, waits, reads, takes the picture or runs the script, and closes the tab. Its steps reach every other tool too.",
   "- To work in a page: safari_new_tab, then pass its receipt on every call, so you never act on another tab. safari_close_tab when done.",
   "- See a page with safari_snapshot: {find:\"Sign in\"} returns the matching lines, {interactiveOnly:true} what can be clicked or typed into, {diff:true} what changed since the last one, such as a box now checked. Act by ref: safari_click {ref}, safari_fill {ref, value}. An element keeps its ref while it is on the page. A selector or text not on the page yet is waited for up to 3 seconds.",
-  "- Text: safari_read_page; long text arrives in parts, call again with offset. Pixels: safari_screenshot with maxWidth 800.",
+  "- Text of a page or a PDF: safari_read_page; long text arrives in parts, call again with offset. Pixels: safari_screenshot with maxWidth 800.",
   "- To wait, use a wait step or safari_wait_for, never sleep and evaluate in turns.",
   "- Screen locked: page tools and screenshots keep working. safari_native_* fall back to page events; only real OS input, such as typing into a cross-origin iframe, stops with SCREEN_LOCKED.",
   "- When only the person can do the next step, such as signing in, ask with safari_ask_person. PAUSED_BY_USER means they paused browser agents: do not retry or work around it.",

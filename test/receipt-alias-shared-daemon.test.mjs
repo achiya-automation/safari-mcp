@@ -59,6 +59,7 @@ const own = await import("../ownership-state.js");
 const { textResult, errorResult } = await import("../response.js");
 const { redactPath, redactUrlFields, redactRequestList } = await import("../url-redact.js");
 const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../text-window.js");
+const { showsPdf, textOfTab } = await import("../pdf-text.js");
 after(() => rmSync(tmpHome, { recursive: true, force: true }));
 
 // The MCP session the next call comes from (currentSessionId() in index.js). "agent" and
@@ -322,7 +323,7 @@ function setup(mode) {
   const deps = {
     ...lineStubs, safari, SESSION_ID: "daemon", currentSessionId: session, sessionCtx: { getStore: () => undefined },
     process: { env: mode.profile ? { SAFARI_PROFILE: mode.profile } : {} },
-    console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS,
+    console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS, showsPdf, textOfTab,
     _safariSessionHint: { closed: () => false },
     sendToExtension: (type, payload) => extension.send(type, payload),
     _wakeWorker() {}, // the test itself brings the extension back

@@ -6,7 +6,8 @@
 // (Accessibility). Someone who installed the extension and nothing else should never meet those
 // windows: they name a program the person never heard of, and they ask for more than the work needs.
 // So in this mode AppleScript is never called and the native helper never starts. A tool that has
-// another way takes it, and one that has none says so in a sentence and does nothing.
+// another way takes it, and one that has none says so in a sentence and does nothing. osascript still
+// reads PDFs (pdf-text.js): it is given the file, and can ask no app for anything there.
 //
 // SAFARI_PROFILE wins over the mode: only AppleScript can tell which profile a Safari window belongs
 // to, and without it the work could land in the person's private profile.

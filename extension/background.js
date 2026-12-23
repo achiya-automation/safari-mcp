@@ -2276,6 +2276,11 @@ async function handleCommand(type, payload) {
       }, [payload.maxLength || 200000], tabId);
     }
 
+    // The file that the tab shows, in parts: the server reads the text of a PDF in it (pdf-text.js there).
+    case "read_file": {
+      return await execInTabIsolated(_fileOfPage, [payload.url, payload.from || 0, 4e6, 30e6], tabId);
+    }
+
     // --- JavaScript Execution — see _evaluateOnce and _evalRunner ---
     case "list_frames": {
       return await listFrames(tabId);
@@ -3603,7 +3608,7 @@ async function handleCommand(type, payload) {
           }
         }
         if (!root && rootSelector) return "Element not found: " + rootSelector;
-        if (document.contentType === "application/pdf") return window === top ? "[This tab shows a PDF, not a page, and its text cannot be read here. safari_screenshot with exact: true takes a picture of the part in view.]" : "";
+        if (document.contentType === "application/pdf") return window === top ? "[This tab shows a PDF, not a page with elements. safari_read_page gives its text, and safari_screenshot with exact: true takes a picture of the part in view.]" : "";
         if (!root) {
           return window !== top ? "" : document.documentElement instanceof HTMLElement
             ? "[The page is still coming and has no content yet. Take the snapshot again in a moment.]"
@@ -4720,7 +4725,7 @@ function _hasTabReceiptAuthority(sessionId, tabId, receiptResolved) {
 
 // Read-only commands that don't modify the page — allowed on any tab
 const _readOnlyCommands = new Set([
-  "list_tabs", "read_page", "get_source", "snapshot", "accessibility_snapshot",
+  "list_tabs", "read_page", "read_file", "get_source", "snapshot", "accessibility_snapshot",
   "get_element", "query_all", "screenshot", "screenshot_element",
   "console_messages", "network_requests", "list_console_messages",
   "list_network_requests", "get_console_message", "get_network_request",
@@ -6749,6 +6754,25 @@ async function _textOf(tabId, maxLength, more) {
     if (!/stalled/.test(error.message)) throw error;
     throw new Error("The page has not given its text: it is busy, or a dialog of its own is open. safari_read_page asks it once more");
   });
+}
+
+/** Runs in a tab that shows a file: a part of it, in base64. The same as fileOfPage in pdf-text.js of the server. */
+async function _fileOfPage(url, from, part, most) {
+  if (location.href.split("#")[0] !== url.split("#")[0]) return { error: "it went on to another page" };
+  window.__mcpFile ||= (async () => {
+    const file = await (await fetch(location.href, { credentials: "include", cache: "force-cache" })).blob();
+    if (file.size > most) throw new Error(`it has ${Math.ceil(file.size / 1e6)} MB, and ${most / 1e6} is the most`);
+    return new Promise((done, failed) => {
+      const reader = new FileReader();
+      reader.onload = () => done({ data: reader.result.slice(reader.result.indexOf(",") + 1) });
+      reader.onerror = () => failed(reader.error);
+      reader.readAsDataURL(file);
+    });
+  })().catch((error) => ({ error: error.message }));
+  const file = await Promise.race([window.__mcpFile, new Promise((late) => { setTimeout(late, 5000); })]);
+  if (!file) return {};
+  if (file.error || from + part >= file.data.length) delete window.__mcpFile;
+  return file.error ? file : { data: file.data.slice(from, from + part), length: file.data.length };
 }
 
 // captureVisibleTab only sees the window's selected tab, so ours must be selected for
