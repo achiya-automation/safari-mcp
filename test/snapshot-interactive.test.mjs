@@ -64,6 +64,19 @@ test("the AppleScript fallback's lines: controls and headings stay, text lines g
   assert.doesNotMatch(out, /Welcome back|img "logo"/);
 });
 
+test("buttons that every row has are listed under the words of their row", () => {
+  const rows = (names) => names.map((name, i) => `<li>${name} <button ref="1_${2 * i + 1}">Edit</button><button ref="1_${2 * i + 2}">Delete</button></li>`).join("");
+  const out = interactiveOnly(`<main><button ref="1_9">Add a person</button><ul>${rows(["Alice", "Bob"])}</ul></main>`);
+  assert.equal(out.split("\n").slice(1).join("\n"), [
+    '<button ref="1_9">Add a person', "# Alice", '<button ref="1_1">Edit', '<button ref="1_2">Delete', "# Bob", '<button ref="1_3">Edit', '<button ref="1_4">Delete',
+  ].join("\n"));
+  // A row whose own link says whose it is needs no words, and a heading behind its button goes in front of it.
+  const named = (name, ref) => `<li><a ref="1_${ref}" href="/${name}">${name}</a> since May <button ref="1_${ref + 1}">Delete</button></li>`;
+  assert.doesNotMatch(interactiveOnly(`<ul>${named("Alice", 1)}${named("Bob", 3)}</ul>`), /\n# /);
+  const cards = ["Alice", "Bob"].map((name, i) => `<button ref="1_${i + 1}">Play</button><h3>${name}</h3>`).join("\n");
+  assert.match(interactiveOnly(cards), /\n# Alice\n<button ref="1_1">Play\n# Bob\n<button ref="1_2">Play$/);
+});
+
 test("a part of the page with nothing to act on says so", () => {
   assert.match(interactiveOnly("<main><h1>Terms</h1>\n<p>Plain text only.</p></main>"), /^No element on this part of the page/);
 });

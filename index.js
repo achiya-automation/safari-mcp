@@ -3483,7 +3483,7 @@ async function _runExtensionBatchAction(action, args = {}) {
         "snapshot", { selector: args.selector, gen },
         () => safari.takeSnapshot({ selector: args.selector, _gen: gen })
       ));
-      safari.goOnAboveRefsOf(result);
+      safari.stepOverRefsOf(result);
       return result;
     }
 
@@ -4442,7 +4442,7 @@ async function _autoWait(args, attempt, clock = { now: Date.now, sleep: _sleep }
   let result = await attempt();
   const missing = () => typeof result === "string" && _ELEMENT_MISSING.test(result);
   if (!missing()) return result;
-  if (args.ref) return `${result} (no element on the page has this ref any more: safari_snapshot with find shows what is there now)`;
+  if (args.ref) return `${result} (nothing was done: the element of this ref is gone from the page, or its row shows something else now. safari_snapshot with find gives the ref of what is there now)`;
   if (args.selector == null && args.text == null) return result;
   const waitMs = Math.max(0, Math.min(Number(args.timeout ?? AUTO_WAIT_DEFAULT_MS) || 0, AUTO_WAIT_MAX_MS));
   const deadline = clock.now() + waitMs;
@@ -4699,7 +4699,7 @@ server.tool(
       () => safari.takeSnapshot({ ...args, _gen: gen })
     ));
     if (typeof result !== "string") return textResult(result);
-    safari.goOnAboveRefsOf(result);
+    safari.stepOverRefsOf(result);
     // Every snapshot is remembered, so the first diff:true after a plain snapshot has a base.
     const previous = _lastSnapshots.swap(`${_receiptSessionKey()}|${tab}|${args.selector || ""}`, result);
     const cap = (text) => textResult(args.toFile ? saveOutput(text, "snapshot") : capSnapshot(text, args.maxChars ?? SNAPSHOT_DEFAULT_MAX_CHARS));

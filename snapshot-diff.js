@@ -1,34 +1,102 @@
 // safari_snapshot diff mode (idea from PR #201 by @fahadjibransheikh). After a click or a fill an
 // agent usually needs only what changed, and a full snapshot costs it the whole page again.
 //
-// A snapshot is cut into lines at line breaks and before block tags, and lines are compared as a
-// multiset, first whole and then without their refs. An element keeps its ref while it is on the
-// page (snapshot-refs.js), so the same words with another ref (~) mean one of two things. The page
-// made that element anew, and its earlier ref leads nowhere. Or it filled its elements in another
-// order, as a list does that reuses its rows, and a ref the agent knows now has other words: such a
-// line is always shown. When not one earlier ref is left (another page, or an extension from before
-// refs were kept), the words alone are compared and the first line says so.
+// A snapshot is cut into lines at line breaks and before block tags. A short row of a list or a table
+// stays one line when a button in it has others like it on the page: "Delete" alone does not say whose
+// it is. Lines are compared as a multiset, first whole and then without their refs, and of the lines
+// with the same words those belong together that stand between the same lines.
+//
+// An element keeps its ref while it is on the page and in its row (snapshot-refs.js), so the same words
+// with another ref (~) mean one of two things. The page made that element anew, or its row, and the
+// earlier ref leads nowhere. Or a ref the agent knows has other words now: such a line is always shown.
+// On another page, and with an extension from before refs were kept, not one earlier ref is left. Then
+// the words alone are compared, and the first line says so.
 // Added lines carry their refs, which the agent can use. Removed lines are shown without.
 
 const MAX_TABS_REMEMBERED = 50;
 const MAX_REMOVED_SHOWN = 50;
 const MAX_REMADE_SHOWN = 10;
+const MAX_ROW_CHARS = 400;
 
-const _BLOCK_START = /\n|(?=<(?:li|p|h[1-6]|form|section|article|nav|header|footer|main|aside|dialog|ul|ol|button|label|tr)\b)/;
+const _BLOCK_START = /(?=<(?:li|p|h[1-6]|form|section|article|nav|header|footer|main|aside|dialog|ul|ol|button|label|tr|td|th|div)\b)/;
+const _TAG = /<\/?([a-z][\w-]*)[^>]*>/gi;
+const _ROW_START = /^<(?:(?:li|tr|article)\b|[^>]* role="(?:row|listitem|article)")/;
 // ref="3_12" from the extension, ref=3_12 from the AppleScript snapshot.
 const _REF = / ?\bref=("[^"]*"|\S+)/g;
 
-export function snapshotLines(text) {
-  return String(text).split(_BLOCK_START).map((line) => line.trim()).filter(Boolean);
+const _withoutRefs = (line) => line.replace(_REF, "").trim();
+
+// A line and what is compared of it: without the tags that close at its end, which tell of the lines
+// around it, and then without its refs. A `ref=` inside an address of the page is no ref.
+function _line(text) {
+  const whole = text.replace(/(?:\s*<\/[\w-]+>)+$/, "");
+  const refs = text.includes("ref=") ? Array.from(text.matchAll(/<[\w-]+ ref="([^"]+)"|^ref=(\S+)/g), (m) => m[1] || m[2]) : [];
+  return { text, whole, words: refs.length ? _withoutRefs(whole) : whole, refs };
 }
 
-export function withoutRefs(line) {
-  return line.replace(_REF, "").trim();
+// From where to where the rows of lists and tables go that are short and hold no other row.
+function _shortRows(text) {
+  const rows = [];
+  const open = [];
+  for (const { 0: tag, 1: name, index } of text.matchAll(_TAG)) {
+    if (tag.endsWith("/>")) continue;
+    if (tag[1] !== "/") {
+      open.push({ name, from: index, isRow: _ROW_START.test(tag), holdsRow: false });
+      continue;
+    }
+    const at = open.findLastIndex((one) => one.name === name);
+    if (at < 0) continue;
+    const [row] = open.splice(at);
+    if (!row.isRow) continue;
+    for (const outer of open) outer.holdsRow = true;
+    const to = index + tag.length;
+    if (!row.holdsRow && to - row.from <= MAX_ROW_CHARS) rows.push([row.from, to]);
+  }
+  return rows;
 }
 
-// The refs of a line in their order. A `ref=` inside an address of the page is none of them.
-function _refsOf(line) {
-  return Array.from(line.matchAll(/<[\w-]+ ref="([^"]+)"|^ref=(\S+)/g), (m) => m[1] || m[2]);
+// A snapshot in its lines, those of one row together: a list item, or what stands between two line
+// breaks, as a table row and a card do. Where a button comes twice between two line breaks, they are
+// no row.
+function _rowsOf(snapshot) {
+  const text = String(snapshot);
+  const rows = [];
+  const add = (part, isRow) => {
+    const lines = part.split(_BLOCK_START).map((piece) => _line(piece.trim())).filter((line) => line.whole);
+    const controls = lines.filter((line) => line.refs.length).map((line) => line.words);
+    if (isRow || (part.length <= MAX_ROW_CHARS && new Set(controls).size === controls.length)) rows.push(lines);
+    else rows.push(...lines.map((line) => [line]));
+  };
+  let at = 0;
+  for (const [from, to] of [..._shortRows(text), [text.length, text.length]]) {
+    for (const line of text.slice(at, from).split("\n")) add(line, false);
+    add(text.slice(from, to).replace(/\s*\n\s*/g, " "), true);
+    at = to;
+  }
+  return rows.filter((row) => row.length);
+}
+
+// The words of buttons and links that a snapshot shows more than once.
+function _saidTwice(rows) {
+  const [said, twice] = [new Set(), new Set()];
+  for (const { words, refs } of rows.flat()) if (refs.length) (said.has(words) ? twice : said).add(words);
+  return twice;
+}
+
+const _asOne = (row) => _line(row.map((line) => line.text).join(" "));
+
+// The lines to compare, and for each the nearest one on both sides that is there only once.
+function _linesOf(rows, twice) {
+  const lines = rows.flatMap((row) => (row.length > 1 && row.some(({ words, refs }) => refs.length && twice.has(words)) ? [_asOne(row)] : row));
+  const byWords = _byKey(lines, (line) => line.words);
+  for (const [side, order] of [["front", lines], ["behind", lines.toReversed()]]) {
+    let near = "";
+    for (const line of order) {
+      line[side] = near;
+      if (byWords.get(line.words).length === 1) near = line.words;
+    }
+  }
+  return lines;
 }
 
 // The lines by what `keyOf` says of them, the first one first.
@@ -42,39 +110,60 @@ function _byKey(lines, keyOf) {
   return queues;
 }
 
+// Which line of `before` each line of `now` was, and which of `before` are gone.
+function _pair(before, now) {
+  const gone = new Set(before);
+  const was = new Map();
+  for (const keyOf of [
+    (line) => line.whole,
+    (line) => `${line.front}\n${line.words}\n${line.behind}`,
+    (line) => `${line.front}\n${line.words}`,
+    (line) => `${line.words}\n${line.behind}`,
+    (line) => line.words,
+  ]) {
+    const queues = _byKey(gone, keyOf);
+    for (const line of now) {
+      const earlier = was.has(line) ? undefined : queues.get(keyOf(line))?.shift();
+      if (!earlier) continue;
+      was.set(line, earlier);
+      gone.delete(earlier);
+    }
+  }
+  return { was, gone: [...gone] };
+}
+
 export function diffSnapshots(previous, current) {
-  const before = snapshotLines(previous);
-  const now = snapshotLines(current);
-  const known = new Set(before.flatMap(_refsOf));
-  const allNew = known.size > 0 && !now.flatMap(_refsOf).some((ref) => known.has(ref));
+  const both = [previous, current].map(_rowsOf);
+  const twice = new Set(both.flatMap((rows) => [..._saidTwice(rows)]));
+  const [before, now] = both.map((rows) => _linesOf(rows, twice));
+  const known = new Set(before.flatMap((line) => line.refs));
+  // A ref begins with the number of its page.
+  const pages = new Set([...known].map((ref) => ref.split("_")[0]));
+  const allNew = known.size > 0 && !now.some((line) => line.refs.some((ref) => pages.has(ref.split("_")[0])));
   const note = allNew ? " Earlier refs are gone: find gives an element's new one." : "";
 
-  const whole = _byKey(before, (line) => line);
-  const changed = now.filter((line) => whole.get(line)?.shift() === undefined);
-  const words = _byKey([...whole.values()].flat(), withoutRefs);
+  const { was, gone } = _pair(before, now);
   const shown = [];
   let added = 0;
   let remade = 0;
   let unshown = 0;
-  for (const line of changed) {
-    const earlier = words.get(withoutRefs(line))?.shift();
-    if (earlier === undefined) {
+  for (const line of now) {
+    const earlier = was.get(line);
+    if (!earlier) {
       added++;
-      shown.push(`+ ${line}`);
-    } else if (!allNew) {
+      shown.push(`+ ${line.text}`);
+    } else if (earlier.whole !== line.whole && !allNew) {
       remade++;
-      const refs = _refsOf(earlier);
-      const reused = _refsOf(line).some((ref, i) => known.has(ref) && ref !== refs[i]);
-      if (reused || remade - unshown <= MAX_REMADE_SHOWN) shown.push(`~ ${line}`);
+      const reused = line.refs.some((ref, i) => known.has(ref) && ref !== earlier.refs[i]);
+      if (reused || remade - unshown <= MAX_REMADE_SHOWN) shown.push(`~ ${line.text}`);
       else unshown++;
     }
   }
   if (unshown) shown.push(`~ … ${unshown} more lines have the same words and a new ref: find shows it`);
-  const removed = [...words].flatMap(([key, lines]) => lines.map(() => `- ${key}`));
-  if (!added && !removed.length && !remade) return `No changes since the previous snapshot.${note}`;
-  shown.push(...removed.slice(0, MAX_REMOVED_SHOWN));
-  if (removed.length > MAX_REMOVED_SHOWN) shown.push(`- … ${removed.length - MAX_REMOVED_SHOWN} more removed lines`);
-  const counts = `(${added} added, ${removed.length} removed${remade ? `, ${remade} with a new ref` : ""})`;
+  if (!added && !gone.length && !remade) return `No changes since the previous snapshot.${note}`;
+  shown.push(...gone.slice(0, MAX_REMOVED_SHOWN).map((line) => `- ${_withoutRefs(line.text)}`));
+  if (gone.length > MAX_REMOVED_SHOWN) shown.push(`- … ${gone.length - MAX_REMOVED_SHOWN} more removed lines`);
+  const counts = `(${added} added, ${gone.length} removed${remade ? `, ${remade} with a new ref` : ""})`;
   return `Changes since the previous snapshot ${counts}${note ? `.${note}` : ":"}\n${shown.join("\n")}`;
 }
 
@@ -99,24 +188,29 @@ function _around(line, at) {
 
 /**
  * The snapshot lines that contain `query` (case-insensitive; `a|b` matches either), each with its
- * refs, so an agent that knows what it wants skips the rest of the page.
+ * refs, so an agent that knows what it wants skips the rest of the page. A row is shown whole when the
+ * line alone would say too little: a name without its buttons, or one "Delete" of many.
  */
 export function findInSnapshot(text, query) {
   const needles = String(query).split("|").map((s) => s.trim().toLowerCase()).filter(Boolean);
   if (!needles.length) return String(text);
+  // The words as the page shows them: a snapshot writes < > & " of the page as &lt; and so on.
+  const placeIn = (line) => {
+    const lower = _plain(line).toLowerCase();
+    const places = needles.map((needle) => lower.indexOf(needle)).filter((at) => at >= 0);
+    return places.length ? Math.min(...places) : -1;
+  };
+  const rows = _rowsOf(text);
+  const twice = _saidTwice(rows);
   const found = [];
   let total = 0;
-  for (const line of snapshotLines(text)) {
-    // The words as the page shows them: a snapshot writes < > & " of the page as &lt; and so on.
-    const lower = _plain(line).toLowerCase();
-    let at = -1;
-    for (const needle of needles) {
-      const i = lower.indexOf(needle);
-      if (i >= 0 && (at < 0 || i < at)) at = i;
+  for (const row of rows) {
+    const hits = row.filter(({ text: line }) => placeIn(line) >= 0);
+    const saysTooLittle = ({ words, refs }) => (refs.length ? twice.has(words) : row.some((other) => other.refs.length));
+    for (const { text: line } of row.length > 1 && hits.some(saysTooLittle) ? [_asOne(row)] : hits) {
+      total++;
+      if (found.length < FIND_MAX_LINES) found.push(_around(line, placeIn(line)));
     }
-    if (at < 0) continue;
-    total++;
-    if (found.length < FIND_MAX_LINES) found.push(_around(line, at));
   }
   const shown = needles.join('" or "');
   if (!total) return `No line of the snapshot contains "${shown}". Try other words, or take the snapshot without find.`;
@@ -145,44 +239,67 @@ function _dropAttr(attrs, name) {
   return attrs.replace(new RegExp(` ${name}="[^"]*"`), "");
 }
 
+// What a row says beside its controls.
+function _besideControls(row) {
+  const words = _asOne(row).text.replace(_ROW_START, "<").replace(/<([a-z][\w-]*) ref=[^>]*?(?:\/>|>.*?<\/\1>)/gi, " ")
+    .replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+  return /[\p{L}\p{N}]/u.test(words) ? words : "";
+}
+
 export function interactiveOnly(text) {
-  const out = [];
+  const rows = _rowsOf(text).map((row) => ({ row, headings: [], controls: [] }));
   let elements = 0;
-  for (const line of snapshotLines(text)) {
-    const fallback = line.match(_FALLBACK_LINE);
-    if (fallback) {
-      if (_FALLBACK_NOT_ACTIONABLE.has(fallback[1])) continue;
-      if (fallback[1] !== "heading") elements++;
-      out.push(line.length > 300 ? `${line.slice(0, 300)}…` : line);
-      continue;
-    }
-    // A heading line with no control of its own stays, cut short, to say where things are.
-    if (_HEADING_TAG.test(line) && !/ ref=/.test(line)) {
-      const words = line.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
-      if (words) out.push(`# ${words.slice(0, INTERACTIVE_LABEL_CHARS)}`);
-      continue;
-    }
-    for (const m of line.matchAll(_REF_ELEMENT)) {
-      elements++;
-      const label = m[4].replace(/\s+/g, " ").trim();
-      let attrs = m[3].replace(/\/$/, "");
-      // A field's own name: the words inside a list are what is chosen in it, not what it is.
-      const fieldName = _attr(attrs, "label");
-      const aria = _attr(attrs, "aria-label") ?? fieldName;
-      // A title repeats a name the control already has; with no other name, it is the name.
-      if (label || aria !== undefined) attrs = _dropAttr(attrs, "title");
-      const named = (Boolean(label) && m[1].toLowerCase() !== "select") || aria !== undefined || _attr(attrs, "title") !== undefined;
-      // A control with a name of its own is clicked by its ref: its address was half of these
-      // lines (Wikipedia 17,920 characters with it, 10,695 without).
-      if (named) attrs = _dropAttr(attrs, "href");
-      // Next to a name or an address, an id (Wikipedia's "mwCg") adds nothing.
-      if (named || _attr(attrs, "href") !== undefined) attrs = _dropAttr(attrs, "id");
-      if (aria !== undefined && _attr(attrs, "placeholder") === aria) attrs = _dropAttr(attrs, "placeholder");
-      out.push(`<${m[1]} ref=${m[2]}${attrs}>${label.length > INTERACTIVE_LABEL_CHARS ? `${label.slice(0, INTERACTIVE_LABEL_CHARS)}…` : label}`);
+  for (const { row, headings, controls } of rows) {
+    for (const { text: line } of row) {
+      const fallback = line.match(_FALLBACK_LINE);
+      if (fallback) {
+        if (_FALLBACK_NOT_ACTIONABLE.has(fallback[1])) continue;
+        if (fallback[1] !== "heading") elements++;
+        controls.push(line.length > 300 ? `${line.slice(0, 300)}…` : line);
+        continue;
+      }
+      // A heading line with no control of its own stays, cut short, to say where things are.
+      if (_HEADING_TAG.test(line) && !/ ref=/.test(line)) {
+        const words = line.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+        if (words) headings.push(`# ${words.slice(0, INTERACTIVE_LABEL_CHARS)}`);
+        continue;
+      }
+      for (const m of line.matchAll(_REF_ELEMENT)) {
+        elements++;
+        controls.push(_control(m));
+      }
     }
   }
   if (!elements) return "No element on this part of the page can be clicked or typed into. Take the snapshot without interactiveOnly to read it.";
-  return `${elements} element${elements === 1 ? "" : "s"} you can act on, by ref (a named link's address is left out: find shows it; # lines are headings):\n${out.join("\n")}`;
+  const out = [];
+  // "Delete" in each of many rows does not say whose it is: the words of its row do.
+  const times = _byKey(rows.flatMap(({ controls }) => controls), _withoutRefs);
+  for (const { row, headings, controls } of rows) {
+    const areMany = controls.length > 0 && controls.every((line) => times.get(_withoutRefs(line)).length > 1);
+    const words = areMany && !headings.length ? _besideControls(row) : "";
+    if (words) headings.push(`# ${words.slice(0, INTERACTIVE_LABEL_CHARS)}`);
+    out.push(...headings, ...controls);
+  }
+  return `${elements} element${elements === 1 ? "" : "s"} you can act on, by ref (a named link's address is left out: find shows it; # lines are headings, or the words of a row):\n${out.join("\n")}`;
+}
+
+// One control as interactiveOnly shows it, from a match of _REF_ELEMENT.
+function _control(m) {
+  const label = m[4].replace(/\s+/g, " ").trim();
+  let attrs = m[3].replace(/\/$/, "");
+  // A field's own name: the words inside a list are what is chosen in it, not what it is.
+  const fieldName = _attr(attrs, "label");
+  const aria = _attr(attrs, "aria-label") ?? fieldName;
+  // A title repeats a name the control already has; with no other name, it is the name.
+  if (label || aria !== undefined) attrs = _dropAttr(attrs, "title");
+  const named = (Boolean(label) && m[1].toLowerCase() !== "select") || aria !== undefined || _attr(attrs, "title") !== undefined;
+  // A control with a name of its own is clicked by its ref: its address was half of these
+  // lines (Wikipedia 17,920 characters with it, 10,695 without).
+  if (named) attrs = _dropAttr(attrs, "href");
+  // Next to a name or an address, an id (Wikipedia's "mwCg") adds nothing.
+  if (named || _attr(attrs, "href") !== undefined) attrs = _dropAttr(attrs, "id");
+  if (aria !== undefined && _attr(attrs, "placeholder") === aria) attrs = _dropAttr(attrs, "placeholder");
+  return `<${m[1]} ref=${m[2]}${attrs}>${label.length > INTERACTIVE_LABEL_CHARS ? `${label.slice(0, INTERACTIVE_LABEL_CHARS)}…` : label}`;
 }
 
 /** `text` cut at a line break before `maxChars`, with a note saying what was left out and how to get it. */
