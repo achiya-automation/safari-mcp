@@ -6959,14 +6959,17 @@ const RECORD_NETWORK_JS = `(function(){if(!window.__mcp_network){window.__mcp_ne
     };
     var origXHR=XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open=function(method,url){
-      this.__mcp_method=method;this.__mcp_url=String(url);this.__mcp_start=Date.now();
+      var heard=this.__mcp_start;this.__mcp_method=method;this.__mcp_url=String(url);this.__mcp_start=Date.now();
+      // A page may ask again and again with one object, and may do so while it is told of the last answer. So the object is
+      // listened to once, and with \`true\`: ahead of the page, while the answer is still in it
+      if(heard)return origXHR.apply(this,arguments);
       this.addEventListener('load',function(){
         var xhr=this;note(function(){var got=xhr.response;return {url:xhr.__mcp_url,method:xhr.__mcp_method,status:xhr.status,statusText:xhr.statusText,
           type:'xhr',duration:Date.now()-xhr.__mcp_start,responseSize:typeof got==='string'?got.length:got?{blob:got.size,arraybuffer:got.byteLength}[xhr.responseType]:undefined,time:new Date().toISOString()};});
-      });
+      },true);
       this.addEventListener('error',function(){
         var xhr=this;note(function(){return {url:xhr.__mcp_url,method:xhr.__mcp_method,error:'Network error',type:'xhr',time:new Date().toISOString()};});
-      });
+      },true);
       return origXHR.apply(this,arguments);
     };}})()`;
 
