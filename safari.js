@@ -21,6 +21,7 @@ import { PAGE_FIELD_JS, redactMarkupFieldValues } from "./sensitive-fields.js";
 import { PAGE_CHOOSE_JS } from "./choose-option.js";
 import { PAGE_HOLDS_JS, fillFields } from "./fill-fields.js";
 import { PAGE_SUBMIT_JS } from "./submit-form.js";
+import { PAGE_FORMS_JS } from "./list-forms.js";
 import { PAGE_EDITOR_TEXT_JS } from "./editor-text.js";
 import { holdClipboard } from "./clipboard.js";
 import { openRefBook } from "./snapshot-refs.js";
@@ -7504,35 +7505,7 @@ export async function doctor({ extension = null, provesProfile = false, pause = 
 // ========== FORM AUTO-DETECT ==========
 
 export async function detectForms() {
-  return runJS(
-    `(function(){
-      ${PAGE_FIELD_JS}
-      var forms = [...document.querySelectorAll('form')];
-      if (forms.length === 0) {
-        var inputs = document.querySelectorAll('input, textarea, select');
-        if (inputs.length > 0) {
-          return JSON.stringify([{
-            index: 0, action: '(no form tag)', method: '', fields: [...inputs].slice(0, 30).map(function(el) {
-              return { tag: el.tagName, type: el.type || '', name: el.name || '', id: el.id || '',
-                placeholder: el.placeholder || '', required: el.required, value: (__mcpValue(el, el.value) || '').substring(0, 50),
-                selector: el.id ? '#' + el.id : (el.name ? '[name="' + el.name + '"]' : el.tagName.toLowerCase() + '[type="' + el.type + '"]') };
-            })
-          }]);
-        }
-        return JSON.stringify([]);
-      }
-      return JSON.stringify(forms.map(function(form, i) {
-        var fields = [...form.querySelectorAll('input, textarea, select')].map(function(el) {
-          return { tag: el.tagName, type: el.type || '', name: el.name || '', id: el.id || '',
-            placeholder: el.placeholder || '', required: el.required, value: (__mcpValue(el, el.value) || '').substring(0, 50),
-            selector: el.id ? '#' + el.id : (el.name ? '[name="' + el.name + '"]' : el.tagName.toLowerCase()) };
-        });
-        return { index: i, action: form.action || '', method: form.method || 'GET', id: form.id || '',
-          fieldCount: fields.length, fields: fields.slice(0, 30),
-          hasSubmit: !!form.querySelector('[type="submit"], button:not([type])') };
-      }));
-    })()`
-  );
+  return runJS(`(function(){${PAGE_FORMS_JS}return JSON.stringify(listForms());})()`);
 }
 
 // ========== SCROLL TO ELEMENT ==========

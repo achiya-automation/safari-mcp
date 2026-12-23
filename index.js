@@ -3497,7 +3497,7 @@ const _PAGE_URL_STEPS = new Set([
   "clickAndWait", "fillAndSubmit", "analyzePage", "querySelectorAll",
 ]);
 function _redactStepResult(action, result) {
-  if (action === "getAccessibilityTree") return redactLinks(result);
+  if (action === "getAccessibilityTree" || action === "detectForms") return redactLinks(result);
   // A click that followed a link, as safari_click has it.
   if (action === "click" && typeof result === "string") return result.replace(/^(Navigated to: )(\S+)/, (_, lead, url) => lead + redactUrl(url));
   return _PAGE_URL_STEPS.has(action) ? redactUrlFields(result) : result;
@@ -6550,7 +6550,7 @@ server.tool(
   {},
   async () => {
     const result = await safari.detectForms();
-    return textResult(result);
+    return textResult(redactLinks(result));
   }
 );
 

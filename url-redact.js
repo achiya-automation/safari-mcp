@@ -136,11 +136,11 @@ function _redactLink(href) {
 
 // A text that was cut short may end in the middle of an address: that one has no closing quote.
 const _LINK_ATTR = / (href|src)="([^"]*)("|$)/g;
-const _LINK_FIELD = /"(href|src)":"((?:[^"\\]|\\.)*)("|$)/g;
+const _LINK_FIELD = /"(href|src|action)":"((?:[^"\\]|\\.)*)("|$)/g;
 
 /**
- * A snapshot (markup, or the accessibility tree's JSON) with the secret parts of every link and
- * image address in it masked, the rest as it came. Anything else passes through.
+ * A snapshot (markup, or the accessibility tree's JSON), or a list of forms, with the secret parts of every
+ * link, image and form address in it masked, the rest as it came. Anything else passes through.
  */
 export function redactLinks(text) {
   if (typeof text !== "string") return text;

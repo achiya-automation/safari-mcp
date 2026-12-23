@@ -19,6 +19,7 @@ import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import { escJsSingleQuote } from "../injected-escape.js";
 import { PAGE_HOLDS_JS } from "../fill-fields.js";
+import { PAGE_FORMS_JS } from "../list-forms.js";
 import { openRefBook } from "../snapshot-refs.js";
 
 // Missing before the fix: every test below that needs it fails on its own.
@@ -161,7 +162,7 @@ test("safari_accessibility_snapshot and safari_detect_forms mask sensitive field
   const tree = await runSafari("getAccessibilityTree", { selector: "#signup", maxDepth: 5 });
   assertMasked(tree, "getAccessibilityTree");
   assert.match(tree, /visible@example\.com/);
-  const forms = await runSafari("detectForms");
+  const forms = await runSafari("detectForms", {}, { PAGE_FORMS_JS });
   assertMasked(forms, "detectForms");
   assert.match(forms, /visible@example\.com/);
 });

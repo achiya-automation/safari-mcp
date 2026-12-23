@@ -11,7 +11,7 @@
 //
 // It runs in the page, as one line, so it has no comment that ends with its line. page-find.js and button-words.js go with it.
 /* global Node -- the page's own. */
-import { everyMatch, forPage, isShown, oneMatch, outOf, selectorOf, styleOf } from "./page-find.js";
+import { buttonWords, everyMatch, forPage, formOf, isShown, isSubmit, oneMatch, outOf, selectorOf, styleOf } from "./page-find.js";
 import { PAGE_WORDS_JS, buttonMeans } from "./button-words.js";
 
 /**
@@ -19,10 +19,7 @@ import { PAGE_WORDS_JS, buttonMeans } from "./button-words.js";
  * pressed, with `held` when the browser holds the form back; or `no`, why nothing was, with `off` when the button is disabled.
  */
 export function submitFields(selectors, named) {
-  const submits = (el) => (/^(BUTTON|INPUT)$/.test(el.tagName) ? /^(submit|image)$/.test(el.type) : el.getAttribute("type") === "submit");
-  const words = (el) => String(el.ariaLabel || (el.tagName === "INPUT" ? el.value || el.alt : el.textContent) || el.title || "")
-    .replace(/\s+/g, " ").trim().slice(0, 50);
-  const told = (el) => `${el.tagName} "${words(el)}"`;
+  const told = (el) => `${el.tagName} "${buttonWords(el)}"`;
   const no = (why) => JSON.stringify({ no: why });
   const isOff = (el) => el.matches(":disabled") || el.disabled === true || el.getAttribute("aria-disabled") === "true";
   const list = (group) => group.slice(0, 6).map((el) => {
@@ -39,7 +36,7 @@ export function submitFields(selectors, named) {
   const press = (given, form) => {
     const parts = given ? inside(given) : [];
     const el = parts.length === 1 ? parts[0] : given;
-    const name = el && told(words(el) ? el : given);
+    const name = el && told(buttonWords(el) ? el : given);
     if (el && (isOff(el) || isOff(given))) return JSON.stringify({ no: `${name} is disabled`, off: true });
     const clicked = el ? name : "no button: the form has none, so it was submitted as Enter would";
     /* The browser holds a form back while a field of it is not valid, and says so only to the eye. */
@@ -51,14 +48,6 @@ export function submitFields(selectors, named) {
     if (el) el.click(); else form.requestSubmit();
     for (const type of root ? ["invalid", "submit"] : []) root.removeEventListener(type, heard, true);
     return JSON.stringify({ clicked, ...(field && !went ? { held: `${field.name || field.id || field.type} (${field.validationMessage})` } : {}) });
-  };
-  /* Out of a web component too: its fields are sent by the form around it. */
-  const formOf = (el) => {
-    for (let at = el; at; at = outOf(at)) {
-      if (at.tagName === "FORM") return at;
-      if (at.form && at.form.tagName === "FORM") return at.form;
-    }
-    return null;
   };
 
   const types = /^(text|search|tel|url|email|password|number|date|month|week|time|datetime-local)$/;
@@ -72,7 +61,7 @@ export function submitFields(selectors, named) {
     if (parts.length > 1) return none(`the submitSelector ${named} is no button but a ${el.tagName} with more than one in it`, parts);
     /* A click on a form itself sends nothing. */
     if (el.tagName === "FORM" && !parts.length) return press(null, el);
-    return press(el, submits(parts[0] || el) ? formOf(el) : null);
+    return press(el, isSubmit(parts[0] || el) ? formOf(el) : null);
   }
   const fields = selectors.map(oneMatch).filter(Boolean);
   const last = fields[fields.length - 1];
@@ -90,7 +79,7 @@ export function submitFields(selectors, named) {
   const means = (el) => {
     if (!meant.has(el)) {
       const text = el.tagName === "INPUT" ? el.value : written(el);
-      const all = (/\p{L}/u.test(text) ? [text] : [words(el), el.textContent]).map(buttonMeans);
+      const all = (/\p{L}/u.test(text) ? [text] : [buttonWords(el), el.textContent]).map(buttonMeans);
       meant.set(el, ["leaves", "sends", "agrees"].find((one) => all.includes(one)) || "");
     }
     return meant.get(el);
@@ -150,7 +139,7 @@ export function submitFields(selectors, named) {
     const root = box.getRootNode();
     if (!pools.has(root)) {
       pools.set(root, inmost(Array.from(root.querySelectorAll("*")).filter((el) =>
-        (el.tagName === "BUTTON" || submits(el) || (el.tagName === "INPUT" && el.type === "button") || el.getAttribute("role") === "button" ||
+        (el.tagName === "BUTTON" || isSubmit(el) || (el.tagName === "INPUT" && el.type === "button") || el.getAttribute("role") === "button" ||
           /-(button|btn)$/.test(el.localName) || (el.tagName === "A" && /^javascript:/i.test(el.getAttribute("href")))) &&
         !el.matches('[type="reset"],[aria-expanded],[aria-haspopup],[aria-pressed],[aria-checked],[aria-selected]') &&
         formOf(el) === form && means(el) !== "leaves" && isShown(el))));
@@ -184,7 +173,7 @@ export function submitFields(selectors, named) {
     const button = id && at.ownerDocument.getElementById(id[1]);
     if (button) return press(button, form);
   }
-  const all = inmost(Array.from(form.getRootNode().querySelectorAll('button,input,[type="submit"]')).filter((el) => submits(el) && formOf(el) === form));
+  const all = inmost(Array.from(form.getRootNode().querySelectorAll('button,input,[type="submit"]')).filter((el) => isSubmit(el) && formOf(el) === form));
   const own = all.filter(isShown);
   const wide = Boolean(form.querySelector('main,nav,header,footer,[role="main"],[role="navigation"],[role="banner"],[name="__VIEWSTATE"],[name="__EVENTTARGET"]'));
   /* Enter presses a hidden one as well. */

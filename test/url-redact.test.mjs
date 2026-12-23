@@ -156,6 +156,13 @@ test("every tool that reports where a tab is masks the URL before answering", ()
   assert.match(src, /setActiveTabURL\(_tabUrlKey\(_tabResultUrl\(result\)\)\)/);
 });
 
+test("the address a form is sent to is masked in a list of forms, and the page's own where a form names none", () => {
+  const list = JSON.stringify([{ index: 0, action: "https://x.example/cb?code=4/0AYx&page=2", fields: [{ name: "q", placeholder: "action=\"here\"?token=abc", selector: '[name="q"]' }] }, { index: 1, action: "(no form tag)" }, { index: 2, action: "https://x.example/search" }]);
+  assert.equal(redactLinks(list), list.replace("code=4/0AYx", "code=[redacted]"));
+  const src = readFileSync(new URL("../index.js", import.meta.url), "utf8");
+  assert.match(src.slice(src.indexOf('"safari_detect_forms",')).slice(0, 400), /textResult\(redactLinks\(/);
+});
+
 test("a step of safari_run_script masks what its tool masks", () => {
   const src = readFileSync(new URL("../index.js", import.meta.url), "utf8");
   const part = src.slice(src.indexOf("const _PAGE_URL_STEPS"), src.indexOf("// Tab-ownership assertion"));
@@ -167,6 +174,7 @@ test("a step of safari_run_script masks what its tool masks", () => {
   }
   assert.equal(step("querySelectorAll", JSON.stringify([{ tag: "A", frame: secret }])), JSON.stringify([{ tag: "A", frame: masked }]));
   assert.equal(step("getAccessibilityTree", JSON.stringify({ role: "a", href: secret })), JSON.stringify({ role: "a", href: masked }));
+  assert.equal(step("detectForms", JSON.stringify([{ index: 0, action: secret }])), JSON.stringify([{ index: 0, action: masked }]));
   assert.equal(step("click", `Navigated to: ${secret}`), `Navigated to: ${masked}`);
   assert.equal(step("click", 'Clicked: BUTTON "Send"'), 'Clicked: BUTTON "Send"');
   // What the agent asked to read stays as it is, with a tool and with a step.

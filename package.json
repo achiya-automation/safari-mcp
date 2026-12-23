@@ -94,6 +94,7 @@
     "choose-option.js",
     "fill-fields.js",
     "submit-form.js",
+    "list-forms.js",
     "page-find.js",
     "button-words.js",
     "editor-text.js",
