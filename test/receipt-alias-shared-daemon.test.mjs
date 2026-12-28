@@ -161,8 +161,6 @@ function makeExtension() {
         if (!tab) throw new Error(`No tab with id: ${id}`);
         return withIndex(tab);
       },
-      goBack: async (id) => moved("go_back", id),
-      goForward: async (id) => moved("go_forward", id),
       reload: async (id) => moved("reload", id),
     },
   };
@@ -171,7 +169,7 @@ function makeExtension() {
     "_withReceiptMutationLock", "_ensureBrowserSessionEpoch", "_isTabOwnedByAnySession",
     "_isTabOwnedBySession", "_addOwnedTab", "_sessionOwnedTabs", "_getSessionCache", "_setSessionTab",
     "_adoptWindowForSession", "_windowForSession", "getTargetTab", "_hydrateOwnedTabs",
-    "_extractMcpTabMarker", "_DEFAULT_SESSION", "_pageArrives", "_LINK_WAIT_MS", "_GAVE_NO_PAGE",
+    "_extractMcpTabMarker", "_DEFAULT_SESSION", "_pageArrives", "_LINK_WAIT_MS", "_GAVE_NO_PAGE", "_stepInHistory",
     `${RECEIPT_STATE}
     ${extensionParts}
     return {
@@ -193,7 +191,8 @@ function makeExtension() {
     () => {}, () => WINDOW,
     // getTargetTab without a receipt: the session's cached tab, else the tab in front.
     async (_receipt, session) => live(cache(session).tabId) || tabs.find((tab) => tab.active),
-    async () => {}, () => "", "_default", async (id) => ({ tab: live(id) }), 25000, {}
+    async () => {}, () => "", "_default", async (id) => ({ tab: live(id) }), 25000, {},
+    async (id, type) => moved(type, id) // test/extension-no-page.test.mjs
   );
 
   // What the commands this test does not model through the real handlers do.

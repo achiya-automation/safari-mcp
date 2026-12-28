@@ -113,7 +113,7 @@ function makePage(url, above = []) {
     : kind.has("sealed") ? { MAIN: "A JavaScript exception occurred" } : {};
   if (kind.has("fails")) document.title = "Failed to open page";
   // `documentId`: Safari's own name for this page, for as long as it is there.
-  return { url, documentId: randomUUID(), world, beside, shut, leads: kind.get("leads"), stays: kind.has("stays"), app: kind.has("app"), clicks: 0, blocked: null, ran: [], frames: inside.flatMap((page) => [page, ...page.frames]) };
+  return { url, documentId: randomUUID(), world, beside, shut, leads: kind.get("leads"), moved: Number(kind.get("moved")), stays: kind.has("stays"), app: kind.has("app"), clicks: 0, blocked: null, ran: [], frames: inside.flatMap((page) => [page, ...page.frames]) };
 }
 
 /**
@@ -212,12 +212,12 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
   // allow the extension on that site, and Safari shows it a tab without an address.
   const BECOMES = /[?&](?:answers=|fails\b|gives=nothing|denied\b)/;
   const ways = new Map(); // tab id -> the pages behind it and those before it
-  const load = (tab, url) => {
+  const load = (tab, url, byScript) => {
     const mine = tab.going = {}; // a later address takes its place
     const says = (status) => { tab.status = status; events.onUpdated.emit(tab.id, { status }, copy(tab)); };
     if (pages.get(tab.id).stuck) return says("loading"); // Safari does not leave the page before it answers
     seen.visits[url] = (seen.visits[url] || 0) + 1;
-    if (!BECOMES.test(url)) return arrive(tab, url);
+    if (!BECOMES.test(url)) return arrive(tab, url, byScript);
     says("loading");
     const answers = /[?&]answers=(\w+)/.exec(url)?.[1] || "30";
     if (answers === "never") return undefined;
@@ -225,7 +225,7 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
       if (!tabs.has(tab.id) || tab.going !== mine) return undefined;
       if (/[?&]gives=nothing/.test(url)) return says("complete");
       if (/[?&]denied\b/.test(url)) { empty(tab); return says("complete"); }
-      return arrive(tab, url);
+      return arrive(tab, url, byScript);
     }, Number(answers));
     return undefined;
   };
@@ -239,13 +239,21 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
     Object.assign(tab, { url: page.url, title: page.world.document.title, status: "complete" });
     events.onUpdated.emit(id, { url: tab.url, status: "complete" }, copy(tab));
   };
-  const arrive = (tab, url) => {
+  // `history` of a page. Safari goes a moment after the script that asked for it has ended.
+  // "?moved=2": a frame in it has been to two more places by itself, and going back brings the frame back first.
+  const historyOf = (id) => ({ go: (step) => setTimeout(() => {
+    if (!tabs.has(id)) return;
+    const page = pages.get(id);
+    if (step < 0 && page.moved > 0) page.moved -= 1;
+    else turn(id, ...(step < 0 ? ["back", "on"] : ["on", "back"]));
+  }, 1) });
+  const arrive = (tab, url, byScript = false) => {
     const before = pages.get(tab.id);
     if (tab.url && tab.url !== url) Object.assign(ways.get(tab.id), { back: [...ways.get(tab.id).back, before], on: [] });
     tab.url = url;
     tab.own = /^safari-web-extension:/.test(url);
     before.closeDialog?.();
-    pages.set(tab.id, makePage(url));
+    pages.set(tab.id, { ...makePage(url), byScript });
     const finish = () => {
       tab.status = "complete";
       tab.title = pages.get(tab.id).world.document.title;
@@ -278,6 +286,7 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
   // A page has one thread: while a dialog is open in it, nothing that was sent to it runs.
   const onPage = async (tabId, act) => {
     if (pages.get(tabId)?.blocked) await pages.get(tabId).blocked;
+    pages.get(tabId).beside.history = historyOf(tabId);
     return act(pages.get(tabId));
   };
   const dialog = (tabId) => {
@@ -330,7 +339,17 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
       },
       remove: async (id) => { await wait(); removeTab(id); },
       reload: async (id) => { await wait(); seen.reloads.push(id); load(need(id), need(id).url); },
-      goBack: async (id) => { await wait(); turn(id, "back", "on"); },
+      // As WebKit does it: from a page that a script opened, past that one and past the page it came from, if there is one before.
+      goBack: async (id) => {
+        await wait();
+        const behind = ways.get(id).back;
+        let steps = 1;
+        if (pages.get(id).byScript) {
+          while (behind.at(-steps)?.byScript) steps += 1;
+          steps = behind.length > steps ? steps + 1 : 1;
+        }
+        for (; steps > 0; steps -= 1) turn(id, "back", "on");
+      },
       goForward: async (id) => { await wait(); turn(id, "on", "back"); },
       sendMessage: async (id, message) => {
         await wait();
@@ -339,7 +358,7 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
           if (message.type !== "mcp-content-click" || page.refused || page.shut.ISOLATED) return undefined; // nobody is there to hear it
           page.clicks += 1;
           // Safari follows a link by itself, a moment after the click has given its answer.
-          if (page.leads && !page.stays) setTimeout(() => { if (pages.get(id) === page) load(tabs.get(id), page.leads); }, 5);
+          if (page.leads && !page.stays) setTimeout(() => { if (pages.get(id) === page) load(tabs.get(id), page.leads, true); }, 5);
           const reply = { ok: true, result: page.leads && !page.app ? `__MCP_NAVIGATE__:${page.leads}\nA "Next"` : "Clicked: " + message.payload.selector };
           if (!page.dialogOnClick) return reply;
           dialog(id); // confirm() holds the page inside the handler, and the reply with it
