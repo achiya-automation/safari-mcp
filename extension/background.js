@@ -5635,8 +5635,8 @@ function _fillCodeMirror(selector, value, how) {
   const all = selector ? [...document.querySelectorAll(selector)] : [document.activeElement];
   const el = all.find((one) => one?.getClientRects().length) || all[0];
   const content = el?.closest(".cm-editor")?.querySelector(".cm-content"), view = (content?.cmView || content?.cmTile)?.view;
+  if (how === "probe") return content ? "MAIN" : false; // what the page has put on its elements is seen only in its own world
   if (!view?.state || view.state.readOnly) return null;
-  if (how === "probe") return true;
   view.focus();
   const insert = view.state.toText(value);
   view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert }, selection: { anchor: insert.length }, userEvent: "input.paste" });
