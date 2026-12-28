@@ -6,6 +6,7 @@
 // Run:  node --test test/extension-no-page.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { setTimeout as sleep } from "node:timers/promises";
 import { startLab } from "./extension-lab.mjs";
 
 const HOME = "https://a.test/";
@@ -385,4 +386,12 @@ test("a page that lets no script into its own world is read beside it", async (t
   assert.equal(await says("evaluate", { script: "document.title", world: "isolated" }), "title of https://raw.test/file.txt?sealed");
   const [own] = await says("list_frames");
   assert.deepEqual([own.url, own.error], ["https://raw.test/file.txt?sealed", undefined]);
+});
+
+test("a sealed page that was read does not pass for a silent one: a script is refused at once", async (t) => {
+  const { open } = await lab(t);
+  const { says } = await open("https://raw.test/file.txt?sealed&hears");
+  await says("read_page");
+  const answer = await Promise.race([says("evaluate", { script: "document.title" }), sleep(5000, "still waiting for its bridge", { ref: false })]);
+  assert.equal(answer, "Error: CSP blocked all strategies - the script did not run.");
 });

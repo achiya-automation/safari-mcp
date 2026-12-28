@@ -113,7 +113,7 @@ function makePage(url, above = []) {
     : kind.has("sealed") ? { MAIN: "A JavaScript exception occurred" } : {};
   if (kind.has("fails")) document.title = "Failed to open page";
   // `documentId`: Safari's own name for this page, for as long as it is there.
-  return { url, documentId: randomUUID(), world, beside, shut, leads: kind.get("leads"), stays: kind.has("stays"), app: kind.has("app"), clicks: 0, blocked: null, ran: [], frames: inside.flatMap((page) => [page, ...page.frames]) };
+  return { url, documentId: randomUUID(), world, beside, shut, leads: kind.get("leads"), stays: kind.has("stays"), app: kind.has("app"), hears: kind.has("hears"), clicks: 0, blocked: null, ran: [], frames: inside.flatMap((page) => [page, ...page.frames]) };
 }
 
 /**
@@ -336,6 +336,9 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
         await wait();
         need(id);
         return onPage(id, (page) => {
+          if (page.hears && message.type === "mcp-content-ping") return true;
+          // Timers stand still in a sealed page, so its bridge never comes to a script it was handed.
+          if (page.hears && message.type === "mcp-content-eval-once") return new Promise(() => {});
           if (message.type !== "mcp-content-click" || page.refused || page.shut.ISOLATED) return undefined; // nobody is there to hear it
           page.clicks += 1;
           // Safari follows a link by itself, a moment after the click has given its answer.
@@ -405,7 +408,7 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
           for (const [frameId, shown] of [page, ...page.frames].entries()) {
             if (!target.allFrames && !(target.frameIds || [0]).includes(frameId)) continue;
             const { documentId } = shown;
-            if (shown.shut[world]) { answers.push({ frameId, documentId, error: shown.shut[world] }); continue; }
+            if (shown.shut[world]) { answers.push({ result: null, frameId, documentId, error: shown.shut[world] }); continue; }
             shown.ran.push(`${func.name || "a function"} in ${world}`);
             const run = vm.runInContext(`(${String(func)})`, world === "MAIN" ? shown.world : shown.beside);
             const running = run(...structuredClone(args));
