@@ -23,6 +23,7 @@ const TOOLS = {
   "native_type into a field": { call: (s) => s.nativeType({ selector: "#email", value: "X" }), lands: ["value INPUT in 7"], nothing: "Nothing was typed" },
   "native_type into an editor": { call: (s) => s.nativeType({ selector: "#note", value: "X" }), lands: ["key cmd+9 in 7"], nothing: "Nothing was typed", keys: true },
   native_keyboard: { call: (s) => s.nativeKeyboard({ key: "enter" }), lands: ["key 36 in 7"], nothing: "No key was sent", keys: true },
+  "native_click that copies": { call: (s) => s.nativeClick({ selector: "#go", copies: true }), lands: ["press BUTTON in 7"], nothing: "Nothing was clicked" },
   "native_keyboard that copies": { call: (s) => s.nativeKeyboard({ key: "c", modifiers: ["cmd"] }), lands: ["key cmd+8 in 7"], nothing: "No key was sent", keys: true },
 };
 const EACH = Object.entries(TOOLS);
@@ -162,7 +163,7 @@ test("each tool's description says what the person sees, what it needs, and when
 });
 
 test("nothing is sent when the user picks another tab right before it, and their choice stays", async () => {
-  const last = { native_click: "stamp", "native_type into a field": "stamp", native_hover: "measure 11", "native_type into an editor": "measure 11", native_keyboard: "measure 11", "native_keyboard that copies": "measure 11" };
+  const last = { native_click: "stamp", "native_type into a field": "stamp", native_hover: "measure 11", "native_type into an editor": "measure 11", native_keyboard: "measure 11", "native_keyboard that copies": "measure 11", "native_click that copies": "stamp" };
   for (const [name, tool] of EACH) {
     const app = mac();
     app.after(new RegExp(`^${last[name]}$`), () => { app.window(11).current = 3; });
@@ -287,6 +288,15 @@ test("a clipboard that could not be put back is left alone, and its error keeps 
     assert.equal(await refusal(app.call(paste)), app.kept);
     untouched(app, String(paste));
     if (paste === FRAME) assert.deepEqual(switches(app), []); // known before the user's tab was taken away
+  }
+});
+
+test("what a real key or a page's own Copy button copies is in the reply, and what the user had copied comes back", async () => {
+  for (const name of ["native_keyboard that copies", "native_click that copies"]) {
+    const app = mac();
+    assert.match(await app.call(TOOLS[name].call),
+      /^Native (key: cmd\+c|clicked: BUTTON "Buy").*\nCopied for you, 11 characters\. What the person had copied is on their clipboard again\. The text:\nmarked in 7$/, name);
+    assert.deepEqual([app.copies, app.clipboard, app.shows()], [["marked in 7"], COPIED, app.shownBefore], name);
   }
 });
 
@@ -421,7 +431,7 @@ test("a receipt whose tab is closed keeps its own words", async () => {
 });
 
 test("a page script that is refused over the tab keeps its words too, and nothing more is asked of the page", async () => {
-  for (const [name, tool] of EACH.filter(([name]) => !name.startsWith("native_keyboard"))) { // a key asks the page nothing before it is sent
+  for (const [name, tool] of EACH.filter(([name]) => !/keyboard|copies/.test(name))) { // a key asks the page nothing before it is sent, and a copy holds the clipboard in between
     for (const answered of [0, 1, 2]) {
       const app = mac();
       const refuseAfter = (scripts) => {

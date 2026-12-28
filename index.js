@@ -4373,7 +4373,7 @@ async function _withCopied(args, pressed) {
 // What was copied stands behind the first line, and becomes a text of its own in the reply: safari_run_script passes on what
 // comes after the first one (batch.js).
 function _copyApart(args, reply) {
-  const [key, ...copy] = takesText(args) ? reply.content[0].text.split("\n") : [];
+  const [key, ...copy] = args.copies || takesText(args) ? reply.content[0].text.split("\n") : [];
   return copy.length ? { content: [key, copy.join("\n")].map((text) => ({ type: "text", text })) } : reply;
 }
 
@@ -5025,7 +5025,7 @@ async function _nativeOrPageEvents(args, native, pageEvents) {
 
 server.tool(
   "safari_native_click",
-  "A real click, made by Safari itself (isTrusted: true), for a page that ignores safari_click. The person sees this tab in its window for a moment, then their own tab again; Safari does not come forward, and the pointer does not move. Needs the macOS permissions Automation and Accessibility. Name the element by ref, selector, text or x/y. On a locked screen it clicks with page events instead.",
+  "A real click, made by Safari itself (isTrusted: true), for a page that ignores safari_click. The person sees this tab in its window for a moment, then their own tab again; Safari does not come forward, and the pointer does not move. Needs the macOS permissions Automation and Accessibility. Name the element by ref, selector, text or x/y. On a locked screen it clicks with page events instead. For the page's own Copy button give copies:true: the reply holds the text, and what the person had copied comes back to their clipboard.",
   {
     receipt: _RECEIPT_PARAM,
     ref: z.string().optional().describe("Ref ID from safari_snapshot (e.g. '0_5')"),
@@ -5034,19 +5034,20 @@ server.tool(
     x: z.coerce.number().optional().describe("Viewport X coordinate"),
     y: z.coerce.number().optional().describe("Viewport Y coordinate"),
     doubleClick: z.boolean().optional().default(false).describe("Double-click instead of single click"),
+    copies: z.boolean().optional().describe("The click copies something for you: the text comes in the reply, not on the person's clipboard"),
     requireTrusted: z.boolean().optional().describe("On a locked screen, fail instead of falling back to page events"),
   },
   async (args) => {
     // Bypasses extensionOrFallback, so assert tab-ownership explicitly — an OS-level click
     // on the user's front window would otherwise slip past the safety guard.
     _assertTabOwnership("native_click", _explicitReceipt(args));
-    return _nativeOrPageEvents(args, () => safari.nativeClick(args), () => args.doubleClick
+    return _copyApart(args, await _nativeOrPageEvents(args, () => safari.nativeClick(args), () => args.doubleClick
       ? extensionOrFallback("double_click", {
           selector: args.ref ? safari.refSelector(args.ref) : args.selector, x: args.x, y: args.y, ..._explicitReceipt(args),
         }, () => safari.doubleClick({ ...args, selector: args.ref ? safari.refSelector(args.ref) : args.selector }))
       : extensionOrFallback("click", {
           ref: args.ref, selector: args.selector, text: args.text, x: args.x, y: args.y, ..._explicitReceipt(args),
-        }, () => safari.click(args)));
+        }, () => safari.click(args))));
   }
 );
 
