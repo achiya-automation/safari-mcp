@@ -174,7 +174,7 @@ export function diffSnapshots(previous, current) {
     }
   }
   if (unshown) shown.push(`~ … ${unshown} more lines have the same words and a new ref: find shows it`);
-  if (!added && !gone.length && !remade) return `No changes since the previous snapshot.${note}`;
+  if (!added && !gone.length && !remade) return `${_leftOut(current)}No changes since the previous snapshot.${note}`;
   shown.push(...gone.slice(0, MAX_REMOVED_SHOWN).map((line) => `- ${_withoutRefs(line.text)}`));
   if (gone.length > MAX_REMOVED_SHOWN) shown.push(`- … ${gone.length - MAX_REMOVED_SHOWN} more removed lines`);
   const counts = `(${added} added, ${gone.length} removed${remade ? `, ${remade} with a new ref` : ""})`;
@@ -200,6 +200,11 @@ function _around(line, at) {
   return `${from > 0 ? "…" : ""}${line.slice(from, to)}${to < line.length ? "…" : ""}`;
 }
 
+// What the walk of a page left out, no filter sees: without a word of it "No line contains" says that it is not on the page.
+const _leftOut = (text) => /\[Snapshot incomplete: [^\n]*\]\n/.exec(text)?.[0] ?? "";
+// A tab without elements, such as a PDF, has one line instead that says what it shows and what reads it.
+const _isNotice = (text) => /^\[This [^\n]*\]$/.test(text);
+
 /**
  * The snapshot lines that contain `query` (case-insensitive; `a|b` matches either), each with its
  * refs, so an agent that knows what it wants skips the rest of the page. A row is shown whole when the
@@ -207,7 +212,7 @@ function _around(line, at) {
  */
 export function findInSnapshot(text, query) {
   const needles = String(query).split("|").map((s) => s.trim().toLowerCase()).filter(Boolean);
-  if (!needles.length) return String(text);
+  if (!needles.length || _isNotice(text)) return String(text);
   // The words as the page shows them: a snapshot writes < > & " of the page as &lt; and so on.
   const placeIn = (line) => {
     const lower = _plain(line).toLowerCase();
@@ -227,9 +232,9 @@ export function findInSnapshot(text, query) {
     }
   }
   const shown = needles.join('" or "');
-  if (!total) return `No line of the snapshot contains "${shown}". Try other words, or take the snapshot without find.`;
+  if (!total) return `${_leftOut(text)}No line of the snapshot contains "${shown}". Try other words, or take the snapshot without find.`;
   const more = total > found.length ? ` (first ${found.length} shown; narrow the words or add selector)` : "";
-  return `${total} line${total === 1 ? " contains" : "s contain"} "${shown}"${more}:\n${found.join("\n")}`;
+  return `${_leftOut(text)}${total} line${total === 1 ? " contains" : "s contain"} "${shown}"${more}:\n${found.join("\n")}`;
 }
 
 // --- interactiveOnly: what the agent can act on ----------------------------------------------
@@ -261,6 +266,7 @@ function _besideControls(row) {
 }
 
 export function interactiveOnly(text) {
+  if (_isNotice(text)) return text;
   const rows = _rowsOf(text).map((row) => ({ row, said: [], controls: [] }));
   let elements = 0;
   for (const { row, said, controls } of rows) {
@@ -299,7 +305,7 @@ export function interactiveOnly(text) {
     else if (heading > 0) said.unshift(...said.splice(heading, 1));
     out.push(...said);
   }
-  return `${elements} element${elements === 1 ? "" : "s"} you can act on, by ref (a named link's address is left out: find shows it; # lines are headings, or the words of a row):\n${out.join("\n")}`;
+  return `${_leftOut(text)}${elements} element${elements === 1 ? "" : "s"} you can act on, by ref (a named link's address is left out: find shows it; # lines are headings, or the words of a row):\n${out.join("\n")}`;
 }
 
 // One control as interactiveOnly shows it, from a match of _REF_ELEMENT.

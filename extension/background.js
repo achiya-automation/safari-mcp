@@ -3370,7 +3370,7 @@ async function handleCommand(type, payload) {
         if (outputCut) cuts.push("stopped at " + MAX_OUTPUT_CHARS + " characters");
         if (depthCuts) cuts.push(depthCuts + " element(s) nested deeper than " + MAX_DEPTH + " levels left out");
         if (cuts.length) {
-          tree = "[Snapshot incomplete: " + cuts.join("; ") + ". Pass selector to walk one section, or find to look a ref up.]\n" + tree;
+          tree = "[Snapshot incomplete: " + cuts.join("; ") + ". Neither find nor diff sees the rest: pass selector to walk one section.]\n" + tree;
         }
         if (window !== top && tree) {
           // Never expose query/hash values from OAuth, payment, or partner frames.
