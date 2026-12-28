@@ -20,6 +20,8 @@ const MAX_ROW_CHARS = 400;
 
 const _BLOCK_START = /(?=<(?:li|p|h[1-6]|form|section|article|nav|header|footer|main|aside|dialog|ul|ol|button|label|tr|td|th|div|dt|dd|figure|fieldset|details|summary|[a-z]\w*-[\w-]*)\b)/;
 const _TAG = /<\/?([a-z][\w-]*)[^>]*>/gi;
+// A cell with an id or a role has a tag of its own; a bare one is only its words, and its row one line.
+const _CELL = /^<(?:(?:t[dh]|dd)\b|[^>]* role="(?:grid)?cell")/;
 const _ROW_START = /^<(?:(?:li|tr|article)\b|[^>]* role="(?:row|listitem|article)")/;
 // ref="3_12" from the extension, ref=3_12 from the AppleScript snapshot.
 const _REF = / ?\bref=("[^"]*"|\S+)/g;
@@ -32,6 +34,18 @@ function _line(text) {
   const whole = text.replace(/(?:\s*<\/[\w-]+>)+$/, "");
   const refs = text.includes("ref=") ? Array.from(text.matchAll(/<[\w-]+ ref="([^"]+)"|^ref=(\S+)/g), (m) => m[1] || m[2]) : [];
   return { text, whole, words: refs.length ? _withoutRefs(whole) : whole, refs };
+}
+
+// The lines of a part of a snapshot. A cell without a button goes on in the line of the words before it: "Haifa" says
+// little without its number, and the number nothing without Haifa.
+function _linesIn(part) {
+  const lines = [];
+  for (const piece of part.split(_BLOCK_START)) {
+    const goesOn = lines.length > 0 && _CELL.test(piece) && ![lines.at(-1), piece].some((one) => one.includes("ref="));
+    if (goesOn) lines.push(lines.pop() + piece);
+    else lines.push(piece);
+  }
+  return lines.map((line) => _line(line.trim())).filter((line) => line.whole);
 }
 
 // From where to where the rows of lists and tables go that are short and hold no other row.
@@ -62,7 +76,7 @@ function _rowsOf(snapshot) {
   const text = String(snapshot);
   const rows = [];
   const add = (part, isRow) => {
-    const lines = part.split(_BLOCK_START).map((piece) => _line(piece.trim())).filter((line) => line.whole);
+    const lines = _linesIn(part);
     const controls = lines.filter((line) => line.refs.length).map((line) => line.words);
     if (isRow || (part.length <= MAX_ROW_CHARS && new Set(controls).size === controls.length)) rows.push(lines);
     else rows.push(...lines.map((line) => [line]));
@@ -87,7 +101,7 @@ const _asOne = (row) => _line(row.map((line) => line.text).join(" "));
 
 // The lines to compare, and for each the nearest one on both sides that is there only once.
 function _linesOf(rows, twice) {
-  const lines = rows.flatMap((row) => (row.length > 1 && row.some(({ words, refs }) => refs.length && twice.has(words)) ? [_asOne(row)] : row));
+  const lines = rows.flatMap((row) => (row.length > 1 && row.some(({ text, words, refs }) => _CELL.test(text) || (refs.length && twice.has(words))) ? [_asOne(row)] : row));
   const byWords = _byKey(lines, (line) => line.words);
   for (const [side, order] of [["front", lines], ["behind", lines.toReversed()]]) {
     let near = "";
@@ -247,26 +261,27 @@ function _besideControls(row) {
 }
 
 export function interactiveOnly(text) {
-  const rows = _rowsOf(text).map((row) => ({ row, headings: [], controls: [] }));
+  const rows = _rowsOf(text).map((row) => ({ row, said: [], controls: [] }));
   let elements = 0;
-  for (const { row, headings, controls } of rows) {
+  for (const { row, said, controls } of rows) {
+    const control = (line) => { said.push(line); controls.push(line); };
     for (const { text: line } of row) {
       const fallback = line.match(_FALLBACK_LINE);
       if (fallback) {
         if (_FALLBACK_NOT_ACTIONABLE.has(fallback[1])) continue;
         if (fallback[1] !== "heading") elements++;
-        controls.push(line.length > 300 ? `${line.slice(0, 300)}…` : line);
+        control(line.length > 300 ? `${line.slice(0, 300)}…` : line);
         continue;
       }
       // A heading line with no control of its own stays, cut short, to say where things are.
       if (_HEADING_TAG.test(line) && !/ ref=/.test(line)) {
         const words = line.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
-        if (words) headings.push(`# ${words.slice(0, INTERACTIVE_LABEL_CHARS)}`);
+        if (words) said.push(`# ${words.slice(0, INTERACTIVE_LABEL_CHARS)}`);
         continue;
       }
       for (const m of line.matchAll(_REF_ELEMENT)) {
         elements++;
-        controls.push(_control(m));
+        control(_control(m));
       }
     }
   }
@@ -274,11 +289,15 @@ export function interactiveOnly(text) {
   const out = [];
   // "Delete" in each of many rows does not say whose it is: the words of its row do.
   const times = _byKey(rows.flatMap(({ controls }) => controls), _withoutRefs);
-  for (const { row, headings, controls } of rows) {
+  for (const { row, said, controls } of rows) {
+    const heading = said.findIndex((line) => line.startsWith("# "));
     const areMany = controls.length > 0 && controls.every((line) => times.get(_withoutRefs(line)).length > 1);
-    const words = areMany && !headings.length ? _besideControls(row) : "";
-    if (words) headings.push(`# ${words.slice(0, INTERACTIVE_LABEL_CHARS)}`);
-    out.push(...headings, ...controls);
+    const words = areMany && heading < 0 ? _besideControls(row) : "";
+    if (words) said.unshift(`# ${words.slice(0, INTERACTIVE_LABEL_CHARS)}`);
+    // The first heading names its card, also from behind a button. The ones after it stay in front of their own controls:
+    // a short page can be one row, and the switches of its settings have no other name.
+    else if (heading > 0) said.unshift(...said.splice(heading, 1));
+    out.push(...said);
   }
   return `${elements} element${elements === 1 ? "" : "s"} you can act on, by ref (a named link's address is left out: find shows it; # lines are headings, or the words of a row):\n${out.join("\n")}`;
 }

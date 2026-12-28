@@ -77,6 +77,17 @@ test("buttons that every row has are listed under the words of their row", () =>
   assert.match(interactiveOnly(cards), /\n# Alice\n<button ref="1_1">Play\n# Bob\n<button ref="1_2">Play$/);
 });
 
+test("a short page with several headings keeps each control under its own", () => {
+  // Settings, as many apps have them: the switches have no name but the heading above them.
+  const part = (heading, control) => `<section><h3>${heading}</h3>${control}</section>`;
+  const page = `<body><h1>Settings</h1>${part("Email", '<p>News.</p><input ref="1_1" type="checkbox" checked/>')}${part("SMS", '<p>News.</p><input ref="1_2" type="checkbox"/>')}${part("Account", '<button ref="1_3">Delete</button>')}</body>`;
+  assert.equal(interactiveOnly(page).split("\n").slice(1).join("\n"),
+    '# Settings\n# Email\n<input ref="1_1" type="checkbox" checked>\n# SMS\n<input ref="1_2" type="checkbox">\n# Account\n<button ref="1_3">Delete');
+  // A card with a brand and a name: the heart in front of both is still its own.
+  const card = (n, brand, name) => `<li><button ref="1_${n}">♥</button><h3>${brand}</h3><h4>${name}</h4><button ref="1_${n + 1}">Buy</button></li>`;
+  assert.match(interactiveOnly(`<ul>${card(1, "Acme", "Hat")}${card(3, "Bolt", "Shoes")}</ul>`), /# Bolt\n<button ref="1_3">♥\n# Shoes\n<button ref="1_4">Buy$/);
+});
+
 test("a part of the page with nothing to act on says so", () => {
   assert.match(interactiveOnly("<main><h1>Terms</h1>\n<p>Plain text only.</p></main>"), /^No element on this part of the page/);
 });
