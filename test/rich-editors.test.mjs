@@ -130,7 +130,7 @@ function extension(html, { url = "https://social.example/", frame = "", bridge =
     console: { ...console, warn() {} }, _keptOut: [],
   };
   const functions = ["_scriptArgs", "_withInjectionDeadline", "sendContentCommand", "_contentBridgeListening", "execInTab", "execInTabIsolated", "_runInFrames", "_executeInFrames",
-    "_executeAllFrames", "execInFirstMatchingFrameMutating", "_chooseInList", "chooseInTab", "_fillEditor", "fillEditorInTab", "_typeText", "_fillMedium", "_byHand", "_deepQueryScript"];
+    "_executeAllFrames", "execInFirstMatchingFrameMutating", "_chooseInList", "chooseInTab", "_fillEditor", "_fillCodeMirror", "fillEditorInTab", "_typeText", "_fillMedium", "_byHand", "_deepQueryScript"];
   const cases = [commandCase("fill", "type_text"), commandCase("type_text", "extract_links"), commandCase("clear_field", "select_option"),
     commandCase("fill_form", "scroll_to"), commandCase("replace_editor", "get_element")];
   const run = new Function(...Object.keys(deps),
@@ -245,6 +245,46 @@ test("safari_type_text gives an empty line of Draft.js its text as a paste", asy
   top.getSelection().selectAllChildren($("#box"));
   await run("type_text", { text: "Over all" });
   assert.deepEqual([editor.pastes, top.commands.length], [2, 1], "a text over marked lines is a paste too");
+});
+
+// CodeMirror 6, as n8n has it. Behind another tab it puts its own caret back a moment after a script has marked its text, so
+// what was pasted then stood behind the old text, under "Filled the editor". Of a long text the page holds a part only.
+function codeMirrorOn(el, text, { readOnly = false, oneLine = false } = {}) {
+  const asText = (lines) => ({ length: lines.length, toString: () => lines });
+  const view = {
+    state: { doc: asText(text), readOnly, toText: asText }, focus: () => el.focus(), posAtDOM: () => view.state.doc.length,
+    dispatch({ changes: { from, to = from, insert } }) {
+      const all = String(view.state.doc), next = all.slice(0, from) + insert + all.slice(to);
+      if (!oneLine || !next.includes("\n")) view.state.doc = asText(next);
+      el.textContent = String(view.state.doc).split("\n")[0];
+    },
+  };
+  el.textContent = text.split("\n")[0];
+  return view;
+}
+const CODE = '<div class="cm-editor"><div class="cm-content" id="code" contenteditable="true"></div></div>';
+
+test("safari_fill, safari_clear_field and several typed lines write into the whole text of CodeMirror", async () => {
+  for (const name of ["cmView", "cmTile"]) {
+    const { run, $ } = extension(CODE), view = codeMirrorOn($("#code"), "const a = 1;\nreturn a;");
+    $("#code")[name] = { view };
+    assert.equal(await run("fill", { selector: "#code", value: "one\ntwo" }), "Filled the editor: 7 chars");
+    assert.equal(String(view.state.doc), "one\ntwo", "in place of all of it");
+    assert.equal(await run("type_text", { selector: "#code", text: "\nthree" }), "Typed 6 chars");
+    assert.equal(String(view.state.doc), "one\ntwo\nthree");
+    assert.equal(await run("clear_field", { selector: "#code" }), "Emptied the editor");
+    assert.equal(String(view.state.doc), "");
+  }
+});
+
+test("a CodeMirror that does not take the text is not called filled", async () => {
+  const one = extension(CODE), view = codeMirrorOn(one.$("#code"), "old", { oneLine: true });
+  one.$("#code").cmTile = { view };
+  assert.match(await one.run("fill", { selector: "#code", value: "a\nb" }), /^The text was given to the editor, which now shows "old"/);
+  const locked = extension(CODE), fixed = codeMirrorOn(locked.$("#code"), "old", { readOnly: true });
+  locked.$("#code").cmTile = { view: fixed };
+  await locked.run("fill", { selector: "#code", value: "new" });
+  assert.equal(String(fixed.state.doc), "old", "nobody can type into it, and nothing goes past that");
 });
 
 test("Medium's editor is typed into, and what it holds is left alone", async () => {
