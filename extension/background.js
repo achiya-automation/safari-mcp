@@ -2181,14 +2181,14 @@ async function handleCommand(type, payload) {
     case "go_back":
     case "go_forward": {
       const since = Date.now();
-      await (type === "go_back" ? browser.tabs.goBack(tabId) : browser.tabs.goForward(tabId));
+      await _stepInHistory(tabId, type);
       _setSessionTab(sessionId, tabId, "", payload._turn);
       const came = await _pageArrives(tabId, { from: targetTab, since, timeout: _LINK_WAIT_MS });
       const updated = await _ask(() => browser.tabs.get(tabId));
       _setSessionTab(sessionId, updated.id, updated.url, payload._turn);
-      const more = came.nothing
-        ? { note: `The tab still shows the same page: there may be none ${type === "go_back" ? "before" : "after"} it in this tab.` }
-        : came.more;
+      const more = !came.nothing ? came.more
+        : { note: updated.url ? `The tab still shows the same page: there may be none ${type === "go_back" ? "before" : "after"} it in this tab.`
+          : "The tab is empty now: it had no page before that one. safari_go_forward brings the page back." };
       return { title: updated.title, url: updated.url, ...more };
     }
 
@@ -7012,6 +7012,25 @@ async function _pageArrives(tabId, { from, since, to = "", timeout = 30000 }) {
     if (late || Date.now() - quietSince >= _NOTHING_CAME_MS) return { tab, nothing: true };
     await sleep(100);
   }
+}
+
+// One page back or forward. Safari's own step (tabs.goBack) passes over a page that a script has opened and over the
+// one it came from: after a click of the agent on a link in a list it went past the list, to what was there before it or to
+// an empty tab. history.go counts every page. One that takes no script, as Safari's own about an address that
+// does not open, is left by Safari's step. A page that was asleep must not go once more when it wakes: hence `until`.
+async function _stepInHistory(tabId, type) {
+  const step = type === "go_back" ? -1 : 1;
+  const [page] = await _withInjectionDeadline(browser.scripting.executeScript({
+    target: { tabId },
+    func: (step, until) => {
+      if (Date.now() > until) return false;
+      history.go(step);
+      return true;
+    },
+    args: [step, Date.now() + MAIN_WORLD_INJECT_MS / 2],
+  })).catch(() => []);
+  if (page?.result === true) return;
+  await (step < 0 ? browser.tabs.goBack(tabId) : browser.tabs.goForward(tabId));
 }
 
 /** Sends a tab to an address and waits for the page. Returns a note when there is something to tell about it. */

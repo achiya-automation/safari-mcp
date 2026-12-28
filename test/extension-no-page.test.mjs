@@ -373,6 +373,20 @@ test("back and forward give the page there, or say that there is none", async (t
   assert.match((await says("go_forward")).note, /there may be none after it in this tab\.$/);
 });
 
+// Safari's own step passes over the pages that scripts have opened, and an agent's click on a link counts as one: from the
+// item it went past the list, to what was there before the list.
+test("back goes to the page of the link that the agent clicked, one page at a time", async (t) => {
+  const { open } = await lab(t);
+  const { says } = await open(HOME);
+  const list = leads("https://shop.test/item");
+  await says("navigate", { url: list });
+  assert.match(await says("click", { selector: "a" }), /^Navigated to: https:\/\/shop\.test\/item/);
+  assert.equal((await says("go_back")).url, list);
+  assert.equal((await says("go_forward")).url, "https://shop.test/item");
+  assert.equal((await says("go_back")).url, list);
+  assert.equal((await says("go_back")).url, HOME);
+});
+
 // ---------- Pages that are sealed ----------
 
 test("a page that lets no script into its own world is read beside it", async (t) => {
