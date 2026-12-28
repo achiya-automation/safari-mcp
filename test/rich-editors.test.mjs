@@ -116,6 +116,7 @@ function extension(html, { url = "https://social.example/", frame = "", bridge =
       executeScript: async ({ target, world, func, args = [] }) => Promise.all(frames
         .filter(({ frameId }) => target.allFrames || (target.frameIds || [0]).includes(frameId))
         .map(async ({ frameId, window }) => {
+          window.world = world;
           const seen = world === "ISOLATED"
             ? new Proxy(window, { get: (real, key) => (String(key).startsWith("__mcp") ? undefined : Reflect.get(real, key)) })
             : window;
@@ -275,6 +276,14 @@ test("safari_fill, safari_clear_field and several typed lines write into the who
     assert.equal(await run("clear_field", { selector: "#code" }), "Emptied the editor");
     assert.equal(String(view.state.doc), "");
   }
+});
+
+test("a CodeMirror in a frame is written into by its own view as well", async () => {
+  const { run, inner } = extension("", { frame: CODE }), el = inner.document.getElementById("code"), view = codeMirrorOn(el, "old\ntext");
+  // What a page puts on its elements is seen in its own world only.
+  Object.defineProperty(el, "cmTile", { get: () => (inner.world === "ISOLATED" ? undefined : { view }) });
+  assert.equal(await run("fill", { selector: "#code", value: "new" }), "Filled the editor: 3 chars");
+  assert.equal(String(view.state.doc), "new");
 });
 
 test("a CodeMirror that does not take the text is not called filled", async () => {
