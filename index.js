@@ -35,6 +35,7 @@ import { SERVER_INSTRUCTIONS, annotationsFor } from "./agent-guide.js";
 import { ACTS_ON_NO_TAB, toolName, withReceipt } from "./registry.js";
 import { createWall, shownInside } from "./blocked-hosts.js";
 import { createDialogs } from "./dialogs.js";
+import { takesText } from "./clipboard.js";
 import { holdFormer, runBatch } from "./batch.js";
 import { createBatchHost } from "./host.js";
 import { announce, createCommandLine } from "./endpoint.js";
@@ -3653,10 +3654,10 @@ async function _runExtensionBatchAction(action, args = {}) {
       );
 
     case "pressKey":
-      return await extensionOrFallback(
+      return await _withCopied(args, await extensionOrFallback(
         "press_key", { key: safari.domKeyName(args.key), modifiers: args.modifiers },
         () => safari.pressKey(args)
-      );
+      ));
 
     case "scroll":
       return await extensionOrFallback(
@@ -4347,6 +4348,14 @@ async function _pageTool(op, args, run, flags) {
     locate: (ms) => _locateTab(route, ms),
   }, run);
   return route.moved ? _withReceipt(reply, route.receipt) : reply;
+}
+
+// The keys that a script presses copy nothing. With Cmd+C and Cmd+X the reply holds the marked text itself (clipboard.js),
+// unless the page has taken the key for something of its own.
+async function _withCopied(args, pressed) {
+  if (!takesText(args) || !/^Pressed: /.test(pressed) || /the page handled it/.test(pressed)) return pressed;
+  const copy = await _pageTool("press_key", args, () => safari.markedText(args), {}).catch((err) => `What is marked could not be read: ${err.message}`);
+  return `${pressed}\n${copy}`;
 }
 
 // Whether a page script can go through the extension: the call names a tab by its receipt, or the
@@ -5069,19 +5078,20 @@ server.tool(
 
 server.tool(
   "safari_native_keyboard",
-  "A real key press, with modifiers if wanted (isTrusted: true), for a page that ignores safari_press_key, such as a chat that sends on Enter. Safari gives a key to its front window, so nothing is sent while another Safari window is in front of the one with this tab. The person sees this tab in its window for a moment, then their own tab again; Safari does not come forward. Needs the macOS permissions Automation and Accessibility. Since macOS 26 it may not reach the page: check with safari_snapshot. On a locked screen it sends page events instead.",
+  "A real key press, with modifiers if wanted (isTrusted: true), for a page that ignores safari_press_key, such as a chat that sends on Enter. Safari gives a key to its front window, so nothing is sent while another Safari window is in front of the one with this tab. The person sees this tab in its window for a moment, then their own tab again; Safari does not come forward. Needs the macOS permissions Automation and Accessibility. Since macOS 26 it may not reach the page: check with safari_snapshot. On a locked screen it sends page events instead. cmd+c and cmd+x copy for you: the reply holds the text, a cmd+v within two minutes pastes it, and what the person had copied comes back to their clipboard. With keep:true the copy stays there: only when they asked you to copy something.",
   {
     receipt: _RECEIPT_PARAM,
     key: z.string().describe("enter, tab, escape, space, backspace, up, down, left, right, home, end, pageup, pagedown, f1 to f6, a letter, a digit or a punctuation mark"),
     modifiers: z.array(z.string()).optional().default([]).describe("cmd, shift, alt, ctrl"),
+    keep: z.boolean().optional().describe("With cmd+c or cmd+x: the copy stays on the person's clipboard, in place of what they had copied"),
     requireTrusted: z.boolean().optional().describe("On a locked screen, fail instead of falling back to page events"),
   },
   async (args) => {
     _assertTabOwnership("native_keyboard", _explicitReceipt(args));
-    return _nativeOrPageEvents(args, () => safari.nativeKeyboard(args), () => extensionOrFallback(
+    return _nativeOrPageEvents(args, () => safari.nativeKeyboard(args), async () => _withCopied(args, await extensionOrFallback(
       "press_key", { key: safari.domKeyName(args.key), modifiers: args.modifiers, ..._explicitReceipt(args) },
       () => safari.pressKey(args)
-    ));
+    )));
   }
 );
 
@@ -5212,7 +5222,7 @@ server.tool(
 
 server.tool(
   "safari_press_key",
-  "Press a key in the page: enter, tab, escape, an arrow or a character, with modifiers if you like",
+  "Press a key in the page: enter, tab, escape, an arrow or a character, with modifiers if you like. With cmd+c or cmd+x the reply holds the marked text, and the person's clipboard stays as it is; safari_clipboard_write with keep:true copies something for them.",
   {
     receipt: _RECEIPT_PARAM,
     key: z.string().describe("Key name: enter, tab, escape, space, delete, up, down, left, right, or a single character"),
@@ -5223,7 +5233,7 @@ server.tool(
       "press_key", { key: safari.domKeyName(args.key), modifiers: args.modifiers, ..._explicitReceipt(args) },
       () => safari.pressKey(args)
     );
-    return textResult(result);
+    return textResult(await _withCopied(args, result));
   }
 );
 
@@ -6488,8 +6498,11 @@ server.tool(
 
 server.tool(
   "safari_clipboard_write",
-  "Write text to the system clipboard",
-  { text: z.string().describe("Text to copy to clipboard") },
+  "Put a text on the person's clipboard for two seconds; then what they had copied comes back. With keep:true it stays there: when they asked you to copy something for them.",
+  {
+    text: z.string().describe("The text"),
+    keep: z.boolean().optional().describe("It stays, in place of what the person had copied"),
+  },
   async (args) => {
     const result = await safari.clipboardWrite(args);
     return textResult(result);

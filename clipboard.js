@@ -15,13 +15,15 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { within } from "./native-window.js";
+import { PAGE_FIELD_JS } from "./sensitive-fields.js";
 
 /* global $, ObjC -- what osascript gives the function below. */
 
 /**
  * The program that holds it. It says one word at a time: `kept` (it has everything, and nothing is changed yet) or `no`
  * and why. Then it reads one line, the text as JSON, and says `lent` (that is on the clipboard now) and `taken` (somebody
- * has read it). After `patience` it gives back without being told.
+ * has read it). Or that line is `null`: it says `watching`, and `copied` with the text of what is copied next. After
+ * `patience` it gives back without being told.
  */
 function run([name, limit, patience]) {
   const board = name ? $.NSPasteboard.pasteboardWithName(name) : $.NSPasteboard.generalPasteboard;
@@ -30,6 +32,7 @@ function run([name, limit, patience]) {
   const MARK = "com.achiya-automation.safari-mcp.lent-until";
   const THIS_MAC_ONLY = 1; // the other option, 0, also offers it to the person's other devices
   let kept, lent, text;
+  let watching = false;
   let over = false;
   // Saying something to a server that is gone must not end this program before it has given back.
   ObjC.bindFunction("signal", ["long", ["int", "long"]]);
@@ -93,6 +96,23 @@ function run([name, limit, patience]) {
     say("lent");
   };
 
+  /** The next thing that is copied comes from the agent's own key: its text is said, and the person's things come back. */
+  const watch = () => {
+    if (!upToDate()) return;
+    watching = true;
+    say("watching");
+  };
+  const look = () => {
+    if (Number(board.changeCount) === kept.count) return;
+    watching = false;
+    let words;
+    // Whoever copies puts one type after the other there, and the text may be the last of them.
+    for (let i = 0; i < 15 && (!i || words.isNil()); i++, $.NSThread.sleepForTimeInterval(0.02)) words = board.stringForType("public.utf8-plain-text");
+    lent = Number(board.changeCount);
+    // The two are line ends for whoever reads this.
+    say(`copied ${JSON.stringify(words.isNil() ? null : ObjC.unwrap(words)).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029")}`);
+  };
+
   const giveBack = () => {
     over = true;
     // Another number: the person has copied something new, and that stays.
@@ -124,7 +144,7 @@ function run([name, limit, patience]) {
           heard.appendData(more);
           if (more.subdataWithRange($.NSMakeRange(length - 1, 1)).isEqualToData(NEWLINE)) { // JSON has none inside
             text = JSON.parse(ObjC.unwrap($.NSString.alloc.initWithDataEncoding(heard, $.NSUTF8StringEncoding)));
-            lend();
+            if (text === null) watch(); else lend();
           }
           input.waitForDataInBackgroundAndNotify;
         },
@@ -137,7 +157,10 @@ function run([name, limit, patience]) {
   $.NSNotificationCenter.defaultCenter.addObserverSelectorNameObject(holder, "heard:", $.NSFileHandleDataAvailableNotification, input);
   input.waitForDataInBackgroundAndNotify;
   const end = $.NSDate.dateWithTimeIntervalSinceNow(Number(patience) / 1000);
-  while (!over && $.NSRunLoop.currentRunLoop.runModeBeforeDate($.NSDefaultRunLoopMode, end) && Number(end.timeIntervalSinceNow) > 0);
+  const soon = () => (watching ? $.NSDate.dateWithTimeIntervalSinceNow(0.02) : end);
+  while (!over && $.NSRunLoop.currentRunLoop.runModeBeforeDate($.NSDefaultRunLoopMode, soon()) && Number(end.timeIntervalSinceNow) > 0) {
+    if (watching) look();
+  }
   if (!over) giveBack();
 }
 
@@ -170,6 +193,10 @@ function leftAlone(said) {
  *   await held.lend(text)    puts `text` on the clipboard in its place
  *   await held.taken()       waits until somebody has read that, and throws when nobody does
  *   await held.giveBack()    puts back what the person had copied, unless they have copied something new since
+ *
+ * Or, where a real key copies something for the agent:
+ *   await held.watch()       before the key
+ *   await held.copied()      the text that has come, or null when what has come is no text
  *
  * After a paste that nobody has answered, giveBack(ms) lets the text stay until it has been read, for `ms` at most. The key
  * may still be on its way to a page that is busy, and that page must not get what the person had copied.
@@ -211,6 +238,16 @@ export async function holdClipboard({ board = "", limit = 20_000_000, answerMs =
       await answers("lent");
       next = lines.next();
     },
+    async watch() {
+      holder.stdin.write("null\n");
+      await answers("watching");
+      next = lines.next();
+    },
+    async copied() {
+      const { value = "copied null" } = await next;
+      await new Promise((r) => setTimeout(r, 200)); // the last of its types may still be on the way
+      return JSON.parse(value.slice("copied ".length));
+    },
     async taken(ms = 5_000) {
       if ((await says(next, ms)) !== "taken") throw new Error(`native paste timeout: nobody read the text from the clipboard within ${ms / 1000} s`);
       await new Promise((r) => setTimeout(r, 200)); // whoever reads it may look at it more than once
@@ -222,4 +259,38 @@ export async function holdClipboard({ board = "", limit = 20_000_000, answerMs =
     },
   };
   return held;
+}
+
+// ---------- Cmd+C and Cmd+X as page events ----------
+
+/** A key that takes the marked text along. With Shift, Option or Control beside Command it is another key. */
+export const takesText = ({ key, modifiers }) => /^[cx]$/i.test(key) && /^(cmd|meta|ctrl)$/i.test([modifiers ?? []].flat().join());
+
+/**
+ * A key that a script presses copies nothing. So the text that is marked goes to the agent, and the clipboard, which is the
+ * person's, stays as it is. The page hears the `copy` that it would hear, and may put words of its own in, as editors do.
+ */
+export const markedJS = (cut) => `(function(){${PAGE_FIELD_JS}
+  var el = document.activeElement || document.body;
+  for (var within; (within = (el.shadowRoot && el.shadowRoot.activeElement) || (el.contentDocument && (el.contentDocument.activeElement || el.contentDocument.body)));) el = within;
+  if (/^I?FRAME$/.test(el.tagName)) return JSON.stringify({ frame: true });
+  var field = /^(INPUT|TEXTAREA)$/.test(el.tagName);
+  if (field && __mcpIsSensitive(el.type, el.getAttribute('autocomplete'))) return JSON.stringify({ secret: true });
+  field = field && typeof el.selectionStart === 'number';
+  var page = el.ownerDocument, view = page.defaultView, load = new view.DataTransfer();
+  var its = !el.dispatchEvent(new view.ClipboardEvent('${cut ? "cut" : "copy"}', { bubbles: true, cancelable: true, composed: true, clipboardData: load }));
+  var text = its ? load.getData('text/plain') : field ? el.value.slice(el.selectionStart, el.selectionEnd) : String(view.getSelection());
+  ${cut ? "if (!its && text && !page.execCommand('delete')) return JSON.stringify({ text: text, stays: true });" : ""}
+  return JSON.stringify({ text: text });
+})()`;
+
+const MOST = 20_000;
+/** The reply about a copy that the agent made. `where` says what became of the person's clipboard. */
+export function toldCopy({ text, frame, secret, stays }, where, cut) {
+  if (frame) return "The caret is in a frame of another site, where no script can see what is marked. safari_native_keyboard copies there.";
+  if (secret) return "This field holds a password, a code or a card's number, so nothing was copied from it.";
+  if (text === null) return `What was copied holds no text. ${where}`;
+  if (!text) return "Nothing was copied: nothing is marked.";
+  const more = text.length > MOST ? `, the first ${MOST} here` : "";
+  return `${cut ? "Cut" : "Copied"} for you, ${text.length} characters${more}${stays ? ", which the page has kept as well" : ""}. ${where} The text:\n${text.slice(0, MOST)}`;
 }
