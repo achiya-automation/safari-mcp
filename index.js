@@ -6675,10 +6675,15 @@ server.tool(
   async (args) => {
     // Through the extension first: it pins the receipt's tab, works on a locked screen and
     // under a strict CSP, and a profile session never needed AppleScript for a read.
+    // The server renews itself and the Mac app is renewed by hand, so an older extension stays for weeks. It does not know
+    // this command, and takes the same work as a script, like the other safari_extract_ tools.
+    const asScript = () => _pageTool("extract_links", args, () => safari.extractLinks(args), {});
     const result = await extensionOrFallback(
-      "extract_links", { limit: args.limit, filter: args.filter, ..._explicitReceipt(args) },
-      () => safari.extractLinks(args)
-    );
+      "extract_links", { limit: args.limit, filter: args.filter, ..._explicitReceipt(args) }, asScript
+    ).catch((error) => {
+      if (/: Unknown command: /.test(String(error?.message))) return asScript();
+      throw error;
+    });
     return textResult(compactLinks(result));
   }
 );
