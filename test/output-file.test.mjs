@@ -9,10 +9,10 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync, utimesSync, chmodSync, symlinkSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync, utimesSync, chmodSync, symlinkSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { saveOutput, pageAsText, OUTPUT_KEEP_FILES } from "../output-file.js";
+import { saveOutput, savePicture, pageAsText, OUTPUT_KEEP_FILES, OUTPUT_KEEP_MS } from "../src/output-file.js";
 
 const scratch = () => mkdtempSync(join(tmpdir(), "safari-mcp-output-test-"));
 
@@ -53,6 +53,39 @@ test("files older than an hour go, and the folder keeps at most 50", () => {
   assert.equal(left.length, OUTPUT_KEEP_FILES);
 });
 
+test("a picture is kept the same way, and goes with the files that are older than an hour", () => {
+  const dir = join(scratch(), "output");
+  const now = Date.now();
+  const file = savePicture(Buffer.from([1, 2, 3]), "jpg", { dir, now });
+  assert.match(file, /\/output\/picture-\d+-[0-9a-f]{8}\.jpg$/);
+  assert.deepEqual([...readFileSync(file)], [1, 2, 3]);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  const old = (now - 2 * 3600 * 1000) / 1000;
+  utimesSync(file, old, old);
+  saveOutput("x", "page", { dir, now });
+  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith(".jpg")), []);
+});
+
+test("a file goes after its hour, also when no other one is saved, and not before", (t) => {
+  // The reply says that it is deleted after an hour. It stayed until the next save, which may never come.
+  const dir = join(scratch(), "output");
+  const now = Math.floor(Date.now() / 1000) * 1000; // a whole second: older versions of Node round a file's time a little down
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now });
+  const save = () => {
+    const [, file] = saveOutput("what a page said", "page", { dir }).match(/^Saved to (\S+) /);
+    utimesSync(file, Date.now() / 1000, Date.now() / 1000); // the disk has a clock of its own
+    return file;
+  };
+  const files = Array.from({ length: OUTPUT_KEEP_FILES }, save);
+  t.mock.timers.tick(OUTPUT_KEEP_MS);
+  assert.ok(files.every(existsSync), "it is there for the whole hour");
+  const later = save(); // makes room for itself, and deletes nothing else
+  assert.equal(readdirSync(dir).length, OUTPUT_KEEP_FILES);
+  t.mock.timers.tick(2000);
+  assert.equal(readdirSync(dir).length, 1);
+  assert.ok(existsSync(later), "the one from a second ago has its hour before it");
+});
+
 test("a folder another account could read is made private; a link in its place is refused", () => {
   const base = scratch();
   const open = join(base, "open");
@@ -73,6 +106,7 @@ test("a folder another account could read is made private; a link in its place i
 test("a read_page reply is saved as plain text with real line breaks", () => {
   const reply = JSON.stringify({ title: "Docs", url: "https://example.com/a", text: "one\ntwo" });
   assert.equal(pageAsText(reply), "Title: Docs\nURL: https://example.com/a\n\none\ntwo");
+  assert.equal(pageAsText(JSON.parse(reply)), pageAsText(reply), "also one that the server has put together itself");
   assert.equal(pageAsText("Element not found: main"), "Element not found: main");
 });
 

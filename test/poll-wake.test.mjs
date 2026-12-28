@@ -7,7 +7,7 @@ const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 // The extension's GET /poll long-poll used to re-check the queue on a 5ms setInterval, which kept
 // each daemon at ~200 wake-ups a second while idle. It now waits in _httpPollWaiters and is woken
 // by events, so every place that makes a poll answerable must call _wakeHttpPolls() — a missed
-// one delays delivery to the 5s long-poll timeout instead of failing loudly.
+// one delays delivery to the end of the long poll, 25 s, instead of failing loudly.
 test("/poll waits on events, not a timer loop", () => {
   const start = index.indexOf("// GET /poll");
   assert.ok(start > 0);
@@ -18,9 +18,9 @@ test("/poll waits on events, not a timer loop", () => {
 });
 
 test("queueing a command wakes the open polls", () => {
-  const pushes = [...index.matchAll(/_commandQueue\.push\(/g)];
-  assert.ok(pushes.length > 0);
-  for (const m of pushes) {
+  const queued = [...index.matchAll(/_commandQueue\.(?:push\(|splice\(place)/g)];
+  assert.ok(queued.length > 0);
+  for (const m of queued) {
     assert.match(index.slice(m.index, m.index + 120), /_wakeHttpPolls\(\)/, "a queued command must wake the polls");
   }
 });
@@ -29,7 +29,7 @@ test("switching or dropping the active worker wakes the open polls", () => {
   const sets = [...index.matchAll(/^\s*_activeHttpWorkerId = /gm)];
   assert.ok(sets.length >= 4);
   for (const m of sets) {
-    assert.match(index.slice(m.index, m.index + 360), /_wakeHttpPolls\(\)/, "a superseded worker's poll must answer 423 without waiting 5s");
+    assert.match(index.slice(m.index, m.index + 360), /_wakeHttpPolls\(\)/, "a superseded worker's poll must answer 423 without waiting for its end");
   }
 });
 
@@ -45,5 +45,6 @@ test("an open poll of a worker dropped with no successor answers 409, not 423", 
 test("profile navigate refuses URLs the extension cannot issue a receipt for", () => {
   const start = index.indexOf('"safari_navigate",');
   const nav = index.slice(start, index.indexOf("_addOwnedURL(url);", start));
-  assert.match(nav, /process\.env\.SAFARI_PROFILE && !\/\^https\?:\\\/\\\/\/i\.test\(url\.trim\(\)\)/);
+  assert.match(nav, /_preferAppleScript && !\/\^https\?:\\\/\\\/\/i\.test\(url\.trim\(\)\)/);
+  assert.match(index, /^const _preferAppleScript = !!process\.env\.SAFARI_PROFILE \|\| /m, "a named profile sets it");
 });

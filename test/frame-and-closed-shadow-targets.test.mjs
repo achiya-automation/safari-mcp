@@ -34,12 +34,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
+import { ownWorld } from "./hand-lab.mjs";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const BACKGROUND = read("../extension/background.js");
-const COMMAND_CONTENT = read("../extension/command-content.js");
+const HAND = read("../extension/hand.js");
+const COMMAND_CONTENT = HAND + read("../extension/command-content.js");
 const CONTENT = read("../extension/content.js");
-const HELPERS = read("../mcp-helpers.js");
+const HELPERS = HAND + read("../src/mcp-helpers.js");
 
 /** Top-level function source, or "" — a helper the cases still call fails loudly when missing. */
 function fnSource(name) {
@@ -63,19 +65,24 @@ function stubLayout(win) {
   };
 }
 
-function harness({ bridge = "live" } = {}) {
+/** `frameOf`: the addresses that the frame's page names as its own, `keptOut`: the sites that the person keeps agents out of. */
+function harness({ bridge = "live", frameOf = ["about:blank", "http://127.0.0.1:8765"], keptOut = [] } = {}) {
   const dom = new JSDOM(
     '<body><button data-mcp-ref="2_2">Top button</button><closed-host></closed-host><iframe></iframe></body>',
     { url: "http://127.0.0.1:8765/", pretendToBeVisual: true, runScripts: "outside-only" }
   );
   const top = dom.window;
-  const frame = /** @type {any} */ (top.document.querySelector("iframe")).contentWindow;
+  const holder = /** @type {any} */ (top.document.querySelector("iframe"));
+  const frame = holder.contentWindow;
+  // A page lets nobody into one of another site.
+  if (frameOf[1] !== new URL(dom.window.location.href).origin) Object.defineProperty(holder, "contentDocument", { value: null });
   const hits = [];
   const typed = [];
   for (const { label, win } of [{ label: "top", win: top }, { label: "frame", win: frame }]) {
     stubLayout(win);
     win.document.execCommand = (command, _ui, value) => {
       typed.push({ document: label, command, value });
+      if (command === "insertText") win.document.activeElement.value += value;
       return true;
     };
   }
@@ -107,7 +114,7 @@ function harness({ bridge = "live" } = {}) {
       onChanged: { addListener() {}, removeListener() {} },
     },
   };
-  top.eval(COMMAND_CONTENT);
+  top.eval(`(function (window) { ${COMMAND_CONTENT} })`)(ownWorld(top));
 
   const frames = [{ frameId: 0, win: top }, { frameId: 7, win: frame }];
   const injections = [];
@@ -130,9 +137,8 @@ function harness({ bridge = "live" } = {}) {
           ? frames
           : frames.filter(({ frameId }) => (target.frameIds || [0]).includes(frameId));
         return Promise.all(targets.map(async ({ frameId, win }) => {
-          const view = world === "ISOLATED"
-            ? new Proxy(win, { get: (real, key) => (String(key).startsWith("__mcp") ? undefined : Reflect.get(real, key)) })
-            : win;
+          if (func.name === "_whoseFrame") return { frameId, result: { addresses: frameId ? frameOf : ["http://127.0.0.1:8765/"], shown: true } };
+          const view = world === "ISOLATED" ? ownWorld(win) : win;
           try {
             const injected = win.eval(`(function (window) { return (${func.toString()}); })`)(view);
             return { frameId, result: await injected(...safariArgs) };
@@ -145,9 +151,9 @@ function harness({ bridge = "live" } = {}) {
   };
 
   const helpers = [
-    "_scriptArgs", "_withInjectionDeadline", "sendContentCommand", "execInTab", "execInTabIsolated",
-    "_executeAllFrames", "execInFirstMatchingFrameMutating", "_clickFrameAction", "_isFrameMiss",
-    "execInAllFrames", "_deepQueryScript",
+    "_scriptArgs", "_withInjectionDeadline", "sendContentCommand", "_contentBridgeListening", "execInTab", "execInTabIsolated",
+    "_listedSite", "_askWhoseFrames", "_runInFrames", "_executeInFrames", "_executeAllFrames", "_executeWhereAllowed", "execInFirstMatchingFrameMutating", "_byHand",
+    "_isFrameMiss", "execInAllFrames", "_deepQueryScript", "_typeText",
   ].map(fnSource).join("\n");
   const cases = [
     commandCase("click", "click_open_popup"),
@@ -161,7 +167,13 @@ function harness({ bridge = "live" } = {}) {
     targetTab: { id: 1, url: "http://127.0.0.1:8765/" },
     sessionId: "test",
     MAIN_WORLD_INJECT_MS: 3000,
-    _helpersInjected: new Set(),
+    _PAGE_ANSWER_MS: 10000,
+    _PAGE_SILENT: "the page is not answering",
+    _helpersInjected: new Map(),
+    _injectionBlockedTabs: new Set(),
+    _keptOut: keptOut,
+    _REFUSED: /does not have access/,
+    _whoseFrame: function _whoseFrame() {},
     waitForTabLoad: async () => {},
     _setSessionTab() {},
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -169,11 +181,12 @@ function harness({ bridge = "live" } = {}) {
   };
   const handle = new Function(
     ...Object.keys(deps),
-    `${helpers}\nreturn async (type, payload) => { switch (type) { ${cases} } };`
+    `${HAND}\n${helpers}\nreturn async (type, payload) => { switch (type) { ${cases} } };`
   )(...Object.values(deps));
 
   return {
     top,
+    frame,
     hits,
     typed,
     injections,
@@ -230,9 +243,26 @@ test("the bridge still owns ordinary clicks: no injected fallback runs", () => w
 
 test("type_text into an iframe field types inside that frame, never through the top document", () => withHarness(async (h) => {
   const result = await h.run("type_text", { text: "hello", selector: '[data-mcp-ref="2_ns_2"]' });
-  assert.match(result, /iframe/);
-  assert.deepEqual(h.typed, [{ document: "frame", command: "insertText", value: "hello" }]);
+  assert.equal(result, "Typed 5 chars");
+  assert.deepEqual([...new Set(h.typed.map(({ document }) => document))], ["frame"]);
+  assert.equal(h.typed.map(({ value }) => value).join(""), "hello");
 }));
+
+for (const [bridge, how] of [["live", ""], ["dead", ", also with the bridge gone"]]) {
+  test(`a site that the person keeps agents out of is not touched inside another page${how}`, () => withHarness(async (h) => {
+    const field = h.frame.document.querySelector("input");
+    for (const [type, payload] of [
+      ["click", { ref: "2_ns_1" }],
+      ["click", { text: "Inner frame button" }],
+      ["type_text", { selector: '[data-mcp-ref="2_ns_2"]', text: "hello" }],
+      ["fill", { selector: '[data-mcp-ref="2_ns_2"]', value: "filled" }],
+    ]) assert.match(String(await h.run(type, payload)), /^Element not found/, `${type} ${JSON.stringify(payload)}`);
+    assert.deepEqual([h.hits, h.typed, field.value], [[], [], ""]);
+    assert.ok(!h.injections.some(({ frameIds }) => frameIds?.includes(7)), "something ran in the frame");
+    // The page around it, with a closed part of its own, is worked in as ever.
+    assert.match(await h.run("click", { ref: "2_5" }), /^Clicked: BUTTON "Shadow button"/);
+  }, { bridge, frameOf: ["https://pay.bank.test/form", "https://pay.bank.test"], keptOut: ["other.test", "bank.test"] }));
+}
 
 test("wait_for by text alone receives its text argument", () => withHarness(async (h) => {
   assert.equal(await h.run("wait_for", { text: "Top button", timeout: 400 }), "Found text: Top button");
@@ -250,7 +280,7 @@ test("with the bridge gone, a closed-root or iframe click reaches the fallback i
 }, { bridge: "dead" }));
 
 test("with the bridge gone, a top-document click is still scheduled once", () => withHarness(async (h) => {
-  assert.equal(await h.run("click", { ref: "2_2" }), "Scheduled mcp-content-click");
+  assert.match(await h.run("click", { ref: "2_2" }), /^Scheduled mcp-content-click /);
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(h.hits, ["top"]);
   assert.equal(h.injections.filter((call) => call.allFrames).length, 0, "a found target must not fall through to the all-frame fallback");
@@ -266,7 +296,7 @@ function recordClickSequence(el) {
 
 test("with the bridge gone, a click still presses the pointer: a menu that opens on pointerdown opens", () => withHarness(async (h) => {
   const seen = recordClickSequence(h.top.document.querySelector('[data-mcp-ref="2_2"]'));
-  assert.equal(await h.run("click", { ref: "2_2" }), "Scheduled mcp-content-click");
+  assert.match(await h.run("click", { ref: "2_2" }), /^Scheduled mcp-content-click /);
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(seen, CLICK_SEQUENCE);
 }, { bridge: "dead" }));
@@ -276,14 +306,14 @@ test("with the bridge gone, a rel=dialog link still gets a bare click", () => wi
   const link = h.top.document.getElementById("dialog-link");
   link.addEventListener("click", (event) => event.preventDefault());
   const seen = recordClickSequence(link);
-  assert.equal(await h.run("click", { selector: "#dialog-link" }), "Scheduled mcp-content-click");
+  assert.match(await h.run("click", { selector: "#dialog-link" }), /^Scheduled mcp-content-click /);
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(seen, ["click"]);
 }, { bridge: "dead" }));
 
 test("with the bridge gone, fill reaches a field inside an iframe", () => withHarness(async (h) => {
   const result = await h.run("fill", { selector: '[data-mcp-ref="2_ns_2"]', value: "filled" });
-  assert.notEqual(result, "Scheduled mcp-content-fill");
+  assert.doesNotMatch(result, /^Scheduled/);
   const frameInput = h.top.document.querySelector("iframe").contentDocument.querySelector("input");
   assert.equal(frameInput.value, "filled");
 }, { bridge: "dead" }));

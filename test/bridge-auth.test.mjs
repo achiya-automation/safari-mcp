@@ -43,7 +43,7 @@ test("only the profile-verified Safari worker can consume or answer commands", (
   assert.match(server, /_activeHttpWorkerId = workerId/);
   assert.match(server, /_connectingHttpWorker\(workerId\)/);
   assert.match(server, /pollingWorkerId !== _activeHttpWorkerId/);
-  assert.match(server, /_mayReplaceActiveHttpWorker\(workerId, connectingWorker\.reloadHandoffToken, Date\.now\(\), connectingWorker\.build \|\| "", connectingWorker\.origin \|\| ""\)/);
+  assert.match(server, /_mayReplaceActiveHttpWorker\(workerId, connectingWorker\.reloadHandoffToken, Date\.now\(\), connectingWorker\.build \|\| "", connectingWorker\.origin \|\| "", connectingWorker\.can\)/);
   assert.match(server, /status: "worker_lease_held"/);
   assert.match(worker, /const _bridgeWorkerId/);
   assert.match(worker, /_bridgeWorkerSuperseded = true/);
@@ -58,10 +58,10 @@ test("reload handoff is an exact ephemeral capability, never a general worker ta
   assert.match(worker, /verifiedResponse\?\.status === 423/);
 });
 
-test("both signed extension targets embed a private per-install token resource", () => {
-  assert.equal((project.match(/Embed Bridge Authentication \*\//g) || []).length, 4);
+test("the signed extension embeds a private per-install token resource", () => {
+  assert.equal((project.match(/Embed Bridge Authentication \*\//g) || []).length, 2);
   assert.match(project, /scripts\/embed-bridge-token\.sh/);
-  assert.equal((project.match(/ENABLE_USER_SCRIPT_SANDBOXING = NO;/g) || []).length, 4);
+  assert.equal((project.match(/ENABLE_USER_SCRIPT_SANDBOXING = NO;/g) || []).length, 2);
   assert.doesNotMatch(worker, /[0-9a-f]{64}/);
 });
 

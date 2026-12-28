@@ -14,6 +14,6 @@
     "resolveJsonModule": true,
     "types": ["node"]
   },
-  "include": ["*.js", "scripts/**/*.cjs", "test/**/*.mjs", "tests/**/*.js"],
+  "include": ["*.js", "src/**/*.js", "scripts/**/*.cjs", "test/**/*.mjs"],
   "exclude": ["node_modules", "extension"]
 }

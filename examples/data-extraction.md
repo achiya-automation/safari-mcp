@@ -70,7 +70,7 @@ Get everything search engines and social platforms see: title, description, Open
 ```json
 {
   "title": "Safari MCP - Browser Automation for AI Agents",
-  "description": "98 tools for native Safari automation...",
+  "description": "100 tools for native Safari automation...",
   "canonical": "https://example.com/safari-mcp",
   "og": {
     "og:title": "Safari MCP",
@@ -95,7 +95,7 @@ Audit images on a page -- find missing alt text, oversized images, or lazy-loadi
 { "tool": "safari_extract_images", "arguments": {} }
 ```
 
-**Expected output:** Array of images with src, alt, dimensions, loading attribute, and whether the image is visible in the viewport.
+**Expected output:** Array of images with src, alt, dimensions, loading attribute, and whether the image is visible in the viewport. `alt` is `"(missing)"` where the page has none, and `""` where it marks the image as decorative.
 
 ## 5. Extract arbitrary data with JavaScript
 

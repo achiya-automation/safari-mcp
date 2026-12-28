@@ -22,12 +22,14 @@ import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { redactPath } from "../url-redact.js";
+import { redactPath } from "../src/url-redact.js";
+import "./ask-once.mjs";
+import { RECEIPT_STATE } from "./receipt-state.mjs";
 
 // ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-evict-"));
 process.env.HOME = tmpHome;
-const own = await import("../ownership-state.js");
+const own = await import("../src/ownership-state.js");
 after(() => rmSync(tmpHome, { recursive: true, force: true }));
 beforeEach(() => {
   own._openedTabs.clear();
@@ -60,6 +62,7 @@ const extensionSource = [
   between(background, "function _receiptOrigin(", "\nfunction _receiptTokenFromPayload("),
   between(background, "function _isValidReceiptRecord(", "\n// Rebuild the per-session window map"),
   between(background, "async function _resolveReceiptTab(", "\nfunction _addOwnedTab("),
+  between(background, "const _homeUrl = ", "\nasync function _listTabsForSession("),
   between(background, "async function _closeTabForSession(", "\nasync function _switchTabForSession("),
 ].join("\n");
 
@@ -108,7 +111,7 @@ function makeProfile(userUrls = []) {
     "_persistOwnedTabs", "_withReceiptMutationLock", "_ensureBrowserSessionEpoch",
     "_isTabOwnedBySession", "_addOwnedTab", "_removeOwnedTab",
     "_windowForSession", "_windowQuery", "_safeTabUrl",
-    `${extensionSource}\nreturn { _resolveReceiptTab, _closeTabForSession };`
+    `${RECEIPT_STATE}\n${extensionSource}\nreturn { _resolveReceiptTab, _closeTabForSession };`
   )(
     browser, receipts, tokenByTab, async (url) => digest(url), anyOwner,
     async () => {}, (operation) => operation(), async () => EPOCH,
@@ -336,6 +339,13 @@ test("a close that fails keeps the tab counted and closes the next oldest instea
   assert.equal(evicted?.url, q2.url, "the report names the tab that actually closed");
   assert.ok(p.urls().includes(q1.url) && !p.urls().includes(q2.url));
   assert.equal(own._openedTabs.has(q1.receipt), true, "q1 may still be open: it stays counted");
+});
+
+test("a tab whose page has not answered since the extension was started again stays on the list, and a tab nobody knows leaves it", async () => {
+  const refusal = background.match(/"(Tab safety: nothing ran\. The Safari extension was started again[^"]*)"/)[1];
+  const close = (says) => makeServer({ send: async () => { throw new Error(says); } })._closeTrackedTab({ receipt: "r".repeat(36), sessionId: SESSION });
+  assert.equal(await close(refusal), "failed", "it is closed later");
+  assert.equal(await close("Tab safety: this extension has no record of that receipt"), "lost");
 });
 
 test("below the cap nothing is closed", async () => {

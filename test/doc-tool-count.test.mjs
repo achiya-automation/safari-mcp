@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
  * The tool count in the docs has drifted from the code three times (80 -> 96, 96 -> 97,
- * 97 -> 98), each time because a tool was registered without touching README.md.  Every
- * fix so far corrected the numbers by hand, which leaves the next tool free to do it
- * again.  These assertions derive the count from the registrations and fail the build
+ * 97 -> 98), each time because a tool was registered without touching the table of tools, which
+ * is in docs/tools.md.  Every fix so far corrected the numbers by hand, which leaves the next tool
+ * free to do it again.  These assertions derive the count from the registrations and fail the build
  * when any document disagrees, so adding a tool and forgetting the table is a red CI run
  * rather than something a reader finds months later.
  */
@@ -13,47 +13,32 @@ import { readFileSync } from "node:fs";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+const tools = readFileSync(new URL("../docs/tools.md", import.meta.url), "utf8");
 const serverJson = readFileSync(new URL("../server.json", import.meta.url), "utf8");
 const pkg = readFileSync(new URL("../package.json", import.meta.url), "utf8");
 
 const registered = [...index.matchAll(/server\.tool\(\s*\n?\s*"([a-zA-Z_0-9]+)"/g)].map((m) => m[1]);
 const TOOL_COUNT = registered.length;
 
-/** The `## Tools (N)` section, which is the only place the full table lives. */
-function toolsSection() {
-  const start = readme.indexOf("## Tools (");
-  assert.ok(start >= 0, "README must carry a `## Tools (N)` section");
-  const end = readme.indexOf("\n## ", start + 1);
-  return readme.slice(start, end === -1 ? readme.length : end);
-}
-
-test("every registered tool is unique and documented in the README table", () => {
+test("every registered tool is unique and has its row in docs/tools.md", () => {
   assert.ok(TOOL_COUNT > 0, "index.js should register tools");
   assert.equal(new Set(registered).size, TOOL_COUNT, "two tools share a name");
 
-  const table = toolsSection();
-  const undocumented = registered.filter((name) => !table.includes(`\`${name}\``));
-  assert.deepEqual(undocumented, [], "these tools are registered but missing from the README table");
+  const rows = [...tools.matchAll(/^\| `(safari_[a-z_0-9]+)` \|/gm)].map(([, name]) => name);
+  assert.deepEqual(registered.filter((name) => !rows.includes(name)), [], "these tools are registered but have no row in docs/tools.md");
+  assert.deepEqual(rows.filter((name) => !registered.includes(name)), [], "these rows of docs/tools.md name no tool");
+  assert.equal(new Set(rows).size, rows.length, "a tool has two rows in docs/tools.md");
 });
 
-test("the README tool count matches the number of registrations", () => {
-  const heading = readme.match(/## Tools \((\d+)\)/);
-  assert.ok(heading, "README must carry a `## Tools (N)` heading");
-  assert.equal(Number(heading[1]), TOOL_COUNT, "`## Tools (N)` disagrees with index.js");
-
-  // The table itself, independent of the heading: one row per registered tool.
-  const rows = toolsSection().match(/^\| `safari_[a-z_0-9]+` \|/gm) || [];
-  assert.equal(rows.length, TOOL_COUNT, "the tool table has a different number of rows than index.js registers");
-
-  // The anchor the header links to has to follow the heading, or the TOC 404s in-page.
-  assert.ok(
-    readme.includes(`[All ${TOOL_COUNT} Tools](#tools-${TOOL_COUNT})`),
-    `the above-the-fold link must read "All ${TOOL_COUNT} Tools" and point at #tools-${TOOL_COUNT}`
-  );
+test("the count in the heading of docs/tools.md, and in the link to it, is the number of registrations", () => {
+  const heading = tools.match(/^# Tools \((\d+)\)$/m);
+  assert.ok(heading, "docs/tools.md must carry a `# Tools (N)` heading");
+  assert.equal(Number(heading[1]), TOOL_COUNT, "`# Tools (N)` disagrees with index.js");
+  assert.ok(readme.includes(`[all ${TOOL_COUNT} tools](docs/tools.md)`), `README.md must link "all ${TOOL_COUNT} tools" to docs/tools.md`);
 });
 
 test("each tool category header counts its own rows", () => {
-  const section = toolsSection().split("\n");
+  const section = tools.split("\n");
   let declared = null;
   let actual = 0;
   const wrong = [];
@@ -75,28 +60,24 @@ test("each tool category header counts its own rows", () => {
 });
 
 test("every prose mention of the tool count agrees with the code", () => {
-  // Prose only: comparison-table rows legitimately count one category ("10 tools" for
-  // storage) or a competitor's total, so a row starting with "|" is not a claim about
-  // this server. Badge URLs carry unrelated digits and are skipped for the same reason.
-  const prose = readme
+  // Prose only: a row of a comparison can state another server's total, so a row starting
+  // with "|" is not a claim about this server.
+  const prose = `${readme}\n${tools}`
     .split("\n")
     .filter((line) => !line.trimStart().startsWith("|"))
     .join("\n");
   const mentions = [...prose.matchAll(/(\d+) tools/g)].map((m) => Number(m[1]));
-  assert.ok(mentions.length > 0, "README should state the tool count in prose");
+  assert.ok(mentions.length > 0, "README.md should state the tool count in prose");
   assert.deepEqual(
     [...new Set(mentions)],
     [TOOL_COUNT],
-    "README states a tool count that index.js does not register"
+    "README.md or docs/tools.md states a tool count that index.js does not register"
   );
 
   // A share link ships the count URL-encoded, and it is the copy that travels. The README
   // need not carry one, but any count it encodes must be the code's.
   const encoded = [...readme.matchAll(/(\d+)%20tools/g)].map((m) => Number(m[1]));
   assert.deepEqual(encoded.filter((n) => n !== TOOL_COUNT), [], "a URL-encoded tool count in the README is stale");
-
-  const alt = readme.match(/alt="Safari MCP Server — (\d+) native browser automation tools/);
-  assert.ok(alt && Number(alt[1]) === TOOL_COUNT, "the social-preview alt text states a stale tool count");
 
   // server.json is what the MCP Registry publishes, so a stale count there reaches every
   // directory that ingests the registry rather than only readers of this repo.
@@ -111,30 +92,25 @@ test("every prose mention of the tool count agrees with the code", () => {
 });
 
 test("the directory manifests, examples page and install banner agree with the code", () => {
-  // Still more channels: glama.json is the Glama directory listing, mcp.json and .mcp.json
-  // repeat the description, the examples page states the count, and the postinstall banner
-  // prints it on install. They said 97 and 96 while everything checked above said 98. A file
-  // may drop the number, as the banner now has; it may not state a different one, and
-  // "96 native browser tools" is stating one, so the words between are allowed for.
+  // Still more channels: glama.json and mcp.json repeated the description, the examples page
+  // states the count, and the postinstall banner printed it on install. They said 97 and 96
+  // while everything checked above said 98. A file may drop the number, as the first two and the
+  // banner have; it may not state a different one, and "96 native browser tools" is stating one,
+  // so the words between are allowed for.
   // `examples/data-extraction.md` joins the list because its sample `safari_extract_meta`
   // output describes this project's own page, so the number in it reads as a claim. Two
   // files are deliberately left out: `CHANGELOG.md` and `docs/http-transport-design.md`
-  // ("design approved 2026-07-02") state the count as it was on a date they name, the same
-  // reason the other `.launch/*.md` files keep their 80s.
-  // `.launch/manual-submissions.md` is the last of them and the one that bites hardest: its
-  // blurbs are pasted verbatim into third-party directory submissions, so a stale number
-  // there does not sit in the repo, it becomes someone else's listing. mcp.so still shows
-  // "80 tools" today because that is the March 2026 text it was submitted with. The other
-  // `.launch/*.md` files record posts that were actually published and are deliberately
-  // left alone — correcting them would falsify the record of what went out.
+  // ("design approved 2026-07-02") state the count as it was on a date they name.
+  // Texts for a directory's submission form are not kept in this repository. A pasted text
+  // becomes someone else's listing and keeps its number: mcp.so went on showing the "80 tools"
+  // it was given in March 2026. Copy such a text from the description in package.json or
+  // server.json, which the test above holds to the code.
   const files = [
     "glama.json",
     "mcp.json",
-    ".mcp.json",
     "examples/README.md",
     "examples/data-extraction.md",
     "scripts/postinstall.cjs",
-    ".launch/manual-submissions.md",
   ];
   const stale = files.flatMap((file) =>
     [...readFileSync(new URL(`../${file}`, import.meta.url), "utf8").matchAll(/\b(\d+) (?:[a-z-]+ ){0,3}tools\b/gi)]

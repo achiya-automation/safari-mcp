@@ -37,14 +37,18 @@ import { autoWaitFrom } from "./auto-wait-harness.mjs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import "./no-pause.mjs";
+import "./ask-once.mjs";
+import { RECEIPT_STATE } from "./receipt-state.mjs";
 
 // ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-switch-"));
 process.env.HOME = tmpHome;
-const own = await import("../ownership-state.js");
-const { textResult, errorResult, evalResult } = await import("../response.js");
-const { redactPath, redactUrlFields, redactRequestList } = await import("../url-redact.js");
-const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../text-window.js");
+const own = await import("../src/ownership-state.js");
+const { textResult, errorResult, evalResult } = await import("../src/response.js");
+const scriptRepair = await import("../src/script-repair.js");
+const { redactPath, redactUrlFields, redactRequestList } = await import("../src/url-redact.js");
+const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../src/text-window.js");
 after(() => rmSync(tmpHome, { recursive: true, force: true }));
 
 // The MCP session the next call comes from (currentSessionId() in index.js and safari.js).
@@ -82,6 +86,7 @@ const digest = (url) => createHash("sha256").update(String(url || "")).digest("h
 // ---------- the extension, for real, over a fake Safari window ----------
 
 const extensionParts = [
+  "const _pointTo = async () => {};", // the pointer on the page has its own test
   between(background, "function _safeTabUrl(", "\nasync function _listTabsForSession("),
   between(background, "async function _listTabsForSession(", "\n// 2s was a happy-path budget"),
   between(background, "function _isValidReceiptRecord(", "\n// Rebuild the per-session window map"),
@@ -90,6 +95,11 @@ const extensionParts = [
   between(background, "async function _resolveReceiptTab(", "\nfunction _addOwnedTab("),
   between(background, "function _hasTabReceiptAuthority(", "\n// The browser-run epoch lives"),
   between(background, "const _readOnlyCommands = new Set([", "\n]);") + "\n]);",
+  between(background, "const _NO_PAGE_YET = ", "\nconst _PAGE_COMES_MS"),
+  between(background, "const _NEEDS_NO_PAGE = new Set([", "\n]);") + "\n]);",
+  between(background, "const _hadPage = ", "\n"),
+  between(background, "const _hasPage = ", "\n"),
+  "const _isKnownAsSafarisOwn = () => false;", // test/extension-no-page.test.mjs
   between(background, "async function _getReceiptTargetTab(", "\nasync function getTargetTab("),
   between(background, "async function _switchTabForSession(", "\nlet _enabled = true;"),
 ].join("\n");
@@ -142,7 +152,8 @@ function makeExtension() {
     "_isTabOwnedBySession", "_addOwnedTab", "_sessionOwnedTabs", "_getSessionCache", "_setSessionTab",
     "_adoptWindowForSession", "_windowForSession", "_windowQuery", "getTargetTab", "_hydrateOwnedTabs",
     "_extractMcpTabMarker", "_DEFAULT_SESSION",
-    `${extensionParts}
+    `${RECEIPT_STATE}
+    ${extensionParts}
     return {
       _issueTabReceipt, _listTabsForSession, _switchTabForSession,
       async handleCommand(type, payload, pageCommand) {
@@ -302,7 +313,7 @@ function setup(mode) {
   const deps = {
     safari, SESSION_ID: "daemon", currentSessionId: () => sid,
     process: { env: mode.profile ? { SAFARI_PROFILE: mode.profile } : {} },
-    console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS, evalResult,
+    console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS, evalResult, ...scriptRepair,
     sendToExtension: (type, payload) => extension.send(type, payload),
     _evictOldestTab: async () => null, _trackTab: own._trackTab, _untrackTab: own._untrackTab,
     _openedTabs: own._openedTabs, _ownedTabURLs: own._ownedTabURLs, _addOwnedURL: own._addOwnedURL,

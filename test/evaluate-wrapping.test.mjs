@@ -10,7 +10,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import vm from "node:vm";
-import { _buildEvalExpr, _buildSyncEvalJs } from "../safari.js";
+import { _buildEvalExpr, _buildSyncEvalJs, _exactEvalExpr } from "../safari.js";
+import { newMark, runnableScript, thrownBy } from "../src/script-repair.js";
 
 test("IIFE scripts pass through unchanged (sync)", () => {
   const r = _buildEvalExpr("(function(){return 1})()");
@@ -95,4 +96,47 @@ test("where the page refuses eval, the plain body is the fallback — and runs o
   const p = page({ eval: () => { throw new EvalError("Refused to evaluate a string as JavaScript because 'unsafe-eval'"); } });
   p.run(_buildSyncEvalJs(expr, "window.__mcpEval_t"));
   assert.equal(p.posts.length, 1);
+});
+
+// What runJS does to a page script on its way through AppleScript: everything on one line.
+const oneLine = (js) => js.replace(/^\s*\/\/[^\n]*$/gm, "").replace(/[\n\t]/g, " ").replace(/\r/g, "");
+
+/** An agent's script as safari_evaluate sends it through AppleScript, with its answer once it has settled. */
+async function asAnAgentWrites(script, extra = {}) {
+  const mark = newMark();
+  const p = page(extra);
+  const now = p.run(oneLine(_buildSyncEvalJs(_exactEvalExpr(runnableScript(script)), "window.__mcpEval_t", mark)));
+  if (now !== "__MCP_EVAL_PENDING__") return { ...p, value: now, thrown: thrownBy(now, mark) };
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const { val, err } = p.ctx.__mcpEval_t;
+  return { ...p, value: val, thrown: err === undefined ? null : thrownBy(err, mark) };
+}
+
+test("a script keeps its lines through AppleScript: a // comment and a missing semicolon no longer lose it", async () => {
+  // On one line the comment took the rest of the script with it, and two statements that only a line break kept apart
+  // did not parse. AppleScript answers both with an empty value, which read as "no return value".
+  const commented = await asAnAgentWrites("var a = 2; // the first\nvar b = 3\na * b");
+  assert.equal(commented.value, 6);
+  const returned = await asAnAgentWrites("const a = 2 // the first\n__post()\nreturn a + 1");
+  assert.equal(returned.value, "3");
+  assert.equal(returned.posts.length, 1);
+});
+
+test("what a script threw through AppleScript is told apart from a value, with its name", async () => {
+  assert.deepEqual((await asAnAgentWrites("missing.value")).thrown, { name: "ReferenceError", message: "missing is not defined" });
+  assert.deepEqual((await asAnAgentWrites("await Promise.reject(new RangeError('too far'))")).thrown, { name: "RangeError", message: "too far" });
+  assert.equal((await asAnAgentWrites("document.title )")).thrown.name, "SyntaxError");
+  const text = await asAnAgentWrites("'Error: card declined'");
+  assert.deepEqual([text.value, text.thrown], ["Error: card declined", null]);
+  assert.equal((await asAnAgentWrites("({ a: 1 })")).value, '{"a":1}', "an object arrives as JSON, as it does through the extension");
+});
+
+test("where the page refuses eval, a script that reads the same on one line still runs, once, and any other says so", async () => {
+  const refused = { eval: () => { throw new EvalError("Refused to evaluate a string as JavaScript because 'unsafe-eval'"); } };
+  const plain = await asAnAgentWrites("__post();\nvar x = 41;\nx + 1", refused);
+  assert.equal(plain.value, 42);
+  assert.equal(plain.posts.length, 1);
+  const broken = await asAnAgentWrites("__post() // the first\nvar x = 1\nx", refused);
+  assert.equal(broken.value, "__MCP_EVAL_REFUSED__");
+  assert.equal(broken.posts.length, 0, "nothing ran");
 });

@@ -13,6 +13,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
+import "./no-pause.mjs";
 
 const INDEX = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const begin = INDEX.indexOf("async function extensionOrFallback(");
@@ -29,7 +30,8 @@ function harness({ profile = true, locked = true, capture = "CAPTURED", draw = a
     _preferAppleScript: profile,
     _extensionConnected: true,
     _profileExtensionVerified: true,
-    _waitForVerifiedProfileExtension: async () => {},
+    _untilExtensionIsBack: async () => {},
+    _onlyReads: () => true,
     safari: {
       saveFrontmostApp: async () => null,
       setFocusGuard() {},
@@ -139,7 +141,7 @@ test("commands without a drawing never ask whether the screen is locked", async 
   const env = {
     _refuseUnnamedTab() {}, _assertTabOwnership() {}, _addOwnedURL() {},
     _preferAppleScript: true, _extensionConnected: true, _profileExtensionVerified: true,
-    _waitForVerifiedProfileExtension: async () => {},
+    _untilExtensionIsBack: async () => {}, _onlyReads: () => true,
     safari: {
       saveFrontmostApp: async () => null, setFocusGuard() {}, restoreFocusIfStolen: async () => {},
       isScreenLocked: async () => { asked++; return true; },
@@ -147,7 +149,7 @@ test("commands without a drawing never ask whether the screen is locked", async 
     _getActiveReceipt: () => "", _UNTARGETED_COMMANDS: new Set(), _isExtensionHost: false,
     _prepareReloadHttpWorkerHandoff: () => null, _cancelReloadHttpWorkerHandoff() {},
     _receiptToken: () => "", SESSION_ID: "S", currentSessionId: () => "c", _commandTimeouts: {},
-    sendToExtension: async () => "OK", _nullMeansFailure: new Set(),
+    sendToExtension: async () => "OK", _nullMeansFailure: new Set(), _pageRefusedScripts: () => false,
   };
   const run = new Function(...Object.keys(env), `${SOURCE}\nreturn extensionOrFallback;`)(...Object.values(env));
   assert.equal(await quiet(() => run("evaluate", { script: "1" }, async () => "AS")), "OK");

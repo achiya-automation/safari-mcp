@@ -10,20 +10,17 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
+import { likeAMac } from "./typing-lab.mjs";
 
 const SOURCE = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
-function pressFunction() {
-  const at = SOURCE.indexOf('case "press_key": {');
-  const begin = SOURCE.indexOf("(key, modifiers) => {", at);
-  const end = SOURCE.indexOf("}, [payload.key, payload.modifiers]", begin);
-  assert.ok(at > 0 && begin > at && end > begin);
-  return SOURCE.slice(begin, end + 1);
-}
+const PRESS = SOURCE.slice(SOURCE.indexOf("function _pressKey("), SOURCE.indexOf("\n}\n", SOURCE.indexOf("function _pressKey(")) + 2);
+assert.ok(PRESS.length > 1000);
 
 function page(body) {
   const dom = new JSDOM(`<body>${body}</body>`, { url: "https://example.com/", runScripts: "outside-only", pretendToBeVisual: true });
   dom.window.Element.prototype.getClientRects = () => [{ width: 10, height: 10 }];
-  const press = (key, modifiers) => dom.window.eval(`(${pressFunction()})(${JSON.stringify(key)}, ${JSON.stringify(modifiers || [])})`);
+  likeAMac(dom.window);
+  const press = (key, modifiers) => dom.window.eval(`(${PRESS})(${JSON.stringify(key)}, ${JSON.stringify(modifiers || [])})`);
   return { window: dom.window, document: dom.window.document, press };
 }
 
@@ -72,12 +69,26 @@ test("Backspace, Delete and a printable key edit a text field and fire input", (
   assert.equal(inputs, 3);
 });
 
-test("a modifier combination runs no default action", () => {
+test("a letter in an empty line of Draft.js goes in as a paste, which leaves its <br> to it", () => {
+  const { window, document, press } = page(`<div id="box" contenteditable="true" tabindex="0"><br data-text="true"></div>`);
+  window.DataTransfer = class { setData(type, text) { this[type] = text; } };
+  window.ClipboardEvent = class extends window.Event { constructor(type, about) { super(type, about); this.clipboardData = about.clipboardData; } };
+  const box = document.getElementById("box"), pasted = [];
+  box.addEventListener("paste", (e) => { e.preventDefault(); pasted.push(e.clipboardData["text/plain"]); });
+  box.focus();
+  assert.equal(press("H"), "Pressed: H (typed)");
+  assert.deepEqual([pasted, window.commands, box.innerHTML], [["H"], [], '<br data-text="true">']);
+});
+
+test("a modifier combination runs no default action, and Cmd+A marks the text", () => {
   const { document, press } = page(`<input id="q" value="abc">`);
   const q = document.getElementById("q");
   q.focus();
   q.setSelectionRange(3, 3);
-  assert.equal(press("a", ["cmd"]), "Pressed: a");
+  assert.equal(press("s", ["cmd"]), "Pressed: s");
+  assert.deepEqual([q.selectionStart, q.selectionEnd], [3, 3]);
+  assert.equal(press("a", ["cmd"]), "Pressed: a (marked all of the text)");
+  assert.deepEqual([q.selectionStart, q.selectionEnd], [0, 3]);
   assert.equal(q.value, "abc");
 });
 
@@ -135,7 +146,7 @@ test("keys leave a read-only field alone and stop at maxlength", () => {
   m.focus();
   m.setSelectionRange(2, 2);
   assert.equal(press("c"), "Pressed: c (typed)");
-  assert.equal(press("d"), "Pressed: d");
+  assert.equal(press("d"), "Pressed: d (the field did not take it)");
   assert.equal(m.value, "abc");
 });
 

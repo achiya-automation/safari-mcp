@@ -20,6 +20,13 @@
  * The same page showed that one dispatched click already does everything: it submits
  * the form once, honours preventDefault, and toggles a checkbox with one `change`.
  *
+ * A click still ordered twice after that: a submit by hand stayed behind it, for a form that
+ * no `submit` event had been seen of. A form in a shadow root keeps that event to itself, and
+ * a button that switches itself off in its own click sends nothing on purpose. Measured in
+ * WebKit on 2026-12-23: two orders for one click, and one for a press with the mouse. Nothing
+ * is sent by hand after a click any more, and the last tests here run the same pages through
+ * every copy of the click.
+ *
  * These tests count events and submissions, not the final DOM shape: a toggle that
  * runs twice ends where it started, and a submit handler that runs twice leaves the
  * same DOM as one that runs once.
@@ -28,11 +35,19 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { JSDOM, VirtualConsole } from "jsdom";
 import { readFileSync } from "node:fs";
+import { wholeSafari } from "./whole-safari.mjs";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
-const HELPERS = read("../mcp-helpers.js");
-const COMMAND_CONTENT = read("../extension/command-content.js");
+const HAND = read("../extension/hand.js");
+const HELPERS = HAND + read("../src/mcp-helpers.js");
+const COMMAND_CONTENT = HAND + read("../extension/command-content.js");
 const BACKGROUND = read("../extension/background.js");
+const moment = () => new Promise((resolve) => setTimeout(resolve, 10));
+/** A function of background.js. */
+const cut = (opening) => {
+  const start = BACKGROUND.indexOf(opening);
+  return BACKGROUND.slice(start, BACKGROUND.indexOf("\n}\n", start) + 2);
+};
 
 const PAGE = `
   <button id="counter"><span id="counterLabel">Counter</span></button>
@@ -48,6 +63,9 @@ const PAGE = `
   <a id="plainLink" href="/plain"><span id="plainLabel">Plain link</span></a>
   <form id="form6"><x-submit id="customSubmit">Custom submit</x-submit></form>
   <form id="form7"><input name="must" required><button id="needsField">Send with an empty required field</button></form>
+  <form id="form8"><button id="locksItself">Order, and lock the button</button></form>
+  <form id="form9"><x-idle id="idle">Looks like a submit button</x-idle></form>
+  <order-box id="orderBox"></order-box>
 `;
 
 /** A jsdom page with counters on every handler. `hit(el)` decides what elementFromPoint returns. */
@@ -78,7 +96,8 @@ function page() {
   const counts = {
     counter: 0, toggle: 0, jsLink: 0, disabledSend: 0, cancelledClick: 0, spaLink: 0,
     boxClick: 0, boxChange: 0, boxInput: 0,
-    form1: 0, form2: 0, form3: 0, form4: 0, form5: 0, form6: 0, form7: 0, invalid: 0,
+    form1: 0, form2: 0, form3: 0, form4: 0, form5: 0, form6: 0, form7: 0, form8: 0, form9: 0,
+    invalid: 0, locksItself: 0, inTheBox: 0,
   };
   const $ = (id) => document.getElementById(id);
   $("counter").addEventListener("click", () => counts.counter++);
@@ -93,13 +112,27 @@ function page() {
   $("box").addEventListener("click", () => counts.boxClick++);
   $("box").addEventListener("change", () => counts.boxChange++);
   $("box").addEventListener("input", () => counts.boxInput++);
-  // A custom element that behaves as a submit button: it has no native activation
-  // behaviour, so here the explicit submit is what sends the form.
+  // A custom element that is a submit button sends its form by itself, and Material Web's do it a moment after
+  // the click. A form that was sent by hand right after the click went out twice.
   window.customElements.define("x-submit", class extends window.HTMLElement {
+    constructor() { super(); this.addEventListener("click", () => setTimeout(() => this.closest("form").requestSubmit())); }
     get type() { return "submit"; }
   });
+  // One that only looks like it: a person's press sends nothing here.
+  window.customElements.define("x-idle", class extends window.HTMLElement { get type() { return "submit"; } });
+  // A form inside a web component. Its submit event stays in there.
+  window.customElements.define("order-box", class extends window.HTMLElement {
+    constructor() {
+      super();
+      const root = this.attachShadow({ mode: "open" });
+      root.innerHTML = `<form><button id="sendInside">Place order</button></form>`;
+      root.querySelector("form").addEventListener("submit", (e) => { counts.inTheBox++; e.preventDefault(); });
+    }
+  });
+  // An order that the page sends by itself: the button locks, so that nobody orders twice.
+  $("locksItself").addEventListener("click", () => { counts.locksItself++; $("locksItself").disabled = true; });
   $("form7").addEventListener("invalid", () => counts.invalid++, true);
-  for (const id of ["form1", "form2", "form3", "form4", "form5", "form6", "form7"]) {
+  for (const id of ["form1", "form2", "form3", "form4", "form5", "form6", "form7", "form8", "form9"]) {
     // An SPA form: the page handles the submit itself. preventDefault also keeps jsdom
     // from attempting the navigation it cannot do.
     $(id).addEventListener("submit", (e) => { counts[id]++; e.preventDefault(); });
@@ -112,7 +145,7 @@ function page() {
 }
 
 // ---------------------------------------------------------------------------------------
-// mcp-helpers.js: window.mcpClick and window.mcpClickWithReact (safari.js's click path)
+// mcp-helpers.js: window.mcpClick (safari.js's click path)
 // ---------------------------------------------------------------------------------------
 
 function helpersPage() {
@@ -196,15 +229,6 @@ test("mcpClick: a submit button outside its form (form= attribute) sends that fo
   } finally { p.close(); }
 });
 
-test("mcpClick: a custom submit element with no native activation still sends its form once", () => {
-  const p = helpersPage();
-  try {
-    p.hit(p.$("customSubmit"));
-    p.window.mcpClick(p.$("customSubmit"));
-    assert.equal(p.counts.form6, 1);
-  } finally { p.close(); }
-});
-
 test("mcpClick: a form with an empty required field is validated once and not sent", () => {
   const p = helpersPage();
   try {
@@ -229,34 +253,75 @@ test("mcpClick: a checkbox toggles once and fires one click, one input and one c
   } finally { p.close(); }
 });
 
-test("mcpClick: anchors keep their behaviour (cancelled one stays put, plain one navigates)", () => {
+test("mcpClick: anchors keep their behaviour (cancelled one stays put, plain one navigates)", async () => {
   const p = helpersPage();
   try {
     p.hit(p.$("spaLabel"));
     p.window.mcpClick(p.$("spaLink"));
+    await moment();
     assert.equal(p.counts.spaLink, 1);
     assert.deepEqual(p.navigations, [], "a handler that called preventDefault owns the click");
 
     p.hit(p.$("plainLabel"));
     p.window.mcpClick(p.$("plainLink"));
-    assert.ok(p.navigations.length > 0, "an unclaimed link must still be followed");
+    await moment();
+    assert.equal(p.navigations.length, 1, "an unclaimed link must still be followed, and its site is asked once");
   } finally { p.close(); }
 });
 
-test("mcpClickWithReact (safari_click's AppleScript path) clicks a plain button once", () => {
+/** safari_click of safari.js on this page, and every press of the mouse it asked the Mac for. */
+function serverClick(p) {
+  const pressed = [];
+  const safari = wholeSafari({
+    replaced: `async function nativeClick(target) { pressed.push(target); return "Native clicked: BUTTON"; }`, pressed,
+    give: "withPageRoute, click",
+  });
+  return { pressed, click: (target) => safari.withPageRoute({ run: async (script) => p.window.eval(script) }, () => safari.click(target)) };
+}
+
+// React hears one click at the root of its page, whoever sent it. Its handlers were once called directly as well:
+// a link ran them twice, and a submit button ran its own and never sent its form.
+test("safari_click through AppleScript: a React handler runs once, and the button or link does its own part as well", async () => {
   const p = helpersPage();
   try {
+    const ran = [];
+    for (const id of ["send", "spaLink", "box"]) p.$(id).__reactProps$abc = { onClick: () => ran.push(id), onChange: () => ran.push(`${id} change`) };
+    for (const type of ["click", "change"]) {
+      p.document.body.addEventListener(type, (event) => {
+        for (let el = event.target; el; el = el.parentElement) el.__reactProps$abc?.[type === "click" ? "onClick" : "onChange"](event);
+      });
+    }
+    const { click } = serverClick(p);
+    for (const [id, leaf] of [["send", "sendLabel"], ["spaLink", "spaLabel"], ["box", "box"]]) {
+      p.hit(p.$(leaf));
+      assert.match(await click({ selector: `#${id}` }), /^Clicked: /);
+    }
+    assert.deepEqual(ran, ["send", "spaLink", "box", "box change"]);
+    assert.deepEqual([p.counts.form1, p.counts.spaLink, p.$("box").checked], [1, 1, true]);
+  } finally { p.close(); }
+});
+
+// An order on its way to the shop changes nothing on the page for a second. A press with the mouse came after such
+// a click, and the shop had two orders.
+test("safari_click through AppleScript presses once, also when nothing changes on the page", async () => {
+  const p = helpersPage();
+  try {
+    const { click, pressed } = serverClick(p);
+    p.$("counter").focus();
     p.hit(p.$("counterLabel"));
-    p.window.mcpClickWithReact(p.$("counter"));
-    assert.equal(p.counts.counter, 1);
-    p.hit(p.$("sendLabel"));
-    p.window.mcpClickWithReact(p.$("send"));
-    assert.equal(p.counts.form1, 1);
+    assert.match(await click({ selector: "#counter" }), /^Clicked: BUTTON "Counter"\nNothing on the page has changed so far\. .*look at it before you click again/);
+    assert.deepEqual([p.counts.counter, pressed], [1, []]);
+    p.hit(p.$("toggle"));
+    assert.equal(await click({ selector: "#toggle" }), 'Clicked: BUTTON "Toggle"');
+    // What takes no click says so, and nothing is said about the page.
+    p.hit(p.$("disabledSend"));
+    assert.match(await click({ selector: "#disabledSend" }), /^Element is DISABLED/);
+    assert.equal(p.counts.disabledSend, 0);
   } finally { p.close(); }
 });
 
 // ---------------------------------------------------------------------------------------
-// extension/command-content.js: the persistent click bridge (safari_click with the extension)
+// extension/hand.js in the persistent click bridge (safari_click with the extension)
 // ---------------------------------------------------------------------------------------
 
 function bridgePage() {
@@ -306,6 +371,21 @@ test("extension bridge: a submit button sends its form once", () => {
   } finally { p.close(); }
 });
 
+test("extension bridge: the page stays where it is when the button can be reached there", () => {
+  const p = bridgePage();
+  try {
+    const scrolled = [];
+    p.window.Element.prototype.scrollIntoView = function () { scrolled.push(this.id); };
+    p.hit(p.$("counterLabel"));
+    p.click("#counter");
+    assert.deepEqual(scrolled, []);
+    p.hit(p.document.body); // something lies over the button
+    p.click("#counter");
+    assert.deepEqual(scrolled, ["counter"]);
+    assert.equal(p.counts.counter, 2);
+  } finally { p.close(); }
+});
+
 test("extension bridge: a cancelled submit is not sent, a disabled one is refused", () => {
   const p = bridgePage();
   try {
@@ -323,12 +403,9 @@ test("extension bridge: a cancelled submit is not sent, a disabled one is refuse
   } finally { p.close(); }
 });
 
-test("extension bridge: a custom submit element sends once, an invalid form is validated once", () => {
+test("extension bridge: an invalid form is validated once", () => {
   const p = bridgePage();
   try {
-    p.hit(p.$("customSubmit"));
-    p.click("#customSubmit");
-    assert.equal(p.counts.form6, 1);
     p.hit(p.$("needsField"));
     p.click("#needsField");
     assert.equal(p.counts.form7, 0);
@@ -351,67 +428,103 @@ test("extension bridge: a toggle button stays on and a checkbox fires one change
 });
 
 // ---------------------------------------------------------------------------------------
-// extension/background.js: the scripting fallback of the "click" command (pages loaded
-// before the bridge was installed, and excluded domains)
+// extension/hand.js in a page whose bridge is gone, as in every tab that was open when the
+// extension was updated: sendContentCommand has the page do the click itself
 // ---------------------------------------------------------------------------------------
 
-/** The function the "click" case hands to execInTabIsolated, as shipped. */
-function backgroundFallbackClick() {
-  const caseStart = BACKGROUND.indexOf('case "click":');
-  const start = BACKGROUND.indexOf("execInTabIsolated((selector, text, x, y, ref) => {", caseStart);
-  const end = BACKGROUND.indexOf("}, [payload.selector, payload.text, payload.x, payload.y, payload.ref], tabId);", start);
-  assert.ok(caseStart >= 0 && start > caseStart && end > start, "the click case's scripting fallback should exist");
-  return BACKGROUND.slice(start + "execInTabIsolated(".length, end + 1);
-}
-
-function fallbackPage() {
+function scheduledPage() {
   const p = page();
-  const fn = p.window.eval(`(${backgroundFallbackClick()})`);
-  p.click = (selector) => fn(selector, undefined, undefined, undefined, undefined);
+  const browser = {
+    tabs: { sendMessage: async () => { throw new Error("Receiving end does not exist."); } },
+    scripting: { executeScript: async ({ func, args }) => [{ result: p.window.eval(`(${func})`)(...args) }] },
+  };
+  const send = new Function("browser", "sleep", "crypto", "_PAGE_ANSWER_MS", "_PAGE_SILENT", [
+    HAND, cut("function _scriptArgs("), cut("function _withInjectionDeadline("), cut("async function execInTabIsolated("),
+    "return " + cut("async function sendContentCommand("),
+  ].join("\n"))(browser, moment, globalThis.crypto, 10000, "the page is not answering");
+  p.click = async (selector) => {
+    const { result } = await send(1, "mcp-content-click", { selector });
+    await moment(); // it comes right behind the answer
+    return result;
+  };
   return p;
 }
 
-test("extension fallback: a counter runs once and a submit button sends its form once", () => {
-  const p = fallbackPage();
+test("extension fallback: a counter runs once and a submit button sends its form once", async () => {
+  const p = scheduledPage();
   try {
     p.hit(p.$("counterLabel"));
-    p.click("#counter");
+    await p.click("#counter");
     assert.equal(p.counts.counter, 1);
     p.hit(p.$("sendLabel"));
-    p.click("#send");
+    await p.click("#send");
     assert.equal(p.counts.form1, 1, "the dispatched click submitted, then requestSubmit submitted again");
     p.hit(p.$("outside"));
-    p.click("#outside");
+    await p.click("#outside");
     assert.equal(p.counts.form5, 1);
   } finally { p.close(); }
 });
 
-test("extension fallback: a custom submit element sends once, an invalid form is validated once", () => {
-  const p = fallbackPage();
+test("extension fallback: an invalid form is validated once", async () => {
+  const p = scheduledPage();
   try {
-    p.hit(p.$("customSubmit"));
-    p.click("#customSubmit");
-    assert.equal(p.counts.form6, 1);
     p.hit(p.$("needsField"));
-    p.click("#needsField");
+    await p.click("#needsField");
     assert.equal(p.counts.form7, 0);
     assert.equal(p.counts.invalid, 1);
   } finally { p.close(); }
 });
 
-test("extension fallback: a cancelled submit is not sent, a disabled one is refused", () => {
-  const p = fallbackPage();
+test("extension fallback: a cancelled submit is not sent, a disabled one is refused", async () => {
+  const p = scheduledPage();
   try {
     p.hit(p.$("cancelled"));
-    p.click("#cancelled");
+    await p.click("#cancelled");
     assert.equal(p.counts.cancelledClick, 1);
     assert.equal(p.counts.form3, 0);
     p.hit(p.$("disabledSend"));
-    assert.match(String(p.click("#disabledSend")), /DISABLED/);
+    assert.match(await p.click("#disabledSend"), /DISABLED/);
     assert.equal(p.counts.disabledSend, 0);
     assert.equal(p.counts.form4, 0);
   } finally { p.close(); }
 });
+
+// ---------------------------------------------------------------------------------------
+// The same pages through every way of the click
+// ---------------------------------------------------------------------------------------
+
+/** The click in a frame of the page, or in a part of it that is closed to the bridge. */
+function framePage() {
+  const p = page();
+  const hand = p.window.eval(`(${HAND.slice(HAND.indexOf("function mcpHand("))})`);
+  p.click = (selector) => hand({ do: "click", selector });
+  return p;
+}
+
+function appleScriptPage() {
+  const p = helpersPage();
+  p.click = (selector) => p.window.mcpClick(p.window.mcpQuerySelectorDeep(selector));
+  return p;
+}
+
+for (const [way, make] of [["the bridge", bridgePage], ["the bridge is gone", scheduledPage], ["a frame", framePage], ["AppleScript", appleScriptPage]]) {
+  test(`one click, one order: ${way}`, async () => {
+    const p = make();
+    try {
+      // The button switches itself off in its own click, and the page has sent the order by then.
+      await p.click("#locksItself");
+      await p.click("#sendInside");
+      // A custom submit button that sends its form a moment later, and one that sends nothing at all.
+      await p.click("#customSubmit");
+      await p.click("#idle");
+      await p.click("#send");
+      for (let i = 0; i < 100 && !(p.counts.form6 && p.counts.form1); i++) await moment();
+      await moment(); // a second one would be right behind
+      const got = Object.fromEntries(["locksItself", "form8", "inTheBox", "form6", "form9", "form1"].map((id) => [id, p.counts[id]]));
+      assert.deepEqual(got, { locksItself: 1, form8: 0, inTheBox: 1, form6: 1, form9: 0, form1: 1 });
+    } finally { p.close(); }
+  });
+}
 
 // ---------------------------------------------------------------------------------------
 // A tab that still holds the old helpers gets the fixed ones
@@ -420,10 +533,10 @@ test("extension fallback: a cancelled submit is not sent, a disabled one is refu
 test("ensureHelpers re-injects when a tab holds an older helpers version", () => {
   const SAFARI = read("../safari.js");
   const version = Number((HELPERS.match(/window\.__mcpVersion !== (\d+)\)/) || [])[1]);
-  assert.ok(version >= 8, "the helpers that click once carry a new version");
+  assert.ok(version >= 10, "the helpers that click once carry a new version");
   assert.match(HELPERS, new RegExp(`window\\.__mcpVersion = ${version};`), "the file sets the version it checks");
   assert.match(SAFARI, /MCP_HELPERS_VERSION = Number\(\(INJECT_MCP_HELPERS\.match\(\/window\\\.__mcpVersion !== \(\\d\+\)\\\)\/\)/,
     "safari.js reads the version from the helpers file");
-  assert.match(SAFARI, /window\.__mcpVersion===\$\{MCP_HELPERS_VERSION\}&&typeof mcpClickWithReact/,
+  assert.match(SAFARI, /window\.__mcpVersion===\$\{MCP_HELPERS_VERSION\}&&typeof mcpClick=/,
     "ensureHelpers must compare the version, not only check that the functions exist");
 });

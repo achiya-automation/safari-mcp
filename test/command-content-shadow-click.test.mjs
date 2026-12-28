@@ -12,10 +12,8 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 
-const COMMAND_CONTENT = readFileSync(
-  new URL("../extension/command-content.js", import.meta.url),
-  "utf8"
-);
+const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+const COMMAND_CONTENT = read("../extension/hand.js") + read("../extension/command-content.js");
 
 function clickHarness() {
   const dom = new JSDOM("<body><on-ps-signup-controller></on-ps-signup-controller></body>", {

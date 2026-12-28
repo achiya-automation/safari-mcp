@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
+import { startSafari } from "./fake-extension.mjs";
 
 const SOURCE = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
@@ -34,6 +35,22 @@ test("the extension lists links with the AppleScript path's fields, filter and l
 
 test("the tool takes a receipt and asks the extension before AppleScript", () => {
   const tool = index.slice(index.indexOf('"safari_extract_links",'), index.indexOf("// ========== GEOLOCATION OVERRIDE"));
-  assert.match(tool, /receipt: z\.string\(\)\.optional\(\)/);
+  assert.match(tool, /receipt: _RECEIPT_PARAM/);
   assert.match(tool, /extensionOrFallback\(\s*"extract_links", \{ limit: args\.limit, filter: args\.filter, \.\.\._explicitReceipt\(args\) \}/);
 });
+
+// The server is renewed by itself (npx) and the app by hand: an extension from before 2.11 has no extract_links.
+for (const profile of ["", "Agents"]) {
+  test(`an extension that does not know the command still gives the links, ${profile ? "in a named profile" : "without a profile"}`, async (t) => {
+    const whole = await startSafari({ http: true, profile });
+    t.after(() => whole.close());
+    whole.safari._extract_links = undefined;
+    const client = await whole.client();
+    const call = async (name, args) => (await client.callTool({ name, arguments: args })).content[0].text;
+    const { receipt } = JSON.parse(await call("safari_new_tab", { url: "https://shop.test/" }));
+    const reply = await call("safari_extract_links", { receipt });
+    assert.deepEqual(whole.safari.sent("extract_links").length, 1, "it was asked first");
+    assert.doesNotMatch(reply, /Unknown command|AppleScript/);
+    assert.ok(Array.isArray(JSON.parse(reply)), reply);
+  });
+}

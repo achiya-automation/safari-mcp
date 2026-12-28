@@ -24,9 +24,9 @@ export default [
     },
   },
   {
-    // mcp-helpers.js is browser-context DOM code (injected as a string).
-    files: ["mcp-helpers.js"],
-    languageOptions: { globals: { ...globals.browser } },
+    // mcp-helpers.js is browser-context DOM code (injected as a string), behind extension/hand.js, whose mcpHand it calls.
+    files: ["src/mcp-helpers.js"],
+    languageOptions: { globals: { ...globals.browser, mcpHand: "readonly" } },
   },
   {
     // The Xcode app's Safari extension resources run in a page context, not Node.

@@ -15,6 +15,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
+import "./ask-once.mjs";
+import { RECEIPT_STATE } from "./receipt-state.mjs";
 
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
 
@@ -55,6 +57,7 @@ function harness() {
     let _browserEpochStorageTail = Promise.resolve();
     const _sessionOwnedTabs = new Map([["session-a", new Set([7])]]);
     const _receiptByToken = new Map([[${JSON.stringify(TOKEN)}, { token: ${JSON.stringify(TOKEN)}, tabId: 7 }]]);
+    ${RECEIPT_STATE}
     async function _ensureBrowserSessionEpoch() { return _browserSessionEpoch; }
     function _mayPersistOwnership() { return true; } // this worker holds the lease (see stable-browser-epoch.test.mjs)
     ${fnSource("_withBrowserEpochStorageLock")}

@@ -17,32 +17,21 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { readdirSync, readFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { test } from "node:test";
+import { freePort } from "./free-port.mjs";
 
 test("no test starts a server on the production bridge ports", () => {
   // `npm test` in any session could otherwise take 9224 while the LaunchAgent daemon
   // restarts — the start of the incident the takeover test below reproduces.
-  for (const dir of ["test", "tests"]) {
-    for (const name of readdirSync(new URL(`../${dir}/`, import.meta.url))) {
-      if (!/\.m?js$/.test(name)) continue;
-      const source = readFileSync(new URL(`../${dir}/${name}`, import.meta.url), "utf8");
-      if (!/spawn\([^)]*["']index\.js["']/.test(source)) continue;
-      assert.match(source, /SAFARI_MCP_BRIDGE_PORT/, `${dir}/${name} spawns index.js on the default bridge port`);
-      assert.match(source, /SAFARI_MCP_BRIDGE_WS_PORT/, `${dir}/${name} spawns index.js on the default WebSocket port`);
-    }
+  const tests = new URL("./", import.meta.url);
+  for (const name of readdirSync(tests)) {
+    if (!/\.m?js$/.test(name)) continue;
+    const source = readFileSync(new URL(name, tests), "utf8");
+    if (!/spawn\([^)]*["']index\.js["']/.test(source)) continue;
+    assert.match(source, /SAFARI_MCP_BRIDGE_PORT/, `test/${name} spawns index.js on the default bridge port`);
+    assert.match(source, /SAFARI_MCP_BRIDGE_WS_PORT/, `test/${name} spawns index.js on the default WebSocket port`);
   }
 });
-
-async function freePort() {
-  const server = createServer();
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const { port } = /** @type {import("node:net").AddressInfo} */ (server.address());
-  server.close();
-  await once(server, "close");
-  return port;
-}
 
 /** Starts `node index.js` (stdio mode) and collects its stderr. */
 function startServer(env) {

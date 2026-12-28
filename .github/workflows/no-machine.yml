@@ -1,0 +1,32 @@
+name: No machine came
+
+# GitHub sometimes finds no Mac for one job of a run. It cancels that job after 15 minutes, and the whole run turns red although
+# nothing in the code is wrong: that was every red mark between 15 and 22 December 2026. This starts such jobs again, later and
+# at most twice. A run in which a job really failed is left alone.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  again:
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Start the jobs again that never got a machine
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          jobs="repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?filter=latest&per_page=100"
+          failed=$(gh api "$jobs" --jq '[.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out")] | length')
+          alone=$(gh api "$jobs" --jq '[.jobs[] | select(.conclusion == "cancelled" and (.runner_name // "") == "")] | length')
+          echo "failed: $failed, never got a machine: $alone"
+          if [ "$failed" = 0 ] && [ "$alone" != 0 ]; then
+            sleep 900
+            gh run rerun "$RUN" --failed --repo "$GITHUB_REPOSITORY"
+          fi

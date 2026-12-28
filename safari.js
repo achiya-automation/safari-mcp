@@ -3,23 +3,49 @@
 // 2. AppleScript + Swift daemon (~5ms) — keeps logins, always available
 // Extension is preferred. AppleScript is fallback when extension is not connected.
 
-import { execFile, spawn, spawnSync } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import { promisify } from "node:util";
-import { tmpdir, homedir } from "node:os";
+import { tmpdir, homedir, release } from "node:os";
 import { join, dirname, basename, resolve as resolvePath } from "node:path";
 import { readFile, writeFile, unlink, appendFile, mkdir } from "node:fs/promises";
 import { existsSync, readFileSync, realpathSync, statSync, openSync, readSync, closeSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { randomUUID, randomBytes } from "node:crypto";
-import { VIEWPORT_SCRIPT, SAFE_AREA_SCRIPT, PWA_SCRIPT, WEBKIT_COMPAT_SCRIPT, ALL_SHEETS_FN } from "./injected-validators.js";
-import { escJsSingleQuote, escAppleScriptString, profileWindowTest } from "./injected-escape.js";
-import { PAGE_FIELD_JS, redactMarkupFieldValues } from "./sensitive-fields.js";
-import { currentSessionId } from "./session-context.js";
-import { allowUserTabs } from "./ownership-state.js";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { VIEWPORT_SCRIPT, SAFE_AREA_SCRIPT, PWA_SCRIPT, WEBKIT_COMPAT_SCRIPT, ALL_SHEETS_FN } from "./src/injected-validators.js";
+import { escJsSingleQuote, escAppleScriptString, profileWindowTest } from "./src/injected-escape.js";
+import { safariSessionHint } from "./src/safari-session-hint.js";
+import { openWakePageScript, closeWakePageScript } from "./src/wake-page.js";
+import { PAGE_FIELD_JS, redactMarkupFieldValues } from "./src/sensitive-fields.js";
+import { PAGE_CHOOSE_JS } from "./src/choose-option.js";
+import { PAGE_HOLDS_JS, fillFields } from "./src/fill-fields.js";
+import { PAGE_SUBMIT_JS } from "./src/submit-form.js";
+import { PAGE_FORMS_JS } from "./src/list-forms.js";
+import { PAGE_EDITOR_TEXT_JS } from "./src/editor-text.js";
+import { holdClipboard, markedJS, readClipboard, takesText, toldClipboard, toldCopy } from "./src/clipboard.js";
+import { answerLeft, leaveAnswerJS } from "./src/dialogs.js";
+import { dragJS, toldDrag } from "./src/drag.js";
+import { SAID_JS } from "./src/in-page.js";
+import { LAY_JS, LIFT_JS, accepts, fileType, giveJS, pasteJS, placeJS, previewJS, toldPaste, toldUpload, withoutPlace } from "./src/give-file.js";
+import { goToText, lookForText } from "./src/scroll-to-text.js";
+import { openRefBook } from "./src/snapshot-refs.js";
+import { askForFile } from "./src/pdf-text.js";
+import { currentSessionId } from "./src/session-context.js";
+import { parses } from "./src/script-repair.js";
+import { allowUserTabs } from "./src/ownership-state.js";
+import { safariWindows, oneAtATime, sayWhatHappened, unproven, behind, within } from "./src/native-window.js";
+import { blockedBy, shownInside } from "./src/blocked-hosts.js";
+import { doctorReport } from "./src/doctor.js";
+import { EXTENSION_ONLY, needsMacPermission, STARTER } from "./src/extension-only.js";
+export { EXTENSION_ONLY, needsMacPermission };
 // Extension bridge is handled by index.js (WebSocket server on port 9223)
 
-const execFileAsync = promisify(execFile);
+const startProgram = promisify(execFile);
+// Where macOS refuses to start any program, as in a sandbox, Node throws on the spot and answers nobody. As an async
+// function this always rejects, which a chain that ends in `.catch` hears: what a timer throws would end the server.
+const execFileAsync = async (...args) => startProgram(...args);
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // ========== STRING ESCAPING (single source of truth) ==========
 // Escaping ORDER is security-relevant: the backslash MUST be escaped before the quote, or the
@@ -112,13 +138,17 @@ function _drainHelperQueue(reason) {
 }
 
 function startHelper() {
+  if (EXTENSION_ONLY) return; // it runs AppleScript and real input, and nothing else
   if (_helperProc) return; // idempotent — a respawn already won the race; don't orphan a daemon
   const helperPath = join(__dirname, "safari-helper");
   try {
     _helperProc = spawn(helperPath, [], { stdio: ["pipe", "pipe", "ignore"] });
+    // Before its pipes are touched: with too many files open it has none, and says why a moment later. Unheard, that ends the server.
+    _helperProc.on("error", () => { _drainHelperQueue("helper process error"); _helperProc = null; _scheduleRestart(); });
     let _buf = "";
+    _helperProc.stdout.setEncoding("utf8"); // a letter of a long text can fall on the border of two chunks
     _helperProc.stdout.on("data", (chunk) => {
-      _buf += chunk.toString();
+      _buf += chunk;
       const lines = _buf.split("\n");
       _buf = lines.pop(); // Keep incomplete line
       for (const line of lines) {
@@ -144,7 +174,10 @@ function startHelper() {
         if (cb) { _forgetHelperCb(cb); cb(line); }
       }
     });
-    _helperProc.on("error", () => { _drainHelperQueue("helper process error"); _helperProc = null; _scheduleRestart(); });
+    // It can die while a line is on its way to it. Unheard, that failed write would end the whole server
+    // and every agent's connection. "exit" answers whoever waits for this helper, and starts the next one.
+    const helper = _helperProc;
+    helper.stdin.on("error", () => helper.kill());
     _helperProc.on("exit", (code) => { _drainHelperQueue("helper process exited (code " + code + ")"); _helperProc = null; _scheduleRestart(); });
   } catch {
     _helperProc = null;
@@ -205,26 +238,28 @@ process.on("unhandledRejection", (reason) => {
 let _safariRunningUntil = 0;
 async function isSafariRunning() {
   if (Date.now() < _safariRunningUntil) return true;
+  let running;
   try {
     const { stdout } = await execFileAsync("pgrep", ["-x", "Safari"], { timeout: 2000 });
-    const running = stdout.trim().length > 0;
-    if (running) _safariRunningUntil = Date.now() + 1000;
-    return running;
-  } catch {
-    return false; // pgrep exits 1 when no match
+    running = stdout.trim().length > 0;
+  } catch (err) {
+    // pgrep ends with 1 when there is no Safari. A Mac too busy to answer in time says nothing about it,
+    // so then the Safari of the last look is asked for (safari-session-hint.js).
+    running = err?.code !== 1 && safariSessionHint() !== "";
   }
+  if (running) _safariRunningUntil = Date.now() + 1000;
+  return running;
 }
 
 function safariNotRunningError() {
-  return new Error("Safari is not running. Open Safari manually before using Safari MCP tools.");
+  return new Error("Safari is closed, and this step does not open it. Open Safari, then repeat the call.");
 }
 
 // ========== CLIPBOARD LOCK ==========
 // Prevents concurrent clipboard operations from clobbering the user's clipboard.
 // While locked, any new clipboard operation waits until the current one completes.
+// What the user had copied is held, and given back, by clipboard.js.
 let _clipboardLocked = false;
-let _clipboardRestoreTimer = null;
-let _pendingClipboardRestore; // content stashed for a synchronous flush on shutdown (see flushClipboardRestore)
 
 async function _acquireClipboardLock(timeoutMs = 10000) {
   const start = Date.now();
@@ -241,40 +276,9 @@ function _releaseClipboardLock() {
   _clipboardLocked = false;
 }
 
-// pbcopy/pbpaste pick the text encoding from the locale, and under launchd there is none:
-// they fall back to MacRoman, so Hebrew (any non-ASCII) went in and out as mojibake —
-// both the text the tool pasted and the user's own clipboard it put back.
+// pbcopy picks the text encoding from the locale, and under launchd there is none: it falls
+// back to MacRoman, so Hebrew (any non-ASCII) came out as mojibake.
 const PB_ENV = { ...process.env, LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8" };
-
-// Save current clipboard and return it for later restore
-async function _saveClipboard() {
-  try {
-    const { stdout } = await execFileAsync("pbpaste", [], { env: PB_ENV });
-    return stdout;
-  } catch { return null; }
-}
-
-// Write text to the macOS clipboard via pbcopy. Single place that handles EPIPE on the stdin
-// stream (pbcopy exiting before it reads) — an unhandled 'error' there would otherwise reach
-// uncaughtException and kill the whole server.
-function _pbcopy(text) {
-  return new Promise((resolve, reject) => {
-    const proc = spawn("pbcopy", [], { stdio: ["pipe", "ignore", "ignore"], env: PB_ENV });
-    proc.stdin.on("error", reject);
-    proc.on("error", reject);
-    proc.on("close", resolve);
-    proc.stdin.write(text);
-    proc.stdin.end();
-  });
-}
-
-// Restore clipboard immediately (no async setTimeout leak)
-async function _restoreClipboard(savedContent) {
-  if (savedContent === null) return;
-  try {
-    await _pbcopy(savedContent);
-  } catch {}
-}
 
 // ========== ACTIVE TAB TRACKING ==========
 // Instead of visually switching tabs (which interrupts the user),
@@ -347,6 +351,14 @@ function getTargetWindowRef() {
   return _targetWindowRef || 'front window';
 }
 
+// The profile's window as its name last proved it, with the Safari process it belongs to: a window
+// keeps its id for as long as that process runs. On a locked screen no window says its name, and
+// then this id is what tells the profile's window from the user's.
+let _provenWindow = { id: 0, safari: "" };
+export function provenWindowId() {
+  return _provenWindow.safari && _provenWindow.safari === safariSessionHint() ? _provenWindow.id : 0;
+}
+
 // Consecutive failed profile-window detections (#81) — drives the poll backoff,
 // the subprocess-fallback cutoff, and the missing-window log rate limit.
 let _profileMisses = 0;
@@ -359,7 +371,7 @@ async function refreshTargetWindow(force = false) {
   // Find the profile's window by its name (profileWindowTest) and verify the window ID still
   // matches. Only the id comes back: a window's name is its page's title, which can carry a
   // mail subject or a sign-in code, and this one went into the log.
-  const detectScript = `tell application "Safari"\n  repeat with w in every window\n${profileWindowTest(SAFARI_PROFILE, "w", "isProfileWindow")}\n    if isProfileWindow then return (id of w as text) & "|"\n  end repeat\n  return "0|"\nend tell`;
+  const detectScript = `tell application "Safari"\n  repeat with w in every window\n${profileWindowTest(SAFARI_PROFILE, "w", "isProfileWindow", provenWindowId())}\n    if isProfileWindow then return (id of w as text) & "|"\n  end repeat\n  return "0|"\nend tell`;
   let result = await osascriptFast(detectScript).catch(() => '0|');
   // The persistent helper occasionally returns '0|' for a window that genuinely
   // exists (daemon timeout / restart race). Before concluding the window is
@@ -380,6 +392,7 @@ async function refreshTargetWindow(force = false) {
     }
     _targetWindowRef = newRef;
     _targetWindowId = id;
+    _provenWindow = { id, safari: safariSessionHint() };
     _targetWindowCacheTime = now;
     _profileWindowMissing = false;
     _profileMisses = 0;
@@ -428,6 +441,68 @@ function _maybeOpenProfileWindow() {
     .catch((err) => _logProfile(`Open-window command failed: ${err.message}`));
 }
 
+// ========== WAKING THE EXTENSION (wake.js) ==========
+// What wake.js needs done in Safari. None of it may bring Safari or a tab forward: the page opens
+// behind the window's current tab, and the app that was in front is put back if macOS moves it. That
+// is done here and not by osascript(), which leaves the focus to whichever call is under way, while
+// these run on their own time beside the calls.
+async function _keepingFocus(action, settleMs = 0) {
+  const startedAt = Date.now();
+  const front = await saveFrontmostApp();
+  try {
+    return await action();
+  } finally {
+    if (settleMs) await new Promise((resolve) => setTimeout(resolve, settleMs));
+    await restoreFocusIfStolen(front, startedAt).catch(() => {});
+  }
+}
+let _wakePageWindowId = 0;
+/**
+ * Opens the local page in the profile's window: "opened", or why not (openWakePageScript).
+ * In a process of its own, which ends when its time is up: the helper would still run the script
+ * later, when nobody waits for the page any more.
+ */
+export async function openWakePage(url) {
+  if (EXTENSION_ONLY) return "only"; // AppleScript opens it
+  if (!(await isSafariRunning())) return "nowindow"; // the script would start Safari, in front
+  const script = openWakePageScript({ profile: SAFARI_PROFILE || "", url, provenWindowId: provenWindowId() });
+  const { stdout } = await _keepingFocus(() => execFileAsync("osascript", ["-e", script], { timeout: 5000 }));
+  const windowId = Number(/^opened (\d+)\s*$/.exec(stdout)?.[1] || 0);
+  if (!windowId) return stdout.trim();
+  _wakePageWindowId = windowId;
+  if (SAFARI_PROFILE) _provenWindow = { id: windowId, safari: safariSessionHint() };
+  return "opened";
+}
+/** Closes it again. Answers how many were closed; a Safari that is closed has none left. */
+export async function closeWakePage(url) {
+  if (EXTENSION_ONLY || !(await isSafariRunning())) return 1;
+  const script = closeWakePageScript({
+    profile: SAFARI_PROFILE || "", url, windowId: _wakePageWindowId, provenWindowId: provenWindowId(),
+  });
+  const { stdout } = await _keepingFocus(() => execFileAsync("osascript", ["-e", script], { timeout: 5000 }));
+  return Number(stdout.trim()) || 0;
+}
+/** Starts Safari behind the app in front. */
+export async function openSafariInBackground() {
+  await _keepingFocus(() => execFileAsync("/usr/bin/open", ["-g", "-a", "Safari"], { timeout: 10000 }), 1500);
+}
+/** The profile's window is closed: runs the command that opens one, where one is configured. */
+export function openProfileWindow() {
+  _profileMisses = Math.max(_profileMisses, 3); // every window has just said its name
+  _maybeOpenProfileWindow();
+}
+
+// The background check below runs only while somebody works: every look is an Apple Event to
+// Safari, day and night, and each caller finds the window again by itself anyway. index.js names
+// every tool call here, and the check goes on for five minutes after the last one.
+const _WINDOW_WATCH_MS = 5 * 60_000;
+let _lastCommandAt = -Infinity;
+let _watchProfileWindow = () => {}; // set below, under a profile
+export function noteCommand() {
+  _lastCommandAt = Date.now();
+  _watchProfileWindow();
+}
+
 // Background verification: periodically check that cached window ID still belongs to profile
 if (SAFARI_PROFILE) {
   // Self-scheduling poll with exponential backoff (#81): 15s while the window is
@@ -456,7 +531,8 @@ if (SAFARI_PROFILE) {
         `tell application "Safari" to return name of ${_targetWindowRef}`,
         { noFocusGuard: true }
       ).catch(() => '');
-      if (name && !name.startsWith(`${SAFARI_PROFILE} \u2014`)) {
+      // "Safari" is what every window answers on a locked screen: it says nothing.
+      if (name && name !== "Safari" && !name.startsWith(`${SAFARI_PROFILE} \u2014`)) {
         // Window ID no longer belongs to profile — invalidate cache immediately
         _logProfile(`SAFETY: Window ${_targetWindowRef} no longer belongs to profile "${SAFARI_PROFILE}" (name: "${name}") — invalidating`);
         _targetWindowRef = null;
@@ -474,17 +550,20 @@ if (SAFARI_PROFILE) {
       await refreshTargetWindow(true);
     }
   };
+  let _pollTimer = null;
   const _schedulePoll = () => {
     const delay =
       _profileMisses > 0
         ? Math.min(_POLL_BASE_MS * 2 ** Math.min(_profileMisses, 5), _POLL_MAX_MS)
         : _POLL_BASE_MS;
-    setTimeout(async () => {
+    _pollTimer = setTimeout(async () => {
+      if (Date.now() - _lastCommandAt >= _WINDOW_WATCH_MS) { _pollTimer = null; return; }
       await _pollOnce().catch(() => {});
       _schedulePoll();
     }, delay);
+    _pollTimer.unref();
   };
-  _schedulePoll();
+  _watchProfileWindow = () => { if (!_pollTimer) _schedulePoll(); };
 }
 
 // Initialize profile window at startup (ES module top-level await)
@@ -545,6 +624,8 @@ function _assertNotFallingBackToUserTab(opName) {
 // a parallel call of the same session can change that one. No fingerprint yet: the step's first
 // script proves the tab by its marker, and `since` is set just before the step starts its load.
 async function _sessionTab(opName) {
+  // On a page route the extension names the tab by its id in every script: nothing to prove here.
+  if (_pageRoute.getStore()) return { idx: null, win: null, marker: null, fp: null, since: 0, op: opName, routed: true };
   const { idx, win, marker } = await _resolveSessionTab();
   _assertNotFallingBackToUserTab(opName);
   return { idx: idx || null, win, marker: idx && win ? marker || null : null, fp: null, since: 0, op: opName };
@@ -714,6 +795,7 @@ function _tabUnprovenError(op) {
 // never owned a tab has no marker: its step runs as before, in the tab it tracks or the front
 // document.
 async function _inTab(tab, js, { markerOnly = false, stamp = false, then = null, timeout = 5000, subprocess = false } = {}) {
+  if (tab.routed) return runJS(js, { timeout });
   const run = subprocess ? osascript : osascriptFast;
   if (!tab.idx || !tab.win || !tab.marker) {
     // A session that owns a tab gets all three from the scan that proved it; missing one, nothing
@@ -971,6 +1053,9 @@ export function setFocusGuard(active) { _focusGuardActive = active; }
 export function getActiveTabIndex() { return _st().activeTabIndex; }
 // Whether this session has opened or claimed a tab of its own (index.js asks before a write).
 export function hasOwnedTab() { return _st().hasOwnedTab; }
+// Whether the extension opened or picked that tab, and so knows it by its id (index.js asks before it
+// sends a page tool's scripts there).
+export function isTabFromExtension() { return Boolean(_st().tabFromExtension); }
 export function setActiveTabIndex(idx) { _st().activeTabIndex = idx; }
 export function getActiveTabURL() { return _st().activeTabURL; }
 export function setActiveTabURL(url) { _st().activeTabURL = url; _st().lastResolveTime = Date.now(); }
@@ -1294,6 +1379,7 @@ async function _resolveTrackedTab(s) {
 
 // Run AppleScript — uses execFile (safe, isolated, for complex scripts)
 async function osascript(script, { timeout = 10000 } = {}) {
+  needsMacPermission("Controlling Safari with AppleScript");
   if (!(await isSafariRunning())) throw safariNotRunningError();
   // Save frontmost app via daemon BEFORE subprocess (~0.1ms)
   // Skip if an outer caller (extensionOrFallback) already handles focus
@@ -1328,6 +1414,7 @@ async function osascript(script, { timeout = 10000 } = {}) {
 
 // osascriptFast: uses persistent Swift daemon (~5ms) — 18x faster than subprocess (~90ms)
 async function osascriptFast(script, { timeout = 10000, noFocusGuard = false } = {}) {
+  needsMacPermission("Controlling Safari with AppleScript");
   if (!(await isSafariRunning())) throw safariNotRunningError();
   if (!_helperProc) startHelper();
 
@@ -1484,6 +1571,7 @@ export async function isScreenLocked() {
 }
 
 export async function assertScreenUnlocked(probe = isScreenLocked) {
+  needsMacPermission("A real mouse click or key press");
   if (await probe()) throw new Error(SCREEN_LOCKED_MSG);
 }
 
@@ -1495,7 +1583,10 @@ export async function assertScreenUnlocked(probe = isScreenLocked) {
 // nativeClick — must have our tab selected first. _withTargetTabFronted is re-entrant, so the
 // public native* wrappers (which front the tab before measuring coordinates) cost nothing extra.
 function _helperNativeClick(x, y, doubleClick = false, windowId = 0, timeout = 5000) {
-  return _withTargetTabFronted(() => _helperNativeClickRaw(x, y, doubleClick, windowId, timeout));
+  return _withTargetTabFronted(async () => {
+    await _assertSessionTabInFront(windowId);
+    return _helperNativeClickRaw(x, y, doubleClick, windowId, timeout);
+  });
 }
 
 async function _helperNativeClickRaw(x, y, doubleClick = false, windowId = 0, timeout = 5000) {
@@ -1595,15 +1686,7 @@ async function _helperNativeHover(x, y, windowId = 0, dwellMs = 500, restoreMous
 // No focus stealing — sends key events directly to the target window via PID.
 function _helperNativeKeyboard(keyCode, flags = [], windowId = 0, timeout = 5000) {
   return _withTargetTabFronted(async () => {
-    // A key event posted to Safari's process goes to Safari's FRONT window, whatever
-    // window id it names. When that is someone else's window (the user browsing in
-    // another Safari window), the keystroke would type into their page — refuse.
-    if (windowId) {
-      const front = Number(await osascriptFast(`tell application "Safari" to return (id of front window) as text`, { noFocusGuard: true }).catch(() => NaN));
-      if (Number.isFinite(front) && front !== Number(windowId)) {
-        throw new Error(`another Safari window (id ${front}) is in front, so the keystroke would land there instead of this session's window (id ${windowId}) — not sent. Use safari_press_key / safari_type_text, or retry later.`);
-      }
-    }
+    await _assertSessionTabInFront(windowId);
     return _helperNativeKeyboardRaw(keyCode, flags, windowId, timeout);
   });
 }
@@ -1658,13 +1741,17 @@ async function _helperNativeKeyboardRaw(keyCode, flags = [], windowId = 0, timeo
 // beforeinput/input. Never activates Safari, raises a window or moves the cursor.
 // The element must carry DOM id `domId` and sit in its window's selected tab.
 // A tab just selected in a background window reaches the accessibility tree a beat later
-// (measured: not there after the 120ms tab settle, there after ~1s), so a miss is retried.
+// (measured: not there after the 120ms tab settle, there after ~1s), so a miss is retried. The
+// helper may look for 8 s on a page with a very large tree, so not every miss is.
+const AX_RETRY_MS = 8000;
 async function _helperAxDom(domId, action, value, timeout = 12000) {
+  const started = Date.now();
   for (const wait of [250, 500, 1000, 0]) {
+    await _assertSessionTabSelected();
     try {
       return await _helperAxDomOnce(domId, action, value, timeout);
     } catch (e) {
-      if (!wait || !/^ax-dom-not-found/.test(e.message)) throw e;
+      if (!wait || !/^ax-dom-not-found/.test(e.message) || Date.now() - started > AX_RETRY_MS) throw e;
       await new Promise((r) => setTimeout(r, wait));
     }
   }
@@ -1711,30 +1798,53 @@ async function _helperAxDomOnce(domId, action, value, timeout) {
   }));
 }
 
-// JS that finds an element, and stamps it with a DOM id the helper can find in the AX
-// tree (WebKit exposes ids as AXDOMIdentifier). A unique existing id is reused; otherwise
-// a temporary one goes on, and _axUnstampJs puts the original back.
-function _axStampJs(findExpr, scroll = true) {
+// JS that finds an element and gives it a DOM id the helper can find in the accessibility tree
+// (WebKit exposes ids as AXDOMIdentifier). The helper looks through every Safari window and takes
+// the first element with that id, and pages share ids: "submit" or "search" may stand in the page
+// the user looks at as well. So the element carries an id nobody else has, until the first event
+// that reaches it: a listener on the window, which hears it before any handler on an element does,
+// puts its id back, and those see the id they know. window.__mcpAx keeps the element for what
+// follows the press.
+function _axStampJs(findExpr, scroll = true, id = "mcpax-0") {
   return `(function(){
     ${PAGE_FIELD_JS}
     var el = ${findExpr};
     if (!el || el.nodeType !== 1) return JSON.stringify({error: 'not found'});
     ${scroll ? "el.scrollIntoView({block:'center', behavior:'instant'});" : ""}
-    var id = el.id, tmp = false;
-    if (!id || document.querySelectorAll('#' + CSS.escape(id)).length !== 1) {
-      el.setAttribute('data-mcpax-prev-id', el.id || '');
-      id = 'mcpax-' + Math.random().toString(36).slice(2, 10);
-      el.id = id; tmp = true;
-    }
-    return JSON.stringify({id: id, tmp: tmp, tag: el.tagName,
+    if (window.__mcpAx) window.__mcpAx.back();
+    var own = el.getAttribute('id'), view = el.ownerDocument.defaultView || window;
+    var first = ['pointerdown', 'mousedown', 'focus', 'focusin', 'beforeinput', 'input', 'click'];
+    var heard = function(e) {
+      var t = e.target, path = e.composedPath ? e.composedPath() : [t];
+      if (path.indexOf(el) >= 0 || (t && t.nodeType === 1 && t.contains(el))) ax.back();
+    };
+    var ax = window.__mcpAx = {
+      el: el, id: '${id}',
+      on: function() { el.setAttribute('id', '${id}'); first.forEach(function(t) { view.addEventListener(t, heard, true); }); },
+      back: function() {
+        first.forEach(function(t) { view.removeEventListener(t, heard, true); });
+        if (el.getAttribute('id') !== '${id}') return;
+        if (own === null) el.removeAttribute('id'); else el.setAttribute('id', own);
+      }
+    };
+    ax.on();
+    return JSON.stringify({tag: el.tagName,
       text: (el.innerText || el.textContent || __mcpValue(el, el.value) || '').trim().substring(0, 50)});
   })()`;
 }
 
-function _axUnstampJs(id) {
-  return `(function(){var el=document.getElementById('${id}');if(!el)return;` +
-    `var p=el.getAttribute('data-mcpax-prev-id');el.removeAttribute('data-mcpax-prev-id');` +
-    `if(p)el.id=p;else el.removeAttribute('id');})()`;
+// Puts the id back where no event did: the press failed, or the page never heard of it. Nobody waits
+// for this. After a click that opened another page an answer can take many seconds, and the user's
+// tab would stay away all that time.
+function _axUnstamp(id) {
+  runJS(`(function(){var a=window.__mcpAx;if(a&&a.id==='${id}'){a.back();delete window.__mcpAx;}})()`).catch(() => {});
+}
+
+// The id comes from here and not from the page's reply: a page could name one of another window.
+async function _axStamp(findExpr, scroll = true) {
+  const id = `mcpax-${randomUUID().slice(0, 8)}`;
+  const raw = await runJS(_axStampJs(findExpr, scroll, id));
+  try { return { ...JSON.parse(raw), id }; } catch { throw new Error("Failed to locate element: " + raw); }
 }
 
 // ========== NATIVE FOCUS OPERATIONS VIA DAEMON ==========
@@ -1767,47 +1877,35 @@ function _helperGetFrontApp(timeout = 2000) {
   }));
 }
 
-// Get Safari window bounds, toolbar height, and window ID for coordinate calculation
-async function _getSafariWindowGeometry() {
-  // A locus-pinned native click measures the window the session's tab actually lives
-  // in — not the first window matching the profile name, which with several profile
-  // windows open produced coordinates for one window and a click in another.
-  if (_pinnedWindowOverride) {
-    const windowRef = _pinnedWindowOverride.winRef;
-    const boundsResult = await osascriptFast(
-      `tell application "Safari"\n  set b to bounds of ${windowRef}\n  set wid to id of ${windowRef}\n  return (item 1 of b as text) & "," & (item 2 of b as text) & "," & (item 3 of b as text) & "," & (item 4 of b as text) & "," & (wid as text)\nend tell`
-    );
-    const parts = boundsResult.split(",").map(s => Number(s.trim()));
-    if (parts.length === 5 && !parts.some(isNaN)) {
-      let toolbarHeight = 74;
-      try {
-        const chromeStr = await runJS(`(window.outerHeight - window.innerHeight) + ''`);
-        const chrome = Number(chromeStr);
-        if (Number.isFinite(chrome) && chrome >= 50 && chrome <= 200) toolbarHeight = chrome;
-      } catch (_e) { /* keep fallback */ }
-      return {
-        windowX: parts[0], windowY: parts[1], windowRight: parts[2], windowBottom: parts[3],
-        toolbarHeight, windowId: parts[4],
-      };
-    }
-    // fall through to the name-based path if the pinned window vanished mid-call
-  }
-  await refreshTargetWindow();
-  const windowRef = getTargetWindowRef();
-  // Get window bounds + window ID via the helper daemon. The daemon is TCC-granted
-  // under safari-helper's STABLE path, so this never falls back to osascript-under-claude
-  // — which re-prompts for Apple Events on every claude version bump (the binary lives in
-  // a version-numbered folder). The script returns a plain comma-joined string (not a list),
-  // which the daemon's stringValue handles fine. osascriptFast itself falls back to a fresh
-  // osascript subprocess only if the daemon is dead — a rare hiccup, not the steady state.
+// A window's bounds and id: [left, top, right, bottom, id].
+// Get them via the helper daemon. The daemon is TCC-granted
+// under safari-helper's STABLE path, so this never falls back to osascript-under-claude
+// — which re-prompts for Apple Events on every claude version bump (the binary lives in
+// a version-numbered folder). The script returns a plain comma-joined string (not a list),
+// which the daemon's stringValue handles fine. osascriptFast itself falls back to a fresh
+// osascript subprocess only if the daemon is dead — a rare hiccup, not the steady state.
+async function _windowBox(windowRef) {
   const boundsResult = await osascriptFast(
     `tell application "Safari"\n  set b to bounds of ${windowRef}\n  set wid to id of ${windowRef}\n  return (item 1 of b as text) & "," & (item 2 of b as text) & "," & (item 3 of b as text) & "," & (item 4 of b as text) & "," & (wid as text)\nend tell`
   );
-  // boundsResult = "x1, y1, x2, y2, windowId"
   const parts = boundsResult.split(",").map(s => Number(s.trim()));
   if (parts.length !== 5 || parts.some(isNaN)) {
     throw new Error("Failed to parse Safari window geometry: " + boundsResult);
   }
+  return parts;
+}
+
+// Get Safari window bounds, toolbar height, and window ID for coordinate calculation
+async function _getSafariWindowGeometry() {
+  // A fronted section measures the window the session's tab is on show in — not the first window
+  // matching the profile name, which with several profile windows open produced coordinates for
+  // one window and a click in another.
+  let windowRef = _fronted.getStore()?.winRef;
+  if (!windowRef) {
+    await refreshTargetWindow();
+    windowRef = getTargetWindowRef();
+  }
+  const parts = await _windowBox(windowRef);
   // Dynamic toolbar height: outerHeight - innerHeight gives total chrome above content
   // (title bar + URL bar + tab strip + optional bookmarks bar). Hardcoded 74 was wrong
   // for modern Safari (Sequoia+) where chrome is ~90px. Fall back to 74 if JS unreachable.
@@ -1845,59 +1943,173 @@ const NATIVE_TAB_SETTLE_MS = 120; // let the selected tab paint before the event
 // Re-entrancy: the guard sits on both the public native* fns (so coordinates are measured
 // against a fronted tab) and the low-level _helperNative* calls (so no caller can slip past
 // it). A multi-event op like replaceEditorContent — Cmd+A then Cmd+V — must not flip tabs
-// between keystrokes, so nested calls run inside the selection the outermost one took.
-let _tabFrontedDepth = 0;
+// between keystrokes, so nested calls run inside the section the outermost one opened.
+//
+// The section belongs to the one call that opened it, and holds what is known about its window:
+//   winRef, winId  the window the tab is on show in: geometry, captures and the checks use it
+//   marker         the marker that proved the tab there (the AppleScript way)
+//   notOnShow      asks whether the tab is still on show there (the extension's way)
+// It was a global once: a call of another session that ran at that moment counted as nested, and
+// its key went into a tab it did not own. Now such a call waits for its turn.
+const _fronted = new AsyncLocalStorage();
+const _tabTurn = oneAtATime();
+const TAB_TURN_MS = 15000;
 
-async function _withTargetTabFronted(fn) {
-  if (_tabFrontedDepth > 0) return await fn(); // already inside a fronted section
+// A call may wait here, for its turn or for the extension, and the person can pause the agents in the
+// meantime. A command of the extension is refused then (control.js). What a native tool does is none, so
+// it asks: this throws while they are paused. `acts: false` asks before the tool's own act has come.
+let _mayAct = async (_how) => {};
+export function setPauseCheck(check) { _mayAct = check; }
 
+// Runs `fn` with this session's tab on show, and gives the user's tab back. `prepare` runs once,
+// before anything changes on the screen, for what can be done to a page in the background. With
+// `switches: false` a tab behind another one stays there, and the error says so (`behind`).
+async function _withTargetTabFronted(fn, { prepare = async () => {}, switches = true } = {}) {
+  if (_fronted.getStore()) return await fn(); // already inside a fronted section
+  const done = await _tabTurn(TAB_TURN_MS);
+  try {
+    await _mayAct({ acts: false });
+    const { giveBack, ...section } = await _showSessionTab({ prepare, switches });
+    try {
+      await _mayAct();
+      return await _fronted.run(section, fn);
+    } finally {
+      await giveBack(); // always, even if the event threw, and never masking the real result
+    }
+  } finally {
+    done();
+  }
+}
+
+// Two ways prove which window and tab are this session's. On a page route the extension names them
+// (native-window.js), which needs no Safari setting. The marker is the other one: it works where
+// Safari lets AppleScript read it, without the extension too.
+const _windows = safariWindows({ apple: osascriptFast, profile: SAFARI_PROFILE || "", settleMs: NATIVE_TAB_SETTLE_MS });
+async function _showSessionTab(how) {
+  const { locate } = _pageRoute.getStore() || {};
+  if (!locate) return _showMarkedTab(how);
+  try {
+    const shown = await _windows.show(locate, how);
+    return {
+      winRef: _windows.ref(shown.id), winId: shown.id,
+      notOnShow: (how) => _windows.notOnShow(shown, locate, how), giveBack: shown.giveBack,
+    };
+  } catch (err) {
+    if (!err.unproven || await appleScriptJSAllowed() === false) throw err;
+    return _showMarkedTab(how).catch((other) => { throw other.unproven ? err : other; });
+  }
+}
+
+// The sites that the person keeps agents out of (blocked-hosts.js). A page that shows one inside itself says so through the
+// extension (_locateTab in index.js). Without it only the addresses are known that the page gives its frames.
+let _keptOut = () => [];
+export function setKeptOut(hosts) { _keptOut = hosts; }
+async function _nothingListedInside() {
+  const hosts = _keptOut();
+  if (!hosts.length) return;
+  const addresses = JSON.parse(await runJS(`JSON.stringify([].map.call(document.querySelectorAll("iframe,frame,embed,object"),` +
+    `function(f){return f.offsetWidth>1&&f.offsetHeight>1?f.src||f.data||"":""}))`));
+  const site = addresses.map((address) => blockedBy(address, hosts)).find(Boolean);
+  if (site) throw shownInside(site);
+}
+
+async function _showMarkedTab({ prepare, switches }) {
+  await _nothingListedInside();
   // Only a tab this session can prove is its own gets the event. Without that proof the event
   // would land in whatever tab is selected — the user's.
-  const { idx, win } = _st().hasOwnedTab ? await _resolveSessionTab() : { idx: _st().activeTabIndex, win: null };
+  const { idx, win, marker } = _st().hasOwnedTab ? await _resolveSessionTab() : { idx: _st().activeTabIndex, win: null };
   if (!idx && _st().hasOwnedTab) {
-    throw new Error("Tab tracking lost — refusing to act in the selected tab (native input, screenshot): it is the user's. Call safari_new_tab to reopen.");
+    throw unproven("Tab tracking lost — refusing to act in the selected tab (native input, screenshot): it is the user's. Call safari_new_tab to reopen.");
   }
-  if (!idx) return await fn(); // no owned tab — nothing to front
+  const asItIs = async () => { await prepare(); return { giveBack: async () => {} }; };
+  if (!idx) return asItIs(); // no owned tab — nothing to front
 
   // The window the marker was found in: one of the profile's windows, not always the first.
   const winRef = win || getTargetWindowRef();
-  let prev;
-  try {
-    prev = Number(
-      await osascriptFast(`tell application "Safari" to tell ${winRef} to return (index of current tab) as text`)
-    );
-  } catch (_e) {
-    // Can't read the selection — switching blind risks stranding the user on our tab.
-    // Deliver the event as-is rather than leave the selection somewhere they didn't put it.
-    return await fn();
+  const prev = Number(
+    await osascriptFast(`tell application "Safari" to tell ${winRef} to return (index of current tab) as text`).catch(() => NaN)
+  );
+  if (!Number.isFinite(prev)) {
+    // Can't read the selection: switching blind risks stranding the user on our tab, and as things
+    // are the event would reach the tab selected now. That is the user's, for a session with a tab.
+    if (win) throw unproven("Tab tracking lost — could not read which tab is selected in this session's window, so native input or a capture would reach the user's tab. Retry, or call safari_new_tab to reopen.");
+    return asItIs();
   }
 
-  if (!Number.isFinite(prev)) return await fn();
-
-  // Already selected? Then no switch and no restore — but still mark the section, so nested
-  // _helperNative* calls skip re-checking the selection on every keystroke.
-  const mustSwitch = prev !== idx;
+  const mustSwitch = prev !== idx; // already selected: no switch and no restore
+  if (mustSwitch && !switches) throw behind();
+  await prepare();
   if (mustSwitch) {
     await osascriptFast(`tell application "Safari" to tell ${winRef} to set current tab to tab ${idx}`);
     await new Promise((r) => setTimeout(r, NATIVE_TAB_SETTLE_MS));
   }
+  return {
+    ...(win ? { winRef, winId: Number(/\d+/.exec(winRef)[0]), marker } : {}),
+    giveBack: async () => {
+      if (mustSwitch) await osascriptFast(`tell application "Safari" to tell ${winRef} to set current tab to tab ${prev}`).catch(() => {});
+    },
+  };
+}
 
-  _tabFrontedDepth++;
-  // Geometry and the keyboard's front-window check measure that same window.
-  const prevOverride = _pinnedWindowOverride;
-  if (win) _pinnedWindowOverride = { winRef, winId: Number(/\d+/.exec(winRef)[0]), tabIndex: idx };
-  try {
-    return await fn();
-  } finally {
-    _pinnedWindowOverride = prevOverride;
-    _tabFrontedDepth--;
-    // Always hand the user's tab back — even if the event threw.
-    if (mustSwitch) {
-      try {
-        await osascriptFast(`tell application "Safari" to tell ${winRef} to set current tab to tab ${prev}`);
-      } catch (_e) { /* restore is best-effort; never mask the real result */ }
-    }
+// The window a fronted section proved the session's tab in, else the target window. Screenshots and
+// the PDF measure, resize and capture this one: every script resolves 'front window' again, and a
+// profile's target window is only the first of its windows.
+function _frontedWindowRef() {
+  return _fronted.getStore()?.winRef || getTargetWindowRef();
+}
+
+// The window this session's tab is in, for what needs no tab on show: its size. Proven in the same
+// two ways. A session that AppleScript alone serves has the target window, as it always had.
+async function _sessionWindowRef() {
+  const { locate } = _pageRoute.getStore() || {};
+  if (!locate) {
+    await refreshTargetWindow();
+    return getTargetWindowRef();
   }
+  try {
+    return _windows.ref((await _windows.find(locate)).window.id);
+  } catch (err) {
+    if (!err.unproven || await appleScriptJSAllowed() === false) throw err;
+    const { win } = _st().hasOwnedTab ? await _resolveSessionTab() : {};
+    if (!win) throw err;
+    return win;
+  }
+}
+
+function _notSent(why) {
+  return new Error(`${why}, so native input or a screen capture could reach the user's page — not sent. Use safari_click / safari_type_text / safari_press_key, which need no window in front, or call again later.`);
+}
+
+// A key event goes to Safari's FRONT window, whatever window id it names, and so does a click at a
+// screen point; a full-screen capture shows that window. Fronting our tab in its own window changes
+// none of that, and the user can bring another window forward, or pick another tab, while a step
+// runs. So one script right before asks Safari for both, and refuses what would reach the user's
+// page. Nothing is raised or activated to make it ours.
+async function _assertSessionTabInFront(windowId) {
+  const { winId = Number(windowId), marker, notOnShow } = _fronted.getStore() || {};
+  if (notOnShow) {
+    const why = await notOnShow({ front: true });
+    if (why) throw _notSent(why);
+    return;
+  }
+  if (!winId) return;
+  const front = await osascriptFast(`tell application "Safari"
+  set w to front window
+  ${marker ? `if (id of w) is ${winId} and (do JavaScript "${_markerCheckJS(marker)}" in current tab of w) is not "1" then return "tab"` : ""}
+  return (id of w) as text
+end tell`, { noFocusGuard: true }).catch(() => "");
+  let why;
+  if (front === "tab") why = "another tab is selected in this session's window";
+  else if (!Number(front)) why = marker && "could not check which Safari window is in front";
+  else if (Number(front) !== winId) why = `another Safari window (id ${front}) is in front of this session's (id ${winId})`;
+  if (why) throw _notSent(why);
+}
+
+// Input that names its window or its element needs the tab only to be selected in that window. The
+// marker way has no such check: the element's id is one no other page has (_axStamp).
+async function _assertSessionTabSelected() {
+  const why = await _fronted.getStore()?.notOnShow?.({ front: false });
+  if (why) throw _notSent(why);
 }
 
 // Atomic tab-identity guard, as a JS prefix. Belongs here and not at a call site: it is the
@@ -1939,12 +2151,62 @@ function _foreignTabError(where, cause) {
   );
 }
 
+// ========== PAGE ROUTE ==========
+// AppleScript's `do JavaScript` works only while Safari's "Allow JavaScript from Apple Events" is
+// on: a switch inside the hidden Developer settings, off on every new Mac. The tools of this file
+// that read or change a page all ran through it, so for a user who installed the extension and
+// nothing else 38 of them failed, with "Tab tracking lost". The extension runs the same scripts in
+// a tab it knows by its id and needs no such switch. index.js therefore runs such a tool inside
+// withPageRoute({ run }, tool): while it runs, runJS() and runJSLarge() hand every page script to
+// `run(script, viaAppleScript)`, which sends it to the extension and calls `viaAppleScript` only
+// when AppleScript is the right way (and the script surely did not run yet). The route belongs to
+// the one call: calls of other sessions, and the AppleScript way itself, run outside it.
+const _pageRoute = new AsyncLocalStorage();
+export function withPageRoute(route, tool) { return _pageRoute.run(route, tool); }
+// Run `fn` as if no route were set: the AppleScript way out of a route.
+function _offRoute(fn) { return _pageRoute.run(null, fn); }
+
+// Whether Safari lets AppleScript run page JavaScript at all. The answer is read from a script that
+// does nothing, by the error's number (8): its text is translated. Kept for a minute, so a user
+// who turns the setting on is believed on the next try. With no window open there is no answer.
+let _appleScriptJS = { allowed: null, at: 0 };
+export async function appleScriptJSAllowed({ fresh = false } = {}) {
+  if (EXTENSION_ONLY) return false; // asking Safari is what makes macOS ask the person
+  if (!fresh && _appleScriptJS.allowed !== null && Date.now() - _appleScriptJS.at < 60000) return _appleScriptJS.allowed;
+  // The question itself would open Safari. "is running" inside the script is no way around that:
+  // macOS 27 opened an app while it compiled a script that asked this first.
+  if (!(await isSafariRunning())) return null;
+  let allowed = null;
+  try {
+    await execFileAsync("osascript", ["-e", 'tell application "Safari" to do JavaScript "1" in document 1'], { timeout: 8000 });
+    allowed = true;
+  } catch (err) {
+    if (/\(8\)\s*$/.test(String(err?.stderr || err?.message || "").trim())) allowed = false;
+  }
+  _appleScriptJS = { allowed, at: Date.now() };
+  return allowed;
+}
+
+// `js`, a function that calls itself, made to ask the page's book of refs, and those of its frames,
+// about every ref it looks for (snapshot-refs.js says why). A script without a ref, or one that comes
+// here a second time on its way (the route below), stays as it is.
+function _askingForRefs(js) {
+  const refs = new Set(Array.from(js.matchAll(/(?:data-mcp-ref=\\?"|mcpFindRef\(')([\w-]{1,64})/g), (found) => found[1]));
+  if (!refs.size || js.includes("'__mcp_ref'")) return js;
+  const ask = `[document].concat(Array.from(document.querySelectorAll('iframe'),function(f){try{return f.contentDocument}catch(e){}})).forEach(function(d){` +
+    `${JSON.stringify([...refs])}.forEach(function(r){d&&d.dispatchEvent(new InputEvent('__mcp_ref',{data:r,cancelable:true}))})});`;
+  return js.replace(/^\s*\(function\s*\(\)\s*\{/, (start) => start + ask);
+}
+
 // Run JavaScript in Safari — fastest path, no focus stealing
 // Uses osascriptFast (persistent process, ~5ms) for short scripts,
 // falls back to osascript (~80ms) for long scripts that exceed stdin limits
 // An explicit `tabIndex` names a tab of `win` (`window id N`) when the caller proved it there,
 // else of the target window. `elsewhere`: see _resolveSessionTab.
 async function runJS(js, { tabIndex, win, timeout = 15000, elsewhere = null } = {}) {
+  js = _askingForRefs(js);
+  const route = tabIndex ? null : _pageRoute.getStore();
+  if (route) return route.run(js, () => _offRoute(() => runJS(js, { timeout, elsewhere })));
   await refreshTargetWindow();
   const escaped = js
     .replace(/^\s*\/\/[^\n]*$/gm, '')  // Strip // comment-only lines before flattening
@@ -2058,6 +2320,10 @@ async function runJS(js, { tabIndex, win, timeout = 15000, elsewhere = null } = 
 // Run large JavaScript via temp file — bypasses osascript arg length limit (~260KB)
 // Used for operations that embed file data (upload, paste image)
 async function runJSLarge(js, { tabIndex, timeout = 30000, elsewhere = null } = {}) {
+  js = _askingForRefs(js);
+  const route = tabIndex ? null : _pageRoute.getStore();
+  if (route) return route.run(js, () => _offRoute(() => runJSLarge(js, { timeout, elsewhere })));
+  needsMacPermission("Controlling Safari with AppleScript");
   await refreshTargetWindow();
   // Resolve tab the same way runJS does — verify cached index via URL
   let idx = tabIndex;
@@ -2128,6 +2394,9 @@ async function runJSLarge(js, { tabIndex, timeout = 30000, elsewhere = null } = 
 // Opt-in: agents whose intent is SHOWING a page (voice assistants, demos)
 // can ask navigation to bring the Safari window forward. Off by default —
 // the server's background-operation posture is unchanged.
+// It acts only on this way, without the extension: the extension opens a page
+// behind what the person looks at, whatever this says. safari_doctor tells
+// whoever turned it on.
 const RAISE_ON_NAVIGATE = process.env.SAFARI_MCP_RAISE_ON_NAVIGATE === "1";
 async function raiseWindowForShow() {
   if (!RAISE_ON_NAVIGATE) return;
@@ -2344,6 +2613,16 @@ function _injectHelpersAfterLoad(idx, win) {
     .catch((err) => console.error(`[Safari MCP] background helper injection skipped: ${err.message}`));
 }
 
+// In a page: what is to be told of a document without elements, or null. Safari shows a PDF in a document of its
+// own, which holds none of its words, only its style: this stands for them until pdf-text.js has read them. One that is
+// only data (XML, a picture in SVG) has its source.
+const _SHOWS_PDF = "[This tab shows a PDF, not a page, and its text cannot be read here. safari_screenshot with exact: true takes a picture of the part in view.]";
+const _PDF_HAS_NO_ELEMENTS = "[This tab shows a PDF, not a page with elements. safari_read_page gives its text, and safari_screenshot with exact: true takes a picture of the part in view.]";
+const _SHOWS_DATA = "[This is a file of data (XML), not a page with elements. safari_read_page gives its text.]";
+const _SHOWS_PICTURE = "[This tab shows a picture, not a page with elements. safari_screenshot takes it.]";
+const _SHOWS_NOTHING_YET = "[The page is still coming and has no content yet. Take the snapshot again in a moment.]";
+const _NO_ELEMENTS_JS = `(document.contentType==='application/pdf'?'${_SHOWS_PDF}':document.body||document.documentElement instanceof HTMLElement?null:new XMLSerializer().serializeToString(document))`;
+
 // Poll document.readyState from the Node side and return {title,url[,text]} once the
 // page settles. `do JavaScript` returns immediately and never awaits an async IIFE
 // (see _evaluateAsync), so any in-page `await` loop is fire-and-forget — page-load
@@ -2353,7 +2632,7 @@ function _injectHelpersAfterLoad(idx, win) {
 // and the window's fingerprint stands in for the marker for one poll at most.
 async function _pollReadyAndRead(tab, { maxLength } = {}) {
   const readExpr = maxLength != null
-    ? `JSON.stringify({title:document.title,url:location.href,text:document.body?document.body.innerText.substring(0,${Number(maxLength)}):''})`
+    ? `JSON.stringify({title:document.title,url:location.href,text:(${_NO_ELEMENTS_JS}||(document.body?document.body.innerText:'')).substring(0,${Number(maxLength)})})`
     : `JSON.stringify({title:document.title,url:location.href})`;
   let result = '{}';
   for (let poll = 0; poll < 60; poll++) {
@@ -2415,6 +2694,9 @@ export async function reload(hardReload = false) {
 
 // ========== PAGE INFO ==========
 
+/** A part of the file that the tab shows, for the text of a PDF. The page that is there has to be `url`. */
+export const fileInTab = (url, from) => _evaluateAsync(askForFile(url, from));
+
 export async function readPage({ selector, maxLength = 50000 } = {}) {
   if (selector) {
     const sel = escJsSingleQuote(selector);
@@ -2440,8 +2722,9 @@ export async function readPage({ selector, maxLength = 50000 } = {}) {
   const readOnce = () => runJS(
     `(function(){
       var max=${Number(maxLength)};
-      var t=document.body.innerText||'';
-      if(t.replace(/\\s/g,'').length<20){
+      var whole=${_NO_ELEMENTS_JS};
+      var t=whole||(document.body?document.body.innerText:'')||'';
+      if(!whole&&document.body&&t.replace(/\\s/g,'').length<20){
         var parts=[];
         var w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,null);
         var n;
@@ -2468,15 +2751,19 @@ export async function readPage({ selector, maxLength = 50000 } = {}) {
 }
 
 export async function getPageSource({ maxLength = 200000 } = {}) {
-  return redactMarkupFieldValues(await runJS(`document.documentElement.outerHTML.substring(0,${Number(maxLength)})`));
+  // Without the agent's own pointer (extension/presence.js), which is not part of the page.
+  return redactMarkupFieldValues(await runJS(
+    `document.documentElement.outerHTML.replace(/<safari-mcp-pointer[^>]*><\\/safari-mcp-pointer>/g,"").substring(0,${Number(maxLength)})`
+  ));
 }
 
 // ========== CLICK ==========
 
 // Inject click helpers ONCE per page (cached on window.__mcp)
-// Includes: mcpClick (full event sequence), mcpReactClick (React Fiber), mcpFindText (fast TreeWalker)
-// Loaded from mcp-helpers.js at startup — enables syntax highlighting, linting, and easier maintenance
-const INJECT_MCP_HELPERS = readFileSync(join(__dirname, 'mcp-helpers.js'), 'utf8');
+// Includes: mcpClick (full event sequence), mcpFindText (fast TreeWalker)
+// Loaded from mcp-helpers.js at startup — enables syntax highlighting, linting, and easier maintenance.
+// Which element is meant, the extension's hand says for both ways.
+const INJECT_MCP_HELPERS = readFileSync(join(__dirname, 'extension/hand.js'), 'utf8') + readFileSync(join(__dirname, 'src/mcp-helpers.js'), 'utf8');
 // The version the file sets on window.__mcpVersion. ensureHelpers compares it, so a tab
 // that still holds an older copy (injected before an upgrade) gets the current one.
 export const MCP_HELPERS_VERSION = Number((INJECT_MCP_HELPERS.match(/window\.__mcpVersion !== (\d+)\)/) || [])[1]) || 0;
@@ -2496,6 +2783,8 @@ const _HELPERS_ESCAPED = INJECT_MCP_HELPERS
 // Fast helper injection — uses precomputed escaped string + daemon directly
 // Skips runJS overhead (escaping, tab resolution) since we already have the escaped string
 async function _injectHelpersfast() {
+  const route = _pageRoute.getStore();
+  if (route) return route.run(INJECT_MCP_HELPERS, () => _offRoute(_injectHelpersfast));
   await refreshTargetWindow();
   let idx = _st().activeTabIndex;
   let win = null;
@@ -2527,27 +2816,34 @@ let _helpersInjectedAt = 0;
 const HELPERS_CACHE_MS = 10000; // Re-verify every 10s max
 
 async function ensureHelpers() {
-  // Skip check if we recently verified helpers on the same URL
+  // Skip check if we recently verified helpers on the same URL. Not on a page route: the cache says
+  // that AppleScript put them in the page, and the extension may run its scripts in a world of its
+  // own, where a page's globals are not seen. There the check itself is the cheap part.
+  const routed = Boolean(_pageRoute.getStore());
   const now = Date.now();
-  if (_st().activeTabURL && _helpersInjectedForUrl === _st().activeTabURL && (now - _helpersInjectedAt) < HELPERS_CACHE_MS) return;
+  if (!routed && _st().activeTabURL && _helpersInjectedForUrl === _st().activeTabURL && (now - _helpersInjectedAt) < HELPERS_CACHE_MS) return;
 
+  // A refusal over the tab itself goes to the caller in its own words, and this page is asked nothing
+  // more. Any other failure means that the helpers are not there yet, or cannot be put there.
+  const orElse = (then) => (err) => {
+    if (String(err.message).includes("Tab safety:")) throw err;
+    return then(err);
+  };
   // Check that helpers are present and current: functions alone would keep an older copy
   // (for example the one that clicked twice, #208) alive in a tab opened before an upgrade.
-  const check = await runJS(`(window.__mcpVersion===${MCP_HELPERS_VERSION}&&typeof mcpClickWithReact==='function'&&typeof mcpFindText==='function'&&typeof mcpReactSelectSet==='function')?'ok':'missing'`).catch(() => 'missing');
+  const check = await runJS(`(window.__mcpVersion===${MCP_HELPERS_VERSION}&&typeof mcpClick==='function'&&typeof mcpFindText==='function'&&typeof mcpReactSelectSet==='function')?'ok':'missing'`).catch(orElse(() => 'missing'));
   if (check === 'ok') {
-    _helpersInjectedForUrl = _st().activeTabURL;
-    _helpersInjectedAt = now;
+    if (!routed) { _helpersInjectedForUrl = _st().activeTabURL; _helpersInjectedAt = now; }
     return;
   }
   // Reset version to force re-injection
-  await runJS("window.__mcpVersion=0").catch(() => {});
+  await runJS("window.__mcpVersion=0").catch(orElse(() => {}));
   // Use precomputed escaped string + osascriptFast directly (~5ms vs ~80ms subprocess)
-  const result = await _injectHelpersfast().catch(err => 'INJECT_ERR:' + err.message);
+  const result = await _injectHelpersfast().catch(orElse((err) => 'INJECT_ERR:' + err.message));
   if (typeof result === 'string' && result.startsWith('INJECT_ERR:')) {
     throw new Error('ensureHelpers failed: ' + result);
   }
-  _helpersInjectedForUrl = _st().activeTabURL;
-  _helpersInjectedAt = now;
+  if (!routed) { _helpersInjectedForUrl = _st().activeTabURL; _helpersInjectedAt = now; }
 }
 
 // Try tiny click first (~200B). If helpers missing, inject once and retry.
@@ -2580,20 +2876,16 @@ export async function click({ selector, text, x, y, ref }) {
   // the click's own handlers — there is no window for ambient ad/lazy-load noise. Catches
   // DOM add/remove, class/attribute/text mutations, navigation, and focus changes.
   const FP = `(location.href+'|'+document.querySelectorAll('*').length+'|'+document.documentElement.innerHTML.length+'|'+(document.activeElement?(document.activeElement.tagName+'#'+(document.activeElement.id||'')):''))`;
-  // Mirrors mcpClickWithReact (resolve → React-fiber click → synthetic fallback) but also
-  // reports reactFired and whether the page observably changed — so click() can detect a
-  // synthetic click that was silently ignored (isTrusted-gated handlers) and escalate.
+  const at = ref || selector || text ? "" : `,[${Number(x)},${Number(y)}]`;
   const coreJS = (finderExpr, notFound) =>
     `(function(){var el=${finderExpr};if(!el)return JSON.stringify({err:${JSON.stringify(notFound)}});${selectGuard}` +
-    `var target=mcpResolveTarget(el)||el;var before=${FP};` +
-    `var reactFired=false;try{reactFired=mcpReactClick(target);}catch(e){}` +
-    `var anchor=target&&target.closest?target.closest('a[href]'):null;` +
-    `if(!reactFired||anchor)mcpClick(target);` +
-    `return JSON.stringify({tag:target.tagName,text:((target.innerText||target.textContent)||'').trim().substring(0,50),reactFired:!!reactFired,changed:before!==(${FP}),fp:before});})()`;
+    `var target=mcpResolveTarget(el)||el;var text=mcpNormalizeText(target.innerText||target.textContent).substring(0,50);var before=${FP};` +
+    `if(!mcpClick(target${at}))return JSON.stringify({err:target.disabled||target.getAttribute('aria-disabled')==='true'?'Element is DISABLED \u2014 cannot click':'Element not visible, or it lets no press reach it'});` +
+    `return JSON.stringify({tag:target.tagName,text:text,changed:before!==(${FP}),fp:before});})()`;
 
   let result;
   if (ref) {
-    result = await clickWithRetry(coreJS(`mcpFindRef('${ref}')`, `Element not found: ref=${ref}`));
+    result = await clickWithRetry(coreJS(`mcpFindRef('${escJsSingleQuote(ref)}')`, `Element not found: ref=${ref}`));
   } else if (selector) {
     const sel = escJsSingleQuote(selector);
     result = await clickWithRetry(coreJS(`mcpQuerySelectorDeep('${sel}')`, `Element not found: ${selector}`));
@@ -2617,90 +2909,103 @@ export async function click({ selector, text, x, y, ref }) {
   if (info.err) return info.err;
   const label = info.tag + (info.text ? ` "${info.text}"` : '');
 
-  // A React handler fired, or the page observably changed → the click landed.
-  if (info.reactFired || info.changed) return 'Clicked: ' + label;
+  if (info.changed) return 'Clicked: ' + label;
 
-  // No React handler and no synchronous effect. Give an async handler a brief moment,
-  // then re-check before deciding the click was truly ignored.
+  // Nothing yet. An async handler gets a brief moment before the answer says so.
   await new Promise(r => setTimeout(r, 320));
   const afterFp = await runJS(FP).catch(() => null);
   if (afterFp != null && afterFp !== info.fp) return 'Clicked: ' + label;
 
-  // Synthetic events were ignored — the handler gates on event.isTrusted (Clutch, G2,
-  // Cloudflare-class sites). Escalate to a real OS-level CGEvent click (isTrusted:true).
-  // If a handler genuinely has no observable effect (pure analytics, slow >320ms async),
-  // this re-fires it once via the native click — an accepted, low-cost trade-off.
-  try {
-    await nativeClick({ selector, text, x, y, ref });
-    return 'Clicked (native fallback — synthetic click had no effect): ' + label;
-  } catch (e) {
-    return 'Clicked: ' + label + ' — ⚠️ synthetic click produced no detectable effect and the native fallback is unavailable (' + ((e && e.message) || e) + '). Retry with safari_native_click.';
-  }
+  // Some sites take nothing but a person's press (Clutch, G2, Cloudflare-class ones), and this went on to
+  // press once more, with the mouse, when nothing had changed by now. An order that is a second on its way
+  // to the shop looks the same, and it was sent twice. Which of the two it is, the caller can see.
+  return 'Clicked: ' + label + '\nNothing on the page has changed so far. The page may still be at work: look at it before you click again. ' +
+    'A site that takes only a real press needs safari_native_click';
+}
+
+// The page's hand does these as it does them for the extension: gesture in extension/hand.js.
+async function _gesture(what, selector, x, y) {
+  await ensureHelpers();
+  const where = selector ? `selector:'${escJsSingleQuote(selector)}',frames:true` : `x:${Number(x)},y:${Number(y)}`;
+  const result = await runJS(`(function(){return mcpHand({do:'${what}',${where}}).result;})()`);
+  return result === "Element not found" ? `Element not found: ${selector}` : result;
 }
 
 export async function doubleClick({ selector, x, y, ref }) {
   if (ref) selector = refSelector(ref);
-  if (selector) {
-    const sel = escJsSingleQuote(selector);
-    return runJS(
-      `(function(){var el=document.querySelector('${sel}');if(!el)return 'Element not found: ${sel}';el.scrollIntoView({block:'center'});el.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true}));return 'Double-clicked: '+el.tagName;})()`
-    );
-  }
-  if (x !== undefined && y !== undefined) {
-    return runJS(
-      `(function(){var el=document.elementFromPoint(${Number(x)},${Number(y)});if(!el)return 'No element at (${x},${y})';el.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true}));return 'Double-clicked: '+el.tagName+' at (${x},${y})';})()`
-    );
-  }
-  throw new Error("doubleClick requires selector or x/y coordinates");
+  if (!selector && (x === undefined || y === undefined)) throw new Error("doubleClick requires selector or x/y coordinates");
+  return _gesture("double_click", selector, x, y);
 }
 
 export async function rightClick({ selector, x, y }) {
-  if (selector) {
-    const sel = escJsSingleQuote(selector);
-    return runJS(
-      `(function(){var el=document.querySelector('${sel}');if(!el)return 'Element not found: ${sel}';el.scrollIntoView({block:'center'});el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}));return 'Right-clicked: '+el.tagName;})()`
-    );
-  }
-  if (x !== undefined && y !== undefined) {
-    return runJS(
-      `(function(){var el=document.elementFromPoint(${Number(x)},${Number(y)});if(!el)return 'No element at (${x},${y})';el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}));return 'Right-clicked: '+el.tagName+' at (${x},${y})';})()`
-    );
-  }
-  throw new Error("rightClick requires selector or x/y coordinates");
+  if (!selector && (x === undefined || y === undefined)) throw new Error("rightClick requires selector or x/y coordinates");
+  return _gesture("right_click", selector, x, y);
 }
 
 // ========== NATIVE CLICK (accessibility press — produces isTrusted: true) ==========
 // Unlike JS clicks (dispatchEvent/element.click), this is a click WebKit itself performs:
-// mousedown/mouseup/click arrive with isTrusted:true, so isTrusted-gated handlers (WAFs,
-// Google's editors, G2, Cloudflare) accept it. It goes through the accessibility tree,
-// not the mouse: Safari is never activated, no window is raised and the cursor stays put.
+// mousedown/mouseup/click arrive with isTrusted:true, for handlers that take nothing else.
+// It goes through the accessibility tree, not the mouse: Safari is never activated, no
+// window is raised and the cursor stays put. That tree holds only the tab on show in each
+// window, so the person sees this one in its window for a moment (_withTargetTabFronted).
 // (The CGEvent click it replaces only landed when Safari was frontmost, so it activated
 // Safari and moved the cursor — stealing the user's focus on every call.)
 
 export async function nativeClick(args) {
-  // Locked: refuse before anything else runs. Fronting the tab and finding the element are
-  // changes the user would see, made for an input that cannot arrive (see SCREEN LOCK GATE).
-  await assertScreenUnlocked();
-  // Helpers are only needed to LOCATE an element (ref/selector/text). With explicit
-  // x/y there is nothing to look up, and demanding injection anyway made native_click
-  // unusable on exactly the pages that need it: business.facebook.com stalls injection,
-  // so ensureHelpers threw INJECT_ERR and the OS-level click — the one thing React's
-  // isTrusted-gated handlers do accept — never got to fire.
-  const needsLookup = !!(args?.ref || args?.selector || args?.text);
-  if (needsLookup) await ensureHelpers();
-  // When the extension told us exactly which window+tab holds this session's page,
-  // pin everything to it. Otherwise fall back to the profile-name lookup — which
-  // picks the FIRST matching window and silently misses when the profile has several.
-  if (args?.locus) {
-    const pinned = await _pinWindowFromLocus(args.locus);
-    if (pinned) {
-      const out = await _withPinnedTabFronted(pinned, () => _nativeClickImpl(args));
-      return `${out} [pinned win ${pinned.winId} tab ${pinned.tabIndex}]`;
+  return _saying("Nothing was clicked", async () => {
+    // Locked: refuse before anything else runs. Fronting the tab and finding the element are
+    // changes the user would see, made for an input that cannot arrive (see SCREEN LOCK GATE).
+    await assertScreenUnlocked();
+    // Helpers are only needed to LOCATE an element (ref/selector/text). With explicit
+    // x/y there is nothing to look up, and demanding injection anyway made native_click
+    // unusable on exactly the pages that need it: business.facebook.com stalls injection,
+    // so ensureHelpers threw INJECT_ERR and the OS-level click — the one thing React's
+    // isTrusted-gated handlers do accept — never got to fire.
+    const needsLookup = !!(args?.ref || args?.selector || args?.text);
+    if (needsLookup) await ensureHelpers();
+    // The event is routed to the window's SELECTED tab, so ours has to be it. See _withTargetTabFronted.
+    let theirs; // what the person had copied, while the page's own Copy button is pressed
+    try {
+      return await _withTargetTabFronted(async () => {
+        await theirs?.watch();
+        const clicked = await _nativeClickImpl(args);
+        return theirs ? `${clicked}\n${await _whatCame(theirs, "click", 2000)}` : clicked;
+      }, { prepare: async () => {
+        await _assertOnPage(args);
+        if (args.copies) theirs = await _holdTheirs();
+      } });
+    } finally {
+      await theirs?.giveBack().finally(_releaseClipboardLock);
     }
-    return `${await _withTargetTabFronted(() => _nativeClickImpl(args))} [locus unmatched: win ${args.locus.windowId} tab ${args.locus.index}]`;
+  });
+}
+
+// Runs a native tool so that its error says whether anything happened (native-window.js).
+async function _saying(nothing, run) {
+  try { return await run(); } catch (err) { throw sayWhatHappened(nothing, err); }
+}
+
+// How the page finds what a native tool was asked to act on, and its name in a message.
+function _nativeTarget({ ref, selector, text, x, y } = {}) {
+  if (ref) return { find: `mcpFindRef('${escJsSingleQuote(ref)}')`, what: `ref=${ref}` };
+  if (selector) return { find: `document.querySelector('${escJsSingleQuote(selector)}')`, what: selector };
+  if (text) {
+    const t = escJsSingleQuote(text);
+    return { find: `(mcpFindText('${t}', true) || mcpFindText('${t}', false))`, what: `text "${text}"` };
   }
-  // The event is routed to the window's SELECTED tab, so ours has to be it. See _withTargetTabFronted.
-  return await _withTargetTabFronted(() => _nativeClickImpl(args));
+  if (x !== undefined && y !== undefined) {
+    return { find: `document.elementFromPoint(${Number(x)}, ${Number(y)})`, what: `point (${x},${y})`, point: true };
+  }
+  throw new Error("it needs a selector, text, ref, or x/y coordinates");
+}
+
+// An element that is not there is said while the user's tab is still in place. A point is looked up
+// once the tab is on show: only then does it have the layout the caller means.
+async function _assertOnPage(args) {
+  const { find, what, point } = _nativeTarget(args);
+  if (!point && await runJS(`(function(){return ${find}?'there':'missing'})()`) === "missing") {
+    throw new Error(`Element not found: ${what}`);
+  }
 }
 
 // Translate an extension locus ({windowId (extension-side), index, url, title}) into an
@@ -2781,150 +3086,73 @@ function _locusWindows(locate) {
     .then((pinned) => (pinned ? [pinned.winRef] : []), () => []));
 }
 
-// Like _withTargetTabFronted, but for an explicit window+tab. Selects the session's tab
-// in ITS OWN window (not whichever window matched the profile name first), runs fn, and
-// restores the previous selection.
-async function _withPinnedTabFronted(pinned, fn) {
-  const { winRef, tabIndex } = pinned;
-  let prev = null;
-  try {
-    prev = Number(await osascriptFast(`tell application "Safari" to tell ${winRef} to return (index of current tab) as text`));
-  } catch (_e) { /* window may refuse — run anyway; the click itself will fail loudly */ }
-  const mustSwitch = Number.isFinite(prev) && prev !== tabIndex;
-  if (mustSwitch) {
-    await osascriptFast(`tell application "Safari" to tell ${winRef} to set current tab to tab ${tabIndex}`);
-    await new Promise((r) => setTimeout(r, NATIVE_TAB_SETTLE_MS));
-  }
-  // No window raise and no Safari activation: the accessibility press reaches the selected
-  // tab of a background window. (The CGEvent click needed both, which stole the user's
-  // focus on every pinned click.) _getSafariWindowGeometry still resolves the pinned
-  // window for the callers that measure geometry (hover, keyboard).
-  const prevOverride = _pinnedWindowOverride;
-  _pinnedWindowOverride = pinned;
-  try {
-    return await fn();
-  } finally {
-    _pinnedWindowOverride = prevOverride;
-    if (mustSwitch) {
-      try { await osascriptFast(`tell application "Safari" to tell ${winRef} to set current tab to tab ${prev}`); }
-      catch (_e) { /* restore is best-effort */ }
-    }
-  }
-}
-let _pinnedWindowOverride = null;
-
 async function _nativeClickImpl({ selector, text, x, y, ref, doubleClick = false }) {
-  let findExpr, what;
-  if (ref) {
-    findExpr = `mcpFindRef('${escJsSingleQuote(ref)}')`; what = `ref=${ref}`;
-  } else if (selector) {
-    findExpr = `document.querySelector('${escJsSingleQuote(selector)}')`; what = selector;
-  } else if (text) {
-    const t = escJsSingleQuote(text);
-    findExpr = `(mcpFindText('${t}', true) || mcpFindText('${t}', false))`; what = `text "${text}"`;
-  } else if (x !== undefined && y !== undefined) {
-    findExpr = `document.elementFromPoint(${Number(x)}, ${Number(y)})`; what = `point (${x},${y})`;
-  } else {
-    throw new Error("nativeClick requires selector, text, ref, or x/y coordinates");
-  }
+  const { find, what, point } = _nativeTarget({ selector, text, x, y, ref });
   // A point is already in view — scrolling would move the element out from under it.
-  const raw = await runJS(_axStampJs(findExpr, x === undefined || !!(ref || selector || text)));
-  let target;
-  try { target = JSON.parse(raw); } catch { throw new Error("Failed to locate element: " + raw); }
+  const target = await _axStamp(find, !point);
   if (target.error) throw new Error(`Element not found: ${what}`);
 
-  let how;
+  let how, clicked = false;
   try {
     how = await _helperAxDom(target.id, "press");
+    clicked = true;
     if (doubleClick) {
       // AX has no double press: two trusted clicks, then the dblclick event itself
       // (synthetic — WebKit offers no trusted way to produce one without the mouse).
+      const again = await runJS("(function(){var a=window.__mcpAx;if(!a||!a.el.isConnected)return 'gone';a.on();return 'here';})()");
+      if (again !== "here") throw new Error("the first click took the element off the page");
       await _helperAxDom(target.id, "press");
-      await runJS(`(function(){var el=document.getElementById('${target.id}');` +
-        `if(el)el.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,detail:2}));})()`);
+      await runJS("(function(){var a=window.__mcpAx;if(a)a.el.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,detail:2}));})()");
     }
+  } catch (err) {
+    if (!clicked) throw err;
+    throw Object.assign(new Error(`One click reached ${target.tag}, and the double click was not completed: ${err.message}. Look at the page before you repeat it.`, { cause: err }), { told: true });
   } finally {
-    if (target.tmp) await runJS(_axUnstampJs(target.id)).catch(() => {});
+    _axUnstamp(target.id);
   }
   const clickType = doubleClick ? 'Native double-clicked' : 'Native clicked';
   const label = target.tag + (target.text ? ` "${target.text}"` : '');
-  return `${clickType}: ${label} (${how}; Safari stayed in the background)`;
+  return `${clickType}: ${label} (${how})`;
 }
 
 // ========== NATIVE HOVER (OS-level CGEvent mouse move — triggers real :hover and mouseenter) ==========
 // JS-dispatched mouseenter events work for most React components, but some UIs
 // (Discord sidebar, virtualized CSS :hover tooltips, custom portal-rendered
 // tooltips) only respond to a real OS-level cursor position. This function
-// moves the physical cursor to the target, dwells for tooltips to render,
-// then optionally restores the cursor to its original position.
+// tells Safari's process alone that the mouse is over the target, dwells for
+// tooltips to render, and then, if asked, that it is back where it really is.
+// The person's cursor does not move for it.
 export async function nativeHover(args) {
-  await assertScreenUnlocked();
-  await ensureHelpers();
-  return await _withTargetTabFronted(() => _nativeHoverImpl(args));
+  return _saying("Nothing was hovered", async () => {
+    await assertScreenUnlocked();
+    if (args?.ref || args?.selector || args?.text) await ensureHelpers();
+    return await _withTargetTabFronted(() => _nativeHoverImpl(args), { prepare: () => _assertOnPage(args) });
+  });
 }
 
 async function _nativeHoverImpl({ selector, text, x, y, ref, dwellMs = 500, restoreMouse = true }) {
-
   // Step 1: Get element's viewport coordinates via JavaScript
-  let viewportCoords;
-  if (ref || selector || text) {
-    let jsExpr;
-    if (ref) {
-      jsExpr = `(function(){
-        var el = mcpFindRef('${ref}');
-        if (!el) return JSON.stringify({error: 'Element not found: ref=${ref}'});
-        el.scrollIntoView({block:'center', behavior:'instant'});
-        var rect = el.getBoundingClientRect();
-        return JSON.stringify({
-          x: Math.round(rect.left + rect.width / 2),
-          y: Math.round(rect.top + rect.height / 2),
-          tag: el.tagName,
-          text: (el.innerText || el.textContent || '').trim().substring(0, 50)
-        });
-      })()`;
-    } else if (selector) {
-      const sel = escJsSingleQuote(selector);
-      jsExpr = `(function(){
-        var el = document.querySelector('${sel}');
-        if (!el) return JSON.stringify({error: 'Element not found: ${sel}'});
-        el.scrollIntoView({block:'center', behavior:'instant'});
-        var rect = el.getBoundingClientRect();
-        return JSON.stringify({
-          x: Math.round(rect.left + rect.width / 2),
-          y: Math.round(rect.top + rect.height / 2),
-          tag: el.tagName,
-          text: (el.innerText || el.textContent || '').trim().substring(0, 50)
-        });
-      })()`;
-    } else {
-      const safeText = escJsSingleQuote(text);
-      jsExpr = `(function(){
-        var el = mcpFindText('${safeText}', true) || mcpFindText('${safeText}', false);
-        if (!el) return JSON.stringify({error: 'Element not found with text: ${safeText}'});
-        el.scrollIntoView({block:'center', behavior:'instant'});
-        var rect = el.getBoundingClientRect();
-        return JSON.stringify({
-          x: Math.round(rect.left + rect.width / 2),
-          y: Math.round(rect.top + rect.height / 2),
-          tag: el.tagName,
-          text: (el.innerText || el.textContent || '').trim().substring(0, 50)
-        });
-      })()`;
-    }
-
-    const result = await runJS(jsExpr);
+  const { find, what, point } = _nativeTarget({ selector, text, x, y, ref });
+  let viewportCoords = { x: Number(x), y: Number(y), tag: 'point', text: '' };
+  if (!point) {
+    const result = await runJS(`(function(){
+      var el = ${find};
+      if (!el) return JSON.stringify({error: 'not found'});
+      el.scrollIntoView({block:'center', behavior:'instant'});
+      var rect = el.getBoundingClientRect();
+      return JSON.stringify({
+        x: Math.round(rect.left + rect.width / 2),
+        y: Math.round(rect.top + rect.height / 2),
+        tag: el.tagName,
+        text: (el.innerText || el.textContent || '').trim().substring(0, 50)
+      });
+    })()`);
     try {
       viewportCoords = JSON.parse(result);
     } catch {
       throw new Error("Failed to get element coordinates: " + result);
     }
-    if (viewportCoords.error) {
-      throw new Error(viewportCoords.error);
-    }
-  } else if (x !== undefined && y !== undefined) {
-    viewportCoords = { x: Number(x), y: Number(y), tag: 'point', text: '' };
-  } else {
-    throw new Error("nativeHover requires selector, text, ref, or x/y coordinates");
+    if (viewportCoords.error) throw new Error(`Element not found: ${what}`);
   }
 
   const geo = await _getSafariWindowGeometry();
@@ -2932,10 +3160,11 @@ async function _nativeHoverImpl({ selector, text, x, y, ref, dwellMs = 500, rest
   const screenY = geo.windowY + geo.toolbarHeight + viewportCoords.y;
 
   if (!geo.windowId) throw new Error("Cannot native-hover without Safari window ID — would move mouse and steal focus");
+  await _assertSessionTabSelected();
   await _helperNativeHover(screenX, screenY, geo.windowId, dwellMs, restoreMouse);
 
   const label = viewportCoords.tag + (viewportCoords.text ? ` "${viewportCoords.text}"` : '');
-  return `Native hovered: ${label} at screen (${screenX},${screenY}) for ${dwellMs}ms${restoreMouse ? ' (mouse restored)' : ''}`;
+  return `Native hovered: ${label} at screen (${screenX},${screenY}) for ${dwellMs}ms${restoreMouse ? ', then it ended' : ''}`;
 }
 
 // ========== FORM INPUT ==========
@@ -2952,7 +3181,9 @@ export async function fill({ selector, value, ref }) {
   // silent catch made the whole strategy vanish without a trace.
   const lexVal = JSON.stringify(String(value)).slice(1, -1).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
   const result = await runJS(
-    `(function(){${PAGE_FIELD_JS}try{var el=document.querySelector('${sel}');if(!el){var q=function(r){var a=r.querySelectorAll('*');for(var i=0;i<a.length;i++){if(a[i].shadowRoot){el=a[i].shadowRoot.querySelector('${sel}');if(el)return el;el=q(a[i].shadowRoot);if(el)return el;}}return null;};el=q(document);}if(!el)return 'Element not found: ${sel}';el.focus();if(el.isContentEditable||el.getAttribute('contenteditable')==='true'){` +
+    `(function(){${PAGE_FIELD_JS}try{var el=document.querySelector('${sel}');if(!el){var q=function(r){var a=r.querySelectorAll('*');for(var i=0;i<a.length;i++){if(a[i].shadowRoot){el=a[i].shadowRoot.querySelector('${sel}');if(el)return el;el=q(a[i].shadowRoot);if(el)return el;}}return null;};el=q(document);}if(!el)return 'Element not found: ${sel}';` +
+    `if(el.tagName!=='SELECT'&&(el.readOnly||el.matches(':disabled')||/^(?:checkbox|radio|date|time|datetime-local|number|range|color)$/.test(el.type)))return '__BY_HAND__';` +
+    `el.focus();if(el.isContentEditable||el.getAttribute('contenteditable')==='true'){` +
     // Quill editor detection (LinkedIn share composer in 2026 — they migrated from
     // ProseMirror, Slack message editor, many enterprise apps). The Quill instance is
     // attached to `.ql-container.__quill` (v2) or accessible via React Fiber's
@@ -3071,6 +3302,12 @@ export async function fill({ selector, value, ref }) {
     `return 'Filled: '+__mcpValue(el,actual).substring(0,50);}catch(e){return 'ERR: '+e.message;}})()`
   );
 
+  // A box, a date, an amount, a colour, or a field that the page keeps locked: by the rules of extension/hand.js.
+  if (result === "__BY_HAND__") {
+    await ensureHelpers();
+    return runJS(`mcpHand({do:'fill',selector:'${sel}',value:'${val}'}).result`);
+  }
+
   // ProseMirror editor with no view access: use char-by-char with beforeinput events
   if (result === "__PM_CHARBYCHAR__") {
     const rawValue = value;
@@ -3176,6 +3413,9 @@ export async function fill({ selector, value, ref }) {
       await _nativeTypeViaClipboard(value);
       return `Filled (native paste fallback after value-mismatch, ${value.length} chars)`;
     } catch (e) {
+      if (/^CLIPBOARD_KEPT/.test(e.message)) {
+        return _lockedPasteResult(await runJS(lockedEditorPasteScript(selector, value)), result, NOT_PUT_BACK);
+      }
       return `${result} (native paste fallback failed: ${e.message})`;
     }
   }
@@ -3201,6 +3441,9 @@ export async function fill({ selector, value, ref }) {
       await _nativeTypeViaClipboard(value);
       return `Filled CE (native paste in dialog, ${value.length} chars)`;
     } catch (e) {
+      if (/^CLIPBOARD_KEPT/.test(e.message)) {
+        return _lockedPasteResult(await runJS(lockedEditorPasteScript(selector, value)), "ERR native paste in dialog", NOT_PUT_BACK);
+      }
       return `ERR native paste in dialog: ${e.message}`;
     }
   }
@@ -3208,8 +3451,9 @@ export async function fill({ selector, value, ref }) {
   return result;
 }
 
-// Locked-screen stand-in for the native Cmd+V of a fill: the screen takes no keystrokes,
-// but the browser's own editing commands still run. Select the field's content and replace
+// Stand-in for the native Cmd+V of a fill where there can be none: a locked screen takes no
+// keystrokes, and the clipboard may hold something that could not be put back (clipboard.js).
+// The browser's own editing commands still run. Select the field's content and replace
 // it with insertText, which goes through the editor's input pipeline (beforeinput/input
 // that ProseMirror, Lexical and React read) without a blur that would close a dialog and
 // without touching the clipboard. Answers 'ok', 'not-found' or 'mismatch' (never the field's
@@ -3226,9 +3470,10 @@ export function lockedEditorPasteScript(selector, value) {
     `if(now.indexOf(probe)>=0)return 'ok';` +
     `return 'mismatch';})()`;
 }
-function _lockedPasteResult(out, failure) {
-  if (out === "ok") return "Filled (screen locked: page editing commands, not native paste; clipboard untouched)";
-  return `${failure} (screen locked, page-event fallback: ${out})`;
+const NOT_PUT_BACK = "what is on the clipboard could not be put back";
+function _lockedPasteResult(out, failure, why = "screen locked") {
+  if (out === "ok") return `Filled (${why}: page editing commands, not native paste; clipboard untouched)`;
+  return `${failure} (${why}, page-event fallback: ${out})`;
 }
 
 // Verify the framework-level state of an editor or input matches `expected`.
@@ -3237,26 +3482,55 @@ function _lockedPasteResult(out, failure) {
 // while the framework's internal store still holds the old value, so a Submit click
 // sends the stale data. Call this after `fill` and BEFORE `click`-Submit.
 //
-// Returns JSON: { match: boolean, mode: 'input'|'prosemirror'|'lexical'|'closure'|'contenteditable',
+// It is the last look before something is sent, so the whole text is compared: a letter that says the opposite after a
+// friendly first line is no match, and neither is one that stands there twice or under an old draft. `hint` says where the
+// two first part. A box answers by being checked and a list by all that is chosen in it, and an amount or a date may stand
+// there in the page's own way (fieldHolds in fill-fields.js).
+//
+// Returns JSON: { match: boolean, mode: 'input'|'prosemirror'|'lexical'|'codemirror'|'closure'|'contenteditable'|'not-found'|'no-field',
 //                 actual: string, expected: string, hint?: string }
 export async function verifyState({ selector, expected, ref }) {
   if (ref) selector = refSelector(ref);
   if (!selector) throw new Error("verifyState requires selector or ref");
-  const sel = escJsSingleQuote(selector);
-  const exp = String(expected || '').replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n").replace(/\r/g, "");
-  const expSnippet = String(expected || '').substring(0, 30).replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n").replace(/\r/g, "");
+  // JSON writes a tab as \t. A real one would arrive as a space where AppleScript sends the script, as one line.
+  const wanted = JSON.stringify(String(expected ?? "").replace(/\r\n?/g, "\n"));
   return runJS(
     `(function(){
-      ${PAGE_FIELD_JS}
-      var el = document.querySelector('${sel}');
-      if (!el && window.mcpQuerySelectorDeep) el = window.mcpQuerySelectorDeep('${sel}');
-      if (!el) return JSON.stringify({ match: false, mode: 'not-found', actual: '', expected: '${exp}' });
+      ${PAGE_HOLDS_JS}
+      var expected = ${wanted};
+      var asked = fieldOf(${JSON.stringify(String(selector))});
+      function answer(mode, match, actual, hint) {
+        return JSON.stringify({ match: match, mode: mode, actual: actual.substring(0, 200), expected: expected.substring(0, 200), hint: hint });
+      }
+      if (!asked.found) return answer('not-found', false, '', asked.no);
+      if (asked.code) return answer('no-field', false, '', 'This is a code editor, which keeps its text outside the page. Ask it with safari_evaluate.');
 
-      var expected = '${exp}';
-      var snippet = '${expSnippet}';
+      // The field that the element stands for: a label's, or the only one in a component. A component with a value of its own
+      // is asked for that, unless a box is in it: its value does not say whether it is checked. A button and a list item have
+      // a value too, which nobody types
+      var el = asked.found;
+      var value = /^(BUTTON|LI)$/.test(el.tagName) ? undefined : el.value;
+      if (asked.el && (value === undefined || isBox(asked.el))) { el = asked.el; value = el.value; }
+      function fieldHeld() {
+        var it = fieldHolds({ el: el, alone: asked.alone, type: el.tagName === 'INPUT' ? el.type : '' }, expected);
+        // Detect React store/_valueTracker mismatch — common Featured.com / Next.js RSC bug
+        if (!it.match && !isBox(el) && el._valueTracker && typeof el._valueTracker.getValue === 'function') {
+          var tracked = String(el._valueTracker.getValue());
+          if (tracked !== el.value) it.hint += (it.hint ? ' ' : '') + 'React _valueTracker out of sync (tracked=' +
+            (isSensitiveField(el.type, el.getAttribute('autocomplete')) ? maskValue(tracked) : quoted(tracked)) + ')';
+        }
+        return answer('input', it.match, it.actual, it.hint);
+      }
+      // A search box in an editor, or a check box in its task list, is asked for itself
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || isBox(el)) return fieldHeld();
+
+      function editorHolds(mode, text, exact) {
+        var hint = textDiff(expected, text, exact);
+        return answer(mode, !hint, exact ? text : text.replace(/[^\\S\\n]*\\n\\s*/g, '\\n').trim(), hint || undefined);
+      }
 
       // ProseMirror — check view state, not DOM
-      var pm = el.closest && el.closest('.ProseMirror') || el.querySelector && el.querySelector('.ProseMirror');
+      var pm = el.closest('.ProseMirror') || el.querySelector('.ProseMirror');
       if (pm) {
         var v = (pm.pmViewDesc && pm.pmViewDesc.view) || (pm.cmView && pm.cmView.view) || null;
         if (!v) {
@@ -3267,12 +3541,13 @@ export async function verifyState({ selector, expected, ref }) {
           var fk = Object.keys(pm).find(function(k){return k.indexOf('__reactFiber')===0||k.indexOf('__reactInternalInstance')===0;});
           if (fk) { var fb = pm[fk]; for (var d=0; d<20 && fb; d++){ var pp=fb.memoizedProps||(fb.stateNode&&fb.stateNode.props); if (pp){ var pv=pp.editorView||pp.view; if (pv&&pv.state){ v=pv; break; }} fb=fb.return; }}
         }
-        var pmText = v && v.state && v.state.doc ? (v.state.doc.textContent || '') : (pm.textContent || '');
-        return JSON.stringify({ match: pmText.indexOf(snippet) >= 0, mode: 'prosemirror', actual: pmText.substring(0, 200), expected: expected.substring(0, 200) });
+        // Without the view, the document it drew last hangs on the page's element.
+        var pmDoc = (v && v.state && v.state.doc) || (pm.pmViewDesc && pm.pmViewDesc.node);
+        return editorHolds('prosemirror', pmDoc ? docText(pmDoc, pm) : shownText(pm));
       }
 
       // Lexical — read editor state
-      var lexEl = el.closest && el.closest('[data-lexical-editor="true"]');
+      var lexEl = el.closest('[data-lexical-editor="true"]');
       var lex = lexEl && lexEl.__lexicalEditor;
       if (!lex) {
         var lc = el; for (var li = 0; li < 15 && lc; li++) { if (lc.__lexicalEditor) { lex = lc.__lexicalEditor; break; } lc = lc.parentElement; }
@@ -3280,36 +3555,34 @@ export async function verifyState({ selector, expected, ref }) {
       if (lex && typeof lex.getEditorState === 'function') {
         try {
           var lexText = '';
-          lex.getEditorState().read(function(){
-            lexText = (lexEl || el).textContent || '';
+          var lexState = lex.getEditorState();
+          lexState.read(function(){
+            var lexRoot = lexState._nodeMap && lexState._nodeMap.get('root');
+            lexText = lexRoot ? lexRoot.getTextContent() : shownText(lexEl || el);
           });
-          return JSON.stringify({ match: lexText.indexOf(snippet) >= 0, mode: 'lexical', actual: lexText.substring(0, 200), expected: expected.substring(0, 200) });
+          return editorHolds('lexical', lexText);
         } catch (_lE) {}
       }
 
-      // Closure (Medium and similar) — check element textContent (Closure mutates DOM directly)
+      // CodeMirror 6 — the page holds only the lines on show, the state all of them. White space is part of the code
+      var cm = el.closest('.cm-editor');
+      var cmContent = cm && cm.querySelector('.cm-content');
+      var cmView = cmContent && (cmContent.cmView || cmContent.cmTile);
+      cmView = cmView && cmView.view;
+      if (cmView && cmView.state && cmView.state.doc) return editorHolds('codemirror', cmView.state.doc.toString(), true);
+
+      // Closure (Medium and similar) — check what the element shows (Closure mutates DOM directly)
       var isClosure = Object.keys(el).some(function(k){return k.indexOf('closure_uid_')===0;}) || location.hostname.indexOf('medium.com') >= 0;
-      if (isClosure) {
-        var clText = el.textContent || '';
-        return JSON.stringify({ match: clText.indexOf(snippet) >= 0, mode: 'closure', actual: clText.substring(0, 200), expected: expected.substring(0, 200) });
+      if (isClosure && value === undefined) {
+        return editorHolds('closure', shownText(el));
       }
 
-      // Generic contenteditable
+      // Generic contenteditable. Slate draws its placeholder in the editor's own text, and only while it holds nothing
       if (el.isContentEditable) {
-        var ceText = el.textContent || '';
-        return JSON.stringify({ match: ceText.indexOf(snippet) >= 0, mode: 'contenteditable', actual: ceText.substring(0, 200), expected: expected.substring(0, 200) });
+        return editorHolds('contenteditable', el.querySelector('[data-slate-placeholder]') ? '' : shownText(el));
       }
-
-      // Standard input/textarea/select
-      var actualVal = el.value !== undefined ? String(el.value) : '';
-      var match = actualVal === expected;
-      var hint = '';
-      // Detect React store/_valueTracker mismatch — common Featured.com / Next.js RSC bug
-      if (!match && el._valueTracker && typeof el._valueTracker.getValue === 'function') {
-        var tracked = el._valueTracker.getValue();
-        if (tracked !== actualVal) hint = 'React _valueTracker out of sync (tracked=' + JSON.stringify(__mcpValue(el, tracked).substring(0, 60)) + ')';
-      }
-      return JSON.stringify({ match: match, mode: 'input', actual: __mcpValue(el, actualVal).substring(0, 200), expected: expected.substring(0, 200), hint: hint });
+      if (value !== undefined) return fieldHeld();
+      return answer('no-field', false, '', 'This ' + el.tagName + ' is no field, and no editor that can be asked for its text. Name the element that takes the typing.');
     })()`
   );
 }
@@ -3317,7 +3590,12 @@ export async function verifyState({ selector, expected, ref }) {
 export async function clearField({ selector }) {
   const sel = escJsSingleQuote(selector);
   return runJS(
-    `(function(){var el=document.querySelector('${sel}');if(!el)return 'Element not found: ${sel}';if(el.isContentEditable){el.focus();document.execCommand('selectAll');document.execCommand('delete');el.dispatchEvent(new Event('input',{bubbles:true}));return 'Cleared (contenteditable)';}var t=el._valueTracker;if(t)t.setValue('x');var p=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;var d=Object.getOwnPropertyDescriptor(p,'value');if(d&&d.set)d.set.call(el,'');else el.value='';el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));el.dispatchEvent(new Event('blur',{bubbles:true}));return 'Cleared';})()`
+    `(function(){var el=document.querySelector('${sel}');if(!el)return 'Element not found: ${sel}';` +
+    `if(el.readOnly)return 'Nothing was cleared: ${sel} is read-only: nobody can type into it. If it opens a calendar or a list, press it with safari_click and choose there';` +
+    `if(el.matches(':disabled'))return 'Nothing was cleared: ${sel} is switched off now (disabled)';` +
+    `if(el.isContentEditable){el.focus();document.execCommand('selectAll');document.execCommand('delete');el.dispatchEvent(new Event('input',{bubbles:true}));return 'Cleared (contenteditable)';}` +
+    `if(!/^(INPUT|TEXTAREA)$/.test(el.tagName)||/^(button|submit|reset|image|checkbox|radio|file|hidden)$/.test(el.type))return 'Nothing was cleared: ${sel} is not a field with a text';` +
+    `var t=el._valueTracker;if(t)t.setValue('x');var p=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;var d=Object.getOwnPropertyDescriptor(p,'value');if(d&&d.set)d.set.call(el,'');else el.value='';el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));el.dispatchEvent(new Event('blur',{bubbles:true}));return 'Cleared';})()`
   );
 }
 
@@ -3326,7 +3604,6 @@ export async function selectOption({ selector, value, ref }) {
   // DOM are invisible to a top-frame document.querySelector. mcpFindRef (snapshot ref)
   // and mcpQuerySelectorDeep traverse those roots — the same finders click() uses.
   await ensureHelpers();
-  const val = String(value).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
   let finder;
   if (ref) {
     finder = `mcpFindRef('${escJsSingleQuote(ref)}')`;
@@ -3337,7 +3614,7 @@ export async function selectOption({ selector, value, ref }) {
     throw new Error("selectOption requires 'ref' or 'selector'");
   }
   return runJS(
-    `(function(){var el=${finder};if(!el)return 'Element not found';el.focus();var t=el._valueTracker;if(t)t.setValue('');var d=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value');if(d&&d.set){d.set.call(el,'${val}');}else{el.value='${val}';}var m=false;for(var i=0;i<el.options.length;i++){if(el.options[i].value==='${val}'){el.selectedIndex=i;m=true;break;}}if(!m||el.value!=='${val}'){var norm=function(s){return s.replace(/[\\u200B-\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]/g,'').replace(/[\\u2010-\\u2015\\u2212\\uFE58\\uFE63\\uFF0D]/g,'-').replace(/\\s*-\\s*/g,'-').replace(/\\s+/g,' ').trim();};var cv=norm('${val}');for(var i=0;i<el.options.length;i++){if(norm(el.options[i].value)===cv||norm(el.options[i].text)===cv){el.selectedIndex=i;if(d&&d.set){d.set.call(el,el.options[i].value);}else{el.value=el.options[i].value;}m=true;break;}}if(!m){for(var i=0;i<el.options.length;i++){var nv=norm(el.options[i].value),nt=norm(el.options[i].text);if(nv.indexOf(cv)>=0||nt.indexOf(cv)>=0||cv.indexOf(nv)>=0||cv.indexOf(nt)>=0){if(i===0&&el.options.length>1)continue;el.selectedIndex=i;if(d&&d.set){d.set.call(el,el.options[i].value);}else{el.value=el.options[i].value;}m=true;break;}}}}el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));el.dispatchEvent(new Event('blur',{bubbles:true}));return 'Selected: '+el.value+' (index '+el.selectedIndex+')';})()`
+    `(function(){${PAGE_CHOOSE_JS}var el=${finder};if(!el)return 'Element not found';return __mcpChooseOption(el,'${escJsSingleQuote(value)}');})()`
   );
 }
 
@@ -3349,91 +3626,45 @@ export async function selectOption({ selector, value, ref }) {
 export async function reactSelectSet({ selector, ref, value }) {
   await ensureHelpers();
   if (value === undefined || value === null) throw new Error("reactSelectSet requires 'value' (option label)");
-  let finder;
-  if (ref) {
-    const safeRef = escJsSingleQuote(ref);
-    finder = `mcpFindRef('${safeRef}')`;
-  } else if (selector) {
-    const sel = escJsSingleQuote(selector);
-    finder = `mcpQuerySelectorDeep('${sel}')`;
-  } else {
-    throw new Error("reactSelectSet requires 'ref' or 'selector'");
+  const at = _atList("reactSelectSet", { selector, ref });
+  const said = await runJS(`${at}return window.mcpReactSelectSet(el,'${escJsSingleQuote(value)}');})()`);
+  let answer = null;
+  try { answer = JSON.parse(said); } catch {}
+  if (!answer?.ok) return said;
+  // The page may refuse a choice, and React draws the list anew only a moment after it was handed one. So the list is asked
+  // what it shows before anybody is told what is selected.
+  let shows = {};
+  for (const wait of [20, 80, 200, 300]) {
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    shows = await runJS(`${at}return window.mcpReactSelectShows(el,'${escJsSingleQuote(answer.selected)}');})()`).then(JSON.parse).catch(() => ({}));
+    if (shows.it !== false) break;
   }
-  const safeValue = String(value).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
-  const js = `(function(){var el=${finder};if(!el)return JSON.stringify({ok:false,error:'element not found'});return window.mcpReactSelectSet(el,'${safeValue}');})()`;
-  return runJS(js);
+  if (shows.it === false && shows.chosen.length) {
+    return JSON.stringify({ ok: false, error: `The list was handed "${answer.selected}" and shows "${shows.chosen.join(", ")}": the page has not taken the choice.` });
+  }
+  if (shows.it === false) answer.note = "The list shows no choice now. Some pages take a choice and empty the list, others refuse it: look at the page.";
+  if (shows.several) answer.chosen = shows.chosen;
+  return JSON.stringify(answer);
 }
 
 export async function reactSelectListOptions({ selector, ref }) {
   await ensureHelpers();
-  let finder;
-  if (ref) {
-    const safeRef = escJsSingleQuote(ref);
-    finder = `mcpFindRef('${safeRef}')`;
-  } else if (selector) {
-    const sel = escJsSingleQuote(selector);
-    finder = `mcpQuerySelectorDeep('${sel}')`;
-  } else {
-    throw new Error("reactSelectListOptions requires 'ref' or 'selector'");
-  }
-  const js = `(function(){var el=${finder};if(!el)return JSON.stringify({ok:false,error:'element not found'});return window.mcpReactSelectListOptions(el);})()`;
-  return runJS(js);
+  return runJS(`${_atList("reactSelectListOptions", { selector, ref })}return window.mcpReactSelectListOptions(el);})()`);
 }
 
-export async function fillForm({ fields }) {
-  // Single JS call for ALL fields (instead of N separate osascript calls).
-  // Same React-state-sync logic as `fill`: _valueTracker reset, prototype-correct setter,
-  // InputEvent with inputType, composed events for shadow DOM, dialog-aware blur.
-  const fieldsJSON = JSON.stringify(fields.map(f => ({
-    s: escJsSingleQuote(f.selector),
-    v: f.value.replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n"),
-  })));
-  return runJS(
-    `(function(){
-      var fields = ${fieldsJSON};
-      var results = [];
-      fields.forEach(function(f) {
-        var el = document.querySelector(f.s);
-        if (!el) {
-          var roots = window.mcpCollectRoots ? window.mcpCollectRoots() : [document];
-          for (var ri = 0; ri < roots.length && !el; ri++) {
-            try { el = roots[ri].querySelector(f.s); } catch (_e) {}
-          }
-        }
-        if (!el) { results.push('Not found: ' + f.s); return; }
-        el.focus();
-        var inDlg = !!(el.closest && el.closest('[role="dialog"]'));
-        if (el.isContentEditable) {
-          try {
-            var sel = window.getSelection();
-            if (sel) { var rng = document.createRange(); rng.selectNodeContents(el); sel.removeAllRanges(); sel.addRange(rng); }
-            document.execCommand('delete');
-          } catch (_seE) {}
-          document.execCommand('insertText', false, f.v);
-          el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-        } else {
-          var t = el._valueTracker; if (t) t.setValue('');
-          var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype :
-                      el.tagName === 'SELECT' ? window.HTMLSelectElement.prototype :
-                      window.HTMLInputElement.prototype;
-          var setter = Object.getOwnPropertyDescriptor(proto, 'value');
-          if (setter && setter.set) setter.set.call(el, f.v);
-          else el.value = f.v;
-          try { el.dispatchEvent(new InputEvent('input', { inputType: 'insertReplacementText', data: f.v, bubbles: true, composed: true, cancelable: true })); }
-          catch (_iE) { el.dispatchEvent(new Event('input', { bubbles: true, composed: true })); }
-          el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-          if (!inDlg) {
-            el.dispatchEvent(new Event('blur', { bubbles: true, composed: true }));
-            el.dispatchEvent(new Event('focusout', { bubbles: true, composed: true }));
-          }
-        }
-        var actual = el.value !== undefined ? String(el.value) : (el.textContent || '');
-        var match = actual === f.v || actual.indexOf(f.v.substring(0, 20)) >= 0;
-        results.push((match ? 'Filled' : 'PARTIAL') + ': ' + el.tagName + ' with "' + f.v.substring(0, 30) + '"');
-      });
-      return results.join('\\n');
-    })()`
-  );
+/** How a page script about a react-select list begins: with the element that is named, or the answer that there is none. */
+function _atList(tool, { selector, ref }) {
+  if (!ref && !selector) throw new Error(`${tool} requires 'ref' or 'selector'`);
+  const finder = ref ? `mcpFindRef('${escJsSingleQuote(ref)}')` : `mcpQuerySelectorDeep('${escJsSingleQuote(selector)}')`;
+  return `(function(){var el=${finder};if(!el)return JSON.stringify({ok:false,error:'element not found'});`;
+}
+
+// Every field in one script, instead of one call for each, and a second one that sees what they hold
+// (fill-fields.js). `editor` fills a rich text editor: the extension knows more of them than fill().
+const _editorOfOurs = (selector, value) => fill({ selector, value });
+export async function fillForm({ fields }, editor = _editorOfOurs) {
+  const filled = await fillFields(fields, { run: runJS, editor, wait: (ms) => new Promise(r => setTimeout(r, ms)) });
+  return filled.fields.map(({ line }) => line).join("\n");
 }
 
 // ========== KEYBOARD ==========
@@ -3445,6 +3676,12 @@ const jsKeyMap = {
   left: "ArrowLeft", right: "ArrowRight", home: "Home", end: "End",
   pageup: "PageUp", pagedown: "PageDown",
   f1: "F1", f2: "F2", f3: "F3", f4: "F4", f5: "F5", f6: "F6",
+};
+// Deprecated, but many widgets compare nothing else (the extension's press_key has the same table).
+const jsKeyCodes = {
+  Backspace: 8, Tab: 9, Enter: 13, Escape: 27, " ": 32, PageUp: 33, PageDown: 34,
+  End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
+  Delete: 46, F1: 112, F2: 113, F3: 114, F4: 115, F5: 116, F6: 117, ",": 188,
 };
 
 // The extension dispatches `key` as given, and pages compare it to the DOM value, so the
@@ -3471,10 +3708,10 @@ const macKeyCodeMap = {
   ",": 43, "/": 44, n: 45, m: 46, ".": 47, "`": 50,
 };
 
-// Native keyboard via CGEvent — sends a single key (with optional modifiers)
-// to the Safari window WITHOUT activating Safari or moving the mouse.
-// This produces isTrusted:true events that bypass React trust checks (Discord ProseMirror,
-// Slack virtualized editors, etc.) without any focus stealing. Requires Safari window ID.
+// Native keyboard via CGEvent — sends a single key (with optional modifiers) to Safari,
+// without activating it or moving the mouse. It arrives with isTrusted:true, for editors
+// that take nothing else. Safari hands it to its front window, whatever window ID it names,
+// so it is held back while that is not this tab's (_assertSessionTabInFront).
 // Native type via clipboard paste (CGEvent Cmd+V targeted to Safari window).
 // Inserts text into ANY editor (ProseMirror, Slate, Draft.js, regular inputs,
 // contenteditable, cross-origin iframes) by going through the real paste pipeline.
@@ -3482,11 +3719,15 @@ const macKeyCodeMap = {
 // model state, so subsequent operations (like pressing Enter to submit in Discord)
 // see the text as "really there".
 export async function nativeType(args) {
-  // Before the probe focuses the field, and before any text reaches the clipboard.
-  await assertScreenUnlocked();
-  await ensureHelpers();
-  if (!args || !args.value) throw new Error("nativeType requires 'value'");
-  return await _withTargetTabFronted(() => _nativeTypeImpl(args));
+  return _saying("Nothing was typed", async () => {
+    // Before the probe focuses the field, and before any text reaches the clipboard.
+    await assertScreenUnlocked();
+    if (!args || !args.value) throw new Error("nativeType requires 'value'");
+    await ensureHelpers();
+    const { ref, selector } = args;
+    const prepare = ref || selector ? () => _assertOnPage({ selector: ref ? refSelector(ref) : selector }) : undefined;
+    return await _withTargetTabFronted(() => _nativeTypeImpl(args), { prepare });
+  });
 }
 
 async function _nativeTypeImpl({ value, selector, ref }) {
@@ -3513,37 +3754,115 @@ async function _nativeTypeImpl({ value, selector, ref }) {
   if (p.kind === "missing") throw new Error(`Element not found: ${sel}`);
   if (p.kind !== "value") return await _nativeTypeViaClipboard(value);
 
-  const target = JSON.parse(await runJS(_axStampJs(findExpr, false)));
+  const target = await _axStamp(findExpr, false);
   if (target.error) throw new Error(`Element not found: ${sel || "focused element"}`);
   try {
     await _helperAxDom(target.id, "value", p.next);
-    await runJS(`(function(){var el=document.getElementById('${target.id}');` +
-      `try{el.setSelectionRange(${p.caret},${p.caret})}catch(_){}})()`).catch(() => {});
+    await runJS(`(function(){try{window.__mcpAx.el.setSelectionRange(${p.caret},${p.caret})}catch(_){}})()`).catch(() => {});
   } finally {
-    if (target.tmp) await runJS(_axUnstampJs(target.id)).catch(() => {});
+    _axUnstamp(target.id);
   }
-  return `Typed ${value.length} chars into ${target.tag} (accessibility input, isTrusted; Safari stayed in the background)`;
+  return `Typed ${value.length} chars into ${target.tag} (accessibility input, isTrusted)`;
 }
 
 export async function nativeKeyboard(args) {
-  await assertScreenUnlocked();
-  await ensureHelpers();
-  if (!args || !args.key) throw new Error("nativeKeyboard requires 'key'");
-  return await _withTargetTabFronted(() => _nativeKeyboardImpl(args));
+  return _saying("No key was sent", async () => {
+    await assertScreenUnlocked();
+    if (!args || !args.key) throw new Error("nativeKeyboard requires 'key'");
+    let theirs;
+    try {
+      return await _withTargetTabFronted(() => _nativeKeyboardImpl(args, theirs), { prepare: async () => {
+        _macKeyCode(args.key);
+        _leaveSafariToThePerson(args);
+        if (takesText(args) && !args.keep && !/ctrl/i.test(args.modifiers)) theirs = await _holdTheirs(); // Control-C is a key of a terminal
+      } });
+    } finally {
+      await theirs?.giveBack().finally(_releaseClipboardLock);
+    }
+  });
 }
 
-async function _nativeKeyboardImpl({ key, modifiers = [] }) {
-  const k = String(key).toLowerCase();
-  const keyCode = macKeyCodeMap[k];
+/** What the person had copied, kept while this process has the clipboard. Whoever gives it back releases the lock. */
+async function _holdTheirs() {
+  await _acquireClipboardLock();
+  let held;
+  try { held = await holdClipboard(); } finally { if (!held) _releaseClipboardLock(); }
+  return held;
+}
+
+// What the agent copied itself. The person's things are on the clipboard again by then, so the next Cmd+V must not go there.
+// It counts for two minutes: after that the agent may mean what the person has copied since.
+const _COPIED_MS = 120_000;
+function _keepCopied(text) { _st().copied = text ? { text, until: Date.now() + _COPIED_MS } : null; }
+function _copiedBefore() { const own = _st().copied; return own && Date.now() < own.until ? own.text : null; }
+/**
+ * Asks the page something behind a real key. Once it answers it has had its turn at the key: false when it is too busy for that.
+ * Safari shows such a key to the page first, and pastes or copies a moment later.
+ */
+const _behindTheKey = () => within(runJS("1").catch(() => {}), 5_000).then(() => new Promise((r) => setTimeout(() => r(true), 200)), () => false);
+
+/** What a real key or click has copied for the agent. Nothing has, once the page has had its turn and `ms` more are over. */
+async function _whatCame(theirs, by, ms, cut) {
+  const turn = _behindTheKey();
+  const text = await Promise.race([theirs.copied(), turn.then(() => new Promise((r) => setTimeout(r, ms)))]);
+  if (text === undefined && !await turn) throw new Error(`native ${by} timeout: the page has been too busy for 5 s to say whether it copied`);
+  _keepCopied(text);
+  if (text === undefined && by === "click") return "Nothing was copied by that click.";
+  return toldCopy({ text }, "What the person had copied is on their clipboard again.", cut);
+}
+
+/** The text that is marked, for Cmd+C and Cmd+X as page events (clipboard.js). */
+export async function markedText({ key }) {
+  const cut = /x/i.test(key), copy = JSON.parse(await runJS(markedJS(cut)));
+  _keepCopied(copy.text);
+  return toldCopy(copy, "What the person has copied stays on their clipboard.", cut);
+}
+
+// Command with one of these, with or without Shift, Option and Control, is a key of Safari or of macOS: no page
+// gets it, and the person's own windows are the ones that go.
+const _TAKES_AWAY = {
+  q: "quit the person's Safari", w: "close a tab or a window of the person's Safari",
+  h: "hide the person's Safari", m: "put the person's Safari window into the Dock",
+};
+
+function _leaveSafariToThePerson({ key, modifiers }) {
+  const letter = String(key).toLowerCase();
+  if (!_TAKES_AWAY[letter] || !(modifiers || []).some((name) => String(name).toLowerCase() === "cmd")) return;
+  throw new Error(`Command-${letter.toUpperCase()} would ${_TAKES_AWAY[letter]}. ` + (letter === "w"
+    ? "safari_close_tab closes this tab."
+    : "For a shortcut of the page itself, safari_press_key gives the keys to the page alone."));
+}
+
+function _macKeyCode(key) {
+  const keyCode = macKeyCodeMap[String(key).toLowerCase()];
   if (keyCode === undefined) {
     throw new Error(`nativeKeyboard: unsupported key "${key}". Supported: ${Object.keys(macKeyCodeMap).join(", ")}`);
   }
+  return keyCode;
+}
+
+async function _nativeKeyboardImpl({ key, modifiers = [] }, theirs) {
+  const k = String(key).toLowerCase();
+  const keyCode = _macKeyCode(key);
   const geo = await _getSafariWindowGeometry();
   if (!geo.windowId) throw new Error("Cannot native-key without Safari window ID — would steal focus");
   const normalized = (modifiers || []).map(m => String(m).toLowerCase());
+  const own = k === "v" && normalized.join() === "cmd" && _copiedBefore();
+  if (own) {
+    await _pasteText(own, geo.windowId);
+    return `Native key: cmd+v (the ${own.length} characters that you copied; a snapshot shows whether the page took them)`;
+  }
+  if (theirs) {
+    await theirs.watch();
+    await _mayAct(); // the clipboard can take seconds to answer
+  }
   await _helperNativeKeyboard(keyCode, normalized, geo.windowId);
+  if (takesText({ key, modifiers })) _keepCopied(null); // with `keep` the copy is on the clipboard itself
+  if (theirs) {
+    return `Native key: cmd+${k} (sent to window ${geo.windowId})\n${await _whatCame(theirs, "keyboard", 300, k === "x")}`;
+  }
   const modsLabel = normalized.length ? normalized.join("+") + "+" : "";
-  return `Native key: ${modsLabel}${k} (CGEvent to window ${geo.windowId}, no focus steal)`;
+  return `Native key: ${modsLabel}${k} (sent to window ${geo.windowId}; a snapshot shows whether the page took it)`;
 }
 
 // System Events key codes — only used for paste_image, upload_file, save_pdf
@@ -3556,15 +3875,10 @@ export async function pressKey({ key, modifiers = [] }) {
 
   // Try to handle EVERYTHING via JavaScript — no System Events, no focus stealing
   if (hasCmdOrCtrl) {
-    // Map Cmd/Ctrl shortcuts to JS execCommand equivalents
+    // Map Cmd/Ctrl shortcuts to JS execCommand equivalents. Copying is none of them: markedText() does it, and leaves
+    // the person's clipboard alone
     const jsShortcuts = {
       a: "document.execCommand('selectAll')",
-      c: `(function(){
-        var sel = window.getSelection();
-        if (sel.toString()) { navigator.clipboard.writeText(sel.toString()).catch(function(){}); }
-        return 'Copied';
-      })()`,
-      x: "document.execCommand('cut')",
       z: hasShift ? "document.execCommand('redo')" : "document.execCommand('undo')",
       b: "document.execCommand('bold')",
       i: "document.execCommand('italic')",
@@ -3576,7 +3890,7 @@ export async function pressKey({ key, modifiers = [] }) {
       return `Pressed: ${modifiers.join("+")}+${key} (via JS)`;
     }
 
-    // Cmd+V (paste) — read clipboard via AppleScript (no activate!), inject via JS
+    // Cmd+V (paste) — read the clipboard, inject via JS
     if (k === "v") {
       // Cross-origin iframe: JS can't paste into it, use CGEvent Cmd+V (no focus steal)
       const activeTag = await runJS(`document.activeElement ? document.activeElement.tagName : ''`);
@@ -3589,7 +3903,7 @@ export async function pressKey({ key, modifiers = [] }) {
         return `Pressed: ${modifiers.join("+")}+v (CGEvent Cmd+V into iframe, no focus steal)`;
       }
 
-      const clipText = await osascript(`the clipboard as text`).catch(() => "");
+      const clipText = _copiedBefore() ?? (await readClipboard()).text;
       if (clipText) {
         const escaped = clipText.replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/\t/g, "\\t");
         await runJS(
@@ -3626,12 +3940,13 @@ export async function pressKey({ key, modifiers = [] }) {
     }
 
     // Other Cmd shortcuts — dispatch JS KeyboardEvent
+    const cmdKey = escJsSingleQuote(k);
     await runJS(
       `(function(){
         var el = document.activeElement || document.body;
-        var e = new KeyboardEvent('keydown', {key:'${k}',code:'Key${k.toUpperCase()}',metaKey:true,ctrlKey:false,bubbles:true,cancelable:true});
+        var e = new KeyboardEvent('keydown', {key:'${cmdKey}',code:'Key${escJsSingleQuote(k.toUpperCase())}',metaKey:true,ctrlKey:false,bubbles:true,cancelable:true});
         el.dispatchEvent(e);
-        el.dispatchEvent(new KeyboardEvent('keyup', {key:'${k}',metaKey:true,bubbles:true}));
+        el.dispatchEvent(new KeyboardEvent('keyup', {key:'${cmdKey}',metaKey:true,bubbles:true}));
         return 'Pressed';
       })()`
     );
@@ -3656,13 +3971,15 @@ export async function pressKey({ key, modifiers = [] }) {
       : /^[0-9]$/.test(jsKey) ? "Digit" + jsKey
         : jsKey);
   const safeCode = escJsSingleQuote(jsCode);
+  const jsKeyCode = jsKeyCodes[jsKey] || (/^[a-z0-9]$/i.test(jsKey) ? jsKey.toUpperCase().charCodeAt(0) : 0);
   const shiftKey = hasShift;
   const altKey = modifiers.some((m) => m.toLowerCase() === "alt");
 
   const result = await runJS(
     `(function(){
       var el = document.activeElement || document.body;
-      var opts = {key:'${safeKey}',code:'${safeCode}',bubbles:true,cancelable:true,shiftKey:${shiftKey},altKey:${altKey}};
+      for (var within; (within = el.shadowRoot && el.shadowRoot.activeElement);) el = within;
+      var opts = {key:'${safeKey}',code:'${safeCode}',keyCode:${jsKeyCode},which:${jsKeyCode},bubbles:true,cancelable:true,composed:true,shiftKey:${shiftKey},altKey:${altKey}};
       var down = new KeyboardEvent('keydown', opts);
       var prevented = !el.dispatchEvent(down);
       if (!prevented) {
@@ -3692,9 +4009,11 @@ export async function pressKey({ key, modifiers = [] }) {
       if ('${safeKey}' === 'Enter' && el.isContentEditable && !${shiftKey} && !prevented) {
         return '__ENTER_NOT_HANDLED__';
       }
-      return 'OK';
+      return el.tagName === 'IFRAME' ? 'FOCUS_IN_FRAME' : 'OK';
     })()`
   );
+
+  if (result === "FOCUS_IN_FRAME") return `Pressed: ${key} (a frame has the focus, and only the page around it heard the key)`;
 
   // Fallback for ContentEditable Enter that wasn't handled by JS keydown:
   // apps like Discord/Slack require isTrusted:true. Briefly activate Safari
@@ -3711,41 +4030,55 @@ export async function pressKey({ key, modifiers = [] }) {
 // Uses OS-level clipboard + CGEvent Cmd+V to insert text. Produces a REAL paste event
 // that ProseMirror/Slate/Draft.js process through their native paste handlers, updating
 // internal model state (not just the DOM). Also works for cross-origin iframes.
-// NO focus steal — sends CGEvent Cmd+V targeted to Safari window ID.
+// Safari is not activated for it, and has to have this tab's window in front already: a key
+// goes to Safari's front window, whatever window ID it names (_assertSessionTabInFront).
 //
 // Why this matters: synthetic DOM manipulation (safari_fill's "synthetic paste") writes
 // to the DOM but doesn't update React/ProseMirror state. Discord's onSubmit reads from
 // state, not DOM, so Enter submits empty. This function fixes that by going through the
 // real paste pipeline.
 async function _nativeTypeViaClipboard(text) {
-  // The text would sit on the clipboard (and Universal Clipboard) for an input that cannot land.
+  // The text would sit on the clipboard for an input that cannot land.
   await assertScreenUnlocked();
-  await _acquireClipboardLock();
-  let savedClipboard;
+  await _assertSessionTabInFront();
+  // MUST have windowId — global CGEvent (windowId=0) would steal focus and move mouse
+  const { windowId } = await _getSafariWindowGeometry();
+  if (!windowId) throw new Error("Cannot native-paste without Safari window ID — would steal focus");
+  await _pasteText(text, windowId);
+  return `Typed ${text.length} chars (native paste into iframe)`;
+}
+
+// Cmd+V in the Safari window (CGEvent: NO activate, NO focus steal) with `text` on the clipboard.
+// The user's clipboard and the user's tab come back only after Safari has read the text: a page
+// that is busy for a moment would otherwise get what the user had copied, or their tab the text.
+async function _pasteText(text, windowId) {
+  let held, late = 0, busy = false;
+  // In this call's turn, with the user's tab still on show and their clipboard as it is.
+  const prepare = async () => { held = await _holdTheirs(); };
   try {
-    // Save current clipboard
-    savedClipboard = await _saveClipboard();
-
-    // Set clipboard to our text via pipe (safe from shell injection)
-    await _pbcopy(text);
-
-    // Paste via CGEvent Cmd+V targeted to Safari window — NO activate, NO focus steal
-    // MUST have windowId — global CGEvent (windowId=0) would steal focus and move mouse
-    const geo = await _getSafariWindowGeometry();
-    if (!geo.windowId) {
-      throw new Error("Cannot native-paste without Safari window ID — would steal focus");
-    }
-    // keyCode 9 = V key, flags: ["cmd"]
-    await _helperNativeKeyboard(9, ["cmd"], geo.windowId);
-
-    // Wait for paste to settle
-    await new Promise(r => setTimeout(r, 100)); // 100ms is enough for Cmd+V to process
-    return `Typed ${text.length} chars (native paste into iframe)`;
+    await _withTargetTabFronted(async () => {
+      if (!held) await prepare(); // the section was open already
+      await held.lend(text);
+      await _mayAct(); // the clipboard can take seconds to answer
+      // keyCode 9 = V key, flags: ["cmd"]
+      await _helperNativeKeyboard(9, ["cmd"], windowId);
+      // Whoever reads it first may be another program, such as one that keeps a list of everything copied. So the page is asked
+      // something behind the key: once it answers it has had its turn at the key, and while it is busy it still needs the text.
+      const turn = _behindTheKey();
+      await held.taken();
+      busy = !await turn;
+      if (busy) throw new Error("native paste timeout: the page has been too busy for 5 s to say whether it took the text");
+    }, { prepare });
+  } catch (err) {
+    if (/^native (keyboard|paste) timeout/.test(err.message)) late = 10_000; // the page may still get the key
+    throw err;
   } finally {
-    // ALWAYS restore the user's clipboard + release the lock — even if the daemon died
-    // mid-paste — so the user never silently inherits the tool's pasted text.
-    if (savedClipboard !== undefined) await _restoreClipboard(savedClipboard).catch(() => {});
-    if (_clipboardLocked) _releaseClipboardLock();
+    // For a busy page it stays all of that time, whoever has read it by then.
+    if (busy) setTimeout(() => held.giveBack().finally(_releaseClipboardLock), late);
+    else {
+      const back = held?.giveBack(late).finally(_releaseClipboardLock);
+      if (!late) await back;
+    }
   }
 }
 
@@ -3755,8 +4088,26 @@ export async function typeText({ text, selector, ref }) {
     const sel = escJsSingleQuote(selector);
     // A field that is not there must not pass the text to whatever has focus: that could be
     // a chat box or another form. The extension's type_text refuses the same way.
-    const focused = await runJS(`(function(){var el=document.querySelector('${sel}');if(!el)return 'missing';el.focus();return 'ok';})()`);
+    // The caret goes behind the text, and one that is there stays: caretInto in extension/hand.js.
+    const focused = await runJS(`(function(){var el=document.querySelector('${sel}');if(!el)return 'missing';` +
+      `if(el.readOnly)return 'read-only';if(el.matches(':disabled'))return 'disabled';` +
+      `var f=el;while(f.isContentEditable&&f.parentElement&&f.parentElement.isContentEditable)f=f.parentElement;` +
+      `var c=getSelection(),ed=f.isContentEditable,was=document.activeElement;` +
+      `if(was!==f||f===document.body){var fresh=ed?!f.contains(c.focusNode):f.selectionEnd===0;if(fresh&&!ed)f.setSelectionRange(f.value.length,f.value.length);` +
+      `f.focus();if(ed?fresh:/^(email|number)$/.test(f.type))c.modify('move','forward','documentboundary');}` +
+      `if(f!==el&&!el.contains(c.focusNode)){c.selectAllChildren(el);c.collapseToEnd();}` +
+      // A frame is pasted into (below); anything else that takes no text gets none
+      `var now=document.activeElement,takes=now.isContentEditable||/^(TEXTAREA|IFRAME)$/.test(now.tagName)||(now.tagName==='INPUT'&&!/^(button|submit|reset|image|checkbox|radio|file|range|color|hidden)$/.test(now.type));` +
+      `return takes&&(now!==was||now===f||el.contains(now))?'ok':el.tagName==='SELECT'?'list':'elsewhere';})()`);
     if (focused === 'missing') return `Element not found: ${selector}`;
+    if (focused === 'read-only') {
+      return `Nothing was typed: ${selector} is read-only: nobody can type into it. If it opens a calendar or a list, press it with safari_click and choose there`;
+    }
+    if (focused === 'list') return `Nothing was typed: ${selector} is a list: choose from it with safari_select_option`;
+    if (focused === 'disabled') return `Nothing was typed: ${selector} is switched off now (disabled)`;
+    if (focused === 'elsewhere') {
+      return `Nothing was typed: ${selector} is not a field and has none that got the caret. Name the field itself, or press what opens it with safari_click`;
+    }
     // Quick poll for focus to settle (was 200ms fixed sleep)
     await new Promise((r) => setTimeout(r, 30));
   }
@@ -3776,20 +4127,23 @@ export async function typeText({ text, selector, ref }) {
   const safeText = text.replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n");
   const result = await runJS(
     `(function(){var el=document.activeElement;if(!el)return 'No focused element';` +
+    // As it was given: macOS makes curly quotes and long dashes out of what is typed where the spelling is checked
+    `var put=function(t){var at=document.activeElement||el,was=at.getAttribute('spellcheck');at.setAttribute('spellcheck','false');` +
+    `try{return document.execCommand('insertText',false,t);}finally{if(was===null)at.removeAttribute('spellcheck');else at.setAttribute('spellcheck',was);}};` +
     // ProseMirror: use native API
     `var pm=el.closest&&el.closest('.ProseMirror');if(pm){try{var v=null;if(pm.pmViewDesc&&pm.pmViewDesc.view)v=pm.pmViewDesc.view;else{var keys=Object.keys(pm);for(var ki=0;ki<keys.length;ki++){var o=pm[keys[ki]];if(o&&o.state&&o.dispatch){v=o;break;}}}if(v&&v.dispatch){var tr=v.state.tr.insertText('${safeText}');v.dispatch(tr);v.focus();return 'Typed ${text.length} chars (ProseMirror)';}}catch(e){}}` +
     // Closure/Medium: char-by-char with keyboard events + Enter handling
     `var isClosure=el.isContentEditable&&(Object.keys(el).some(function(k){return k.startsWith('closure_uid_');})||location.hostname.includes('medium.com'));` +
-    `if(isClosure){var txt='${safeText}';for(var i=0;i<txt.length;i++){var target=document.activeElement||el;var ch=txt[i];if(ch==='\\n'){target.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',keyCode:13,bubbles:true}));document.execCommand('insertParagraph');target.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',keyCode:13,bubbles:true}));continue;}var kc=ch.charCodeAt(0);target.dispatchEvent(new KeyboardEvent('keydown',{key:ch,keyCode:kc,bubbles:true}));document.execCommand('insertText',false,ch);target.dispatchEvent(new InputEvent('input',{data:ch,inputType:'insertText',bubbles:true}));target.dispatchEvent(new KeyboardEvent('keyup',{key:ch,keyCode:kc,bubbles:true}));}return 'Typed ${text.length} chars (Closure char-by-char)';}` +
+    `if(isClosure){var txt='${safeText}';for(var i=0;i<txt.length;i++){var target=document.activeElement||el;var ch=txt[i];if(ch==='\\n'){target.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',keyCode:13,bubbles:true}));document.execCommand('insertParagraph');target.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',keyCode:13,bubbles:true}));continue;}var kc=ch.charCodeAt(0);target.dispatchEvent(new KeyboardEvent('keydown',{key:ch,keyCode:kc,bubbles:true}));put(ch);target.dispatchEvent(new InputEvent('input',{data:ch,inputType:'insertText',bubbles:true}));target.dispatchEvent(new KeyboardEvent('keyup',{key:ch,keyCode:kc,bubbles:true}));}return 'Typed ${text.length} chars (Closure char-by-char)';}` +
     // Typeahead/combobox (LinkedIn Ember, ARIA autocomplete): needs real per-char key
     // events so the widget runs its async server search. execCommand's single InputEvent
     // opens the menu (aria-expanded=true) but never fires the fetch → empty option list.
     `var isCombo=('value' in el)&&(el.getAttribute('role')==='combobox'||el.getAttribute('aria-autocomplete')||el.hasAttribute('aria-controls'));` +
-    `if(isCombo){var tc='${safeText}';for(var j=0;j<tc.length;j++){var cc=tc[j];var kk=cc.charCodeAt(0);el.dispatchEvent(new KeyboardEvent('keydown',{key:cc,keyCode:kk,bubbles:true}));document.execCommand('insertText',false,cc);el.dispatchEvent(new InputEvent('input',{data:cc,inputType:'insertText',bubbles:true}));el.dispatchEvent(new KeyboardEvent('keyup',{key:cc,keyCode:kk,bubbles:true}));}return 'Typed '+${text.length}+' chars (combobox char-by-char)';}` +
+    `if(isCombo){var tc='${safeText}';for(var j=0;j<tc.length;j++){var cc=tc[j];var kk=cc.charCodeAt(0);el.dispatchEvent(new KeyboardEvent('keydown',{key:cc,keyCode:kk,bubbles:true}));put(cc);el.dispatchEvent(new InputEvent('input',{data:cc,inputType:'insertText',bubbles:true}));el.dispatchEvent(new KeyboardEvent('keyup',{key:cc,keyCode:kk,bubbles:true}));}return 'Typed '+${text.length}+' chars (combobox char-by-char)';}` +
     // Default: execCommand
-    `var ok=document.execCommand('insertText',false,'${safeText}');if(ok)return 'Typed '+${text.length}+' chars';` +
-    // Fallback for inputs where execCommand failed
-    `if('value' in el){var start=el.selectionStart||0;el.value=el.value.substring(0,start)+'${safeText}'+el.value.substring(el.selectionEnd||start);el.selectionStart=el.selectionEnd=start+${text.length};el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return 'Typed '+${text.length}+' chars via value set';}return 'Could not type';})()`
+    `var ok=put('${safeText}');if(ok)return 'Typed '+${text.length}+' chars';` +
+    // A field that is locked or full takes none of it, as on a keyboard
+    `if(/^(INPUT|TEXTAREA)$/.test(el.tagName))return 'The field took nothing of the text. Look at the page before you go on';return 'Could not type';})()`
   );
 
   // If JS typing failed and we're somehow in an iframe context, try native fallback
@@ -3802,15 +4156,40 @@ export async function typeText({ text, selector, ref }) {
 
 // ========== EDITOR SUPPORT (Monaco, CodeMirror) ==========
 
+// A text for a JS string in a page script that writes it into an editor
+const _forEditor = (text) => text
+  .replace(/\\/g, '\\\\')
+  .replace(/'/g, "\\'")
+  .replace(/\n/g, '\\n')
+  .replace(/\r/g, '');
+
+// CodeMirror 6: its view hangs on the element that holds the lines, under one of two names. The editor with the caret comes
+// first, then the last one of the page. One that nobody may write in is passed over.
+const _codeMirror6JS = (safeText) => `var cmEls = [].slice.call(document.querySelectorAll('.cm-content'));
+      var cmHere = document.activeElement && document.activeElement.closest && document.activeElement.closest('.cm-content');
+      if (cmHere) cmEls.push(cmHere);
+      for (var i = cmEls.length - 1; i >= 0; i--) {
+        var view = cmEls[i].cmView || cmEls[i].cmTile;
+        if (view && view.view && !view.view.state.readOnly) {
+          var v = view.view;
+          v.dispatch({changes: {from: 0, to: v.state.doc.length, insert: '${safeText}'}});
+          return 'CodeMirror6: replaced ' + '${safeText}'.split('\\n').length + ' lines';
+        }
+      }`;
+
+// The same alone: "" where the page has none, or has Monaco as well.
+export async function replaceCodeMirror6({ text }) {
+  return await runJS(`(function(){
+      try { if (monaco.editor.getModels().length) return ''; } catch (e) {}
+      ${_codeMirror6JS(_forEditor(text))}
+      return '';
+    })()`);
+}
+
 // Replace all content in a code editor (Monaco, CodeMirror, or ace)
 // Used when typeText/fill can't handle the editor
 export async function replaceEditorContent({ text }) {
-  // Escape for embedding in JS string
-  const safeText = text
-    .replace(/\\/g, '\\\\')
-    .replace(/'/g, "\\'")
-    .replace(/\n/g, '\\n')
-    .replace(/\r/g, '');
+  const safeText = _forEditor(text);
 
   // PREFLIGHT: Two-channel Monaco sync — update the model (visual) AND call
   // the React wrapper's onChange (state). Airtable wraps Monaco in a React
@@ -3925,6 +4304,7 @@ export async function replaceEditorContent({ text }) {
   // textarea, and sends Cmd+A/Cmd+V to the Safari window (Safari stays in the background).
   // Not on a locked screen: the keystrokes would go to the lock screen and the text would
   // sit on the clipboard. The in-page editor paths below still run there.
+  let note = "";
   if (mpParsed && mpParsed.kind === 'monaco' && mpParsed.hasTextarea && !(await isScreenLocked())) {
     try {
       // Step 1: Install editor capture hook (if not already) + try to find visible editable editor
@@ -3954,20 +4334,13 @@ export async function replaceEditorContent({ text }) {
       // Step 3: Cmd+A, then the text through the clipboard + Cmd+V, to the Safari window
       await _helperNativeKeyboard(0, ["cmd"], winId);
       await new Promise(r => setTimeout(r, 100));
-      await _acquireClipboardLock();
-      try {
-        const savedClip = await _saveClipboard();
-        await _pbcopy(text);
-        await _helperNativeKeyboard(9, ["cmd"], winId);
-        await new Promise(r => setTimeout(r, 200));
-        await _restoreClipboard(savedClip);
-      } finally {
-        _releaseClipboardLock();
-      }
+      await _pasteText(text, winId);
       await new Promise(r => setTimeout(r, 300));
       return 'Monaco(native-paste): replaced ' + text.split('\n').length + ' lines';
     } catch(e) {
+      if (/^Tab safety:/.test(e.message)) throw e; // such as a pause: the ways below are none around it
       // Fall through to remaining editor-type checks
+      if (/^CLIPBOARD_KEPT/.test(e.message)) note = ` (${NOT_PUT_BACK}, so this was no real paste: look whether the page kept it)`;
     }
   }
 
@@ -3995,16 +4368,7 @@ export async function replaceEditorContent({ text }) {
         } catch(e) {}
       }
 
-      // CodeMirror 6 (uses EditorView stored on DOM element)
-      var cmEls = document.querySelectorAll('.cm-editor');
-      for (var i = cmEls.length - 1; i >= 0; i--) {
-        var view = cmEls[i].cmView;
-        if (view && view.view) {
-          var v = view.view;
-          v.dispatch({changes: {from: 0, to: v.state.doc.length, insert: '${safeText}'}});
-          return 'CodeMirror6: replaced ' + '${safeText}'.split('\\n').length + ' lines';
-        }
-      }
+      ${_codeMirror6JS(safeText)}
 
       // CodeMirror 5
       var CM5 = (typeof CodeMirror !== 'undefined') ? CodeMirror : window.CodeMirror;
@@ -4078,17 +4442,81 @@ export async function replaceEditorContent({ text }) {
     })()`
     , { timeout: 15000 }
   );
-  return result;
+  return result + note;
 }
 
 // ========== SCREENSHOT ==========
 
-export async function screenshot({ fullPage = false } = {}) {
-  await refreshTargetWindow();
-  // A locked Mac hides every window behind the lock screen: screencapture returns the
-  // lock screen and ScreenCaptureKit refuses to start. The page can still paint itself.
-  if (await isScreenLocked()) return domScreenshot({ fullPage });
-  return _withTargetTabFronted(() => _screenshotFronted({ fullPage }));
+// A picture of the session's tab. `capture` takes what the screen shows of it, and where that is not
+// possible the page draws itself (domScreenshot). A window shows only its selected tab, so a capture
+// of a tab behind another one selects it first, which takes away the tab the user looks at. Only a
+// call that asks for exactly what the screen shows (`exact`) does that: any other tab stays behind
+// and draws itself. So does a whole page where there is no `capture` of it, every tab of a locked
+// Mac, where a capture gives the lock screen, one whose window macOS does not let be captured, and
+// every page in the extension-only mode. `how.drawn` says which of these it was.
+async function _pictured(capture, what, { exact = false, how = {} } = {}) {
+  delete how.drawn;
+  let failed = null;
+  if (EXTENSION_ONLY) capture = null;
+  const locked = Boolean(capture) && await isScreenLocked();
+  if (capture && !locked) {
+    if (!_pageRoute.getStore()) await refreshTargetWindow();
+    let away = null;
+    try {
+      return await _withTargetTabFronted(capture, { switches: exact, prepare: () => (away = _tellPointer("away")) });
+    } catch (err) {
+      if (err.message.includes("Tab safety:")) throw err; // not this tab, or not now: the page is not asked either
+      failed = err;
+    } finally {
+      if (away) void _tellPointer("back");
+    }
+  }
+  how.drawn = EXTENSION_ONLY ? "only" : !capture ? "whole" : locked ? "locked" : failed.behind ? "behind" : failed.code === "BLOCKED" ? "kept" : "refused";
+  try {
+    if (how.failed) throw how.failed; // index.js asked the page already (_drawInPageViaExtension)
+    return await domScreenshot({ ...what, how });
+  } catch (err) {
+    if (!failed || failed.behind || failed.code === "BLOCKED") throw err;
+    if (/^Tab tracking lost/.test(err.message)) throw failed; // the drawing did not even reach the page
+    throw new Error(`${err.message}. Its window was not captured either: ${failed.message}`, { cause: err });
+  }
+}
+
+// The extension draws the agent's pointer on the page for the person who watches, and it belongs in no picture for the
+// agent (extension/presence.js). An event reaches it in the extension's own world. On any other page nobody listens.
+async function _tellPointer(what) {
+  if (!_pageRoute.getStore()) return;
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const drawn = await Promise.race([
+    runJS(`!document.dispatchEvent(new Event("safari-mcp-pointer-${what}", { cancelable: true }))`).catch(() => ""),
+    pause(1500), // no picture waits longer for a page that does not answer
+  ]);
+  if (String(drawn) === "true") await pause(50); // until the page is painted without it
+}
+
+// What a reply says of a picture the page drew itself: why it did, and what such a picture can lack.
+const _DRAWN_BECAUSE = {
+  behind: "another tab is on show in its window, and stays there",
+  unsure: "it is not certain that its tab is on show",
+  whole: "a window shows only a part of a page",
+  locked: "the screen is locked",
+  refused: "Safari's window could not be captured",
+  kept: "it shows a site inside itself that the person at this Mac keeps agents out of",
+  unasked: "it is not known whether it shows a site inside itself that the person at this Mac keeps agents out of",
+  only: "this server works through the Safari extension alone (SAFARI_MCP_EXTENSION_ONLY=1)",
+};
+export function drawnNote(how) {
+  if (!how.drawn) return "";
+  return `Drawn by the page itself, because ${_DRAWN_BECAUSE[how.drawn]}. Videos, frames of other sites, closed web components and images that other sites do not share can be missing.` +
+    (how.of ? ` It ends after ${how.most} of the page's ${how.of} pixels.` : "") + _orShown(how);
+}
+// The other way, where the tool has one (`canShow`) and the tab only is not on show.
+const _orShown = ({ drawn, canShow }) => (canShow && /^(behind|unsure)$/.test(drawn) ? " exact: true shows the tab for a moment and captures it." : "");
+
+export async function screenshot({ fullPage = false, exact = false, how } = {}) {
+  const capture = (!fullPage || _capturesWindows()) && (() => _screenshotFronted({ fullPage }));
+  // A whole page is never on show, so there is nothing to select its tab for.
+  return _pictured(capture, { fullPage }, { exact: exact && !fullPage, how });
 }
 
 let _html2canvasSource = null;
@@ -4098,8 +4526,8 @@ let _html2canvasSource = null;
 // window.__safariMcpShot) that any page could define first or overwrite, and the agent
 // would have been shown the page's forged image as the screenshot. That stops a page that
 // merely uses those names. It cannot stop a page that targets safari-mcp: the drawing is made
-// from the page's own DOM, in a copy html2canvas puts in the page, so a screenshot drawn on a
-// locked screen is the page's own account of itself (SECURITY.md).
+// from the page's own DOM, in a copy html2canvas puts in the page, so a picture that a page draws is
+// the page's own account of itself (SECURITY.md).
 const _SHOT_KEY = `__mcpShot_${randomBytes(8).toString("hex")}`;
 const _SHOT_SECRET = randomBytes(16).toString("hex");
 
@@ -4264,14 +4692,21 @@ function _domShotOnclone(doc, ref, area) {
 }
 const _DOM_SHOT_ONCLONE = _domShotOnclone.toString();
 
+// Finds an element where the extension's own capture finds it too: in the page, in the shadow roots
+// (content.js hands out the closed ones) and in the frames of the same site.
+const _FIND_JS = "function(s){var todo=[document],at,el,all,i,inside=window.__mcpGetShadowRoot||function(e){return e.shadowRoot};" +
+  "while((at=todo.shift())){if((el=at.querySelector(s)))return el;all=at.querySelectorAll('*');for(i=0;i<all.length;i++){" +
+  "if(inside(all[i]))todo.push(inside(all[i]));try{if(all[i].contentDocument)todo.push(all[i].contentDocument)}catch(x){}}}return null}";
+
 /**
  * The page script domScreenshot runs. It starts the drawing and returns at once: 'started', or
  * 'missing' when the selector matches nothing. The image is handed back through window[_SHOT_KEY].take().
  * html2canvas takes only an HTML element as the root of a drawing ("Unable to find element in
  * cloned iframe" otherwise), so an SVG element, an icon say, is drawn as its nearest HTML
- * ancestor cropped to the icon's own box.
+ * ancestor cropped to the icon's own box. In a frame of the same site, an element is an HTMLElement
+ * of that frame's window, and html2canvas puts its copy beside the element, not in the page.
  */
-export function domShotScript({ fullPage = false, selector = null, key = _SHOT_KEY, secret = _SHOT_SECRET } = {}) {
+export function domShotScript({ fullPage = false, selector = null, most = 8000, key = _SHOT_KEY, secret = _SHOT_SECRET } = {}) {
   const k = JSON.stringify(key);
   const put = (state) => `api.put(${JSON.stringify(secret)},${state})`;
   // The onclone fix reads only the drawn part of the page: o's own area, or the element's box.
@@ -4285,13 +4720,16 @@ export function domShotScript({ fullPage = false, selector = null, key = _SHOT_K
   // One element (screenshot_element) is drawn on its own; otherwise the viewport or the page.
   const options = selector
     ? `{${base}}`
-    : `{x:full?0:scrollX,y:full?0:scrollY,width:w,height:Math.min(ht,8000),windowWidth:w,windowHeight:innerHeight,${base}}`;
+    : `{x:full?0:scrollX,y:full?0:scrollY,width:w,height:Math.min(ht,${Number(most)}),windowWidth:w,windowHeight:innerHeight,${base}}`;
   return `(function(){var api=window[${k}];if(!api)return 'missing-draw';var f=api.draw;` +
-    `var el=${selector ? `document.querySelector('${escJsSingleQuote(selector)}')` : "document.documentElement"};` +
-    `if(!el)return 'missing';var crop=null;` +
-    `if(!(el instanceof HTMLElement)){var r=el.getBoundingClientRect(),a=el.parentElement;` +
-    `while(a&&!(a instanceof HTMLElement))a=a.parentElement;if(!a)return 'missing';var ar=a.getBoundingClientRect();` +
+    `var el=${selector ? `(${_FIND_JS})('${escJsSingleQuote(selector)}')` : "document.documentElement"};` +
+    `if(!el)return 'missing';var crop=null,doc=el.ownerDocument||document,root=el.getRootNode?el.getRootNode():doc,` +
+    `Html=(doc.defaultView||window).HTMLElement||HTMLElement;` +
+    `if(!(el instanceof Html)){var r=el.getBoundingClientRect(),a=el.parentElement;` +
+    `while(a&&!(a instanceof Html))a=a.parentElement;if(!a)return 'missing';var ar=a.getBoundingClientRect();` +
     `crop={x:r.left-ar.left,y:r.top-ar.top,width:Math.max(1,Math.ceil(r.width)),height:Math.max(1,Math.ceil(r.height))};el=a;}` +
+    // A frame has nothing to draw but the page in it, and html2canvas would leave that white.
+    `if(el.contentDocument){var v=el.contentWindow;crop={x:v.scrollX,y:v.scrollY,width:v.innerWidth,height:v.innerHeight};el=v.document.documentElement;}` +
     `${put("{state:'running'}")};var full=${fullPage ? "true" : "false"};` +
     `var w=innerWidth,ht=full?document.documentElement.scrollHeight:innerHeight;var o=${options};` +
     `if(crop){o.x=crop.x;o.y=crop.y;o.width=crop.width;o.height=crop.height;}` +
@@ -4299,21 +4737,29 @@ export function domShotScript({ fullPage = false, selector = null, key = _SHOT_K
     // turning lazy images eager: one image that never answered held the drawing until our own
     // deadline. An image still loading 3 s after the copy appeared is let go (its wait is a native
     // resolve function, never the page's own handler) and is drawn as not loaded.
-    `var t0=Date.now(),pre=[].slice.call(document.querySelectorAll('iframe.html2canvas-container')),seen=0,` +
-    `tick=setInterval(function(){var fs=document.querySelectorAll('iframe.html2canvas-container'),fr=null,d=null,j,im,h;` +
+    `var t0=Date.now(),pre=[].slice.call(root.querySelectorAll('iframe.html2canvas-container')),seen=0,` +
+    `tick=setInterval(function(){var fs=root.querySelectorAll('iframe.html2canvas-container'),fr=null,d=null,j,im,h;` +
     `if(Date.now()-t0>60000)return clearInterval(tick);for(j=0;j<fs.length;j++)if(pre.indexOf(fs[j])<0)fr=fs[j];` +
     `if(!fr)return;if(!seen)seen=Date.now();if(Date.now()-seen<3000)return;try{d=fr.contentDocument}catch(x){}if(!d)return;` +
     `for(j=0;j<d.images.length;j++){im=d.images[j];h=im.onerror;if(!im.complete&&typeof h==='function'&&` +
     `/\\[native code\\]/.test(Function.prototype.toString.call(h))){im.onload=im.onerror=null;h()}}},500);` +
     // Web fonts first: an icon font that has not loaded draws as boxes or as its ligature text.
-    `Promise.resolve(document.fonts&&document.fonts.ready).then(function(){return f(el,o)})` +
+    `Promise.resolve(doc.fonts&&doc.fonts.ready).then(function(){return f(el,o)})` +
     // Reading the canvas back throws when something drawn in it still is not the page's to read: the
     // drawing then ends as an error here, instead of the throw going nowhere and the state staying
-    // "running" until our own deadline.
-    `.then(function(c){clearInterval(tick);var data;try{data=c.toDataURL('image/jpeg',0.8).split(',')[1]}catch(x){` +
+    // "running" until our own deadline. A long page of photos is encoded again, more coarsely, until
+    // it fits through the bridge, which takes 10 MB. An element without a size gives no data at all.
+    `.then(function(c){clearInterval(tick);var data,q,s;try{for(q=0.8;q>0.3;q-=0.2){data=c.toDataURL('image/jpeg',q).split(',')[1];if(!data||data.length<8e6)break}}catch(x){` +
     `${put("{state:'error',error:'the browser will not let the page read back part of what it drew ('+String(x&&x.message||x)+')'}")};return}` +
-    `${put("{state:'done',data:data}")}},` +
+    `s=!data?{state:'empty'}:data.length>9e6?{state:'error',error:'the picture is too large to hand over'}:{state:'done',data:data};` +
+    `if(full&&ht>${Number(most)})s.of=ht;${put("s")}},` +
     `function(e){clearInterval(tick);${put("{state:'error',error:String(e&&e.message||e)}")}});return 'started'})()`;
+}
+
+// The page was asked and could not: asking it once more, another way, would only take as long again.
+function _notDrawn(message, how) {
+  const instead = _orShown(how) || (how.drawn === "locked" ? " Safari can take the picture once the screen is unlocked." : "");
+  return Object.assign(new Error(instead ? `${message}.${instead}` : message), { notDrawn: true });
 }
 
 // The tab draws its own DOM onto a canvas with html2canvas-pro (a re-implementation of
@@ -4321,11 +4767,14 @@ export function domShotScript({ fullPage = false, selector = null, key = _SHOT_K
 // no screen at all; fidelity is a little below a real capture (no video frames, plugins or
 // cross-origin images without CORS). Start-then-poll so it also works on the AppleScript
 // path, where `do JavaScript` cannot await a Promise.
-// `run`/`runLarge` take one script and return its value. They default to AppleScript; a
-// profile session passes the extension's evaluate instead, pinned to the receipt's tab.
-export async function domScreenshot({ fullPage = false, selector = null, timeoutMs = 45000, run = runJS, runLarge = runJSLarge } = {}) {
-  const ready = await run(`(function(){return !!window[${JSON.stringify(_SHOT_KEY)}]})()`);
-  if (String(ready) !== "true") {
+// `run`/`runLarge` take one script and return its value. They default to the page route, or to
+// AppleScript; index.js passes the extension's evaluate instead, pinned to the receipt's tab.
+// `most` is how much of a long page is drawn. `how` says why the page is drawn (see _pictured), and
+// hears when that was not all of it.
+export async function domScreenshot({ fullPage = false, selector = null, most = 8000, how = {}, timeoutMs = 45000, run = runJS, runLarge = runJSLarge } = {}) {
+  const ready = String(await run(`(function(){var d=document;return d.contentType==='application/pdf'?'a PDF':d.body||d.documentElement instanceof HTMLElement?!!window[${JSON.stringify(_SHOT_KEY)}]:'a file'})()`));
+  if (ready.startsWith("a ")) throw _notDrawn(`this tab shows ${ready}, not a page, and only a page can draw itself`, how);
+  if (ready !== "true") {
     if (!_html2canvasSource) {
       const require = createRequire(import.meta.url);
       // The package exports only its module entries; the browser build sits beside them.
@@ -4335,9 +4784,9 @@ export async function domScreenshot({ fullPage = false, selector = null, timeout
       _html2canvasSource = source;
     }
     const loaded = await runLarge(domShotLoaderScript(_html2canvasSource));
-    if (String(loaded) !== "loaded") throw new Error("screen is locked and the page could not load its drawing code");
+    if (String(loaded) !== "loaded") throw _notDrawn("the page could not load the code it draws itself with", how);
   }
-  const started = await run(domShotScript({ fullPage, selector }));
+  const started = await run(domShotScript({ fullPage, selector, most }));
   if (String(started) === "missing") return `Element not found: ${selector}`;
   const deadline = Date.now() + timeoutMs;
   // An element usually draws in under a second (0.16-0.7 s per icon in Safari 27.2): look again
@@ -4350,17 +4799,45 @@ export async function domScreenshot({ fullPage = false, selector = null, timeout
       { timeout: 30000 }
     );
     const shot = JSON.parse(String(raw || "{}"));
-    if (shot.state === "done" && shot.data) return shot.data;
-    if (shot.state === "error") throw new Error(`screen is locked and the page could not draw itself: ${shot.error}`);
+    if (shot.state === "done" && shot.data) {
+      if (shot.of) Object.assign(how, { most, of: shot.of });
+      return shot.data;
+    }
+    if (shot.state === "empty" && selector) return `Element has no visible area: ${selector}`;
+    if (shot.state === "empty") throw _notDrawn("the page could not draw itself: it has no size", how);
+    // Its site serves it in a sandbox, where it may not even read the copy of itself that it draws from.
+    if (shot.state === "error" && /^Sandbox access violation/.test(shot.error)) throw _notDrawn("this page is sealed by its site (sandbox), and a sealed page cannot draw itself", how);
+    if (shot.state === "error") throw _notDrawn(`the page could not draw itself: ${shot.error}`, how);
   }
-  throw new Error("screen is locked and the page did not finish drawing itself in time");
+  throw _notDrawn("the page did not finish drawing itself in time", how);
+}
+
+// Darwin 25 is macOS 26. From there on no window of Safari is captured by its id, only the screen (see
+// _screenshotFronted), which shows no whole page: Safari is then not asked about its windows either.
+const _capturesWindows = () => Number(release().split(".")[0]) < 25;
+
+// The whole page as Safari shows it, into `file`: for a moment its window is as tall as the page, at
+// most `most`.
+async function _captureWholePage(file, most) {
+  const box = await _windowBox(_frontedWindowRef());
+  const id = box.pop();
+  const { h, w } = JSON.parse(await runJS("JSON.stringify({h:document.documentElement.scrollHeight,w:document.documentElement.scrollWidth})"));
+  try {
+    await _setBounds(id, `0,0,${Number(w)},${Math.min(Number(h) + 100, most)}`);
+    await new Promise((r) => setTimeout(r, 500)); // let the page reflow
+    // Through the TCC-granted helper (NSAppleScript → do shell script): under the launchd daemon, node
+    // has no Screen Recording grant — the helper does.
+    await osascriptFast(`do shell script "/usr/sbin/screencapture -l${id} -o -x '${file}'"`, { timeout: 15000 });
+  } finally {
+    await _setBounds(id, box.join(",")).catch(() => {}); // always, even if the capture failed
+  }
 }
 
 async function _screenshotFronted({ fullPage }) {
   const tmpFile = join(tmpdir(), `safari-screenshot-${Date.now()}.png`);
   try {
     const windowIdRaw = await osascript(
-      `tell application "Safari" to return id of ${getTargetWindowRef()}`
+      `tell application "Safari" to return id of ${_frontedWindowRef()}`
     ).catch(() => null);
     // Window IDs are OS-assigned integers — reject anything non-numeric before it reaches
     // `do shell script "/usr/sbin/screencapture -l<id>"` (defense-in-depth against odd AppleScript stdout).
@@ -4378,28 +4855,7 @@ async function _screenshotFronted({ fullPage }) {
     if (windowId) {
       try {
         if (fullPage) {
-          const bounds = await osascript(
-            `tell application "Safari" to return bounds of ${getTargetWindowRef()}`
-          );
-          const dims = await runJS("JSON.stringify({h:document.documentElement.scrollHeight,w:document.documentElement.scrollWidth})");
-          const { h, w } = JSON.parse(dims);
-          await osascript(
-            `tell application "Safari" to set bounds of ${getTargetWindowRef()} to {0, 0, ${Number(w)}, ${Math.min(Number(h) + 100, 5000)}}`
-          );
-          try {
-            await new Promise((r) => setTimeout(r, 500));
-            // Route capture through the TCC-granted helper (NSAppleScript → do shell script):
-            // under the launchd daemon, node has no Screen Recording grant — the helper does.
-            await osascriptFast(
-              `do shell script "/usr/sbin/screencapture -l${windowId} -o -x '${tmpFile}'"`,
-              { timeout: 15000 }
-            );
-          } finally {
-            // Always restore bounds — even if screencapture fails
-            await osascript(
-              `tell application "Safari" to set bounds of ${getTargetWindowRef()} to {${bounds}}`
-            ).catch(() => {});
-          }
+          await _captureWholePage(tmpFile, 5000);
         } else {
           // Try direct execFile first (works if VS Code has Screen Recording permission)
           try {
@@ -4440,8 +4896,9 @@ async function _screenshotFronted({ fullPage }) {
         const data = await readFile(tmpFile);
         await unlink(tmpFile).catch(() => {});
         if (data.length > 100) return data.toString("base64");
-      } catch (_) {
-        // screencapture failed, fall through to JS method
+      } catch (err) {
+        if (fullPage) throw err; // the screen does not show a whole page either
+        // screencapture failed, fall through to the capture of the whole screen
       }
     }
 
@@ -4465,7 +4922,7 @@ async function _screenshotFronted({ fullPage }) {
           throw new Error("SCREEN_LOCKED");
         }
         const boundsRaw = await osascript(
-          `tell application "Safari" to return bounds of ${getTargetWindowRef()}`
+          `tell application "Safari" to return bounds of ${_frontedWindowRef()}`
         );
         const [x1, y1, x2, y2] = String(boundsRaw).split(",").map((v) => parseInt(v.trim(), 10));
         const dpr = Math.max(1, Math.round(Number(await runJS("window.devicePixelRatio")) || 1));
@@ -4474,6 +4931,7 @@ async function _screenshotFronted({ fullPage }) {
           const fullFile = tmpFile.replace(/\.png$/, "-full.png");
           const cropFile = tmpFile.replace(/\.png$/, "-crop.jpg");
           try {
+            await _assertSessionTabInFront(windowId);
             // Direct first (VS Code / terminal grant), helper second (launchd daemon has no grant of its own)
             await execFileAsync("/usr/sbin/screencapture", ["-x", fullFile], { timeout: 15000 })
               .catch(() => osascriptFast(`do shell script "/usr/sbin/screencapture -x '${fullFile}'"`, { timeout: 15000 }));
@@ -4496,38 +4954,12 @@ async function _screenshotFronted({ fullPage }) {
         if (e && e.message === "SCREEN_LOCKED") {
           throw new Error("screenshot unavailable — the screen is locked, so the capture would be solid black. Unlock the Mac and retry. (Text-based tools — safari_snapshot / safari_read_page / safari_evaluate — work regardless.)");
         }
-        // crop path failed too — fall through to the JS canvas method
+        if (/ — not sent\./.test(e?.message)) throw e; // another page is in front: say so
+        // crop path failed too
       }
     }
 
-    // Fallback: JS-based screenshot via canvas (no permissions needed)
-    const dataUrl = await runJS(
-      `(async function(){` +
-      `var c=document.createElement('canvas');var ctx=c.getContext('2d');` +
-      `c.width=window.innerWidth;c.height=${fullPage ? 'document.documentElement.scrollHeight' : 'window.innerHeight'};` +
-      `var svg='<svg xmlns="http://www.w3.org/2000/svg" width="'+c.width+'" height="'+c.height+'">' +` +
-      `'<foreignObject width="100%" height="100%">' +` +
-      `'<div xmlns="http://www.w3.org/1999/xhtml">' + document.documentElement.outerHTML + '</div>' +` +
-      `'</foreignObject></svg>';` +
-      `var blob=new Blob([svg],{type:'image/svg+xml'});` +
-      `var url=URL.createObjectURL(blob);` +
-      `var img=new Image();` +
-      `return new Promise(function(resolve){` +
-      `img.onload=function(){ctx.drawImage(img,0,0);resolve(c.toDataURL('image/png').split(',')[1]);};` +
-      `img.onerror=function(){resolve('FALLBACK_TEXT')};` +
-      `img.src=url;});})()`,
-      { timeout: 30000 }
-    );
-
-    // canvas/SVG returns a Promise `do JavaScript` can't await → guard against the
-    // unsettled "[object Promise]"/empty value and only return a real base64 PNG.
-    const looksBase64 = typeof dataUrl === 'string' && dataUrl.length > 100 && /^[A-Za-z0-9+/]+={0,2}$/.test(dataUrl.slice(0, 120));
-    if (looksBase64) {
-      return dataUrl;
-    }
-
-    // Final fallback: throw with clear message for the retry logic in index.js
-    throw new Error("screencapture failed — Screen Recording permission may have been lost. Grant permission in System Settings → Privacy & Security → Screen & System Audio Recording, then restart Safari.");
+    throw new Error("screencapture failed — macOS may not allow Safari MCP to record the screen. The person at the Mac can allow it in System Settings > Privacy & Security > Screen & System Audio Recording: " + STARTER + ". Then quit that program and open it again.");
   } finally {
     await unlink(tmpFile).catch(() => {});
   }
@@ -4535,141 +4967,79 @@ async function _screenshotFronted({ fullPage }) {
 
 // ========== ELEMENT SCREENSHOT ==========
 
-export async function screenshotElement({ selector }) {
-  await refreshTargetWindow();
-  // Locked: no capture shows the page (and fronting the tab would be for nothing), but the
-  // element can still draw itself, as safari_screenshot's page does.
-  if (await isScreenLocked()) return domScreenshot({ selector });
-  return _withTargetTabFronted(() => _screenshotElementFronted({ selector }));
+export async function screenshotElement({ selector, exact = false, how }) {
+  return _pictured(() => _screenshotElementFronted({ selector }), { selector }, { exact, how });
 }
 
+// The element, cut out of a capture of its window.
 async function _screenshotElementFronted({ selector }) {
-  const sel = escJsSingleQuote(selector);
-  // Use html2canvas-like approach: capture element via SVG foreignObject
-  const result = await runJS(
-    `(async function(){
-      var el = document.querySelector('${sel}');
-      if (!el) return 'Element not found: ${sel}';
-      var rect = el.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) return 'Element has no dimensions';
+  const tmpFile = join(tmpdir(), `safari-el-${Date.now()}.png`);
+  const cropFile = tmpFile.replace(/\.png$/, "-crop.png");
+  try {
+    const windowIdRaw = await osascript(`tell application "Safari" to return id of ${_frontedWindowRef()}`).catch(() => null);
+    const windowId = windowIdRaw != null && /^\d+$/.test(String(windowIdRaw).trim()) ? String(windowIdRaw).trim() : null;
+    if (!windowId) throw new Error("Cannot get Safari window ID");
 
-      // Scroll element into view
-      el.scrollIntoView({block:'center'});
-      await new Promise(r => setTimeout(r, 100));
-      rect = el.getBoundingClientRect();
+    // Where the element is in the page's viewport, once it is in view: a window shows no more.
+    const bounds = await runJS(
+      `(function(){var el=document.querySelector('${escJsSingleQuote(selector)}');if(!el)return '';el.scrollIntoView({block:'center',inline:'center',behavior:'instant'});var r=el.getBoundingClientRect();return JSON.stringify({x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height),dpr:(window.devicePixelRatio||1)});})()`
+    );
+    if (!bounds) return `Element not found: ${selector}`;
+    await new Promise((r) => setTimeout(r, 100)); // let it paint there
 
-      // Use canvas + drawImage from window screenshot approach
-      var c = document.createElement('canvas');
-      c.width = Math.ceil(rect.width * window.devicePixelRatio);
-      c.height = Math.ceil(rect.height * window.devicePixelRatio);
-      var ctx = c.getContext('2d');
-      ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
-
-      // Clone element to avoid cross-origin issues
-      var clone = el.cloneNode(true);
-      var styles = window.getComputedStyle(el);
-      var wrapper = document.createElement('div');
-      wrapper.style.cssText = 'position:absolute;left:-99999px;top:0;width:'+rect.width+'px;height:'+rect.height+'px;overflow:hidden;background:'+styles.backgroundColor;
-      wrapper.appendChild(clone);
-      document.body.appendChild(wrapper);
-
-      // Serialize to SVG foreignObject
-      var html = new XMLSerializer().serializeToString(wrapper);
-      document.body.removeChild(wrapper);
-      var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="'+rect.width+'" height="'+rect.height+'">' +
-        '<foreignObject width="100%" height="100%">' + html + '</foreignObject></svg>';
-      var blob = new Blob([svg], {type:'image/svg+xml;charset=utf-8'});
-      var url = URL.createObjectURL(blob);
-      var img = new Image();
-      return new Promise(function(resolve){
-        img.onload = function(){
-          ctx.drawImage(img, 0, 0, rect.width, rect.height);
-          URL.revokeObjectURL(url);
-          resolve(c.toDataURL('image/png').split(',')[1]);
-        };
-        img.onerror = function(){ resolve('SVG_RENDER_FAILED'); };
-        img.src = url;
-      });
-    })()`,
-    { timeout: 15000 }
-  );
-
-  // The canvas/SVG path returns a Promise that `do JavaScript` can't await (so it yields
-  // "[object Promise]"/empty), and foreignObject can't render cross-origin images/fonts.
-  // Treat anything that isn't a valid base64 PNG as a render failure and fall through to
-  // the reliable screencapture+crop path.
-  const looksBase64 = typeof result === 'string' && result.length > 100 && /^[A-Za-z0-9+/]+={0,2}$/.test(result.slice(0, 120));
-  if (!looksBase64) {
-    // Fallback: use screencapture + crop
-    const tmpFile = join(tmpdir(), `safari-el-${Date.now()}.png`);
-    let cropFile = null;
+    // Full window screenshot then crop with sips. Direct execFile works when this process
+    // has Screen Recording (stdio mode); under the launchd daemon it doesn't — fall back
+    // to the TCC-granted helper.
     try {
-      const windowIdRaw = await osascript(`tell application "Safari" to return id of ${getTargetWindowRef()}`).catch(() => null);
-      const windowId = windowIdRaw != null && /^\d+$/.test(String(windowIdRaw).trim()) ? String(windowIdRaw).trim() : null;
-      if (!windowId) throw new Error("Cannot get Safari window ID");
-
-      // Get element bounds relative to screen
-      const bounds = await runJS(
-        `(function(){var el=document.querySelector('${sel}');if(!el)return '';var r=el.getBoundingClientRect();return JSON.stringify({x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height),dpr:(window.devicePixelRatio||1)});})()`
+      await execFileAsync("/usr/sbin/screencapture", ["-l" + windowId, "-o", "-x", tmpFile]);
+    } catch {
+      await osascriptFast(
+        `do shell script "/usr/sbin/screencapture -l${windowId} -o -x '${tmpFile}'"`,
+        { timeout: 15000 }
       );
-      if (!bounds) throw new Error(typeof result === 'string' && result.startsWith('Element') ? result : 'Element not found for screenshot');
-
-      // Full window screenshot then crop with sips. Direct execFile works when this process
-      // has Screen Recording (stdio mode); under the launchd daemon it doesn't — fall back
-      // to the TCC-granted helper.
-      try {
-        await execFileAsync("/usr/sbin/screencapture", ["-l" + windowId, "-o", "-x", tmpFile]);
-      } catch {
-        await osascriptFast(
-          `do shell script "/usr/sbin/screencapture -l${windowId} -o -x '${tmpFile}'"`,
-          { timeout: 15000 }
-        );
-      }
-      const { x, y, w, h, dpr = 1 } = JSON.parse(bounds);
-      // Use sips to crop (macOS built-in). Use the DYNAMIC toolbar height — Sequoia+ chrome is
-      // ~90px, not 74, so a hardcoded 74 left element screenshots vertically offset. Fall back
-      // to 74 only if geometry can't be read.
-      let toolbarHeight = 74;
-      try { const g = await _getSafariWindowGeometry(); if (g?.toolbarHeight) toolbarHeight = g.toolbarHeight; } catch {}
-      // screencapture writes the window PNG at PHYSICAL resolution (2× on Retina), but the
-      // bounds + toolbar height are CSS points. Scale every crop dimension by devicePixelRatio
-      // so the crop lands on the right physical pixels instead of a half-size top-left region.
-      const sw = Math.round(w * dpr);
-      const sh = Math.round(h * dpr);
-      const sx = Math.round(x * dpr);
-      const sy = Math.round((y + toolbarHeight) * dpr);
-      cropFile = join(tmpdir(), `safari-el-crop-${Date.now()}.png`);
-      await execFileAsync("sips", [
-        "-c", String(sh), String(sw),
-        "--cropOffset", String(sy), String(sx),
-        tmpFile, "--out", cropFile
-      ]);
-      const data = await readFile(cropFile);
-      await unlink(tmpFile).catch(() => {});
-      await unlink(cropFile).catch(() => {});
-      if (data.length > 100) return data.toString("base64");
-    } catch (e) {
-      await unlink(tmpFile).catch(() => {});
-      if (cropFile) await unlink(cropFile).catch(() => {});  // captured path — old code rebuilt it with the wrong timestamp and leaked it
-      throw new Error(`Element screenshot failed: ${e.message}`);
     }
+    const { x, y, w, h, dpr = 1 } = JSON.parse(bounds);
+    // Use sips to crop (macOS built-in). Use the DYNAMIC toolbar height — Sequoia+ chrome is
+    // ~90px, not 74, so a hardcoded 74 left element screenshots vertically offset. Fall back
+    // to 74 only if geometry can't be read.
+    let toolbarHeight = 74;
+    try { const g = await _getSafariWindowGeometry(); if (g?.toolbarHeight) toolbarHeight = g.toolbarHeight; } catch {}
+    // screencapture writes the window PNG at PHYSICAL resolution (2× on Retina), but the
+    // bounds + toolbar height are CSS points. Scale every crop dimension by devicePixelRatio
+    // so the crop lands on the right physical pixels instead of a half-size top-left region.
+    const sw = Math.round(w * dpr);
+    const sh = Math.round(h * dpr);
+    const sx = Math.round(x * dpr);
+    const sy = Math.round((y + toolbarHeight) * dpr);
+    await execFileAsync("sips", [
+      "-c", String(sh), String(sw),
+      "--cropOffset", String(sy), String(sx),
+      tmpFile, "--out", cropFile
+    ]);
+    const data = await readFile(cropFile);
+    if (data.length <= 100) throw new Error("the capture of its window came out empty");
+    return data.toString("base64");
+  } catch (e) {
+    throw new Error(`Element screenshot failed: ${e.message}`, { cause: e });
+  } finally {
+    await unlink(tmpFile).catch(() => {});
+    await unlink(cropFile).catch(() => {});
   }
-
-  return result;
 }
 
 // ========== SCROLL ==========
 
 export async function scroll({ direction = "down", amount = 500 }) {
   const y = direction === "up" ? -Number(amount) : Number(amount);
-  // Single call: scroll + return position
+  await ensureHelpers();
   return runJS(
-    `(function(){window.scrollBy(0,${y});return 'Scrolled ${direction} ${amount}px. Position: '+JSON.stringify({x:window.scrollX,y:window.scrollY,height:document.documentElement.scrollHeight});})()`
+    `(function(){return mcpHand({do:'scroll',by:${y}})+'. Position: '+JSON.stringify({x:window.scrollX,y:window.scrollY,height:document.documentElement.scrollHeight});})()`
   );
 }
 
 export async function scrollTo({ x = 0, y = 0 }) {
-  return runJS(`(function(){window.scrollTo(${Number(x)},${Number(y)});return 'Scrolled to (${x},${y})';})()`);
+  await ensureHelpers();
+  return runJS(`mcpHand({do:'scroll',to:[${Number(x) || 0},${Number(y) || 0}]})`);
 }
 
 // ========== TAB MANAGEMENT ==========
@@ -5098,8 +5468,8 @@ export async function switchTab(index, { adopt = false, claim = false, win, expe
     throw Object.assign(new Error(
       `Tab safety: refusing to switch to tab ${idx} — it carries no marker of this session, and AppleScript has ` +
       `no other proof that this session opened it (a URL is none: the same page can be open in one of your tabs). ` +
-      `Open a tab with safari_new_tab, switch to a tab the Safari extension opened once safari_doctor shows the ` +
-      `extension connected, or set SAFARI_MCP_ALLOW_USER_TABS=1 so that safari_switch_tab adopts a tab you already had open.`
+      `Open the page with safari_new_tab, or ask the person for what you need from it. A tab the Safari extension ` +
+      `opened for you can be switched to once safari_doctor shows the extension connected.`
     ), { unproven: true });
   }
   let page;
@@ -5140,6 +5510,7 @@ export async function waitFor({ selector, text, timeout = 10000 }) {
     `return '';})()`;
   const deadline = Date.now() + Number(timeout);
   while (Date.now() < deadline) {
+    await _mayAct({ acts: false }); // the person may pause the agents, or the caller take the wait back
     const hit = await runJS(checkJs, { timeout: 5000 }).catch(() => "");
     if (hit) return hit;
     await new Promise(r => setTimeout(r, 100));
@@ -5231,6 +5602,18 @@ export function _buildEvalExpr(js) {
   return { isAsync, expr };
 }
 
+// The expression for an agent's script (safari_evaluate). runJS sends everything on one line: there a `//` comment takes
+// the rest of the script with it, and two statements that only a line break kept apart no longer parse. AppleScript
+// reports neither, only an empty value. As a string for eval the script keeps its lines, and Safari's own words when it
+// cannot be read. The plain form is for a page that refuses eval, and is left out where one line breaks it.
+const EVAL_REFUSED = '__MCP_EVAL_REFUSED__';
+export function _exactEvalExpr(js) {
+  const { expr } = _buildEvalExpr(js);
+  const line = expr.replace(/^\s*\/\/[^\n]*$/gm, '').replace(/[\n\t]/g, ' ').replace(/\r/g, '');
+  const plain = parses(`(${line})`) ? line : `'${EVAL_REFUSED}'`;
+  return `(function(){ try { (0,eval)('0') } catch(_e) { return (${plain}); } return (0,eval)(${JSON.stringify(js)}); })()`;
+}
+
 // Async scripts can't be awaited through AppleScript `do JavaScript` — it returns
 // the moment the synchronous portion finishes, handing back an unsettled Promise.
 // So the work is started fire-and-forget into a page global, then that global is
@@ -5242,15 +5625,24 @@ function _newEvalSlot() {
   return 'window.__mcpEval_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 }
 
+// Page-side text for what a script threw: "Error: " and its message, or, for a caller that passes a `mark`, that mark
+// with the error's name and message, which no value can look like (script-repair.js).
+const _thrownJs = (error, mark) => (mark
+  ? `(${JSON.stringify(mark)} + JSON.stringify([String((${error}&&${error}.name)||''),String((${error}&&${error}.message)||${error})]))`
+  : `'Error: ' + ${error}.message`);
+
 // Page-side statement that awaits `valueJs` and records the outcome in `slot`.
-function _settleIntoSlot(slot, valueJs) {
+function _settleIntoSlot(slot, valueJs, mark = "") {
   return `(async function(){try{var __v=await (${valueJs});` +
     `${slot}.val=(__v===undefined||__v===null)?null:(typeof __v==='object'?JSON.stringify(__v):String(__v));` +
-    `}catch(__e){${slot}.err=(__e&&__e.message)||String(__e);}` +
+    `}catch(__e){${slot}.err=${mark ? _thrownJs("__e", mark) : "(__e&&__e.message)||String(__e)"};}` +
     `finally{${slot}.done=true;}})();`;
 }
 
 async function _evaluateAsync(expr) {
+  // The extension awaits a promise by itself, so its one script is the whole job.
+  const route = _pageRoute.getStore();
+  if (route) return (await route.run(expr, () => _offRoute(() => _evaluateAsync(expr)))) || '(no return value)';
   const slot = _newEvalSlot();
   // A SYNC outer function installs the globals, starts the async work (NOT awaited
   // here — `do JavaScript` would not await it anyway) and returns immediately.
@@ -5263,7 +5655,7 @@ async function _evaluateAsync(expr) {
 }
 
 // Poll the result global until the async work settles (35s budget).
-async function _awaitEvalSlot(slot) {
+async function _awaitEvalSlot(slot, mark = "") {
   const pollJs =
     `(function(){var s=${slot};if(!s)return '__MCP_GONE__';` +
     `if(!s.done)return '';return JSON.stringify({v:s.val,e:s.err});})()`;
@@ -5284,7 +5676,7 @@ async function _awaitEvalSlot(slot) {
   }
   try {
     const parsed = JSON.parse(raw);
-    if (parsed.e) return 'Error: ' + parsed.e;
+    if (parsed.e) return (mark ? '' : 'Error: ') + parsed.e;
     return parsed.v !== undefined && parsed.v !== null ? String(parsed.v) : '(no return value)';
   } catch {
     return raw;
@@ -5297,22 +5689,27 @@ async function _awaitEvalSlot(slot) {
 // is a thenable (`Promise.resolve(5)`, an async IIFE with no inner await). Such a value is
 // awaited in place into a slot: the script already ran, and evaluating it again — as this
 // used to on "[object Promise]" — repeated every side effect in it.
-export function _buildSyncEvalJs(expr, slot) {
+export function _buildSyncEvalJs(expr, slot, mark = "") {
   return `(function(){ try { var __r = (${expr}); ` +
-    `if (__r && typeof __r.then === 'function') { ${slot}={done:false}; ${_settleIntoSlot(slot, '__r')} return '__MCP_EVAL_PENDING__'; } ` +
-    `return __r; } catch(__mcpErr) { return 'Error: ' + __mcpErr.message; } })()`;
+    `if (__r && typeof __r.then === 'function') { ${slot}={done:false}; ${_settleIntoSlot(slot, '__r', mark)} return '__MCP_EVAL_PENDING__'; } ` +
+    `return ${mark ? "(__r && typeof __r === 'object') ? JSON.stringify(__r) : __r" : "__r"}; } ` +
+    `catch(__mcpErr) { return ${_thrownJs("__mcpErr", mark)}; } })()`;
 }
 
-export async function evaluate({ script }) {
+export async function evaluate({ script, mark = "" }) {
   const js = (script || '').trim();
   if (!js) return '(no return value)';
-  const { isAsync, expr } = _buildEvalExpr(js);
+  const { isAsync, expr } = mark ? { expr: _exactEvalExpr(js) } : _buildEvalExpr(js);
   if (isAsync) return _evaluateAsync(expr);
   const slot = _newEvalSlot();
-  const wrappedJs = _buildSyncEvalJs(expr, slot);
+  const wrappedJs = _buildSyncEvalJs(expr, slot, mark);
   if (process.env.MCP_DEBUG) console.error('[evaluate] wrapped:', wrappedJs.substring(0, 300));
   const result = await runJS(wrappedJs);
-  if (typeof result === 'string' && result.trim() === '__MCP_EVAL_PENDING__') return _awaitEvalSlot(slot);
+  if (typeof result === 'string' && result.trim() === '__MCP_EVAL_PENDING__') return _awaitEvalSlot(slot, mark);
+  if (mark && result === EVAL_REFUSED) {
+    throw new Error("safari_evaluate: nothing ran. This page refuses eval, and without it AppleScript passes a script on one line, " +
+      "where this one cannot be read. End every statement with a semicolon and leave out // comments.");
+  }
   if (result === null || result === undefined || result === '') {
     return '(no return value)';
   }
@@ -5339,49 +5736,26 @@ export async function querySelectorAll({ selector, limit = 20 }) {
 
 export async function hover({ selector, x, y, ref }) {
   if (ref) selector = refSelector(ref);
-  if (selector) {
-    const sel = escJsSingleQuote(selector);
-    return runJS(
-      `(function(){var el=document.querySelector('${sel}');if(!el)return 'Element not found';el.scrollIntoView({block:'center'});el.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));el.dispatchEvent(new MouseEvent('mouseenter',{bubbles:true}));return 'Hovered: '+el.tagName;})()`
-    );
-  }
-  if (x !== undefined && y !== undefined) {
-    return runJS(
-      `(function(){var el=document.elementFromPoint(${Number(x)},${Number(y)});if(!el)return 'No element';el.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));el.dispatchEvent(new MouseEvent('mouseenter',{bubbles:true}));return 'Hovered: '+el.tagName+' at (${Number(x)},${Number(y)})';})()`
-    );
-  }
-  throw new Error("hover requires selector or x/y coordinates");
+  if (!selector && (x === undefined || y === undefined)) throw new Error("hover requires selector or x/y coordinates");
+  return _gesture("hover", selector, x, y);
 }
 
 // ========== DIALOG HANDLING ==========
 
 export async function handleDialog({ action = "accept", text }) {
-  if (text !== undefined) {
-    const safeText = escJsSingleQuote(text);
-    await runJS(
-      `window.__mcp_dialog_response='${safeText}';window.__origPrompt=window.prompt;window.prompt=function(){var r=window.__mcp_dialog_response;window.prompt=window.__origPrompt;return r;}`
-    );
-  }
-  if (action === "accept") {
-    await runJS(
-      "window.__origConfirm=window.__origConfirm||window.confirm;window.confirm=function(){window.confirm=window.__origConfirm;return true;};window.__origAlert=window.__origAlert||window.alert;window.alert=function(){window.alert=window.__origAlert;};"
-    );
-  } else {
-    await runJS(
-      "window.__origConfirm=window.__origConfirm||window.confirm;window.confirm=function(){window.confirm=window.__origConfirm;return false;};"
-    );
-  }
-  return `Dialog handler set: ${action}${text ? ' with "' + text + '"' : ""}`;
+  return answerLeft({ action, text }, JSON.parse(await runJS(leaveAnswerJS({ action, text }))));
 }
 
 // ========== WINDOW ==========
 
 export async function resizeWindow({ width, height }) {
-  await refreshTargetWindow();
-  await osascript(
-    `tell application "Safari" to set bounds of ${getTargetWindowRef()} to {0, 0, ${Number(width)}, ${Number(height)}}`
-  );
-  return `Resized to ${width}x${height}`;
+  needsMacPermission("Resizing Safari's window");
+  return _saying("The window was not resized", async () => {
+    const windowRef = await _sessionWindowRef();
+    await _mayAct();
+    await osascriptFast(`tell application "Safari" to set bounds of ${windowRef} to {0, 0, ${Number(width)}, ${Number(height)}}`);
+    return `Resized to ${width}x${height}`;
+  });
 }
 
 // ========== COOKIES & STORAGE ==========
@@ -5392,10 +5766,13 @@ export async function resizeWindow({ width, height }) {
 // safari_evaluate, list_tabs and run_script kept answering through the extension
 // (geo-audit, 2026-09-20). index.js points this hook at the same extension-first
 // ladder safari_evaluate uses; the fallback it hands back is the original runJS.
-// Without a runner (tests, direct imports) pageJS is runJS.
+// Without a runner (tests, direct imports) pageJS is runJS. A page route comes first: it knows
+// which tab the call named and which tool it serves.
 let _pageJSRunner = null;
 export function setPageJSRunner(fn) { _pageJSRunner = typeof fn === "function" ? fn : null; }
 function pageJS(js, fallback = () => runJS(js)) {
+  const route = _pageRoute.getStore();
+  if (route) return route.run(js, () => _offRoute(fallback));
   return _pageJSRunner ? _pageJSRunner(js, fallback) : fallback();
 }
 
@@ -5423,41 +5800,32 @@ export async function getNetworkRequests({ limit = 50 } = {}) {
 
 // ========== DRAG ==========
 
+// A page script that waits for something (in-page.js). The extension brings its answer. AppleScript cannot wait, so there the page
+// is asked for the answer until it has one.
+async function _waitingInPage(tool, script, { gone, late, ms = 20000, ...more }) {
+  let facts = await (script.length > 200_000 ? runJSLarge : runJS)(script, more);
+  for (const until = Date.now() + ms; !String(facts).startsWith("{"); ) {
+    await new Promise((done) => { setTimeout(done, 150); });
+    const said = JSON.parse(await runJS(SAID_JS, more));
+    if (said.failed) throw new Error(`${tool}: ${said.failed}`);
+    if (!said.gone && !said.facts && Date.now() > until) throw new Error(`${tool}: ${late}`);
+    facts = said.gone ? '{"gone":true}' : said.facts;
+  }
+  const told = JSON.parse(facts);
+  if (told.gone) throw new Error(`${tool}: ${gone}`);
+  return told;
+}
+
 export async function drag({ sourceSelector, targetSelector, sourceX, sourceY, targetX, targetY }) {
-  if (sourceSelector && targetSelector) {
-    const srcSel = escJsSingleQuote(sourceSelector);
-    const tgtSel = escJsSingleQuote(targetSelector);
-    return runJS(
-      `(function(){` +
-      `var src=document.querySelector('${srcSel}');var tgt=document.querySelector('${tgtSel}');` +
-      `if(!src)return 'Source not found: ${srcSel}';if(!tgt)return 'Target not found: ${tgtSel}';` +
-      `var sr=src.getBoundingClientRect();var tr=tgt.getBoundingClientRect();` +
-      `var sx=sr.x+sr.width/2,sy=sr.y+sr.height/2,tx=tr.x+tr.width/2,ty=tr.y+tr.height/2;` +
-      `var dt=new DataTransfer();` +
-      `src.dispatchEvent(new DragEvent('dragstart',{clientX:sx,clientY:sy,bubbles:true,cancelable:true,dataTransfer:dt}));` +
-      `src.dispatchEvent(new MouseEvent('mousedown',{clientX:sx,clientY:sy,bubbles:true}));` +
-      `src.dispatchEvent(new MouseEvent('mousemove',{clientX:sx,clientY:sy,bubbles:true}));` +
-      `tgt.dispatchEvent(new DragEvent('dragover',{clientX:tx,clientY:ty,bubbles:true,cancelable:true,dataTransfer:dt}));` +
-      `tgt.dispatchEvent(new MouseEvent('mousemove',{clientX:tx,clientY:ty,bubbles:true}));` +
-      `tgt.dispatchEvent(new MouseEvent('mouseup',{clientX:tx,clientY:ty,bubbles:true}));` +
-      `tgt.dispatchEvent(new DragEvent('drop',{clientX:tx,clientY:ty,bubbles:true,cancelable:true,dataTransfer:dt}));` +
-      `src.dispatchEvent(new DragEvent('dragend',{bubbles:true}));` +
-      `return 'Dragged from '+src.tagName+' to '+tgt.tagName;})()`
-    );
-  }
-  if (sourceX !== undefined && sourceY !== undefined && targetX !== undefined && targetY !== undefined) {
-    return runJS(
-      `(function(){` +
-      `var src=document.elementFromPoint(${Number(sourceX)},${Number(sourceY)});` +
-      `if(!src)return 'No element at source';` +
-      `src.dispatchEvent(new MouseEvent('mousedown',{clientX:${Number(sourceX)},clientY:${Number(sourceY)},bubbles:true}));` +
-      `src.dispatchEvent(new MouseEvent('mousemove',{clientX:${Number(sourceX)},clientY:${Number(sourceY)},bubbles:true}));` +
-      `document.elementFromPoint(${Number(targetX)},${Number(targetY)})?.dispatchEvent(new MouseEvent('mousemove',{clientX:${Number(targetX)},clientY:${Number(targetY)},bubbles:true}));` +
-      `document.elementFromPoint(${Number(targetX)},${Number(targetY)})?.dispatchEvent(new MouseEvent('mouseup',{clientX:${Number(targetX)},clientY:${Number(targetY)},bubbles:true}));` +
-      `return 'Dragged from (${Number(sourceX)},${Number(sourceY)}) to (${Number(targetX)},${Number(targetY)})';})()`
-    );
-  }
-  throw new Error("drag requires sourceSelector+targetSelector or sourceX/Y+targetX/Y");
+  const end = (selector, x, y) => (selector ? { selector } : x !== undefined && y !== undefined ? { x: Number(x), y: Number(y) } : null);
+  const from = end(sourceSelector, sourceX, sourceY);
+  const to = end(targetSelector, targetX, targetY);
+  if (!from || !to) throw new Error("safari_drag: nothing was dragged. Say both ends, each by its selector or by x and y: sourceSelector or sourceX and sourceY, and targetSelector or targetX and targetY.");
+  const facts = await _waitingInPage("safari_drag", dragJS(from, to), {
+    gone: "the page changed to another one while it was dragged, so what became of it is not known. Look at the page.",
+    late: "the drag was sent and the page has not come to its end. It may still move something: look at the page before you drag again.",
+  });
+  return toldDrag(facts, from, to);
 }
 
 // ========== FILE PATH SAFETY ==========
@@ -5551,27 +5919,74 @@ export function readScriptFile(filePath) {
 
 // ========== UPLOAD FILE ==========
 
-// How many previews of ingested files the page shows: object-URL / data-URL images and videos,
-// background images, and SVG <image> elements. Google Business Profile draws its preview as
-// <svg role=img><image href="blob:…">, which went uncounted, so a real upload read as a ghost
-// pickup and was escalated to a native dialog that added a second copy. -1: the page was unreadable.
-const _PREVIEW_COUNT_JS = `function(){try{
-  var n=document.querySelectorAll('img[src^="blob:"], img[src^="data:image"], video[src^="blob:"]').length;
-  var all=document.querySelectorAll('div,span,a,figure');
-  for(var i=0;i<all.length;i++){var b=all[i].style&&all[i].style.backgroundImage||'';if(b.indexOf('blob:')>-1||b.indexOf('data:image')>-1)n++;}
-  var svg=document.querySelectorAll('image');
-  for(var j=0;j<svg.length;j++){var h=svg[j].getAttribute('href')||svg[j].getAttributeNS('http://www.w3.org/1999/xlink','href')||'';if(h.indexOf('blob:')===0||h.indexOf('data:image')===0)n++;}
-  return n;}catch(_){return -1;}}`;
+// A file reaches the page as base64 inside a script. One script for a file of several MB took the
+// extension 8 s at 5 MB, against 0.3 s at 1 MB, and at 10 MB the bridge refused it. So a large file goes
+// in parts, which wait on the page's window for the script that uses them. Returns the JavaScript
+// expression of the whole text, for that script; it removes the parts.
+const _FILE_PART = 1024 * 1024;
+async function _base64InPage(base64) {
+  if (base64.length <= _FILE_PART || !_pageRoute.getStore()) return `'${base64}'`;
+  const id = randomUUID();
+  for (let at = 0, count = 1; at < base64.length; at += _FILE_PART, count++) {
+    const held = await runJSLarge(
+      `(function(){var all=window.__mcpFileParts=window.__mcpFileParts||{};return (all['${id}']=all['${id}']||[]).push('${base64.slice(at, at + _FILE_PART)}')})()`
+    );
+    if (Number(held) !== count) throw new Error("The page was replaced while the file was on its way to it, so nothing was uploaded. Call again once the page has settled.");
+  }
+  return `(function(){var all=window.__mcpFileParts,parts=all['${id}'];delete all['${id}'];return parts.join('')})()`;
+}
+
+// What the page and the reply say of a file. `nothing`: the words for a call that did nothing.
+function _fileAt(path, nothing) {
+  const about = statSync(path, { throwIfNoEntry: false });
+  if (!about?.isFile()) throw new Error(`${nothing} ${about ? "This is not a file" : "There is no such file"}: ${path}`);
+  const name = basename(path);
+  return { path, name, type: fileType(name), bytes: about.size, modified: Math.round(about.mtimeMs) };
+}
+
+// A field that names the kinds it takes drops the others without a word: Quora takes png and jpeg, and no webp. macOS turns such a
+// picture into one that the field takes, under its own name, which the page may show. A photo becomes a jpeg first: as a png it
+// has many times the size, and the way it is turned gets lost.
+async function _asTaken(file, accept) {
+  if (accepts(accept, file) || !/\.(webp|avif|hei[cf]|tiff?|bmp)$/i.test(file.name)) return file;
+  const kinds = [["png", "png"], ["jpg", "jpeg"]];
+  for (const [ext, format] of /\.hei[cf]$/i.test(file.name) ? kinds.reverse() : kinds) {
+    const name = file.name.replace(/[^.]+$/, ext);
+    if (!accepts(accept, { name, type: fileType(name) })) continue;
+    const path = join(tmpdir(), `safari-mcp-upload-${randomUUID()}.${ext}`);
+    try {
+      await execFileAsync("sips", ["-s", "format", format, file.path, "--out", path], { timeout: 15000 });
+      return { ..._fileAt(path, "The picture was not turned into another kind."), name, modified: file.modified, from: file.name, made: true };
+    } catch (err) {
+      console.error(`[Safari MCP] sips made no ${format} of a picture: ${err.message}. It goes as it is.`);
+    }
+  }
+  return file;
+}
+
+// How many pictures more than before the page shows of files, after some waiting. Null: it cannot be seen. With the screen locked
+// every window is covered, Safari slows the page down, and a site can take 30 to 90 s (Google Business Profile, 26.9.2026).
+async function _morePictures(before, elsewhere) {
+  const until = Date.now() + (await isScreenLocked() ? 90000 : 5000);
+  let seen;
+  do {
+    const about = { elsewhere, gone: "the page changed to another one", late: "the page does not answer" };
+    seen = await _waitingInPage("safari_upload_file", previewJS(before, 5000), about).catch(() => ({}));
+  } while (!seen.more && !seen.unread && Date.now() < until);
+  return seen.more ?? null;
+}
 
 // `locate`: how index.js asks the extension where this session's tab is (see _locusWindows).
 export async function uploadFile({ selector, filePath, forceNative = false, verifyPreview = false, locate = null }) {
   _validateFilePath(filePath);
+  const given = _fileAt(filePath, "safari_upload_file: nothing was uploaded.");
   const elsewhere = _locusWindows(locate);
-  // Read file in Node.js, send as base64 to Safari JS, create File + DataTransfer
-  // NO file dialog, NO System Events, NO focus stealing
+  // The file is read here and given to the page by a script: no file window, no System Events, no focus taken.
 
-  // Safety: close any open file dialog first (in case Claude clicked the input before calling this)
-  await osascript(
+  // Safety: close any open file dialog first (in case Claude clicked the input before calling this).
+  // Not on the extension's route: it needs System Events, for which macOS asks the user's permission,
+  // and an open dialog does not stand in the way of the page script below.
+  if (!_pageRoute.getStore()) await osascript(
     `tell application "System Events"
       tell process "Safari"
         repeat with w in every window
@@ -5592,208 +6007,65 @@ export async function uploadFile({ selector, filePath, forceNative = false, veri
     end tell`
   ).catch(() => {}); // Ignore if no dialog open
 
-  const sel = escJsSingleQuote(selector);
-  const { basename, extname } = await import("node:path");
-  let fileName = basename(filePath);
-  let ext = extname(filePath).toLowerCase().replace(".", "");
-  let resolvedPath = filePath;
-
-  // Auto-convert images that the target input rejects.
-  // Quora is the canonical case — declares accept="image/png,image/jpeg" and silently
-  // ignores webp drops. Convert webp/heic to PNG via macOS sips (no extra deps).
-  const imageFormats = new Set(['webp', 'heic', 'heif', 'tiff', 'tif']);
-  if (imageFormats.has(ext)) {
-    const accept = await runJS(
-      `(function(){var el=document.querySelector('${sel}');if(!el){var roots=window.mcpCollectRoots?window.mcpCollectRoots():[document];for(var i=0;i<roots.length;i++){el=roots[i].querySelector('${sel}');if(el)break;}}return el?(el.getAttribute('accept')||''):'';})()`,
-      { elsewhere }
-    ).catch(() => '');
-    const acceptStr = String(accept || '').toLowerCase();
-    const accepted = !acceptStr ||
-      acceptStr.includes('image/*') ||
-      acceptStr.includes(`image/${ext}`) ||
-      acceptStr.includes(`.${ext}`);
-    if (!accepted) {
-      const tmpPng = join(tmpdir(), `safari-mcp-upload-${Date.now()}.png`);
-      try {
-        await execFileAsync('sips', ['-s', 'format', 'png', resolvedPath, '--out', tmpPng], { timeout: 15000 });
-        resolvedPath = tmpPng;
-        fileName = basename(tmpPng);
-        ext = 'png';
-      } catch (sipsErr) {
-        console.error(`[Safari MCP] sips conversion failed (${ext}→png): ${sipsErr.message}. Continuing with original.`);
-      }
-    }
-  }
-
-  // Read file as base64
-  const fileData = await readFile(resolvedPath);
-  const base64 = fileData.toString("base64");
-
-  // Determine MIME type
-  const mimeMap = {
-    png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif",
-    webp: "image/webp", svg: "image/svg+xml", pdf: "application/pdf",
-    mp4: "video/mp4", mp3: "audio/mpeg", txt: "text/plain", csv: "text/csv",
-    json: "application/json", zip: "application/zip", doc: "application/msword",
-    docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    xls: "application/vnd.ms-excel",
-    xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  const look = (onlyPress) => _waitingInPage("safari_upload_file", placeJS(selector, given, onlyPress), {
+    elsewhere,
+    gone: "the page changed to another one before it had the file, so nothing was uploaded. Look at the page, and call again once it has settled.",
+    late: "nothing was uploaded. The page has not answered for 20 seconds: look at it with safari_snapshot.",
+  });
+  const made = [];
+  const give = async (place) => {
+    const file = await _asTaken(given, place.accept);
+    if (file.made) made.push(file.path);
+    if (forceNative) return { file, facts: await _nativeFileUpload(file.path) };
+    const bytes = await _base64InPage((await readFile(file.path)).toString("base64"));
+    const facts = await _waitingInPage("safari_upload_file", giveJS({ ...file, keep: verifyPreview }, bytes), {
+      elsewhere,
+      gone: "the page changed to another one when it was given the file. Look at the page before you give it again: it may have it.",
+      late: "the file was given and the page has not come to its end. It may have it already: look at the page before you give it again.",
+    });
+    if (facts.left) throw new Error("safari_upload_file: nothing was uploaded. The page took its place for files away in the meantime. Take a new safari_snapshot and call again.");
+    return { file, facts };
   };
-  const mime = mimeMap[ext] || "application/octet-stream";
-  const safeName = escJsSingleQuote(fileName);
 
-  // forceNative: skip synthetic injection entirely. Attempting it first would leave a stray
-  // media item behind on sites that register the pickup in their UI without ingesting it
-  // (Google Business Profile), so the native dialog would then add a SECOND copy.
-  const result = forceNative ? '' : await runJSLarge(
-    `(function(){
-      // Deep query: main document → shadow DOM → iframes
-      function deepQuery(sel) {
-        var el = document.querySelector(sel);
-        if (el) return el;
-        var all = document.querySelectorAll('*');
-        for (var i = 0; i < all.length; i++) {
-          var sr = all[i].shadowRoot;
-          if (sr) { el = sr.querySelector(sel); if (el) return el; }
-        }
-        var iframes = document.querySelectorAll('iframe');
-        for (var i = 0; i < iframes.length; i++) {
-          try { var doc = iframes[i].contentDocument; if (doc) { el = doc.querySelector(sel); if (el) return el; } } catch(_) {}
-        }
-        return null;
-      }
-      var el = deepQuery('${sel}');
-      if (!el) return 'Element not found: ${sel}';
-
-      // Decode base64 to binary
-      var b64 = '${base64}';
-      var binary = atob(b64);
-      var bytes = new Uint8Array(binary.length);
-      for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-
-      var file = new File([bytes], '${safeName}', { type: '${mime}' });
-      var dt = new DataTransfer();
-      dt.items.add(file);
-
-      // Counts the visual proof that a site actually ingested the file: object-URL previews
-      // it created for it. Ghost pickups (see Strategy 1) leave this at the pre-upload value.
-      var __mcpPreviewCount = ${_PREVIEW_COUNT_JS};
-
-      // Baseline BEFORE any dispatch — after the change event a site that works has already
-      // painted its preview, so sampling then makes an honest pickup look identical to a ghost.
-      var __mcpPreviewsBefore = __mcpPreviewCount();
-
-      // Strategy 1: Direct files assignment (works on most inputs)
-      try { el.files = dt.files; } catch(_) {}
-
-      if (el.files && el.files.length > 0) {
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        // el.files being set proves the DOM accepted the handle — NOT that the site ingested it.
-        // Google Business Profile is the canonical liar: it flips its UI to "image attached"
-        // yet renders no preview and publishes the post with no image (2026-08-23). Report the
-        // preview count so the Node side can escalate when the caller asked to verify.
-        return 'Uploaded: ${safeName} (' + Math.round(bytes.length / 1024) + ' KB, verified ' + el.files.length + ' file(s)) [previews=' + __mcpPreviewsBefore + ']';
-      }
-
-      // Strategy 2: Drop event on the input or its container (works when files property is read-only)
-      var dropTarget = el.closest('[class*="upload"], [class*="drop"], [class*="file"]') || el.parentElement || el;
-      var dropEvent = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt });
-      dropTarget.dispatchEvent(new DragEvent('dragenter', { bubbles: true, dataTransfer: dt }));
-      dropTarget.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
-      dropTarget.dispatchEvent(dropEvent);
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-
-      // No await here: do-JavaScript cannot await a Promise, and the drop events above
-      // already dispatched synchronously. A framework that needs a tick is surfaced by the hint below.
-
-      // Re-check after drop
-      if (el.files && el.files.length > 0) {
-        return 'Uploaded via drop: ${safeName} (' + Math.round(bytes.length / 1024) + ' KB, verified ' + el.files.length + ' file(s))';
-      }
-      // Check if any new images/files appeared on the page after the drop
-      var newImgs = document.querySelectorAll('img[src*="blob:"], img[src*="data:"], [style*="background-image"]');
-      var hint = newImgs.length > 0 ? ' (detected ' + newImgs.length + ' blob/data images on page — upload likely succeeded)' : '';
-      return 'Upload attempted: ${safeName} (' + Math.round(bytes.length / 1024) + ' KB) — drop event dispatched. el.files is empty (normal for custom upload handlers).' + hint + ' Verify with safari_snapshot.';
-    })()`,
-    { timeout: 30000, elsewhere }
-  );
-
-  // Strategy 3: synthetic injection (files=/drop) is silently rejected by isTrusted-gated
-  // or custom upload handlers — GitHub's <file-attachment>, some WAF-fronted forms. Escalate
-  // to a REAL native file dialog: a CGEvent click opens the OS NSOpenPanel, then System Events
-  // types the path. That is an isTrusted:true selection, which those handlers accept.
-  let finalResult = result;
-
-  // verifyPreview: the caller states this upload must produce a visible preview (an image
-  // going into a composer). Strategy 1 can "succeed" while the site ingested nothing, so
-  // re-read the preview count after giving the page a beat to react; if it never moved, the
-  // pickup was a ghost and only a real (isTrusted) OS selection will do.
-  let ghostPickup = false;
-  if (verifyPreview && !forceNative && /verified [1-9]\d* file/i.test(result)) {
-    const before = Number((result.match(/\[previews=(-?\d+)\]/) || [])[1] ?? -1);
-    const countPreviews = async () => Number(
-      await runJS(`(${_PREVIEW_COUNT_JS})()`, { elsewhere }).catch(() => -1)
-    );
-    // Locked screen: every window is occluded, Safari throttles the page, and the site can take
-    // 30–90 s to render the preview (GBP, 26.9.2026) — while the native-dialog escalation cannot
-    // run at all. So poll for up to 90 s instead of judging after 1.4 s.
-    const locked = await isScreenLocked();
-    const deadline = Date.now() + (locked && before >= 0 ? 90000 : 0);
-    let after;
-    do {
-      await new Promise((r) => setTimeout(r, locked ? 2000 : 1400));
-      after = await countPreviews();
-    } while (Date.now() < deadline && !(before >= 0 && after > before));
-    if (before >= 0 && after >= 0 && after <= before) {
-      ghostPickup = true;
-      console.error(`[Safari MCP] upload_file: ghost pickup on ${sel} (previews ${before}→${after}) — escalating to native dialog`);
+  try {
+    let place = await look(forceNative);
+    const missing = withoutPlace(place, selector);
+    if (missing) return missing;
+    let { file, facts } = await give(place);
+    if (facts.nobody && !place.pressed) {
+      // It lets everything fall on it and looked at nothing. It may still be the button that opens the page's field.
+      const other = await look(true);
+      if (other.field && !other.off) { place = other; ({ file, facts } = await give(place)); }
     }
+    const told = toldUpload(facts, place, file);
+    if (!verifyPreview || forceNative || facts.shown?.pictures) return told;
+
+    const { pictures: before } = facts.before;
+    const more = await _morePictures(before, elsewhere);
+    if (more === null) return `${told} Whether it shows a preview could not be seen.`;
+    if (more) return `${told} The page shows a preview of it.`;
+    // A site can say "attached" and publish without the picture (Google Business Profile, 23.8.2026). A file that is chosen in the
+    // Mac's own window is one it takes.
+    const none = `NO PREVIEW. ${told.replace("Uploaded: ", "")} The page has shown no picture of it, so it may publish without it.`;
+    if (!place.field) throw new Error(`safari_upload_file: ${none} Look at the page before you go on.`);
+    const second = await _nativeFileUpload(file.path).catch((err) => {
+      throw new Error(`safari_upload_file: ${none} The Mac's own file window could not be used instead: ${err.message}`);
+    });
+    const again = `${toldUpload(second, place, file)} It was chosen there after a first try had shown no preview.`;
+    if (await _morePictures(before, elsewhere) === 0) throw new Error(`safari_upload_file: NO PREVIEW. ${again.replace("Uploaded: ", "")} There is still none. Look at the page before you go on.`);
+    return `${again} The page shows a preview of it.`;
+  } finally {
+    for (const path of made) await unlink(path).catch(() => {});
   }
-
-  if (forceNative || ghostPickup) {
-    try {
-      finalResult = await _nativeFileUpload(sel, resolvedPath, safeName);
-      if (ghostPickup) finalResult = `${finalResult} [escalated: synthetic pickup produced no preview]`;
-    } catch (nativeErr) {
-      finalResult = `${ghostPickup ? "NO PREVIEW — the page never showed the file. " : ""}${result} | Native file-dialog ${forceNative ? '(forced)' : '(ghost-pickup escalation)'} failed: ${nativeErr.message}`;
-    }
-  } else if (/verified 0 file|Upload attempted|el\.files is empty/i.test(result)) {
-    // Some composers (Google Business Profile, 26.10.2026) read the file and clear the input at
-    // once, so "verified 0" can be a success. With verifyPreview, a preview that appears settles
-    // it; on a locked screen that is the only check left, as the native dialog cannot open.
-    const before = Number((result.match(/\[previews=(-?\d+)\]/) || [])[1] ?? -1);
-    if (verifyPreview && before >= 0) {
-      const locked = await isScreenLocked();
-      const deadline = Date.now() + (locked ? 90000 : 3000);
-      let after = -1;
-      do {
-        await new Promise((r) => setTimeout(r, 2000));
-        after = Number(await runJS(`(${_PREVIEW_COUNT_JS})()`, { elsewhere }).catch(() => -1));
-      } while (Date.now() < deadline && !(after > before));
-      if (after > before) return `${result} | preview appeared (${before}→${after}): the page read the file and cleared the input`;
-    }
-    try {
-      finalResult = await _nativeFileUpload(sel, resolvedPath, safeName);
-    } catch (nativeErr) {
-      finalResult = `${result} | Native file-dialog fallback failed: ${nativeErr.message}`;
-    }
-  }
-
-  // Clean up the temp PNG produced by any sips image conversion above (was leaked before).
-  if (resolvedPath !== filePath) await unlink(resolvedPath).catch(() => {});
-  return finalResult;
 }
 
 // ========== NATIVE FILE UPLOAD (real NSOpenPanel — isTrusted, works on GitHub etc.) ==========
-// Fallback for uploadFile when synthetic injection is rejected by isTrusted-gated / custom
-// upload handlers (GitHub <file-attachment>, WAF forms). Momentarily makes the (usually
-// hidden) <input type=file> clickable, native-clicks it to open the OS file dialog, then
-// drives the dialog via System Events (Cmd+Shift+G → path → Return → Return). `sel` is
-// already escJsSingleQuote-escaped by the caller.
-async function _nativeFileUpload(sel, absPath, safeName) {
-  // Gate first: step 1 restyles the input into an invisible full-size overlay.
+// For handlers that take only what a person chose (event.isTrusted): makes the field that placeForFile found clickable for a
+// moment, clicks it natively, which opens the OS file dialog, and drives that via System Events (Cmd+Shift+G, path, Return,
+// Return). Gives what the field holds afterwards.
+async function _nativeFileUpload(absPath) {
+  needsMacPermission("Choosing the file in the Mac's own window");
+  // Gate first: what follows lays the field over the page, invisible and large.
   await assertScreenUnlocked();
   // The OS file dialog only opens for a frontmost Safari and is driven with real
   // keystrokes, so this path would pull Safari in front of whatever the user is doing.
@@ -5802,51 +6074,48 @@ async function _nativeFileUpload(sel, absPath, safeName) {
   if (front !== "com.apple.Safari") {
     throw new Error("the native file dialog needs Safari in front, and taking the focus from the user is not allowed — skipped. Retry when Safari is the active app, or upload through the page's own drop zone.");
   }
-  // 1. Make the input clickable (hidden inputs have no hit-box) and read its viewport centre.
-  const coordsJson = await runJS(
-    `(function(){var el=document.querySelector('${sel}');if(!el){var all=document.querySelectorAll('*');for(var i=0;i<all.length;i++){var sr=all[i].shadowRoot;if(sr){el=sr.querySelector('${sel}');if(el)break;}}}if(!el)return JSON.stringify({error:'Element not found: ${sel}'});el.setAttribute('data-mcp-oldstyle',el.getAttribute('style')||'');el.style.cssText='position:fixed !important;top:42% !important;left:38% !important;width:320px !important;height:120px !important;opacity:0.02 !important;z-index:2147483647 !important;display:block !important;visibility:visible !important;pointer-events:auto !important';var r=el.getBoundingClientRect();return JSON.stringify({x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)});})()`
-  );
-  let c;
-  try { c = JSON.parse(coordsJson); } catch { throw new Error("coord parse failed: " + coordsJson); }
-  if (c.error) throw new Error(c.error);
-
-  let dlgStatus;
-  let filesLen;
+  let status, chosen;
+  const about = {}; // where runJS finds the page again when the user brings another window forward meanwhile
   try {
-    dlgStatus = await _clickInputAndDriveDialog(c, absPath);
+    status = await _withTargetTabFronted(() => {
+      const { winRef } = _fronted.getStore();
+      about.elsewhere = async () => [winRef];
+      return _clickInputAndDriveDialog(absPath, about);
+    });
   } finally {
-    // 4. Restore the input's original style — also when the click or the dialog threw, or the
-    //    page keeps an invisible full-size overlay that swallows clicks.
-    filesLen = await runJS(
-      `(function(){var el=document.querySelector('${sel}');if(!el)return 'gone';var old=el.getAttribute('data-mcp-oldstyle');if(old!==null){if(old){el.setAttribute('style',old);}else{el.removeAttribute('style');}el.removeAttribute('data-mcp-oldstyle');}return String(el.files?el.files.length:0);})()`
-    ).catch(() => "?");
+    // The field goes back by itself with the click, or after a few seconds when the page cannot be asked. This is for all else.
+    for (let i = 0; i < 10; i++) {
+      chosen = JSON.parse(await runJS(LIFT_JS, about).catch(() => "{}"));
+      if (chosen.took || status !== "sheet=true") break;
+      await new Promise((r) => setTimeout(r, 300));
+    }
   }
   // A dialog that never opened selected nothing; reporting "Uploaded" here sent callers on as if it had.
-  if (/sheet=false/.test(dlgStatus)) {
-    throw new Error(`the OS file dialog never opened (${dlgStatus}, input.files=${filesLen}) — nothing was selected`);
-  }
-  return `Uploaded via native file dialog (isTrusted): ${safeName} — input.files=${filesLen}, ${dlgStatus}. Real OS selection; accepted by isTrusted-gated handlers (GitHub etc.). Verify with safari_snapshot.`;
+  if (status === "sheet=false") throw new Error("the OS file dialog never opened, so nothing was selected");
+  if (status !== "sheet=true") throw new Error(`the OS file dialog could not be used (${status}). It may still be open in Safari: close it there.`);
+  if (!chosen.took) throw new Error("the OS file dialog opened, and no file came from it. It may still be open in Safari: close it there.");
+  return { ...chosen, native: true };
 }
 
-// Steps 2–3 of _nativeFileUpload: a native click on the restyled input opens the NSOpenPanel,
-// then System Events drives it. Returns the dialog status ("sheet=true|false" or "osaerr:…").
-async function _clickInputAndDriveDialog(c, absPath) {
-  // 2. Native (CGEvent, isTrusted:true) click on the input → opens the OS file dialog.
+// A native click on the field opens the NSOpenPanel, then System Events drives it. Returns "sheet=true|false" or "osaerr:…".
+async function _clickInputAndDriveDialog(absPath, about) {
   const geo = await _getSafariWindowGeometry();
   if (!geo.windowId) throw new Error("no Safari window id (cannot native-click without focus steal)");
-  const screenX = geo.windowX + c.x;
-  const screenY = geo.windowY + geo.toolbarHeight + c.y;
   // Safari must already be frontmost when the file input is clicked, otherwise the OS file
   // dialog either does not open or opens unfocused. Activate with noFocusGuard so it STAYS
   // frontmost (the normal osascript focus-guard would immediately restore focus elsewhere).
   await osascriptFast('tell application "Safari" to activate', { noFocusGuard: true }).catch(() => {});
   await new Promise((r) => setTimeout(r, 450));
+  // Only now, with everything ready for the click: until it has come the field lies over the page and takes every click there.
+  const at = JSON.parse(await runJS(LAY_JS, about));
+  if (at.gone) throw new Error("the page took its file field away in the meantime, so nothing was chosen. Take a new safari_snapshot and call again.");
+  if (at.covered) throw new Error("the page keeps its file field where no click reaches it, so nothing was chosen.");
   // A targeted (windowId) click does NOT open the OS file dialog — that requires a real,
   // hardware-like click that physically moves the cursor. Use the legacy path (windowId=0)
   // for THIS click only; it briefly moves the mouse to the input, which opens the NSOpenPanel.
-  await _helperNativeClick(screenX, screenY, false, 0);
+  await _helperNativeClick(geo.windowX + at.x, geo.windowY + geo.toolbarHeight + at.y, false, 0);
 
-  // 3. Drive the NSOpenPanel: wait for the sheet, Cmd+Shift+G, type the absolute path, confirm.
+  // Drive the NSOpenPanel: wait for the sheet, Cmd+Shift+G, type the absolute path, confirm.
   const pathEsc = escAppleScriptString(absPath);
   // Activate + drive the dialog in ONE osascript so Safari stays frontmost throughout (a
   // separate activate call would be undone by osascript()'s focus-guard restore). Generous
@@ -5862,6 +6131,7 @@ async function _clickInputAndDriveDialog(c, absPath) {
           set _t to _t + 1
         end repeat
         set _hadSheet to (exists sheet 1 of window 1)
+        if not _hadSheet then return "sheet=false" -- or the path and two Returns go into the page
         delay 0.25
         keystroke "g" using {command down, shift down}
         delay 0.45
@@ -5881,56 +6151,18 @@ async function _clickInputAndDriveDialog(c, absPath) {
 
 // ========== PASTE IMAGE FROM FILE ==========
 
-// `locate`: as for uploadFile.
+// `locate`: as for uploadFile. The clipboard is not touched: the page gets a paste event that brings the file along.
 export async function pasteImageFromFile({ filePath, locate = null }) {
   _validateFilePath(filePath);
-  // Paste image via JS ClipboardEvent — NO clipboard touch, NO System Events, NO focus steal
-  const { extname } = await import("node:path");
-  const ext = extname(filePath).toLowerCase().replace(".", "");
-  const mimeMap = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
-  const mime = mimeMap[ext] || "image/png";
-
-  // Read image as base64
-  const fileData = await readFile(filePath);
-  const base64 = fileData.toString("base64");
-  const fileName = escJsSingleQuote(filePath.split("/").pop());
-
-  // Use runJSLarge — images are often >260KB as base64
-  const result = await runJSLarge(
-    `(function(){
-      var el = document.activeElement;
-      if (!el) return 'No focused element';
-
-      // Decode base64 to blob
-      var b64 = '${base64}';
-      var binary = atob(b64);
-      var bytes = new Uint8Array(binary.length);
-      for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-      var blob = new Blob([bytes], { type: '${mime}' });
-      var file = new File([blob], '${fileName}', { type: '${mime}' });
-
-      // Method 1: Synthetic paste event with DataTransfer (works on Medium, dev.to, etc.)
-      var dt = new DataTransfer();
-      dt.items.add(file);
-      var pasteEvent = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
-      var handled = el.dispatchEvent(pasteEvent);
-
-      // Method 2: If paste didn't work, try drop event (works on drag-drop zones)
-      if (!handled || !document.querySelector('img[src^="blob:"],img[src^="data:"]')) {
-        var dropDt = new DataTransfer();
-        dropDt.items.add(file);
-        var dropEvent = new DragEvent('drop', { dataTransfer: dropDt, bubbles: true, cancelable: true });
-        el.dispatchEvent(new DragEvent('dragenter', { dataTransfer: dropDt, bubbles: true }));
-        el.dispatchEvent(new DragEvent('dragover', { dataTransfer: dropDt, bubbles: true }));
-        el.dispatchEvent(dropEvent);
-      }
-
-      return 'Pasted image: ${fileName} (' + Math.round(bytes.length / 1024) + ' KB)';
-    })()`,
-    { timeout: 30000, elsewhere: _locusWindows(locate) }
-  );
-
-  return result;
+  const file = _fileAt(filePath, "safari_paste_image: nothing was pasted.");
+  file.type ||= "image/png";
+  const bytes = await _base64InPage((await readFile(filePath)).toString("base64"));
+  const facts = await _waitingInPage("safari_paste_image", pasteJS(file, bytes), {
+    elsewhere: _locusWindows(locate),
+    gone: "the page changed to another one when it was given the picture. Look at the page before you paste it again: it may have it.",
+    late: "the picture was pasted and the page has not come to its end. It may have it already: look at the page before you paste it again.",
+  });
+  return toldPaste(facts, file);
 }
 
 // ========== EMULATE (VIEWPORT) ==========
@@ -5992,178 +6224,181 @@ export function buildNavigatorOverrideJS({ ua, platform, touchPoints } = {}) {
 export const RESET_NAVIGATOR_JS = "(function(){['userAgent','platform','maxTouchPoints'].forEach(function(k){var d=Object.getOwnPropertyDescriptor(navigator,k);if(d&&d.get&&d.get.__mcpEmulated)delete navigator[k]});return navigator.userAgent})()";
 
 export async function emulate(args) {
-  const target = resolveEmulation(args);
-  await refreshTargetWindow();
-  const winRef = getTargetWindowRef();
-  const st = _st();
-  // Remember the user's window once, so reset_emulation puts it back instead of forcing 1440×900.
-  // Comma-joined explicitly: the helper daemon returns "" for an AppleScript list.
-  if (!st.preEmulationBounds) {
-    const b = String(await osascriptFast(
-      `tell application "Safari"\n  set b to bounds of ${winRef}\n  return (item 1 of b as text) & "," & (item 2 of b as text) & "," & (item 3 of b as text) & "," & (item 4 of b as text)\nend tell`
-    ).catch(() => "")).trim();
-    if (/^-?\d+,-?\d+,-?\d+,-?\d+$/.test(b)) st.preEmulationBounds = b;
-  }
-  // Size from the measured browser chrome, so the page viewport — not the window — matches.
-  let chrome = 90;
-  try {
-    const c = Number(await runJS("(window.outerHeight - window.innerHeight) + ''"));
-    if (Number.isFinite(c) && c >= 50 && c <= 200) chrome = c;
-  } catch (_e) { /* keep the Safari 26/27 default */ }
-  await osascriptFast(`tell application "Safari" to set bounds of ${winRef} to {0, 0, ${target.width}, ${target.height + chrome}}`);
+  needsMacPermission("Resizing Safari's window to a device's size");
+  return _saying("The window was not resized", () => _emulate(resolveEmulation(args)));
+}
 
+async function _emulate(target) {
+  const box = await _windowBox(await _sessionWindowRef());
+  const [id, bounds] = [box.pop(), box.join(",")];
+  // Size from the measured browser chrome, so the page viewport — not the window — matches.
+  const { oh, ih } = await _pageFrame().catch(() => ({}));
+  const chrome = oh - ih >= 50 && oh - ih <= 200 ? oh - ih : 90; // the Safari 26/27 default
+
+  // The page before the window: one that refuses the script refuses the call while nothing has changed.
   // No reload after this: a reload gives the page a fresh navigator and silently drops the
   // override — which is what the old reload-to-apply step did to every emulation.
   const overrideJS = buildNavigatorOverrideJS(target);
   if (overrideJS) await runJS(overrideJS);
 
+  await _mayAct();
+  // Remember the user's window once, so reset_emulation puts it back instead of forcing 1440×900.
+  const st = _st();
+  st.emulatedWindows ??= new Map();
+  if (!st.emulatedWindows.has(id)) st.emulatedWindows.set(id, bounds);
+  await _setBounds(id, `0,0,${target.width},${target.height + chrome}`);
+
   const actual = await _relayoutAndMeasure();
   const notes = [];
   if (overrideJS) notes.push("navigator.userAgent/platform/maxTouchPoints are overridden for this page's JavaScript only: the HTTP User-Agent header is unchanged, and a reload or navigation clears the override — call safari_emulate again after navigating.");
+  if (!actual) notes.push("The page could not be shown and measured. A tab in the background takes the new size when it is on show again.");
   if (actual && actual[0] > target.width) notes.push(`Safari kept the window wider than ${target.width}px (page viewport ${actual[0]}px).`);
   if (actual && actual[1] < target.height) notes.push(`The screen is too short for a ${target.height}px viewport — the page gets ${actual[1]}px.`);
   return JSON.stringify({ device: target.name, viewport: { requested: [target.width, target.height], actual }, userAgent: target.ua || "(unchanged)", notes });
 }
 
+const _setBounds = (id, bounds) => osascriptFast(`tell application "Safari" to set bounds of ${_windows.ref(id)} to {${bounds}}`);
+
+// The page's viewport (iw, ih) and the height of its window (oh). The extension reads them with
+// the tab's place, also on a page that refuses scripts.
+async function _pageFrame() {
+  const { locate } = _pageRoute.getStore() || {};
+  const at = locate && await locate(5000).catch(() => null);
+  return at?.screenGeom || JSON.parse(await runJS("JSON.stringify({oh:window.outerHeight,iw:window.innerWidth,ih:window.innerHeight})"));
+}
+
 // A background tab keeps its old layout — innerWidth, media queries, even outerWidth — until
 // it is shown (seen on Safari 27: 1512px after a resize to 402 until the tab was fronted). Show
-// ours for a moment (selection restored, Safari never activated) so the new size sticks.
+// ours for a moment (selection restored, Safari never activated) so the new size sticks. The window
+// has its size by now, so a tab that cannot be shown or measured is no error: the answer is null.
 async function _relayoutAndMeasure() {
-  let size = null;
-  await _withTargetTabFronted(async () => {
+  return _withTargetTabFronted(async () => {
     await new Promise((r) => setTimeout(r, 250));
-    try { size = JSON.parse(await runJS("JSON.stringify([window.innerWidth, window.innerHeight])")); } catch (_e) { /* reported as null */ }
-  });
-  return size;
+    const { iw, ih } = await _pageFrame();
+    return [iw, ih];
+  }).catch(() => null);
 }
 
 export async function resetEmulation() {
-  await refreshTargetWindow();
-  const st = _st();
-  const bounds = st.preEmulationBounds || "0,0,1440,900";
-  st.preEmulationBounds = null;
-  await osascriptFast(`tell application "Safari" to set bounds of ${getTargetWindowRef()} to {${bounds}}`);
-  // Deleting the marked getters restores Navigator.prototype's — no reload, so page state survives.
-  await runJS(RESET_NAVIGATOR_JS);
-  const viewport = await _relayoutAndMeasure();
-  return `Emulation reset: window bounds {${bounds}}, viewport ${viewport ? viewport.join("×") : "unknown"}, navigator overrides removed`;
+  needsMacPermission("Resizing Safari's window");
+  return _saying("The window did not get its size back", async () => {
+    // Each window that was resized gets its size back, also when the tab has moved to another one
+    // since. When nothing is remembered (this server started after the emulation), the session's
+    // window gets a common size.
+    const st = _st();
+    const sizes = st.emulatedWindows?.size ? st.emulatedWindows : new Map([[(await _windowBox(await _sessionWindowRef()))[4], "0,0,1440,900"]]);
+    await _mayAct();
+    for (const [id, bounds] of sizes) {
+      await _setBounds(id, bounds).catch((err) => { if (!/-17(19|28)\b/.test(err.message)) throw err; }); // it is closed
+    }
+    st.emulatedWindows = null;
+    // Deleting the marked getters restores Navigator.prototype's — no reload, so page state survives.
+    const overrides = await runJS(RESET_NAVIGATOR_JS).then(() => "navigator overrides removed",
+      (err) => `the navigator overrides are still there, a reload clears them (${err.message})`);
+    const viewport = await _relayoutAndMeasure();
+    return `Emulation reset: window bounds {${[...sizes.values()].join("} and {")}}, viewport ${viewport ? viewport.join("×") : "unknown"}, ${overrides}`;
+  });
 }
 
 // ========== CONSOLE CAPTURE ==========
 
+// What a page says or asks for is recorded by a hook in the page, from the moment it is set until the page is left or
+// reloaded. Whoever asks a page without one for its record sets it, and is told so: an empty list would read as a page that
+// was silent, and an agent with the usual tools only (SAFARI_MCP_TOOLS=core) has no other tool that starts a recording.
+// So a hook never throws: that would end the page's own code, on a page that somebody only looked at.
+const NOT_RECORDED = "Nothing was recorded in this page yet. Recording starts now";
+const _whatWasRecorded = (list, record, pick = '') =>
+  runJS(`window.${list}?JSON.stringify(window.${list}${pick}):(${record},'${NOT_RECORDED}: call again after the page has done something.')`);
+const _forgetWhatWasRecorded = (list, record, done) => runJS(`window.${list}?(window.${list}=[],'${done}'):(${record},'${NOT_RECORDED}.')`);
+
+const RECORD_CONSOLE_JS =
+  "(function(){if(!window.__mcp_console){window.__mcp_console=[];var orig={log:console.log,warn:console.warn,error:console.error,info:console.info};['log','warn','error','info'].forEach(function(level){console[level]=function(){window.__mcp_console.push({level:level,message:[].slice.call(arguments).map(function(said){try{return String(said);}catch(e){return Object.prototype.toString.call(said);}}).join(' '),time:Date.now()});if(window.__mcp_console.length>2000)window.__mcp_console.shift();orig[level].apply(console,arguments);};});window.addEventListener('error',function(e){window.__mcp_console.push({level:'error',message:e.message,time:Date.now()});if(window.__mcp_console.length>2000)window.__mcp_console.shift();});}})()";
+
 export async function startConsoleCapture() {
-  await runJS(
-    "if(!window.__mcp_console){window.__mcp_console=[];var orig={log:console.log,warn:console.warn,error:console.error,info:console.info};['log','warn','error','info'].forEach(function(level){console[level]=function(){window.__mcp_console.push({level:level,message:[].slice.call(arguments).map(String).join(' '),time:Date.now()});if(window.__mcp_console.length>2000)window.__mcp_console.shift();orig[level].apply(console,arguments);};});window.addEventListener('error',function(e){window.__mcp_console.push({level:'error',message:e.message,time:Date.now()});if(window.__mcp_console.length>2000)window.__mcp_console.shift();});}"
-  );
+  await runJS(RECORD_CONSOLE_JS);
   return "Console capture started";
 }
 
 export async function getConsoleMessages() {
-  return runJS("JSON.stringify(window.__mcp_console||[])");
+  return _whatWasRecorded("__mcp_console", RECORD_CONSOLE_JS);
 }
 
 export async function clearConsoleCapture() {
-  return runJS("window.__mcp_console=[]; 'Console cleared'");
+  return _forgetWhatWasRecorded("__mcp_console", RECORD_CONSOLE_JS, "Console cleared");
 }
 
 // ========== PDF SAVE ==========
 
 export async function savePDF({ path: pdfPath }) {
-  await refreshTargetWindow();
   _validateFilePath(pdfPath);  // allowlist (/Users//tmp//var-folders) + block sensitive paths — prevents arbitrary overwrite
-  // NO app focus stealing — tab selection, window resize and screencapture all stay
-  // inside our window; the user's frontmost app is never activated.
-
-  // Locked: screencapture shows the lock screen, not the window, so the page draws itself
-  // (as safari_screenshot does) and that image becomes the PDF. No resize, no fronting.
-  const locked = await isScreenLocked();
-  const tmpPng = join(tmpdir(), `safari-mcp-pdf-${Date.now()}.${locked ? "jpg" : "png"}`);
-  if (locked) {
-    await writeFile(tmpPng, Buffer.from(await domScreenshot({ fullPage: true }), "base64"), { mode: 0o600 });
-  } else {
-    // screencapture -l grabs the window's SELECTED tab — front ours for the duration
-    // (selection restored by _withTargetTabFronted), otherwise the PDF shows whatever
-    // tab the user last left selected in that window.
-    await _withTargetTabFronted(async () => {
-      // Step 1: Get full page dimensions
-      const dims = await runJS("JSON.stringify({h:document.documentElement.scrollHeight,w:document.documentElement.scrollWidth})");
-      const { h, w } = JSON.parse(dims);
-
-      // Step 2: Save current bounds and resize to capture full page
-      const origBounds = await osascript(
-        `tell application "Safari" to return bounds of ${getTargetWindowRef()}`
-      );
-      const captureHeight = Math.min(Number(h) + 100, 16000);
-      await osascript(
-        `tell application "Safari" to set bounds of ${getTargetWindowRef()} to {0, 0, ${Number(w)}, ${captureHeight}}`
-      );
-      await new Promise(r => setTimeout(r, 500)); // Let page reflow
-
-      // Step 3: Take screenshot via screencapture -l (window-targeted, NO focus steal)
-      const windowIdRaw = await osascript(
-        `tell application "Safari" to return id of ${getTargetWindowRef()}`
-      );
-      const windowId = windowIdRaw != null && /^\d+$/.test(String(windowIdRaw).trim()) ? String(windowIdRaw).trim() : null;
-      if (!windowId) throw new Error("Cannot get Safari window ID for PDF capture");
-      try {
-        // Route capture through the TCC-granted helper (NSAppleScript → do shell script):
-        // under the launchd daemon, node has no Screen Recording grant — the helper does.
-        await osascriptFast(
-          `do shell script "/usr/sbin/screencapture -l${windowId} -o -x '${tmpPng}'"`,
-          { timeout: 15000 }
-        );
-      } catch (err) {
-        // Restore bounds on failure
-        await osascript(`tell application "Safari" to set bounds of ${getTargetWindowRef()} to {${origBounds}}`).catch(() => {});
-        throw new Error(`PDF screenshot capture failed: ${err.message}`);
-      }
-
-      // Step 4: Restore original bounds
-      await osascript(
-        `tell application "Safari" to set bounds of ${getTargetWindowRef()} to {${origBounds}}`
-      ).catch(() => {});
-    });
-  }
-
-  // Step 5: Convert screenshot to PDF with sips (macOS built-in). Replaces the previous
-  // python3+Quartz converter: current macOS ships pyobjc for neither the system nor the
-  // homebrew python3, so any bare `python3` died with ModuleNotFoundError: Quartz.
+  // NO app focus stealing — the user's frontmost app is never activated, and a tab behind another
+  // one stays there (_pictured).
+  const how = {};
+  const shot = join(tmpdir(), `safari-mcp-pdf-${Date.now()}.png`);
   try {
-    await execFileAsync("/usr/bin/sips", ["-s", "format", "pdf", tmpPng, "--out", pdfPath], { timeout: 15000 });
-  } catch (err) {
-    throw new Error(`PDF conversion failed: ${err.message}`);
+    const capture = _capturesWindows() && (() => _captureWholePage(shot, 16000));
+    const drawn = await _pictured(capture, { fullPage: true, most: 16000 }, { how });
+    if (drawn) await writeFile(shot, Buffer.from(drawn, "base64"), { mode: 0o600 });
+
+    // The picture becomes a PDF with sips (macOS built-in, and it reads a JPEG under any name).
+    // Replaces the previous python3+Quartz converter: current macOS ships pyobjc for neither the
+    // system nor the homebrew python3, so any bare `python3` died with ModuleNotFoundError: Quartz.
+    try {
+      await execFileAsync("/usr/bin/sips", ["-s", "format", "pdf", shot, "--out", pdfPath], { timeout: 15000 });
+    } catch (err) {
+      throw new Error(`PDF conversion failed: ${err.message}`, { cause: err });
+    }
   } finally {
-    unlink(tmpPng).catch(() => {});
+    unlink(shot).catch(() => {});
   }
 
-  return locked
-    ? `PDF saved to: ${pdfPath} (image-based, drawn by the page itself because the screen is locked)`
+  return how.drawn
+    ? `PDF saved to: ${pdfPath} (image-based). ${drawnNote(how)}`
     : `PDF saved to: ${pdfPath} (image-based, no focus stealing)`;
 }
 
 // ========== SNAPSHOT — ref-based interaction (like Chrome DevTools MCP) ==========
-// Assigns numeric refs to interactive/visible elements so Claude can say "click ref 5"
-// instead of guessing CSS selectors. Much faster, no hallucination risk.
+// Gives interactive/visible elements a ref, so Claude can say "click ref 5" instead of guessing CSS
+// selectors. Much faster, no hallucination risk. An element keeps its ref while it is on the page and
+// in its row, here and through the extension alike (snapshot-refs.js).
 
-let _snapshotGen = 0;
+// Every server process begins somewhere else. If each began at 0, one that was started again would give a
+// new page the number of a page from before it, and a ref of that page, still in an agent's memory, would
+// press a button of the new one.
+let _snapshotGen = 100 + Math.floor(Math.random() * 900);
+const _numbersOfOthers = new Set();
 // getNextSnapshotGen is used by the MCP tool path (index.js) to reserve a gen for the extension.
 // If the extension fails and falls back to takeSnapshot(), takeSnapshot uses _snapshotGen directly
 // (which was already incremented by getNextSnapshotGen) — so no double-increment occurs.
-export function getNextSnapshotGen() { return _snapshotGen++; }
+export function getNextSnapshotGen() {
+  while (_numbersOfOthers.has(_snapshotGen)) _snapshotGen++;
+  return _snapshotGen++;
+}
+
+// A page keeps the number of the snapshot that first saw it. When another server process saw it first
+// (this one was started again since), it can show a number this process has yet to give. No other page
+// gets that one.
+export function stepOverRefsOf(snapshot) {
+  for (const [, seen] of String(snapshot).matchAll(/(?:<[\w-]+ ref="|^\s*ref=)(\d{1,9})_/gm)) {
+    if (Number(seen) >= _snapshotGen) _numbersOfOthers.add(Number(seen));
+  }
+}
 
 export async function takeSnapshot({ selector, _gen } = {}) {
   // Use provided gen (from tool path) or allocate a new one (direct call)
-  const gen = _gen != null ? _gen : _snapshotGen++;
+  const gen = _gen != null ? _gen : getNextSnapshotGen();
   const root = selector ? `document.querySelector('${escJsSingleQuote(selector)}')` : "document.body";
 
   const result = await runJS(
     `(function(){
       ${PAGE_FIELD_JS}
+      if (document.contentType === 'application/pdf') return '${_PDF_HAS_NO_ELEMENTS}';
+      if (!document.body && !(document.documentElement instanceof HTMLElement)) return '${_SHOWS_DATA}';
+      if (/^image\\//.test(document.contentType)) return '${_SHOWS_PICTURE}';
       var gen = ${gen};
       var id = 0;
       var lines = [];
-      // Clear old refs
-      document.querySelectorAll('[data-mcp-ref]').forEach(function(el){ el.removeAttribute('data-mcp-ref'); });
+      var refOf = (${openRefBook})(gen, '');
 
       function getRole(el) {
         var role = el.getAttribute('role');
@@ -6249,19 +6484,8 @@ export async function takeSnapshot({ selector, _gen } = {}) {
 
         // Include: interactive elements, headings, images, text nodes with content
         if (visible && (role || interactive || isHeading || isText)) {
-          var ref = gen + '_' + (id++);
-          el.setAttribute('data-mcp-ref', ref);
-          var rect=el.getBoundingClientRect();
-          var meta={tag:el.tagName};var nm=getName(el);if(nm)meta.text=nm.substring(0,80);
-          if(el.id)meta.id=el.id;
-          if(el.getAttribute('name'))meta.nameAttr=el.getAttribute('name');
-          var _ti=el.getAttribute('data-testid');if(_ti)meta.testid=_ti;
-          if(el.href)meta.href=el.href;
-          var _al=el.getAttribute('aria-label');if(_al)meta.al=_al;
-          if(el.placeholder)meta.ph=el.placeholder;
-          meta.cx=Math.round(window.scrollX+rect.left+rect.width/2);
-          meta.cy=Math.round(window.scrollY+rect.top+rect.height/2);
-          window.__mcpRefs[ref]=meta;
+          id++;
+          var ref = refOf(el);
           var indent = '  '.repeat(depth);
           var line = indent + 'ref=' + ref + ' ';
 
@@ -6270,11 +6494,12 @@ export async function takeSnapshot({ selector, _gen } = {}) {
           else line += el.tagName.toLowerCase();
 
           var name = getName(el);
-          if (name) line += ' "' + name.replace(/"/g, "'") + '"';
+          // On one line: a line break in it could begin a line that passes for an element.
+          if (name) line += ' "' + name.replace(/\\s+/g, ' ').trim().replace(/"/g, "'") + '"';
 
           // Value for inputs
           if (el.value !== undefined && el.value !== '' && el.tagName !== 'BUTTON') {
-            line += ' value="' + String(__mcpValue(el, el.value)).substring(0,50).replace(/"/g, "'") + '"';
+            line += ' value="' + String(__mcpValue(el, el.value)).substring(0,50).replace(/\\s+/g, ' ').replace(/"/g, "'") + '"';
           }
           // Checked state
           if (el.checked) line += ' checked';
@@ -6311,10 +6536,8 @@ export async function takeSnapshot({ selector, _gen } = {}) {
         }
       }
 
-      window.__mcpRefs = {};
-      window.__mcpRefsTime = Date.now();
       var root = ${root};
-      if (!root) return 'Element not found';
+      if (!root) return '${selector ? `Element not found: ${escJsSingleQuote(selector)}` : _SHOWS_NOTHING_YET}';
       walk(root, 0);
       return lines.join('\\n');
     })()`
@@ -6329,7 +6552,7 @@ export async function takeSnapshot({ selector, _gen } = {}) {
 export function refSelector(ref) {
   const id = String(ref ?? "").trim();
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
-    throw new Error(`Not a snapshot ref: "${id.slice(0, 40)}". Refs look like 164_21: take a fresh safari_snapshot and use one of its refs.`);
+    throw new Error(`Not a snapshot ref: "${id.slice(0, 40)}". Refs look like 164_21: use one that safari_snapshot shows.`);
   }
   return `[data-mcp-ref="${id}"]`;
 }
@@ -6339,14 +6562,16 @@ export function refSelector(ref) {
 // Execute multiple safari.js operations in a single tool call
 // Avoids round-trip overhead of calling tools one by one
 // script is a JSON array of steps: [{action: "navigate", args: {url: "..."}}, {action: "click", args: {selector: "..."}}, ...]
-export async function runScript({ steps, onStep, actions: overrides = {} }) {
+// `redact(action, result)` masks what a step's tool masks.
+export async function runScript({ steps, onStep, actions: overrides = {}, redact = (_action, result) => result }) {
   const results = [];
   for (const step of steps) {
     const { action, args = {} } = step;
     // Safety callback (tab-ownership, wired by index.js) runs OUTSIDE the per-step
     // try/catch: a refusal must abort the whole batch, not be recorded as a step
     // error and silently continue to the next step.
-    if (onStep) onStep(action, args);
+    const asked = onStep?.(action, args);
+    if (asked) await asked; // a page had to say first where it is
     try {
       // Map action names to safari.js functions
       const actions = {
@@ -6378,7 +6603,8 @@ export async function runScript({ steps, onStep, actions: overrides = {} }) {
         results.push({ action, error: `Unknown action: ${action}` });
         continue;
       }
-      const result = await fn(args);
+      // Masked before the cut: an address that the cut went through was no longer seen as one, and came out in clear.
+      const result = redact(action, await fn(args));
       results.push({ action, result: typeof result === "string" ? result.substring(0, 2000) : result });
     } catch (err) {
       results.push({ action, error: err.message });
@@ -6423,7 +6649,8 @@ export async function getAccessibilityTree({ selector, maxDepth = 5 }) {
         if (ariaHidden === 'true') node.hidden = true;
         if (tabIndex >= 0) node.focusable = true;
         if (el.tagName === 'A' && el.href) node.href = el.href;
-        if (el.tagName === 'IMG') { node.alt = el.alt || '(missing)'; node.src = el.src; }
+        // An empty alt is an answer too: the picture is decorative, and a screen reader passes over it.
+        if (el.tagName === 'IMG') { node.alt = el.hasAttribute('alt') ? el.alt : '(missing)'; node.src = el.src; }
         if (['INPUT','TEXTAREA','SELECT'].includes(el.tagName)) {
           node.type = el.type || el.tagName.toLowerCase();
           node.value = (__mcpValue(el, el.value) || '').substring(0, 100);
@@ -6460,23 +6687,70 @@ export async function setCookie({ name, value, domain, path: cookiePath, expires
   if (domain) cookie += `; domain=${escJsSingleQuote(domain)}`;
   if (expires) cookie += `; expires=${escJsSingleQuote(expires)}`;
   if (secure) cookie += '; secure';
-  if (sameSite) cookie += `; samesite=${sameSite}`;
-  return pageJS(`document.cookie='${cookie}'; 'Cookie set: ${safeName}'`);
+  if (sameSite) cookie += `; samesite=${escJsSingleQuote(sameSite)}`;
+  // A browser that does not take a cookie says nothing. So the page is asked again what it sees, and why it can be another
+  // thing than what was given. A value of somebody else's cookie is not told.
+  return pageJS(
+    `(function(){
+      var name = '${safeName}'.trim(), value = '${safeValue}'.trim(), host = location.hostname, here = location.pathname;
+      var domain = '${escJsSingleQuote(domain || "")}'.replace(/^\\./, '').toLowerCase(), path = '${escJsSingleQuote(cookiePath || "")}';
+      if (path.charAt(0) !== '/') path = here.slice(0, here.lastIndexOf('/')) || '/';
+      var seen = function() { return document.cookie.split('; ').filter(function(c) { return c.split('=')[0] === name; }).map(function(c) { return c.slice(name.length + 1); }); };
+      var before = seen();
+      document.cookie = '${cookie}';
+      var now = seen(), same = before.indexOf(value) >= 0 && now.length === before.length, other = now.filter(function(v) { return before.indexOf(v) < 0; });
+      if (Date.parse('${escJsSingleQuote(expires || "")}') <= Date.now()) return now.length ? 'Nothing was ended: the page still sees a cookie ' + name + ', of another path or domain. safari_delete_cookies looks for it in all of them.' : 'Cookie ended: ' + name + ', as its date is past';
+      var covers = here === path || here.indexOf(path) === 0 && (path.slice(-1) === '/' || here.charAt(path.length) === '/');
+      var secure = ${Boolean(secure)}, safe = /^__(Secure|Host)-/i.exec(name), open = location.protocol !== 'https:', why = [];
+      if (open && (safe || secure && !window.isSecureContext)) why.push('a secure one is taken only on a page with https');
+      else if (safe && !secure) why.push('a name that begins with ' + safe[0] + ' asks for secure:true');
+      if (domain && host !== domain && host.slice(-domain.length - 1) !== '.' + domain) why.push(domain + ' is neither ' + host + ' nor above it');
+      if (/^__Host-/i.test(name) && (domain || path !== '/')) why.push('a name that begins with __Host- asks for the path / and no domain');
+      if (now.indexOf(value) >= 0 && covers && !(same && why.length)) return 'Cookie set: ' + name + ', for the path ' + path + (same ? '. The page saw this value before as well' : now.length > 1 ? '. The page sees ' + now.length + ' cookies of this name: another path or domain has one too' : '');
+      if (other.length) return 'Cookie set: ' + name + ', but the browser holds it as "' + other[0] + '"' + (/[^ -~]/.test(value) ? ': letters beyond plain ASCII have to be encoded first, as encodeURIComponent does it' : '');
+      if (!why.length && !covers) return 'The browser was given the cookie ' + name + ' for ' + path + '. A page sees only what is meant for its own address, and this one is ' + here + ', so it is not certain that the cookie was taken: safari_get_cookies on a page under ' + path + ' shows it.';
+      return 'Nothing was set: the browser did not take the cookie ' + name + (why.length ? ', because ' + why.join(', and ') : '. It may be too long (4 KB is the most), or the site has one of this name that scripts may not touch (HttpOnly)') +
+        (now.length ? '. The one that the page had before is still there.' : '.');
+    })()`
+  );
 }
 
 export async function deleteCookies({ name, all }) {
-  if (all) {
-    return pageJS(
-      `(function(){var cookies=document.cookie.split(';');var count=0;cookies.forEach(function(c){var name=c.split('=')[0].trim();document.cookie=name+'=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/';count++;});return 'Deleted '+count+' cookies';})()`
-    );
-  }
-  if (name) {
-    const safeName = escJsSingleQuote(name);
-    return pageJS(
-      `document.cookie='${safeName}=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/'; 'Deleted cookie: ${safeName}'`
-    );
-  }
-  throw new Error("deleteCookies requires name or all:true");
+  if (!name && !all) throw new Error("deleteCookies requires name or all:true");
+  // A write ends a cookie only when it names the cookie's own domain and path, and scripts are told neither. So each name
+  // is expired for every parent domain of the host and every parent path of the address, until the page no longer sees it.
+  // Safari takes a write to a __Secure- or __Host- name only with `secure`, and one to a partitioned cookie only with
+  // `partitioned`. A write that names a cookie that is not there changes nothing.
+  return pageJS(
+    `(function(){
+      var seen = function() { return document.cookie.split(';').map(function(c) { return c.split('=')[0].trim(); }).filter(Boolean); };
+      var one = ${all ? "null" : JSON.stringify(String(name))};
+      var found = seen().filter(function(n, i, names) { return names.indexOf(n) === i && (one === null || n === one); });
+      var hidden = '. HttpOnly cookies are hidden from scripts, and stay.';
+      if (!found.length) return "Nothing was deleted: the page's scripts see no cookie" + (one === null ? '' : ' named ' + one) + hidden;
+      var labels = location.hostname.split('.');
+      var domains = [''].concat(labels.slice(0, Math.max(1, labels.length - 1)).map(function(_, i) { return '; domain=' + labels.slice(i).join('.'); }));
+      var paths = ['/'];
+      location.pathname.split('/').filter(Boolean).reduce(function(dir, part) { paths.push(dir + part, dir + part + '/'); return dir + part + '/'; }, '/');
+      var left = found;
+      paths.forEach(function(path) {
+        domains.forEach(function(domain) {
+          if (!left.length) return;
+          left.forEach(function(n) {
+            ['', '; secure', '; secure; partitioned'].forEach(function(flags) {
+              document.cookie = n + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=' + path + domain + flags;
+            });
+          });
+          var now = seen();
+          left = left.filter(function(n) { return now.indexOf(n) >= 0; });
+        });
+      });
+      var gone = found.filter(function(n) { return left.indexOf(n) < 0; });
+      var told = function(names) { return names.slice(0, 40).join(', ') + (names.length > 40 ? ' and ' + (names.length - 40) + ' more' : ''); };
+      if (left.length) return (gone.length ? 'Deleted ' + gone.length + ' of ' + found.length + ' cookies: ' + told(gone) : 'Nothing was deleted') + '. Still there: ' + told(left) + hidden;
+      return one === null ? 'Deleted ' + gone.length + (gone.length === 1 ? ' cookie: ' : ' cookies: ') + told(gone) : 'Deleted cookie: ' + one;
+    })()`
+  );
 }
 
 // ========== SESSION STORAGE ==========
@@ -6494,29 +6768,29 @@ export async function getSessionStorage({ key }) {
 export async function setSessionStorage({ key, value }) {
   const safeKey = escJsSingleQuote(key);
   const safeValue = escJsSingleQuote(value);
-  return pageJS(`sessionStorage.setItem('${safeKey}','${safeValue}'); 'Set sessionStorage: ${safeKey}'`);
+  return pageJS(`(sessionStorage.setItem('${safeKey}','${safeValue}'),'Set sessionStorage: ${safeKey}')`);
 }
 
 export async function setLocalStorage({ key, value }) {
   const safeKey = escJsSingleQuote(key);
   const safeValue = escJsSingleQuote(value);
-  return pageJS(`localStorage.setItem('${safeKey}','${safeValue}'); 'Set localStorage: ${safeKey}'`);
+  return pageJS(`(localStorage.setItem('${safeKey}','${safeValue}'),'Set localStorage: ${safeKey}')`);
 }
 
 export async function deleteLocalStorage({ key }) {
   if (key) {
     const safeKey = escJsSingleQuote(key);
-    return pageJS(`localStorage.removeItem('${safeKey}'); 'Deleted localStorage: ${safeKey}'`);
+    return pageJS(`(localStorage.removeItem('${safeKey}'),'Deleted localStorage: ${safeKey}')`);
   }
-  return pageJS("var n=localStorage.length; localStorage.clear(); 'Cleared localStorage: '+n+' items'");
+  return pageJS("(function(){var n=localStorage.length;localStorage.clear();return 'Cleared localStorage: '+n+' items'})()");
 }
 
 export async function deleteSessionStorage({ key }) {
   if (key) {
     const safeKey = escJsSingleQuote(key);
-    return pageJS(`sessionStorage.removeItem('${safeKey}'); 'Deleted sessionStorage: ${safeKey}'`);
+    return pageJS(`(sessionStorage.removeItem('${safeKey}'),'Deleted sessionStorage: ${safeKey}')`);
   }
-  return pageJS("var n=sessionStorage.length; sessionStorage.clear(); 'Cleared sessionStorage: '+n+' items'");
+  return pageJS("(function(){var n=sessionStorage.length;sessionStorage.clear();return 'Cleared sessionStorage: '+n+' items'})()");
 }
 
 // Export all storage state (cookies + localStorage + sessionStorage) as JSON
@@ -6554,7 +6828,7 @@ export async function importStorageState({ state }) {
     }
   }
   // Use runJSLarge for large sessions (many cookies/localStorage keys can exceed 260KB limit of runJS)
-  const script = cmds.join(";") + "; 'Imported ' + " + cmds.length + " + ' items'";
+  const script = `(function(){${cmds.join(";")};return 'Imported ${cmds.length} items'})()`;
   return pageJS(script, () => (script.length > 200000 ? runJSLarge(script, { timeout: 30000 }) : runJS(script)));
 }
 
@@ -6564,63 +6838,34 @@ export async function clipboardRead() {
   // Acquire lock to avoid reading during a write/restore cycle
   await _acquireClipboardLock(3000); // Short timeout — reads are fast
   try {
-    const text = await execFileAsync("pbpaste", [], { env: PB_ENV });
-    return text.stdout;
-  } catch {
-    return "(clipboard empty or contains non-text data)";
+    return toldClipboard(await readClipboard());
   } finally {
     _releaseClipboardLock();
   }
 }
 
-export async function clipboardWrite({ text, restore = true }) {
+export async function clipboardWrite({ text, keep }) {
+  _keepCopied(null); // the next Cmd+V is about this text
   await _acquireClipboardLock();
+  if (keep) {
+    const write = spawn("pbcopy", [], { env: PB_ENV, stdio: ["pipe", "ignore", "ignore"] });
+    write.stdin.end(text.toWellFormed());
+    const [code] = await once(write, "close").finally(_releaseClipboardLock);
+    if (code !== 0) throw new Error("Nothing was copied: macOS did not take the text. Call again: repeating is safe.");
+    return `Copied ${text.length} chars: they stay on the person's clipboard, in place of what they had copied`;
+  }
+  let held;
   try {
-    // Save current clipboard
-    const oldClipboard = restore ? await _saveClipboard() : null;
-
-    // Use spawn + stdin pipe — safe from shell injection (no shell involved)
-    await _pbcopy(text);
-
-    // Restore clipboard after 2 seconds (reduced from 5s — shorter exposure window)
-    if (restore && oldClipboard !== null) {
-      if (_clipboardRestoreTimer) clearTimeout(_clipboardRestoreTimer);
-      // Stash the content so flushClipboardRestore() can restore it synchronously if the
-      // process is signalled to exit inside this 2s window — otherwise the user is left
-      // holding the tool's pasted text (violates the clipboard-safety guarantee).
-      _pendingClipboardRestore = oldClipboard;
-      _clipboardRestoreTimer = setTimeout(async () => {
-        await _restoreClipboard(oldClipboard);
-        _pendingClipboardRestore = undefined;
-        _clipboardRestoreTimer = null;
-        _releaseClipboardLock();
-      }, 2000);
-      return `Copied ${text.length} chars to clipboard (will restore in 2s)`;
-    }
-
-    _releaseClipboardLock();
-    return `Copied ${text.length} chars to clipboard`;
+    held = await holdClipboard();
+    await held.lend(text);
   } catch (err) {
     _releaseClipboardLock();
     throw err;
   }
-}
-
-// Synchronously flush a pending clipboard restore — called from the shutdown handler so the
-// user never inherits the tool's pasted text if the process exits inside the 2s restore
-// window. Uses spawnSync (blocking) because we're on the exit path and can't await a Promise.
-export function flushClipboardRestore() {
-  if (_clipboardRestoreTimer) {
-    clearTimeout(_clipboardRestoreTimer);
-    _clipboardRestoreTimer = null;
-  }
-  if (_pendingClipboardRestore === undefined) return;
-  const content = _pendingClipboardRestore;
-  _pendingClipboardRestore = undefined;
-  try {
-    spawnSync("pbcopy", [], { input: content, env: PB_ENV });
-  } catch { /* best effort — we're exiting anyway */ }
-  _releaseClipboardLock();
+  // Two seconds are enough for whoever needs the text, and a short time for the user to miss
+  // their own. When this process ends before that, it comes back by itself (clipboard.js).
+  setTimeout(() => held.giveBack().finally(_releaseClipboardLock), 2000);
+  return `Copied ${text.length} chars to clipboard (will restore in 2s)`;
 }
 
 // ========== NETWORK MOCKING ==========
@@ -6690,7 +6935,7 @@ export async function mockNetworkRoute({ urlPattern, response }) {
 // Remove all network mocks
 export async function clearNetworkMocks() {
   return runJS(
-    "window.__mcp_mocks=[]; 'All network mocks cleared'"
+    "(window.__mcp_mocks=[],'All network mocks cleared')"
   );
 }
 
@@ -6704,45 +6949,48 @@ export async function waitForTime({ ms }) {
 
 // ========== NETWORK CAPTURE (Detailed) ==========
 
-export async function startNetworkCapture() {
-  await runJS(
-    `if(!window.__mcp_network){window.__mcp_network=[];
+const RECORD_NETWORK_JS = `(function(){if(!window.__mcp_network){window.__mcp_network=[];
+    var note=function(entry){try{window.__mcp_network.push(entry());if(window.__mcp_network.length>5000)window.__mcp_network.shift();}catch(e){}};
     var origFetch=window.fetch;
-    window.fetch=function(){var url=arguments[0];var opts=arguments[1]||{};var start=Date.now();
+    window.fetch=function(){var asked=arguments[0]||'';var opts=arguments[1]||{};var start=Date.now();
+      var url=String(asked.url||asked);var method=opts.method||asked.method||'GET';
       return origFetch.apply(this,arguments).then(function(resp){
-        var entry={url:typeof url==='string'?url:url.url,method:opts.method||'GET',status:resp.status,statusText:resp.statusText,
-          type:'fetch',duration:Date.now()-start,headers:Object.fromEntries([...resp.headers.entries()].slice(0,20)),time:new Date().toISOString()};
-        window.__mcp_network.push(entry);if(window.__mcp_network.length>5000)window.__mcp_network.shift();return resp;
+        note(function(){return {url:url,method:method,status:resp.status,statusText:resp.statusText,
+          type:'fetch',duration:Date.now()-start,headers:Object.fromEntries([...(resp.headers||new Map()).entries()].slice(0,20)),time:new Date().toISOString()};});
+        return resp;
       }).catch(function(err){
-        window.__mcp_network.push({url:typeof url==='string'?url:url.url,method:opts.method||'GET',error:err.message,type:'fetch',time:new Date().toISOString()});if(window.__mcp_network.length>5000)window.__mcp_network.shift();
+        note(function(){return {url:url,method:method,error:err.message,type:'fetch',time:new Date().toISOString()};});
         throw err;
       });
     };
     var origXHR=XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open=function(method,url){
-      this.__mcp_method=method;this.__mcp_url=url;this.__mcp_start=Date.now();
+      var heard=this.__mcp_start;this.__mcp_method=method;this.__mcp_url=String(url);this.__mcp_start=Date.now();
+      // A page may ask again and again with one object, and may do so while it is told of the last answer. So the object is
+      // listened to once, and with \`true\`: ahead of the page, while the answer is still in it
+      if(heard)return origXHR.apply(this,arguments);
       this.addEventListener('load',function(){
-        window.__mcp_network.push({url:this.__mcp_url,method:this.__mcp_method,status:this.status,statusText:this.statusText,
-          type:'xhr',duration:Date.now()-this.__mcp_start,responseSize:this.responseText.length,time:new Date().toISOString()});if(window.__mcp_network.length>5000)window.__mcp_network.shift();
-      });
-      this.addEventListener('error',function(){
-        window.__mcp_network.push({url:this.__mcp_url,method:this.__mcp_method,error:'Network error',type:'xhr',time:new Date().toISOString()});if(window.__mcp_network.length>5000)window.__mcp_network.shift();
-      });
+        var xhr=this;note(function(){var got=xhr.response;return {url:xhr.__mcp_url,method:xhr.__mcp_method,status:xhr.status,statusText:xhr.statusText,
+          type:'xhr',duration:Date.now()-xhr.__mcp_start,responseSize:typeof got==='string'?got.length:got?{blob:got.size,arraybuffer:got.byteLength}[xhr.responseType]:undefined,time:new Date().toISOString()};});
+      },true);
+      [['error','Network error'],['timeout','Timed out'],['abort','Aborted by the page']].forEach(function(end){this.addEventListener(end[0],function(){
+        var xhr=this;note(function(){return {url:xhr.__mcp_url,method:xhr.__mcp_method,error:end[1],type:'xhr',duration:Date.now()-xhr.__mcp_start,time:new Date().toISOString()};});
+      },true);},this);
       return origXHR.apply(this,arguments);
-    };}`
-  );
+    };}})()`;
+
+export async function startNetworkCapture() {
+  await runJS(RECORD_NETWORK_JS);
   return "Network capture started (fetch + XHR interception)";
 }
 
 export async function clearNetworkCapture() {
-  return runJS("window.__mcp_network=[]; 'Network capture cleared'");
+  return _forgetWhatWasRecorded("__mcp_network", RECORD_NETWORK_JS, "Network capture cleared");
 }
 
 export async function getNetworkDetails({ limit = 50, filter } = {}) {
   const filterStr = filter ? `.filter(function(r){return r.url.includes('${escJsSingleQuote(filter)}')})` : "";
-  return runJS(
-    `JSON.stringify((window.__mcp_network||[])${filterStr}.slice(-${Number(limit)}))`
-  );
+  return _whatWasRecorded("__mcp_network", RECORD_NETWORK_JS, `${filterStr}.slice(-${Number(limit)})`);
 }
 
 // ========== PERFORMANCE METRICS ==========
@@ -6753,16 +7001,21 @@ export async function getPerformanceMetrics() {
       var nav = performance.getEntriesByType('navigation')[0] || {};
       var paint = performance.getEntriesByType('paint');
       var fcp = paint.find(function(p){return p.name==='first-contentful-paint'});
-      var lcp = null;
-      try {
-        var entries = performance.getEntriesByType('largest-contentful-paint');
-        if (entries.length) lcp = entries[entries.length - 1];
-      } catch(e) {}
-      var cls = 0;
-      try {
-        var entries = performance.getEntriesByType('layout-shift');
-        entries.forEach(function(e){ if (!e.hadRecentInput) cls += e.value; });
-      } catch(e) {}
+      // These two are not on the page's timeline: only an observer is given them. A value that the
+      // browser does not measure is null. A 0 would say that nothing on the page ever moved.
+      var measured = function(type) {
+        try {
+          if (PerformanceObserver.supportedEntryTypes.indexOf(type) < 0) return null;
+          var observer = new PerformanceObserver(function(){});
+          observer.observe({ type: type, buffered: true });
+          var entries = observer.takeRecords();
+          observer.disconnect();
+          return entries;
+        } catch(e) { return null; }
+      };
+      var lcp = (measured('largest-contentful-paint') || []).pop();
+      var shifts = measured('layout-shift');
+      var cls = shifts && shifts.reduce(function(sum, e){ return e.hadRecentInput ? sum : sum + e.value; }, 0);
       var resources = performance.getEntriesByType('resource');
       var totalTransfer = resources.reduce(function(sum, r){ return sum + (r.transferSize || 0); }, 0);
       return JSON.stringify({
@@ -6778,7 +7031,7 @@ export async function getPerformanceMetrics() {
         webVitals: {
           fcp: fcp ? Math.round(fcp.startTime) : null,
           lcp: lcp ? Math.round(lcp.startTime) : null,
-          cls: Math.round(cls * 1000) / 1000,
+          cls: shifts && Math.round(cls * 1000) / 1000,
         },
         resources: {
           total: resources.length,
@@ -6791,11 +7044,6 @@ export async function getPerformanceMetrics() {
             return acc;
           }, {}),
         },
-        memory: window.performance.memory ? {
-          usedMB: Math.round(performance.memory.usedJSHeapSize / 1048576),
-          totalMB: Math.round(performance.memory.totalJSHeapSize / 1048576),
-          limitMB: Math.round(performance.memory.jsHeapSizeLimit / 1048576),
-        } : null,
       });
     })()`
   );
@@ -6811,35 +7059,35 @@ export async function throttleNetwork({ profile, latency, downloadKbps, uploadKb
     offline: { latency: 0, download: 0, upload: 0 },
   };
   const p = profile ? profiles[profile.toLowerCase()] : null;
-  const lat = p ? p.latency : (latency || 0);
-  const dl = p ? p.download : (downloadKbps || 0);
+  const lat = p ? p.latency : (Number(latency) || 0);
+  const dl = p ? p.download : (Number(downloadKbps) || 0);
 
   if (profile === "offline") {
     await runJS(
-      `window.__mcp_throttle={active:true,profile:'offline'};
+      `(function(){window.__mcp_throttle={active:true,profile:'offline'};
       var origFetch=window.__mcp_origFetch||window.fetch;
       window.__mcp_origFetch=origFetch;
-      window.fetch=function(){return Promise.reject(new TypeError('Network request failed (simulated offline)'));};`
+      window.fetch=function(){return Promise.reject(new TypeError('Network request failed (simulated offline)'));};})()`
     );
     return "Network throttled: offline";
   }
 
   if (lat > 0) {
     await runJS(
-      `window.__mcp_throttle={active:true,profile:'${profile || "custom"}',latency:${lat},downloadKbps:${dl}};
+      `(function(){window.__mcp_throttle={active:true,profile:'${escJsSingleQuote(profile || "custom")}',latency:${lat},downloadKbps:${dl}};
       var origFetch=window.__mcp_origFetch||window.fetch;
       window.__mcp_origFetch=origFetch;
       window.fetch=function(){var args=arguments;return new Promise(function(resolve){
         setTimeout(function(){resolve(origFetch.apply(window,args));},${lat});
-      });};`
+      });};})()`
     );
     return JSON.stringify({ profile: profile || "custom", latency: lat, downloadKbps: dl });
   }
 
   // Reset
   await runJS(
-    `if(window.__mcp_origFetch){window.fetch=window.__mcp_origFetch;delete window.__mcp_origFetch;}
-    delete window.__mcp_throttle; 'Throttle removed'`
+    `(function(){if(window.__mcp_origFetch){window.fetch=window.__mcp_origFetch;delete window.__mcp_origFetch;}
+    delete window.__mcp_throttle;})()`
   );
   return "Network throttle removed";
 }
@@ -6848,9 +7096,7 @@ export async function throttleNetwork({ profile, latency, downloadKbps, uploadKb
 
 export async function getConsoleByLevel({ level }) {
   const safeLevel = escJsSingleQuote(level);
-  return runJS(
-    `JSON.stringify((window.__mcp_console||[]).filter(function(m){return m.level==='${safeLevel}'}))`
-  );
+  return _whatWasRecorded("__mcp_console", RECORD_CONSOLE_JS, `.filter(function(m){return m.level==='${safeLevel}'})`);
 }
 
 // ========== DATA EXTRACTION ==========
@@ -6859,13 +7105,58 @@ export async function extractTables({ selector, limit = 10 }) {
   const sel = selector ? `'${escJsSingleQuote(selector)}'` : "'table'";
   return runJS(
     `(function(){
-      var tables = [...document.querySelectorAll(${sel})].slice(0, ${Number(limit)});
-      return JSON.stringify(tables.map(function(table, ti) {
-        var headers = [...table.querySelectorAll('thead th, thead td, tr:first-child th')].map(function(th){ return th.textContent.trim(); });
-        var rows = [...table.querySelectorAll('tbody tr, tr')].slice(headers.length ? 0 : 1).map(function(tr) {
-          return [...tr.querySelectorAll('td, th')].map(function(td){ return td.textContent.trim().substring(0, 200); });
+      ${PAGE_EDITOR_TEXT_JS}
+      // A selector may name the box around a table. A set, because it may name the table as well.
+      var tables = new Set();
+      document.querySelectorAll(${sel}).forEach(function(el) {
+        (/^(TABLE|THEAD|TBODY|TFOOT)$/.test(el.tagName) ? [el] : el.querySelectorAll('table')).forEach(function(table) { tables.add(table); });
+      });
+      // What a cell shows: a <br> parts two words, and a style sheet or a hidden key to sort by is none. The cell itself may
+      // be hidden, as a column that a narrow window leaves out.
+      function words(cell) { return [...cell.childNodes].map(shownText).join('').replace(/\\s+/g, ' ').trim(); }
+      // The rows as they are read, so that a value is told in the column it stands in: a cell that reaches down belongs to
+      // each row it reaches, and one that reaches over several columns leaves the others empty.
+      function lines(rows) {
+        var above = [], part = null;
+        return rows.map(function(tr) {
+          var line = [], at = 0;
+          if (tr.parentNode !== part) above = [];
+          part = tr.parentNode;
+          above.forEach(function(cell, column) { if (cell.left-- > 0) line[column] = cell.text; });
+          [...tr.cells].forEach(function(cell) {
+            while (at in line) at++;
+            var left = (cell.rowSpan || Infinity) - 1;
+            for (var column = 0; column < cell.colSpan; column++, at++) {
+              var text = column ? undefined : words(cell).substring(0, 200);
+              if (text !== undefined) line[at] = text;
+              if (left) above[at] = { text: text, left: left };
+            }
+          });
+          while (line.length && line[line.length - 1] === undefined) line.pop();
+          return Array.from(line, function(text) { return text === undefined ? '' : text; });
         });
-        return { index: ti, headers: headers, rows: rows.slice(0, 100), rowCount: rows.length };
+      }
+      return JSON.stringify([...tables].slice(0, ${Number(limit)}).map(function(table, ti) {
+        // The table's own rows, those of its head first, and not those of a table inside one of its cells.
+        var rows = [...table.rows];
+        // Without a head, a first row of nothing but header cells is one. In a row like "Mon, 9-17" the header cell
+        // names the row, and stays in it.
+        var head = table.tHead ? table.tHead.rows.length : 0;
+        if (!head && rows[0] && rows[0].cells.length && [...rows[0].cells].every(function(cell){ return cell.tagName === 'TH'; })) head = 1;
+        var read = lines(rows.slice(0, head + 100));
+        // The words of the head stand over the columns they are about: "Price" over "Net" is "Price Net" there.
+        var headers = [];
+        read.slice(0, head).forEach(function(line) {
+          line.forEach(function(text, column) {
+            var above = headers[column] || '';
+            headers[column] = above.endsWith(text) ? above : (above + ' ' + text).trim();
+          });
+        });
+        return {
+          index: ti, headers: headers,
+          rows: read.slice(head),
+          rowCount: rows.length - head
+        };
       }));
     })()`
   );
@@ -6880,7 +7171,7 @@ export async function extractMeta() {
       meta.canonical = (document.querySelector('link[rel="canonical"]') || {}).href || '';
       meta.robots = (document.querySelector('meta[name="robots"]') || {}).content || '';
       meta.viewport = (document.querySelector('meta[name="viewport"]') || {}).content || '';
-      meta.charset = (document.querySelector('meta[charset]') || {}).getAttribute('charset') || document.characterSet;
+      meta.charset = document.querySelector('meta[charset]')?.getAttribute('charset') || document.characterSet;
       meta.language = document.documentElement.lang || '';
       meta.og = {};
       document.querySelectorAll('meta[property^="og:"]').forEach(function(m) {
@@ -6909,7 +7200,7 @@ export async function extractImages({ limit = 50 }) {
     `JSON.stringify([...document.querySelectorAll('img')].slice(0,${Number(limit)}).map(function(img){
       var r = img.getBoundingClientRect();
       return {
-        src: img.src, alt: img.alt || '(missing)', width: img.naturalWidth, height: img.naturalHeight,
+        src: img.src, alt: img.hasAttribute('alt') ? img.alt : '(missing)', width: img.naturalWidth, height: img.naturalHeight,
         displayWidth: Math.round(r.width), displayHeight: Math.round(r.height),
         loading: img.loading || 'eager', srcset: img.srcset || '',
         inViewport: r.top < window.innerHeight && r.bottom > 0,
@@ -6939,14 +7230,14 @@ export async function extractLinks({ limit = 100, filter }) {
 
 export async function overrideGeolocation({ latitude, longitude, accuracy = 100 }) {
   return runJS(
-    `navigator.geolocation.getCurrentPosition = function(success) {
+    `(function(){navigator.geolocation.getCurrentPosition = function(success) {
       success({ coords: { latitude: ${Number(latitude)}, longitude: ${Number(longitude)}, accuracy: ${Number(accuracy)}, altitude: null, altitudeAccuracy: null, heading: null, speed: null }, timestamp: Date.now() });
     };
     navigator.geolocation.watchPosition = function(success) {
       success({ coords: { latitude: ${Number(latitude)}, longitude: ${Number(longitude)}, accuracy: ${Number(accuracy)}, altitude: null, altitudeAccuracy: null, heading: null, speed: null }, timestamp: Date.now() });
       return 1;
     };
-    'Geolocation set to: ${Number(latitude)}, ${Number(longitude)}'`
+    return 'Geolocation set to: ${Number(latitude)}, ${Number(longitude)}';})()`
   );
 }
 
@@ -7104,13 +7395,13 @@ export function macosCompatNote(productVersion) {
       version: "unknown",
       major: null,
       risky: false,
-      line: "macOS version: unknown (sw_vers gave no parseable version)",
+      line: "macOS version: unknown (sw_vers gave no version)",
     };
   }
   const risky = major >= 26;
   const line = risky
-    ? `macOS ${raw} ⚠ raw CGEvent input is filtered on macOS 26+ (issue #29) — clicks are covered: safari_native_click presses via Accessibility first. Native keyboard/hover still ride CGEvent, so prefer safari_evaluate or safari_click for those on trust-gated forms.`
-    : `macOS ${raw} — CGEvent native input supported.`;
+    ? `macOS ${raw}: since macOS 26 a real key press or hover sent by a program may not reach the page (issue #29). A click does: safari_native_click presses through Accessibility first. Where a key or a hover does nothing, use safari_press_key or safari_hover.`
+    : `macOS ${raw}: real clicks, keys and hover sent by a program reach the page.`;
   return { version: raw, major, risky, line };
 }
 
@@ -7125,181 +7416,137 @@ export function staleNodeNote(execPath = process.execPath, exists = existsSync) 
     "Restart the server on the current node, then grant the permissions to the new binary if macOS asks.";
 }
 
-export async function doctor() {
-  const checks = [];
-  const add = (ok, label, detail, fix) => checks.push({ ok, label, detail, fix: ok ? null : fix });
+// Whether macOS lets this server control Safari. AEDeterminePermissionToAutomateTarget answers without
+// asking the person when it is told not to: a look must not be what opens a question about a
+// permission that someone with the extension may never need.
+const AUTOMATION_PERMISSION = `ObjC.import("AppKit");
+ObjC.bindFunction("AEDeterminePermissionToAutomateTarget", ["int", ["void *", "unsigned int", "unsigned int", "bool"]]);
+const safari = $.NSAppleEventDescriptor.descriptorWithBundleIdentifier("com.apple.Safari");
+$.AEDeterminePermissionToAutomateTarget(safari.aeDesc, 0x2a2a2a2a, 0x2a2a2a2a, false);`;
 
-  // 1. Safari running
-  let safariUp = false;
-  try {
-    const { stdout } = await execFileAsync("pgrep", ["-x", "Safari"], { timeout: 2000 });
-    safariUp = stdout.trim().length > 0;
-  } catch { safariUp = false; }
-  add(safariUp, "Safari running", safariUp ? "Safari process is up" : "Safari is not running", "Open Safari, then retry.");
+async function _automation({ needed, running }) {
+  if (!(await running)) return { state: "closed", why: "" }; // the question below would open Safari
+  const ask = async (seconds, ...args) => {
+    try {
+      return { said: (await execFileAsync("osascript", args, { timeout: seconds * 1000 })).stdout.trim() };
+    } catch (err) {
+      return { said: "", why: err.killed ? `no answer within ${seconds} seconds` : String(err.stderr || err.message).trim().split("\n").at(-1).slice(0, 120) };
+    }
+  };
+  const permission = await ask(8, "-l", "JavaScript", "-e", AUTOMATION_PERMISSION);
+  const state = { 0: "allowed", "-1743": "denied", "-1744": "unasked", "-600": "closed" }[permission.said] || "unknown";
+  const why = state === "unknown" ? permission.why || `macOS answered ${permission.said.slice(0, 20)}` : "";
+  // A permission alone does not mean that Safari answers. Where it is not known, only a server that
+  // cannot work without it asks Safari all the same, since macOS may then ask the person.
+  if (state !== "allowed" && !(needed && state === "unknown")) return { state, why };
+  const windows = await ask(5, "-e", 'tell application "Safari" to return (count of windows) as string');
+  if (/-1743|not authoriz/i.test(windows.why || "")) return { state: "denied", why: "" };
+  if (/^\d+$/.test(windows.said)) return { state: "allowed", why: "" };
+  return { state, why: windows.why || `unexpected reply: ${windows.said.slice(0, 60)}` };
+}
 
-  // 2. Apple Events / Automation — the bridge every AppleScript tool uses
-  let aeOk = false, aeDetail = "";
-  try {
-    const out = await osascript(`tell application "Safari" to return (count of windows) as string`, { timeout: 5000 });
-    aeOk = /^\d+$/.test(String(out).trim());
-    aeDetail = aeOk ? `OK (${String(out).trim()} window(s) visible)` : `unexpected reply: ${String(out).slice(0, 60)}`;
-  } catch (e) {
-    const m = e.message || "";
-    if (m.includes("-1743") || /not authoriz/i.test(m)) aeDetail = "Automation permission denied (-1743)";
-    else if (m.includes("-600") || /isn.t running/i.test(m)) aeDetail = "Safari not running";
-    else aeDetail = m.slice(0, 80);
-  }
-  add(aeOk, "Apple Events / Automation", aeDetail,
-    "System Settings > Privacy & Security > Automation → enable Safari for your terminal/host app; and Safari > Settings > Developer > Allow JavaScript from Apple Events.");
-
-  // 3-5. Native helper daemon + Accessibility + Screen Recording (one preflight round-trip)
-  let pf = null, pfErr = "";
-  try { pf = await _helperPreflight(); } catch (e) { pfErr = e.message || String(e); }
+async function _helperState() {
+  let state = null, error = "";
   // A single 3s probe is a load test, not a health test: under heavy system pressure (swap
-  // thrash, a dozen concurrent hosts) the helper answers late and doctor turns one slow reply
-  // into THREE hard failures telling the user to reinstall and re-grant permissions that were
-  // never revoked. Retry once with a wider window before believing the daemon is down.
-  if (!pf) {
-    try { pf = await _helperPreflight(8000); pfErr = ""; } catch (e) { pfErr = e.message || String(e); }
+  // thrash, a dozen concurrent hosts) the helper answers late, and one slow reply would tell the
+  // user to reinstall and to grant again what was never revoked. Ask once more with a wider window
+  // before believing the daemon is down.
+  for (const patience of [3000, 8000]) {
+    try { state = await _helperPreflight(patience); break; } catch (err) { error = err.message || String(err); }
   }
-  add(!!pf, "Native helper daemon", pf ? "safari-helper responding" : `not responding: ${pfErr}`,
-    "It auto-restarts; if this persists, reinstall safari-mcp.");
-  add(!!pf && pf.accessibility === true, "Accessibility (native clicks)",
-    pf ? (pf.accessibility ? "CGEvent posting permitted" : "NOT permitted — native clicks silently no-op (the #29 root cause)") : "unknown (helper not responding)",
-    "System Settings > Privacy & Security > Accessibility (named \"Device Control and Data Access\" on macOS 27) → enable safari-helper, then retry.");
-  // macOS attributes the capture to whoever launched this process: the terminal/IDE for a
-  // stdio server, but node itself under launchd (a LaunchAgent daemon has ppid 1) — and a
-  // Homebrew node upgrade changes that path, so the grant has to follow the new binary.
-  add(!!pf && pf.screenRecording === true, "Screen Recording (screenshots)",
-    pf ? (pf.screenRecording ? "permitted" : "NOT permitted — screenshots taken through AppleScript and safari_save_pdf fail (extension screenshots don't need it)") : "unknown (helper not responding)",
-    `System Settings > Privacy & Security > Screen & System Audio Recording → enable ${process.ppid !== 1 ? "the terminal/IDE that launched this server" : staleNodeNote() ? "the node this server runs on after a restart (see the warning above)" : `node at ${process.execPath} (this server runs under launchd)`}.`);
-
-  // 6. Helper codesign identity — a stale/ad-hoc id breaks the Accessibility grant on reinstall
-  let idOk = false, idDetail = "";
+  // A helper that somebody built and did not sign as the package does is another program to macOS.
+  const wanted = "com.achiya-automation.safari-mcp";
   const helperPath = join(__dirname, "safari-helper");
-  try {
-    const res = await execFileAsync("codesign", ["-d", "--verbose=2", helperPath], { timeout: 4000 })
-      .catch((e) => ({ stdout: "", stderr: e.stderr || "" }));
-    const text = (res.stdout || "") + (res.stderr || "");
-    const m = /Identifier=(.+)/.exec(text);
-    const id = m ? m[1].trim() : "(unknown)";
-    idOk = id === "com.achiya-automation.safari-mcp";
-    idDetail = idOk ? `stable identifier: ${id}` : `unstable identifier "${id}" — Accessibility grant won't persist across reinstalls`;
-  } catch (e) { idDetail = "could not read codesign identity: " + (e.message || "").slice(0, 60); }
-  add(idOk, "Helper codesign identity", idDetail,
-    `Re-sign: codesign -s - -f --identifier com.achiya-automation.safari-mcp --entitlements safari-helper.entitlements "${helperPath}"`);
+  const { stdout = "", stderr = "" } = await execFileAsync("codesign", ["-d", "--verbose=2", helperPath], { timeout: 4000 }).catch((err) => err);
+  const signedAs = /Identifier=(.+)/.exec(`${stdout}${stderr}`)?.[1].trim() || "";
+  return {
+    ...(state ? { accessibility: state.accessibility === true, screenRecording: state.screenRecording === true } : { error: error || "no answer" }),
+    ...(signedAs && signedAs !== wanted && {
+      // Whole paths: the person who types this is not in the folder of the server.
+      signedAs, sign: `codesign -s - -f --identifier ${wanted} --entitlements "${helperPath}.entitlements" "${helperPath}"`,
+    }),
+  };
+}
 
-  // macOS version — the single most relevant fact for #29-class "native clicks silently fail"
-  // reports. Best-effort: sw_vers is macOS-only and absent in sandboxes/CI, so never block doctor.
-  let osLine = null;
-  try {
-    const { stdout } = await execFileAsync("sw_vers", ["-productVersion"], { timeout: 2000 });
-    osLine = macosCompatNote(stdout).line;
-  } catch { /* sw_vers unavailable — skip the line, the permission checks still stand */ }
+/**
+ * Whether macOS lets Safari rest (App Nap), as it does while nobody can see a window of it: the priority of
+ * the process is then that of background work. Seen on 22.12.26 at a locked screen, and at an unlocked one with
+ * every window of Safari covered.
+ */
+async function _safariRests() {
+  const { stdout: pid } = await execFileAsync("pgrep", ["-x", "Safari"], { timeout: 2000 });
+  const { stdout: priority } = await execFileAsync("ps", ["-o", "pri=", "-p", pid.trim().split("\n")[0]], { timeout: 2000 });
+  return Number(priority) > 0 && Number(priority) <= 4;
+}
 
-  const passed = checks.filter((c) => c.ok).length;
-  const lines = [`Safari MCP doctor — ${passed}/${checks.length} checks passed`, ""];
-  if (osLine) lines.push(osLine, "");
-  const nodeNote = staleNodeNote();
-  if (nodeNote) lines.push(nodeNote, "");
-  // Not a pass/fail check — a state the user has to be able to see here rather than dig out
-  // of the host's env, so "why did it touch my tab" has an answer in the same report (#92).
-  lines.push(
-    allowUserTabs()
-      ? "ℹ️ Tab adoption (SAFARI_MCP_ALLOW_USER_TABS): ON — safari_switch_tab may adopt a tab you already had open. safari_close_tab still refuses an adopted tab."
-      : "ℹ️ Tab adoption (SAFARI_MCP_ALLOW_USER_TABS): off (default) — the session acts only on tabs it opened itself.",
-    "",
-  );
-  // Also not pass/fail: whether the screen is locked decides which path several tools take
-  // right now, and "why did native_click answer with page events" should be answerable here.
-  lines.push(
-    (await isScreenLocked())
-      ? "🔒 Screen: locked — page tools keep working, screenshots and safari_save_pdf are drawn by the page itself, safari_native_* fall back to page events (isTrusted=false) unless requireTrusted:true."
-      : "🔓 Screen: unlocked — every tool, native input and screen captures included.",
-    "",
-  );
-  for (const c of checks) {
-    lines.push(`${c.ok ? "✅" : "❌"} ${c.label}: ${c.detail}`);
-    if (!c.ok && c.fix) lines.push(`   → ${c.fix}`);
-  }
-  return lines.join("\n");
+/**
+ * The report of safari_doctor (doctor.js has the words). It looks and changes nothing. `extension` is
+ * how the extension stands (setup.js glance), which only index.js knows. `provesProfile`: this server
+ * is the one that asks Safari which window belongs to SAFARI_PROFILE.
+ */
+export async function doctor({ extension = null, provesProfile = false, pause = [] } = {}) {
+  const quiet = (value) => value.catch(() => null);
+  const staleNode = staleNodeNote();
+  const connected = extension?.connected === true;
+  const running = isSafariRunning();
+  const [safariOpen, automation, helper, macos, locked, resting] = await Promise.all([
+    running.then((found) => connected || found),
+    EXTENSION_ONLY ? null : _automation({ needed: provesProfile, running }),
+    EXTENSION_ONLY ? null : _helperState(),
+    // The single most relevant fact for "native clicks silently fail" reports (#29). Best-effort:
+    // sw_vers is absent in sandboxes and CI.
+    quiet(execFileAsync("sw_vers", ["-productVersion"], { timeout: 2000 })).then((found) => (found ? macosCompatNote(found.stdout).line : "")),
+    isScreenLocked(),
+    quiet(_safariRests()),
+  ]);
+  return doctorReport({
+    extension, safariOpen, profile: SAFARI_PROFILE || "", provesProfile, automation, helper, macos, staleNode, locked, resting, pause,
+    userTabs: allowUserTabs(),
+    raises: RAISE_ON_NAVIGATE,
+    // Of interest only without the extension, and asking Safari would need the permission.
+    pageScripts: !connected && automation?.state === "allowed" ? await appleScriptJSAllowed({ fresh: true }) : null,
+    // macOS counts what this server does against whoever started it: the terminal or the editor for a
+    // stdio server, but node itself under launchd (a LaunchAgent has ppid 1), and a Homebrew upgrade
+    // changes that path, so the grant has to follow the new binary.
+    ...(process.ppid === 1 && {
+      launcher: staleNode ? "the node this server runs on after a restart (see the warning above)" : `node at ${process.execPath} (this server runs under launchd)`,
+    }),
+  });
 }
 
 // ========== FORM AUTO-DETECT ==========
 
 export async function detectForms() {
-  return runJS(
-    `(function(){
-      ${PAGE_FIELD_JS}
-      var forms = [...document.querySelectorAll('form')];
-      if (forms.length === 0) {
-        var inputs = document.querySelectorAll('input, textarea, select');
-        if (inputs.length > 0) {
-          return JSON.stringify([{
-            index: 0, action: '(no form tag)', method: '', fields: [...inputs].slice(0, 30).map(function(el) {
-              return { tag: el.tagName, type: el.type || '', name: el.name || '', id: el.id || '',
-                placeholder: el.placeholder || '', required: el.required, value: (__mcpValue(el, el.value) || '').substring(0, 50),
-                selector: el.id ? '#' + el.id : (el.name ? '[name="' + el.name + '"]' : el.tagName.toLowerCase() + '[type="' + el.type + '"]') };
-            })
-          }]);
-        }
-        return JSON.stringify([]);
-      }
-      return JSON.stringify(forms.map(function(form, i) {
-        var fields = [...form.querySelectorAll('input, textarea, select')].map(function(el) {
-          return { tag: el.tagName, type: el.type || '', name: el.name || '', id: el.id || '',
-            placeholder: el.placeholder || '', required: el.required, value: (__mcpValue(el, el.value) || '').substring(0, 50),
-            selector: el.id ? '#' + el.id : (el.name ? '[name="' + el.name + '"]' : el.tagName.toLowerCase()) };
-        });
-        return { index: i, action: form.action || '', method: form.method || 'GET', id: form.id || '',
-          fieldCount: fields.length, fields: fields.slice(0, 30),
-          hasSubmit: !!form.querySelector('[type="submit"], button:not([type])') };
-      }));
-    })()`
-  );
+  return runJS(`(function(){${PAGE_FORMS_JS}return JSON.stringify(listForms());})()`);
 }
 
 // ========== SCROLL TO ELEMENT ==========
 
-export async function scrollToElement({ selector, text, block = "center", timeout = 10000 }) {
+export async function scrollToElement({ selector, text, block = "center", timeout = 10000, further }) {
+  const safeBlock = String(block).replace(/[^a-z]/gi, '') || 'center';
   if (selector) {
     const sel = escJsSingleQuote(selector);
     return runJS(
-      `(function(){var el=document.querySelector('${sel}');if(!el)return 'Element not found: ${sel}';el.scrollIntoView({behavior:'smooth',block:'${block}'});var r=el.getBoundingClientRect();return 'Scrolled to: '+el.tagName+' at y='+Math.round(r.y);})()`
+      `(function(){var el=document.querySelector('${sel}');if(!el)return 'Element not found: ${sel}';` +
+      `if(el.checkVisibility&&!el.checkVisibility())return 'Not found in sight: ${sel} is on the page, but hidden, for example in a closed menu or a folded part. Open that first.';` +
+      `el.scrollIntoView({behavior:'instant',block:'${safeBlock}'});var r=el.getBoundingClientRect();return 'Scrolled to: '+el.tagName+' at y='+Math.round(r.y);})()`
     );
   }
   if (text) {
-    // Virtual DOM scroll: scroll down repeatedly until text appears (for Airtable, etc.).
-    // Each check+scroll is one synchronous step; the loop is driven from Node because
-    // `do JavaScript` can't await an in-page delay (see _evaluateAsync).
-    const safeText = escJsSingleQuote(text);
-    const safeBlock = String(block).replace(/[^a-z]/gi, '') || 'center';
     const tab = await _sessionTab('scrollToElement');
-    const stepJs =
-      `(function(){` +
-      `var scrollable=document.querySelector('[class*="grid"],[class*="virtual"],[class*="scroll"],[role="grid"],[role="table"]')||document.scrollingElement||document.documentElement;` +
-      `var tw=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,null);` +
-      `while(tw.nextNode()){if(tw.currentNode.textContent.trim().includes('${safeText}')){var el=tw.currentNode.parentElement;el.scrollIntoView({behavior:'smooth',block:'${safeBlock}'});return 'Found and scrolled to: "'+el.textContent.trim().substring(0,50)+'"';}}` +
-      `var curY=scrollable.scrollTop;scrollable.scrollBy(0,500);return 'SCROLL:'+curY;})()`;
-    const deadline = Date.now() + Number(timeout);
-    let lastY = -1;
-    while (Date.now() < deadline) {
-      // Each step scrolls in the page only once that page proves it is the session's (_inTab).
-      const r = await _inTab(tab, stepJs, { markerOnly: true, timeout: 5000 }).catch((err) => {
-        if (err.tabUnproven) throw err;
-        return '';
-      });
-      if (typeof r === 'string' && r.startsWith('Found')) return r;
-      if (typeof r === 'string' && r.startsWith('SCROLL:')) {
-        const curY = parseInt(r.slice(7), 10);
-        if (curY === lastY) return `Text not found: ${text} (scrolled to bottom)`;
-        lastY = curY;
-      }
-      await new Promise(res => setTimeout(res, 300));
-    }
-    return `Timeout: text not found within ${timeout}ms`;
+    const lookJs = `JSON.stringify((${lookForText})(${JSON.stringify(String(text))},'${safeBlock}'))`;
+    // Each look scrolls in the page only once that page proves it is the session's (_inTab).
+    const look = async () => {
+      const said = await _inTab(tab, lookJs, { markerOnly: true, timeout: 5000 });
+      if (!said) throw new Error("The page gave no answer, so nothing is known of the text.");
+      return JSON.parse(said);
+    };
+    return goToText({
+      look, busy: (error) => !error.tabUnproven, sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+      text, timeout: Number(timeout), further,
+    });
   }
-  throw new Error("scrollToElement requires selector or text");
+  throw new Error("Nothing was scrolled: say what to scroll to, with `selector` or `text`.");
 }
 
 // ========== COMBO TOOLS (multi-step operations in a single call) ==========
@@ -7330,12 +7577,14 @@ export async function navigateAndRead(url, { maxLength = 50000 } = {}) {
   return navResult;
 }
 
-// Click + wait for navigation or element — common after clicking a link/button
+// Click, then wait for the page or for an element of it. AppleScript's way: with the extension, index.js clicks and
+// waits as safari_click_and_read and safari_wait_for do.
 export async function clickAndWait({ selector, text, waitFor: waitSelector, timeout = 10000 }) {
   const esc = (s) => escJsSingleQuote(s);
   const safeSel = selector ? esc(selector) : "";
   const safeText = text ? esc(text) : "";
   const safeWait = waitSelector ? esc(waitSelector) : "";
+  if (text && !selector) await ensureHelpers();
   const tab = await _sessionTab('clickAndWait');
   // Step 1: find + click — fully synchronous, so it runs inside one `do JavaScript`, which runs it
   // only in a page that still carries the session's marker (_inTab).
@@ -7345,11 +7594,9 @@ export async function clickAndWait({ selector, text, waitFor: waitSelector, time
     `(function(){
       var el;
       ${safeSel ? `el = document.querySelector('${safeSel}');` : ""}
-      ${safeText && !safeSel ? `
-        el = [...document.querySelectorAll('a,button,[role=button],label,[onclick]')].find(function(e){return e.textContent.trim().includes('${safeText}');});
-        if(!el) el = [...document.querySelectorAll('*')].filter(function(e){var r=e.getBoundingClientRect();return r.width>0&&r.height>0&&e.textContent.trim().includes('${safeText}');}).sort(function(a,b){return a.textContent.length-b.textContent.length;})[0];
-      ` : ""}
-      if(!el) return JSON.stringify({error:'Element not found'});
+      ${safeText && !safeSel ? `el = mcpFindText('${safeText}',true)||mcpFindText('${safeText}',false);` : ""}
+      if(!el) return JSON.stringify({error:'Element not found: ${safeSel || safeText}'});
+      if(el.disabled) return JSON.stringify({error:'Element is DISABLED \u2014 cannot click: ${safeSel || safeText}'});
       el.scrollIntoView({block:'center'});
       el.click();
       return JSON.stringify({clicked:el.tagName+' "'+el.textContent.trim().substring(0,50)+'"'});
@@ -7359,51 +7606,73 @@ export async function clickAndWait({ selector, text, waitFor: waitSelector, time
   let clickedInfo = '';
   try { const c = JSON.parse(clickResult); if (c.error) return clickResult; clickedInfo = c.clicked || ''; } catch {}
   // Step 2: wait from Node — `do JavaScript` can't await an in-page loop.
-  const deadline = Date.now() + Number(timeout);
   await new Promise(r => setTimeout(r, 300));
-  while (Date.now() < deadline) {
+  const deadline = Date.now() + Number(timeout);
+  let came = false;
+  while (!came && Date.now() < deadline) {
     try {
-      if (safeWait) {
-        if (await _inTab(tab, `document.querySelector('${safeWait}')?'1':''`, { stamp: true, timeout: 5000 }) === '1') break;
-      } else if (await _inTab(tab, 'document.readyState', { stamp: true, timeout: 5000 }) === 'complete') {
-        break;
-      }
+      came = safeWait
+        ? await _inTab(tab, `document.querySelector('${safeWait}')?'1':''`, { stamp: true, timeout: 5000 }) === '1'
+        : await _inTab(tab, 'document.readyState', { stamp: true, timeout: 5000 }) === 'complete';
     } catch (err) {
       if (err.tabUnproven) throw err;
       /* page navigating */
     }
-    await new Promise(r => setTimeout(r, 200));
+    if (!came) await new Promise(r => setTimeout(r, 200));
   }
   const final = await _inTab(tab, `JSON.stringify({title:document.title,url:location.href})`, { stamp: true, timeout: 5000 });
-  try { const p = JSON.parse(final); p.clicked = clickedInfo; return JSON.stringify(p); } catch { return final; }
+  // A wait that ended at its deadline used to answer as one that found its element, and the caller went on.
+  const missing = came ? {} : { error: `TIMEOUT after ${timeout}ms waiting for ${waitSelector ? `selector: ${waitSelector}` : "the page to load"}. The click was done.` };
+  try { return JSON.stringify({ ...missing, ...JSON.parse(final), clicked: clickedInfo }); } catch { return final; }
 }
 
 // Fill form + submit — common for login, search, etc.
-export async function fillAndSubmit({ fields, submitSelector }) {
-  // A load the form's own change or blur events start is the step's own load too.
-  const since = Date.now();
-  await fillForm({ fields });
+export async function fillAndSubmit({ fields, submitSelector }, editor = _editorOfOurs) {
   const tab = await _sessionTab('fillAndSubmit');
+  // A load the form's own change or blur events start is the step's own load too.
+  tab.since = Date.now();
+  const selectors = Array.from(fields, (field) => field.selector);
   // The submit click runs in the tab the polls below watch, in a page that still carries the
   // session's marker (_inTab). A click that proved its tab by a scan of its own could submit in the
-  // tab at one index while the polls read the tab at another.
-  tab.since = since;
-  if (submitSelector) {
-    const sel = escJsSingleQuote(submitSelector);
-    await _inTab(tab,
-      `(function(){var el=document.querySelector('${sel}');if(el)el.click();})()`,
-      { markerOnly: true, timeout: 15000 }
-    );
-  } else {
-    // Auto-find and click submit button
-    await _inTab(tab,
-      `(function(){var btn=document.querySelector('[type=submit],button:not([type])');if(btn)btn.click();})()`,
-      { markerOnly: true, timeout: 15000 }
-    );
+  // tab at one index while the polls read the tab at another. It is in one script with the look
+  // that saw every field hold its value: nothing can change one in between.
+  const { fields: told, sent, went } = await fillFields(fields, {
+    run: async (script) => {
+      await _mayAct(); // a pause that begins while the fields are filled keeps them from being sent
+      return _inTab(tab, script, { markerOnly: true, timeout: 15000 });
+    },
+    editor,
+    wait: (ms) => new Promise(r => setTimeout(r, ms)),
+    last: `${PAGE_SUBMIT_JS}return JSON.stringify({told:told,sent:JSON.parse(__mcpSubmitFields(${JSON.stringify(selectors)},${JSON.stringify(submitSelector || "")}))});`,
+  });
+  if (!sent) {
+    const lines = told.map(({ line }) => line).join("\n");
+    if (went) {
+      throw new Error(`No button was pressed: ${went}.\n${lines}\n${/submitted/.test(went) ? "Look" : "It may have sent them by itself: look"} at it with safari_snapshot before you send anything again.`);
+    }
+    const others = told.some(({ state }) => /^(kept|shown|done)$/.test(state));
+    const why = told.every(({ state }) => /^(kept|shown|gone|done)$/.test(state)) ? "is gone from the page since it was filled" : "did not take its value";
+    throw new Error(`The form was not submitted, because a field ${why}:\n${lines}\n` +
+      `${others ? "The other fields are filled. " : ""}Correct what is not and call again, or press the button with safari_click if the form is right as it is.`);
+  }
+  const written = `Filled: ${selectors.join(", ")}`;
+  // A page may have switched its button off because it sends by itself. A button pressed after that sends a second time.
+  if (sent.off) {
+    throw new Error(`No button was pressed: ${sent.no}.\n${written}\nThe page wants something else first, or it has sent them by itself: ` +
+      "look at it with safari_snapshot, and press the button with safari_click only when nothing was sent.");
+  }
+  if (sent.no) {
+    throw new Error(`Nothing was submitted: ${sent.no}.\n${written}\nSay which button sends them with submitSelector, or click it with safari_click.`);
+  }
+  if (sent.held) {
+    throw new Error(`Nothing was submitted: ${sent.clicked} was pressed, but the browser holds the form back while a field is not valid: ${sent.held}.\n${written}\nCorrect that field and call again.`);
   }
   // Wait for navigation/reload — polled from Node (`do JavaScript` can't await).
   await new Promise(r => setTimeout(r, 300));
-  return _pollReadyAndRead(tab);
+  const page = await _pollReadyAndRead(tab);
+  const shown = told.filter(({ state }) => state === "shown").map(({ line }) => line.replace(/^Filled: /, ""));
+  const note = sent.left && `${sent.left.join(", ")}: filled, but in another form, which was not submitted. Submit that one with a call of its own.`;
+  try { return JSON.stringify({ ...JSON.parse(page), clicked: sent.clicked, ...(note ? { note } : {}), ...(shown.length ? { filled: shown } : {}) }); } catch { return page; }
 }
 
 // Full page analysis — extracts everything in ONE call
@@ -7427,7 +7696,7 @@ export async function analyzePage() {
         else result.links.external++;
         if(a.rel&&a.rel.includes('nofollow'))result.links.nofollow++;
       });
-      result.images = {total:document.querySelectorAll('img').length,withoutAlt:[...document.querySelectorAll('img:not([alt]),img[alt=""]')].length};
+      result.images = {total:document.querySelectorAll('img').length,withoutAlt:document.querySelectorAll('img:not([alt])').length,decorative:document.querySelectorAll('img[alt=""]').length};
       result.forms = document.querySelectorAll('form').length;
       result.text = document.body.innerText.substring(0,5000);
       return JSON.stringify(result);

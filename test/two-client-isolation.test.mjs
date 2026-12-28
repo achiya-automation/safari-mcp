@@ -23,6 +23,7 @@
  *
  * Run:  node --test test/two-client-isolation.test.mjs
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import assert from "node:assert/strict";
 import { test, beforeEach, after } from "node:test";
 import { readFileSync, mkdtempSync, rmSync } from "node:fs";
@@ -33,15 +34,20 @@ import vm from "node:vm";
 import {
   answerCloseByMarker, answerCreationScript, answerMarkerScan, answerTabScript, isCloseByMarker, isMarkerScan, isTabScript,
 } from "./fake-safari-scripts.mjs";
+import "./no-pause.mjs";
+import { takesText } from "../src/clipboard.js";
 
 // ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-isolation-"));
 process.env.HOME = tmpHome;
-const own = await import("../ownership-state.js");
-const { textResult, errorResult, evalResult } = await import("../response.js");
-const { redactPath, redactUrlFields, redactRequestList } = await import("../url-redact.js");
-const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../text-window.js");
-const { escJsSingleQuote, escAppleScriptString } = await import("../injected-escape.js");
+const own = await import("../src/ownership-state.js");
+const { textResult, errorResult, evalResult } = await import("../src/response.js");
+const { ACTS_ON_NO_TAB, toolName } = await import("../src/registry.js");
+const scriptRepair = await import("../src/script-repair.js");
+const { redactPath, redactUrlFields, redactRequestList } = await import("../src/url-redact.js");
+const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../src/text-window.js");
+const { showsPdf, textOfTab } = await import("../src/pdf-text.js");
+const { escJsSingleQuote, escAppleScriptString } = await import("../src/injected-escape.js");
 after(() => rmSync(tmpHome, { recursive: true, force: true }));
 
 // The MCP session the next call comes from (currentSessionId() in both modules).
@@ -202,8 +208,8 @@ const tableNames = [...new Set([
 
 function loadSafari(window) {
   const safari = new Function(
-    "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
-    "refreshTargetWindow", "console", "SAFARI_PROFILE", "escAppleScriptString", "escJsSingleQuote",
+    "AsyncLocalStorage", "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
+    "refreshTargetWindow", "console", "SAFARI_PROFILE", "escAppleScriptString", "escJsSingleQuote", "parses",
     "_HELPERS_ESCAPED", "fakeWindow", "setTimeout", ...tableNames,
     `${safariParts.replace(/^export /gm, "")}
     // click, fill, select and native input: one page script each, through the real runJS().
@@ -215,8 +221,8 @@ function loadSafari(window) {
     return { _st, runJS, click, fill, selectOption, nativeClick, nativeHover, nativeKeyboard, nativeType, listTabs,
       ${safariExports.join(", ")} };`
   )(
-    () => sid, () => `${sid.padEnd(8, "0").slice(0, 8)}-0000-4000-8000-000000000000`, window.run, window.run,
-    () => "front window", async () => {}, { error() {} }, null, escAppleScriptString, escJsSingleQuote,
+    AsyncLocalStorage, () => sid, () => `${sid.padEnd(8, "0").slice(0, 8)}-0000-4000-8000-000000000000`, window.run, window.run,
+    () => "front window", async () => {}, { error() {} }, null, escAppleScriptString, escJsSingleQuote, scriptRepair.parses,
     // The fake page has always finished loading, so the page-load polls need not wait.
     "/*mcp helpers*/", window, (fn) => setImmediate(fn)
   );
@@ -237,6 +243,7 @@ const indexParts = [
   between(index, "async function _closeTrackedTab(info) {", "\n// Periodic memory check"),
   between(index, "async function _closeOldestMCPTab(", "\nfunction _startMemoryMonitor("),
   between(index, "const _noOwnershipCheck = new Set([", "\n// Origin of a URL"),
+  between(index, "function _asPage(", "\nasync function _runExtensionBatchAction("),
   between(index, "async function _runExtensionBatchAction(", "\n// The cookie / localStorage / sessionStorage tools"),
   // The native tools' locked-screen fallback wraps every native call.
   between(index, "async function _nativeOrPageEvents(", "\nserver.tool("),
@@ -264,9 +271,9 @@ const NO_EXTENSION = { name: "no extension", connected: false };
 function loadServer(safari, extension = NO_EXTENSION) {
   const commands = [];
   const deps = {
-    safari, SESSION_ID: "daemon", currentSessionId: () => sid,
-    process: { env: {} }, console: { error() {} }, textResult, errorResult, evalResult,
-    redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS,
+    safari, SESSION_ID: "daemon", currentSessionId: () => sid, ACTS_ON_NO_TAB, toolName, takesText,
+    process: { env: {} }, console: { error() {} }, textResult, errorResult, evalResult, ...scriptRepair,
+    redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS, showsPdf, textOfTab,
     sendToExtension: async (type, payload) => {
       commands.push({ type, payload });
       return extension.send(type, payload);
@@ -278,7 +285,8 @@ function loadServer(safari, extension = NO_EXTENSION) {
     allowUserTabs: own.allowUserTabs, BLANK_TAB_SENTINEL: own.BLANK_TAB_SENTINEL,
     // The default mode.
     _preferAppleScript: false, _extensionConnected: extension.connected, _profileExtensionVerified: false,
-    _commandTimeouts: {}, _nullMeansFailure: new Set(), _autoWait,
+    _commandTimeouts: {}, _nullMeansFailure: new Set(), _autoWait, _IS_DAEMON: true, _safariSessionHint: { closed: () => false },
+    _waitForExtensionToWake: async () => {}, // it was never here, so nothing is waited for
   };
   const server = new Function(
     ...Object.keys(deps),

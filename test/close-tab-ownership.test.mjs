@@ -25,6 +25,8 @@
 import assert from "node:assert";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
+import "./ask-once.mjs";
+import { RECEIPT_STATE } from "./receipt-state.mjs";
 
 const safari = readFileSync(new URL("../safari.js", import.meta.url), "utf8");
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
@@ -58,7 +60,7 @@ function makeReceiptResolver({ records = new Map(), tabs = [] } = {}) {
     "_receiptOrigin",
     "_withReceiptMutationLock",
     "_ensureBrowserSessionEpoch",
-    `"use strict"; return (${resolveReceiptSource});`
+    `"use strict"; ${RECEIPT_STATE} return (${resolveReceiptSource});`
   )(
     records,
     (token, record) => !!record && record.token === token,
@@ -223,7 +225,7 @@ test("extension resolves the opaque receipt to one concrete tab before close", (
     background.indexOf("async function _switchTabForSession(")
   );
   assert.match(handler, /payload\._receiptTabId && target\.id !== payload\._receiptTabId/);
-  assert.match(handler, /browser\.tabs\.remove\(targetTab\.id\)/);
+  assert.match(handler, /return close\(targetTab\.id\)/);
   assert.doesNotMatch(handler, /targetTab\.url\s*===|searchParams|getAttribute\(['"]href/);
 });
 
@@ -279,7 +281,8 @@ test("forged, stale, and cross-origin receipts fail closed", async () => {
 test("receipt close removes only the resolved tab and returns no URL", async () => {
   const safeUrlSource = sourceBetween(background, "function _safeTabUrl(", "\nfunction _receiptOrigin(");
   const safeTabUrl = new Function(`"use strict"; return (${safeUrlSource});`)();
-  const closeSource = sourceBetween(
+  const homeSource = sourceBetween(background, "const _homeUrl = ", "\nasync function _listTabsForSession(");
+  const closeSource = homeSource + sourceBetween(
     background,
     "async function _closeTabForSession(",
     "\nasync function _switchTabForSession("
@@ -299,7 +302,7 @@ test("receipt close removes only the resolved tab and returns no URL", async () 
     "_addOwnedTab",
     "_removeOwnedTab",
     "_safeTabUrl",
-    `"use strict"; return (${closeSource});`
+    `"use strict"; ${closeSource}; return _closeTabForSession;`
   )(
     () => 3,
     {
@@ -326,7 +329,8 @@ test("receipt close removes only the resolved tab and returns no URL", async () 
 test("close refusal redacts query and fragment data from its error", async () => {
   const safeUrlSource = sourceBetween(background, "function _safeTabUrl(", "\nfunction _receiptOrigin(");
   const safeTabUrl = new Function(`"use strict"; return (${safeUrlSource});`)();
-  const closeSource = sourceBetween(
+  const homeSource = sourceBetween(background, "const _homeUrl = ", "\nasync function _listTabsForSession(");
+  const closeSource = homeSource + sourceBetween(
     background,
     "async function _closeTabForSession(",
     "\nasync function _switchTabForSession("
@@ -344,7 +348,7 @@ test("close refusal redacts query and fragment data from its error", async () =>
     "_addOwnedTab",
     "_removeOwnedTab",
     "_safeTabUrl",
-    `"use strict"; return (${closeSource});`
+    `"use strict"; ${closeSource}; return _closeTabForSession;`
   )(
     () => 3,
     {
@@ -397,7 +401,7 @@ test("the extension checks the tab it actually closes when given an index", () =
     background.indexOf("async function _closeTabForSession("),
     background.indexOf("async function _switchTabForSession(")
   );
-  const removeAt = handler.indexOf("browser.tabs.remove(target.id)");
+  const removeAt = handler.indexOf("return close(target.id)");
   const checkAt = handler.indexOf("_isTabOwnedBySession(sessionId, target.id)");
   assert.ok(checkAt > 0, "the index-resolved target needs its own ownership check");
   assert.ok(checkAt < removeAt, "the check must run before the removal");

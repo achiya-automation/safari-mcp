@@ -24,6 +24,7 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { answerCloseByMarker, answerMarkerScan, isCloseByMarker, isMarkerScan, scriptWindowRef } from "./fake-safari-scripts.mjs";
+import "./no-pause.mjs";
 
 const safariSource = readFileSync(new URL("../safari.js", import.meta.url), "utf8");
 const indexSource = readFileSync(new URL("../index.js", import.meta.url), "utf8");
@@ -142,7 +143,7 @@ function loadServer(safari, opened) {
   const deps = {
     safari, _openedTabs, process: { env: {} }, console: { error() {} }, _receiptToken: (r) => r || "",
     _extensionConnected: false, _preferAppleScript: false, _profileExtensionVerified: false,
-    sendToExtension: async () => assert.fail("no extension"), _commandTimeouts: {},
+    sendToExtension: async () => assert.fail("no extension"), _commandTimeouts: {}, _safariSessionHint: { closed: () => false },
   };
   return new Function(...Object.keys(deps), `${indexParts}\nreturn { _closeTrackedTab, _cleanupTabs };`)(...Object.values(deps));
 }

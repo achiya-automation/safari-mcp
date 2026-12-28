@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { escJsSingleQuote } from "../injected-escape.js";
+import { doctorReport } from "../src/doctor.js";
+import { escJsSingleQuote } from "../src/injected-escape.js";
 
 // A locked Mac shows the lock screen to every capture API, so each tool that captures the
-// window needs a path where the page draws itself (safari.js domScreenshot), taken before the
-// tab is fronted or the window resized. These tests pin that order and the icon fix.
+// window needs a path where the page draws itself (safari.js domScreenshot). These tests pin what
+// the page draws and the icon fix; which page draws itself, and when, is in screenshot-tab-guard.
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const src = readFileSync(join(root, "safari.js"), "utf8");
@@ -19,30 +20,10 @@ function fnBody(name) {
   return src.slice(start, next < 0 ? undefined : next);
 }
 
-test("screenshotElement draws the element itself on a locked screen, before fronting any tab", () => {
-  const body = fnBody("screenshotElement");
-  const lock = body.indexOf("isScreenLocked()");
-  const fronted = body.indexOf("_withTargetTabFronted(");
-  assert.ok(lock > 0, "screenshotElement never checks the lock");
-  assert.ok(fronted > lock, "the lock check must come before the tab is fronted");
-  assert.match(body, /if \(await isScreenLocked\(\)\) return domScreenshot\(\{ selector \}\);/);
-});
-
-test("savePDF renders through the page on a locked screen and fronts/resizes only when unlocked", () => {
-  const body = fnBody("savePDF");
-  const lock = body.indexOf("const locked = await isScreenLocked();");
-  const dom = body.indexOf("domScreenshot({ fullPage: true })");
-  const elseAt = body.indexOf("} else {");
-  const fronted = body.indexOf("_withTargetTabFronted(");
-  const resize = body.indexOf("set bounds of");
-  assert.ok(lock > 0 && dom > lock, "the locked branch must draw the page itself");
-  assert.ok(elseAt > dom && fronted > elseAt && resize > elseAt, "fronting and resizing belong to the unlocked branch only");
-});
-
 test("domScreenshot runs the page script for its selector and reports a missing element", () => {
   const body = fnBody("domScreenshot");
   assert.match(body, /selector = null/);
-  assert.match(body, /await run\(domShotScript\(\{ fullPage, selector \}\)\)/);
+  assert.match(body, /await run\(domShotScript\(\{ fullPage, selector, most \}\)\)/);
   assert.match(body, /return `Element not found: \$\{selector\}`/);
   assert.match(body, /const waits = \[250, 500\];[\s\S]*setTimeout\(r, waits\.shift\(\) \?\? 1000\)/, "the first looks come sooner than once a second");
 });
@@ -58,12 +39,12 @@ function oncloneSource() {
   return src.slice(start, src.indexOf("\n}\n", start) + 2);
 }
 
-// domShotScript is pure: build it from its source and run the script it returns against a
-// stand-in page, the way Safari would run it.
+// domShotScript is pure: build it from its source, with the finder of the element above it, and run
+// the script it returns against a stand-in page, the way Safari would run it.
 function loadDomShotScript() {
-  const start = src.indexOf("export function domShotScript(");
-  assert.ok(start >= 0, "domShotScript not found in safari.js");
-  const end = src.indexOf("\n}\n", start) + 3;
+  const start = src.indexOf("const _FIND_JS = ");
+  assert.ok(start >= 0, "_FIND_JS not found in safari.js");
+  const end = src.indexOf("\n}\n", src.indexOf("export function domShotScript(", start)) + 3;
   const fn = src.slice(start, end).replace("export function", "function");
   const build = new Function("_DOM_SHOT_ONCLONE", "escJsSingleQuote", "_SHOT_KEY", "_SHOT_SECRET", `${fn}; return domShotScript;`)(oncloneSource(), escJsSingleQuote, "K", "S");
   return (options) => build({ ...options, key: "K", secret: "S" });
@@ -146,6 +127,38 @@ test("the page script draws the viewport, or the page up to 8000px, and keeps a 
   assert.equal(page.run(domShotScript({ selector: "a[title='x']" })), "missing", "a quote in the selector does not break the script");
 });
 
+test("a page longer than the picture says so, and the end of a page that fits does not", async () => {
+  const domShotScript = loadDomShotScript();
+  for (const [options, height, shot] of [
+    [{ fullPage: true, most: 4000 }, 4000, { state: "done", data: "QUJD", of: 5000 }],
+    [{ fullPage: true, most: 5000 }, 5000, { state: "done", data: "QUJD" }],
+    [{}, 800, { state: "done", data: "QUJD" }],
+  ]) {
+    const page = fakePage(() => ({}));
+    page.run(domShotScript(options));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(page.calls[0].o.height, height);
+    assert.deepEqual(page.shot, shot);
+  }
+});
+
+// The extension hands a picture over in one message, and the server takes 10 MB.
+test("a picture too large to hand over is made coarser, and is an error when that is not enough", async () => {
+  const domShotScript = loadDomShotScript();
+  const draw = async (sizeAt) => {
+    const asked = [];
+    const page = fakePage(() => ({}));
+    page.window.K.draw = async () => ({ toDataURL: (type, quality) => { asked.push(quality.toFixed(1)); return `data:image/jpeg;base64,${"A".repeat(sizeAt(quality))}`; } });
+    page.run(domShotScript({ fullPage: true }));
+    await new Promise((r) => setTimeout(r, 10));
+    return { asked, state: page.shot.state, size: page.shot.data?.length, error: page.shot.error };
+  };
+  assert.deepEqual(await draw(() => 7e6), { asked: ["0.8"], state: "done", size: 7e6, error: undefined });
+  assert.deepEqual(await draw((q) => (q > 0.7 ? 12e6 : 6e6)), { asked: ["0.8", "0.6"], state: "done", size: 6e6, error: undefined });
+  assert.deepEqual(await draw(() => 12e6), { asked: ["0.8", "0.6", "0.4"], state: "error", size: undefined, error: "the picture is too large to hand over" });
+  assert.deepEqual(await draw(() => 0), { asked: ["0.8"], state: "empty", size: undefined, error: undefined }, "an element without a size");
+});
+
 // GitHub's README images are addresses on github.com that redirect to raw.githubusercontent.com:
 // loaded as the page's own (no CORS) they made the canvas unreadable, the read-back threw inside the
 // result handler, and the state stayed "running" until our deadline.
@@ -214,6 +227,23 @@ test("an image of the copy still loading 3 s after the copy appeared is let go, 
   assert.equal(typeof stuck.images.pages.onerror, "function", "a handler the page set is never called");
   assert.equal(stuck.theirs.contentDocument.images[0].onerror, stuck.release, "a copy the page made itself is left alone");
   assert.equal(stuck.cleared(), 7, "the watch stops with the drawing");
+});
+
+test("an image of the copy is let go inside a frame or a web component too, where the copy is beside the element", async () => {
+  const domShotScript = loadDomShotScript();
+  const page = fakePage((HTMLElement) => ({ "#in": Object.assign(new HTMLElement(), {
+    ownerDocument: { defaultView: { HTMLElement } },
+    getRootNode: () => ({ querySelectorAll: (sel) => (sel === "iframe.html2canvas-container" ? page.frames : []) }),
+  }) }));
+  page.document.querySelectorAll = () => [];
+  const stuck = stuckDraw(page);
+  page.run(domShotScript({ selector: "#in" }), stuck.extra);
+  await new Promise((r) => setTimeout(r, 5));
+  stuck.tick();
+  stuck.at(4100);
+  stuck.tick();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(page.shot, { state: "done", data: "QUJD" });
 });
 
 test("the image watch stops by itself after a minute if the drawing never ends", async () => {
@@ -378,7 +408,8 @@ test("the onclone fix inlines a <use> symbol and leaves an external sprite alone
 
 test("safari_doctor says whether the screen is locked and what that changes", () => {
   const body = fnBody("doctor");
-  assert.match(body, /\(await isScreenLocked\(\)\)/);
-  assert.match(body, /🔒 Screen: locked/);
-  assert.match(body, /🔓 Screen: unlocked/);
+  assert.match(body, /, locked, resting\] = await Promise\.all\(\[[\s\S]*?\n {4}isScreenLocked\(\),\n {4}quiet\(_safariRests\(\)\),\n {2}\]\);/);
+  assert.match(body, /return doctorReport\(\{[^}]*\blocked\b/);
+  assert.match(doctorReport({ safariOpen: true, locked: true }), /^🔒 Screen: locked — page tools keep working, screenshots and safari_save_pdf are drawn by the page/m);
+  assert.match(doctorReport({ safariOpen: true, locked: false }), /^🔓 Screen: unlocked/m);
 });

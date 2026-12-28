@@ -7,49 +7,60 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		81D8D89A2F6B75B900E1895F /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81D8D8992F6B75B900E1895F /* AppDelegate.swift */; };
-		81D8D89C2F6B75B900E1895F /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81D8D89B2F6B75B900E1895F /* SceneDelegate.swift */; };
-		81D8D89F2F6B75B900E1895F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 81D8D89D2F6B75B900E1895F /* LaunchScreen.storyboard */; };
-		81D8D8A22F6B75B900E1895F /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 81D8D8A02F6B75B900E1895F /* Main.storyboard */; };
-		81D8D8AB2F6B75B900E1895F /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81D8D8AA2F6B75B900E1895F /* AppDelegate.swift */; };
-		81D8D8AE2F6B75B900E1895F /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 81D8D8AC2F6B75B900E1895F /* Main.storyboard */; };
-		81D8D8B52F6B75B900E1895F /* Safari MCP Extension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 81D8D8B42F6B75B900E1895F /* Safari MCP Extension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		5AFA211571C9A8638AE2EA11 /* SafariWebExtensionHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21B443793F03DDB36C3A /* SafariWebExtensionHandler.swift */; };
+		5AFA2117E234C115C87089BF /* SharedStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA215399B7D0B17BF2F627 /* SharedStore.swift */; };
+		5AFA2119E62CBCD85DA51222 /* ControlClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21108880DCEDB870EAB3 /* ControlClient.swift */; };
+		5AFA211C3B25E050C5776FA1 /* ControlStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21AD5C85DB6D168BE656 /* ControlStatus.swift */; };
+		5AFA211CF751C067FEA78430 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 5AFA213C963EB2F49FA50895 /* Localizable.xcstrings */; };
+		5AFA21201E2CABE3E81A0BE4 /* TokenFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA212025B35645973C4A3E /* TokenFile.swift */; };
+		5AFA21245655E4A5F33CA97C /* SharedStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA215399B7D0B17BF2F627 /* SharedStore.swift */; };
+		5AFA212D3C64202A5ED15F74 /* SharedStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA215399B7D0B17BF2F627 /* SharedStore.swift */; };
+		5AFA212E0226D52B14390833 /* TokenFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA212025B35645973C4A3E /* TokenFile.swift */; };
+		5AFA213FAA735CF008DE24AC /* AgentsSwitch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21061CCC452CA6D204B1 /* AgentsSwitch.swift */; };
+		5AFA215792C850B074406549 /* SafariMCPControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21D222283A7E899DB3CE /* SafariMCPControls.swift */; };
+		5AFA21587041B5288DBF02AF /* ControlStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21AD5C85DB6D168BE656 /* ControlStatus.swift */; };
+		5AFA216037852294931DBB32 /* TokenFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA212025B35645973C4A3E /* TokenFile.swift */; };
+		5AFA21633C4C44A5B62B5CB4 /* SentenceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA214457F94BFA9924DFA6 /* SentenceView.swift */; };
+		5AFA21645DE84BC9DD42B1F2 /* AgentsSwitch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21061CCC452CA6D204B1 /* AgentsSwitch.swift */; };
+		5AFA2164D8D43C28A74ADF0C /* GuideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA212C3A50B08C849B4D22 /* GuideView.swift */; };
+		5AFA216592830EA802616168 /* MainMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA210FECF702BBEDA0736B /* MainMenu.swift */; };
+		5AFA2165D3CB476F73F0204F /* ControlClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21108880DCEDB870EAB3 /* ControlClient.swift */; };
+		5AFA216B5B223CB3AF197C75 /* Guide.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA2108FAE58D45CD5E75E6 /* Guide.swift */; };
+		5AFA217828B0A74E3B34C72A /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 5AFA21EEFCB223F499EF0316 /* Localizable.xcstrings */; };
+		5AFA21799867C239DED95AFD /* AppConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21AB9B1711C363326CE1 /* AppConnection.swift */; };
+		5AFA217A818D8B0031B70090 /* AgentsSwitch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21061CCC452CA6D204B1 /* AgentsSwitch.swift */; };
+		5AFA2183309C7C0645131E70 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 5AFA2100D71C484A475A5E00 /* AppIcon.icon */; };
+		5AFA2183C957A03B6ACACCF5 /* GuidePage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA211E0E3B68CFB6AAFF01 /* GuidePage.swift */; };
+		5AFA21879274EE57159AF91E /* Look.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21BD2136AE5D88403B41 /* Look.swift */; };
+		5AFA2189E23421DDFC7B528E /* SafariMCPApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21357C014165F0A6B7F1 /* SafariMCPApp.swift */; };
+		5AFA218E1C36C700E4C1E6B5 /* ClaudeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21301F0BE7FA20C77A10 /* ClaudeApp.swift */; };
+		5AFA21948C4959234AC42CB2 /* ControlStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21AD5C85DB6D168BE656 /* ControlStatus.swift */; };
+		5AFA2197D7622737F91CE2D0 /* SwitchInStep.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA2128843224063E1329E5 /* SwitchInStep.swift */; };
+		5AFA219824AC493234AF65CE /* AgentsActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21F3DF6385E0EBBEE2F0 /* AgentsActions.swift */; };
+		5AFA219D92454C3FAE4DFC69 /* ControlFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21C1A8CF8CAABE3699E5 /* ControlFeed.swift */; };
+		5AFA219DE48A6C388DF80B80 /* SafariApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21AC5C774B73DD632883 /* SafariApp.swift */; };
+		5AFA21B58B9D5D08F20E2180 /* ControlClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21108880DCEDB870EAB3 /* ControlClient.swift */; };
+		5AFA21B7602F5A860EED191F /* NotificationBoard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21E28EF4A78C9F870663 /* NotificationBoard.swift */; };
+		5AFA21B864B3264339C83EAA /* GuideModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA216017CBBF5C69B4CBF1 /* GuideModel.swift */; };
+		5AFA21B8735A55084206267D /* Safari MCP Controls.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5AFA213FA165E3ABFE036063 /* Safari MCP Controls.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		5AFA21C3051D485AC2FD3BB4 /* ExtensionReply.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21BA373A05258EBDCA00 /* ExtensionReply.swift */; };
+		5AFA21C870D17197AF53A2D1 /* SwitchWords.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA215AD4854D5E4D3EC616 /* SwitchWords.swift */; };
+		5AFA21D3CCEEB9B9D7E07517 /* Paragraph.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA2107070CFBB99C957D23 /* Paragraph.swift */; };
+		5AFA21DEE0FFB52AAFAB3806 /* Sentence.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21158F50A023096ECCC2 /* Sentence.swift */; };
+		5AFA21E3919C13B5652ECB12 /* WindowPlace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA2122F84DF1416FC029BF /* WindowPlace.swift */; };
+		5AFA21E4A3B0D08358B9523D /* Notices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA218561A64DD3CAEC4689 /* Notices.swift */; };
+		5AFA21F75083F7AD996C8810 /* StepPicture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21788E6672B2B61AB844 /* StepPicture.swift */; };
+		5AFA21FA67F994D8FC1EA555 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA21B727B57B7835A5DFC5 /* AppDelegate.swift */; };
 		81D8D8BF2F6B75B900E1895F /* Safari MCP Extension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 81D8D8BE2F6B75B900E1895F /* Safari MCP Extension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
-		81D8D8C42F6B75B900E1895F /* Main.html in Resources */ = {isa = PBXBuildFile; fileRef = 81D8D8892F6B75B800E1895F /* Main.html */; };
-		81D8D8C52F6B75B900E1895F /* Main.html in Resources */ = {isa = PBXBuildFile; fileRef = 81D8D8892F6B75B800E1895F /* Main.html */; };
-		81D8D8C62F6B75B900E1895F /* Icon.png in Resources */ = {isa = PBXBuildFile; fileRef = 81D8D88B2F6B75B800E1895F /* Icon.png */; };
-		81D8D8C72F6B75B900E1895F /* Icon.png in Resources */ = {isa = PBXBuildFile; fileRef = 81D8D88B2F6B75B800E1895F /* Icon.png */; };
-		81D8D8C82F6B75B900E1895F /* Style.css in Resources */ = {isa = PBXBuildFile; fileRef = 81D8D88C2F6B75B800E1895F /* Style.css */; };
-		81D8D8C92F6B75B900E1895F /* Style.css in Resources */ = {isa = PBXBuildFile; fileRef = 81D8D88C2F6B75B800E1895F /* Style.css */; };
-		81D8D8CA2F6B75B900E1895F /* Script.js in Resources */ = {isa = PBXBuildFile; fileRef = 81D8D88D2F6B75B800E1895F /* Script.js */; };
-		81D8D8CB2F6B75B900E1895F /* Script.js in Resources */ = {isa = PBXBuildFile; fileRef = 81D8D88D2F6B75B800E1895F /* Script.js */; };
-		81D8D8CC2F6B75B900E1895F /* ViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81D8D88E2F6B75B800E1895F /* ViewController.swift */; };
-		81D8D8CD2F6B75B900E1895F /* ViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81D8D88E2F6B75B800E1895F /* ViewController.swift */; };
-		81D8D8CE2F6B75B900E1895F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 81D8D88F2F6B75B900E1895F /* Assets.xcassets */; };
-		81D8D8CF2F6B75B900E1895F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 81D8D88F2F6B75B900E1895F /* Assets.xcassets */; };
-		81D8D8D02F6B75B900E1895F /* SafariWebExtensionHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81D8D8912F6B75B900E1895F /* SafariWebExtensionHandler.swift */; };
-		81D8D8D12F6B75B900E1895F /* SafariWebExtensionHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81D8D8912F6B75B900E1895F /* SafariWebExtensionHandler.swift */; };
-		81D8D8E82F6B75B900E1895F /* popup in Resources */ = {isa = PBXBuildFile; fileRef = 81D8D8E32F6B75B900E1895F /* popup */; };
-		81D8D8E92F6B75B900E1895F /* background.js in Resources */ = {isa = PBXBuildFile; fileRef = 81D8D8E42F6B75B900E1895F /* background.js */; };
-		81D8D8EA2F6B75B900E1895F /* images in Resources */ = {isa = PBXBuildFile; fileRef = 81D8D8E52F6B75B900E1895F /* images */; };
-		81D8D8EB2F6B75B900E1895F /* manifest.json in Resources */ = {isa = PBXBuildFile; fileRef = 81D8D8E62F6B75B900E1895F /* manifest.json */; };
-		81D8D8EC2F6B75B900E1895F /* content.js in Resources */ = {isa = PBXBuildFile; fileRef = 81D8D8E72F6B75B900E1895F /* content.js */; };
-		81D8D8ED2F6B75B900E1895F /* popup in Resources */ = {isa = PBXBuildFile; fileRef = 81D8D8E32F6B75B900E1895F /* popup */; };
-		81D8D8EE2F6B75B900E1895F /* background.js in Resources */ = {isa = PBXBuildFile; fileRef = 81D8D8E42F6B75B900E1895F /* background.js */; };
-		81D8D8EF2F6B75B900E1895F /* images in Resources */ = {isa = PBXBuildFile; fileRef = 81D8D8E52F6B75B900E1895F /* images */; };
-		81D8D8F02F6B75B900E1895F /* manifest.json in Resources */ = {isa = PBXBuildFile; fileRef = 81D8D8E62F6B75B900E1895F /* manifest.json */; };
-		81D8D8F12F6B75B900E1895F /* content.js in Resources */ = {isa = PBXBuildFile; fileRef = 81D8D8E72F6B75B900E1895F /* content.js */; };
-		81D8D8F22F6B75B900E1895F /* command-content.js in Resources */ = {isa = PBXBuildFile; fileRef = 81D8D8F42F6B75B900E1895F /* command-content.js */; };
-		81D8D8F32F6B75B900E1895F /* command-content.js in Resources */ = {isa = PBXBuildFile; fileRef = 81D8D8F42F6B75B900E1895F /* command-content.js */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
-		81D8D8B62F6B75B900E1895F /* PBXContainerItemProxy */ = {
+		5AFA21EC90437EB8E166BD65 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 81D8D8832F6B75B800E1895F /* Project object */;
 			proxyType = 1;
-			remoteGlobalIDString = 81D8D8B32F6B75B900E1895F;
-			remoteInfo = "Safari MCP Extension (iOS)";
+			remoteGlobalIDString = 5AFA21807E03FE3BB46F05BD;
+			remoteInfo = "Safari MCP Controls (macOS)";
 		};
 		81D8D8C02F6B75B900E1895F /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -61,17 +72,6 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
-		81D8D8D72F6B75B900E1895F /* Embed Foundation Extensions */ = {
-			isa = PBXCopyFilesBuildPhase;
-			buildActionMask = 2147483647;
-			dstPath = "";
-			dstSubfolderSpec = 13;
-			files = (
-				81D8D8B52F6B75B900E1895F /* Safari MCP Extension.appex in Embed Foundation Extensions */,
-			);
-			name = "Embed Foundation Extensions";
-			runOnlyForDeploymentPostprocessing = 0;
-		};
 		81D8D8DE2F6B75B900E1895F /* Embed Foundation Extensions */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
@@ -79,6 +79,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				81D8D8BF2F6B75B900E1895F /* Safari MCP Extension.appex in Embed Foundation Extensions */,
+				5AFA21B8735A55084206267D /* Safari MCP Controls.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -86,37 +87,53 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		81D8D88A2F6B75B800E1895F /* Base */ = {isa = PBXFileReference; lastKnownFileType = text.html; name = Base; path = Base.lproj/Main.html; sourceTree = "<group>"; };
-		81D8D88B2F6B75B800E1895F /* Icon.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = Icon.png; sourceTree = "<group>"; };
-		81D8D88C2F6B75B800E1895F /* Style.css */ = {isa = PBXFileReference; lastKnownFileType = text.css; path = Style.css; sourceTree = "<group>"; };
-		81D8D88D2F6B75B800E1895F /* Script.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = Script.js; sourceTree = "<group>"; };
-		81D8D88E2F6B75B800E1895F /* ViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewController.swift; sourceTree = "<group>"; };
-		81D8D88F2F6B75B900E1895F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
-		81D8D8912F6B75B900E1895F /* SafariWebExtensionHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafariWebExtensionHandler.swift; sourceTree = "<group>"; };
-		81D8D8962F6B75B900E1895F /* Safari MCP.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Safari MCP.app"; sourceTree = BUILT_PRODUCTS_DIR; };
-		81D8D8992F6B75B900E1895F /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
-		81D8D89B2F6B75B900E1895F /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneDelegate.swift; sourceTree = "<group>"; };
-		81D8D89E2F6B75B900E1895F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
-		81D8D8A12F6B75B900E1895F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/Main.storyboard; sourceTree = "<group>"; };
-		81D8D8A32F6B75B900E1895F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		5AFA2100D71C484A475A5E00 /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; path = AppIcon.icon; sourceTree = "<group>"; };
+		5AFA21061CCC452CA6D204B1 /* AgentsSwitch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentsSwitch.swift; sourceTree = "<group>"; };
+		5AFA2107070CFBB99C957D23 /* Paragraph.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Paragraph.swift; sourceTree = "<group>"; };
+		5AFA2108FAE58D45CD5E75E6 /* Guide.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Guide.swift; sourceTree = "<group>"; };
+		5AFA210FECF702BBEDA0736B /* MainMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainMenu.swift; sourceTree = "<group>"; };
+		5AFA21108880DCEDB870EAB3 /* ControlClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlClient.swift; sourceTree = "<group>"; };
+		5AFA21158F50A023096ECCC2 /* Sentence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sentence.swift; sourceTree = "<group>"; };
+		5AFA211B709418278A58579B /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		5AFA211E0E3B68CFB6AAFF01 /* GuidePage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuidePage.swift; sourceTree = "<group>"; };
+		5AFA212025B35645973C4A3E /* TokenFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TokenFile.swift; sourceTree = "<group>"; };
+		5AFA2122F84DF1416FC029BF /* WindowPlace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowPlace.swift; sourceTree = "<group>"; };
+		5AFA2128843224063E1329E5 /* SwitchInStep.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwitchInStep.swift; sourceTree = "<group>"; };
+		5AFA212C3A50B08C849B4D22 /* GuideView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuideView.swift; sourceTree = "<group>"; };
+		5AFA21301F0BE7FA20C77A10 /* ClaudeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeApp.swift; sourceTree = "<group>"; };
+		5AFA213571EB6B16B5E50B17 /* Extension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Extension.entitlements; sourceTree = "<group>"; };
+		5AFA21357C014165F0A6B7F1 /* SafariMCPApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafariMCPApp.swift; sourceTree = "<group>"; };
+		5AFA213C963EB2F49FA50895 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
+		5AFA213FA165E3ABFE036063 /* Safari MCP Controls.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = "Safari MCP Controls.appex"; sourceTree = BUILT_PRODUCTS_DIR; };
+		5AFA214457F94BFA9924DFA6 /* SentenceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SentenceView.swift; sourceTree = "<group>"; };
+		5AFA215399B7D0B17BF2F627 /* SharedStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedStore.swift; sourceTree = "<group>"; };
+		5AFA21582C82EA4DF2535663 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		5AFA215AD4854D5E4D3EC616 /* SwitchWords.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwitchWords.swift; sourceTree = "<group>"; };
+		5AFA216017CBBF5C69B4CBF1 /* GuideModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuideModel.swift; sourceTree = "<group>"; };
+		5AFA21624A8F936E0903B5DF /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		5AFA21788E6672B2B61AB844 /* StepPicture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StepPicture.swift; sourceTree = "<group>"; };
+		5AFA218561A64DD3CAEC4689 /* Notices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Notices.swift; sourceTree = "<group>"; };
+		5AFA21AB9B1711C363326CE1 /* AppConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppConnection.swift; sourceTree = "<group>"; };
+		5AFA21AC5C774B73DD632883 /* SafariApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafariApp.swift; sourceTree = "<group>"; };
+		5AFA21AD5C85DB6D168BE656 /* ControlStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlStatus.swift; sourceTree = "<group>"; };
+		5AFA21B2FBBF062F3D0F942B /* Controls.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Controls.entitlements; sourceTree = "<group>"; };
+		5AFA21B443793F03DDB36C3A /* SafariWebExtensionHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafariWebExtensionHandler.swift; sourceTree = "<group>"; };
+		5AFA21B727B57B7835A5DFC5 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+		5AFA21B813F16BDC02AC6F98 /* App.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
+		5AFA21BA373A05258EBDCA00 /* ExtensionReply.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtensionReply.swift; sourceTree = "<group>"; };
+		5AFA21BD2136AE5D88403B41 /* Look.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Look.swift; sourceTree = "<group>"; };
+		5AFA21C1A8CF8CAABE3699E5 /* ControlFeed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlFeed.swift; sourceTree = "<group>"; };
+		5AFA21D222283A7E899DB3CE /* SafariMCPControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafariMCPControls.swift; sourceTree = "<group>"; };
+		5AFA21E28EF4A78C9F870663 /* NotificationBoard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationBoard.swift; sourceTree = "<group>"; };
+		5AFA21EBAAB9829D1D964475 /* Web Extension */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "Web Extension"; path = ../../extension; sourceTree = "<group>"; };
+		5AFA21EEFCB223F499EF0316 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
+		5AFA21F3DF6385E0EBBEE2F0 /* AgentsActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentsActions.swift; sourceTree = "<group>"; };
 		81D8D8A82F6B75B900E1895F /* Safari MCP.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Safari MCP.app"; sourceTree = BUILT_PRODUCTS_DIR; };
-		81D8D8AA2F6B75B900E1895F /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
-		81D8D8AD2F6B75B900E1895F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/Main.storyboard; sourceTree = "<group>"; };
-		81D8D8AF2F6B75B900E1895F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		81D8D8B42F6B75B900E1895F /* Safari MCP Extension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = "Safari MCP Extension.appex"; sourceTree = BUILT_PRODUCTS_DIR; };
-		81D8D8B92F6B75B900E1895F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		81D8D8BE2F6B75B900E1895F /* Safari MCP Extension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = "Safari MCP Extension.appex"; sourceTree = BUILT_PRODUCTS_DIR; };
-		81D8D8C32F6B75B900E1895F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		81D8D8E32F6B75B900E1895F /* popup */ = {isa = PBXFileReference; lastKnownFileType = folder; name = popup; path = ../../../extension/popup; sourceTree = "<group>"; };
-		81D8D8E42F6B75B900E1895F /* background.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = background.js; path = ../../../extension/background.js; sourceTree = "<group>"; };
-		81D8D8E52F6B75B900E1895F /* images */ = {isa = PBXFileReference; lastKnownFileType = folder; name = images; path = ../../../extension/images; sourceTree = "<group>"; };
-		81D8D8E62F6B75B900E1895F /* manifest.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = manifest.json; path = ../../../extension/manifest.json; sourceTree = "<group>"; };
-		81D8D8E72F6B75B900E1895F /* content.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = content.js; path = ../../../extension/content.js; sourceTree = "<group>"; };
-		81D8D8F42F6B75B900E1895F /* command-content.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = command-content.js; path = ../../../extension/command-content.js; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
-		81D8D8932F6B75B900E1895F /* Frameworks */ = {
+		5AFA213B9A1431BAEB5A14AE /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -124,13 +141,6 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		81D8D8A52F6B75B900E1895F /* Frameworks */ = {
-			isa = PBXFrameworksBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		81D8D8B12F6B75B900E1895F /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -147,135 +157,116 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		5AFA211C48CE29E4E135EE62 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				5AFA21B813F16BDC02AC6F98 /* App.entitlements */,
+				5AFA21AB9B1711C363326CE1 /* AppConnection.swift */,
+				5AFA21B727B57B7835A5DFC5 /* AppDelegate.swift */,
+				5AFA2100D71C484A475A5E00 /* AppIcon.icon */,
+				5AFA21301F0BE7FA20C77A10 /* ClaudeApp.swift */,
+				5AFA21C1A8CF8CAABE3699E5 /* ControlFeed.swift */,
+				5AFA2108FAE58D45CD5E75E6 /* Guide.swift */,
+				5AFA216017CBBF5C69B4CBF1 /* GuideModel.swift */,
+				5AFA211E0E3B68CFB6AAFF01 /* GuidePage.swift */,
+				5AFA212C3A50B08C849B4D22 /* GuideView.swift */,
+				5AFA21624A8F936E0903B5DF /* Info.plist */,
+				5AFA21EEFCB223F499EF0316 /* Localizable.xcstrings */,
+				5AFA21BD2136AE5D88403B41 /* Look.swift */,
+				5AFA210FECF702BBEDA0736B /* MainMenu.swift */,
+				5AFA218561A64DD3CAEC4689 /* Notices.swift */,
+				5AFA21E28EF4A78C9F870663 /* NotificationBoard.swift */,
+				5AFA2107070CFBB99C957D23 /* Paragraph.swift */,
+				5AFA21AC5C774B73DD632883 /* SafariApp.swift */,
+				5AFA21357C014165F0A6B7F1 /* SafariMCPApp.swift */,
+				5AFA21158F50A023096ECCC2 /* Sentence.swift */,
+				5AFA214457F94BFA9924DFA6 /* SentenceView.swift */,
+				5AFA21788E6672B2B61AB844 /* StepPicture.swift */,
+				5AFA2128843224063E1329E5 /* SwitchInStep.swift */,
+				5AFA2122F84DF1416FC029BF /* WindowPlace.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		5AFA2144C7E229889FE9D1BB /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				5AFA21061CCC452CA6D204B1 /* AgentsSwitch.swift */,
+				5AFA21108880DCEDB870EAB3 /* ControlClient.swift */,
+				5AFA21AD5C85DB6D168BE656 /* ControlStatus.swift */,
+				5AFA215399B7D0B17BF2F627 /* SharedStore.swift */,
+				5AFA212025B35645973C4A3E /* TokenFile.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		5AFA21808671A998784154FE /* Extension */ = {
+			isa = PBXGroup;
+			children = (
+				5AFA213571EB6B16B5E50B17 /* Extension.entitlements */,
+				5AFA21BA373A05258EBDCA00 /* ExtensionReply.swift */,
+				5AFA21582C82EA4DF2535663 /* Info.plist */,
+				5AFA21B443793F03DDB36C3A /* SafariWebExtensionHandler.swift */,
+			);
+			path = Extension;
+			sourceTree = "<group>";
+		};
+		5AFA21D6E5FD8C65D5D122D9 /* Controls */ = {
+			isa = PBXGroup;
+			children = (
+				5AFA21F3DF6385E0EBBEE2F0 /* AgentsActions.swift */,
+				5AFA21B2FBBF062F3D0F942B /* Controls.entitlements */,
+				5AFA211B709418278A58579B /* Info.plist */,
+				5AFA213C963EB2F49FA50895 /* Localizable.xcstrings */,
+				5AFA21D222283A7E899DB3CE /* SafariMCPControls.swift */,
+				5AFA215AD4854D5E4D3EC616 /* SwitchWords.swift */,
+			);
+			path = Controls;
+			sourceTree = "<group>";
+		};
 		81D8D8822F6B75B800E1895F = {
 			isa = PBXGroup;
 			children = (
-				81D8D8872F6B75B800E1895F /* Shared (App) */,
-				81D8D8902F6B75B900E1895F /* Shared (Extension) */,
-				81D8D8982F6B75B900E1895F /* iOS (App) */,
-				81D8D8A92F6B75B900E1895F /* macOS (App) */,
-				81D8D8B82F6B75B900E1895F /* iOS (Extension) */,
-				81D8D8C22F6B75B900E1895F /* macOS (Extension) */,
+				5AFA211C48CE29E4E135EE62 /* App */,
+				5AFA21D6E5FD8C65D5D122D9 /* Controls */,
+				5AFA21808671A998784154FE /* Extension */,
+				5AFA2144C7E229889FE9D1BB /* Shared */,
+				5AFA21EBAAB9829D1D964475 /* Web Extension */,
 				81D8D8972F6B75B900E1895F /* Products */,
 			);
-			sourceTree = "<group>";
-		};
-		81D8D8872F6B75B800E1895F /* Shared (App) */ = {
-			isa = PBXGroup;
-			children = (
-				81D8D88E2F6B75B800E1895F /* ViewController.swift */,
-				81D8D88F2F6B75B900E1895F /* Assets.xcassets */,
-				81D8D8882F6B75B800E1895F /* Resources */,
-			);
-			path = "Shared (App)";
-			sourceTree = "<group>";
-		};
-		81D8D8882F6B75B800E1895F /* Resources */ = {
-			isa = PBXGroup;
-			children = (
-				81D8D8892F6B75B800E1895F /* Main.html */,
-				81D8D88B2F6B75B800E1895F /* Icon.png */,
-				81D8D88C2F6B75B800E1895F /* Style.css */,
-				81D8D88D2F6B75B800E1895F /* Script.js */,
-			);
-			path = Resources;
-			sourceTree = "<group>";
-		};
-		81D8D8902F6B75B900E1895F /* Shared (Extension) */ = {
-			isa = PBXGroup;
-			children = (
-				81D8D8E22F6B75B900E1895F /* Resources */,
-				81D8D8912F6B75B900E1895F /* SafariWebExtensionHandler.swift */,
-			);
-			path = "Shared (Extension)";
 			sourceTree = "<group>";
 		};
 		81D8D8972F6B75B900E1895F /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				81D8D8962F6B75B900E1895F /* Safari MCP.app */,
 				81D8D8A82F6B75B900E1895F /* Safari MCP.app */,
-				81D8D8B42F6B75B900E1895F /* Safari MCP Extension.appex */,
 				81D8D8BE2F6B75B900E1895F /* Safari MCP Extension.appex */,
+				5AFA213FA165E3ABFE036063 /* Safari MCP Controls.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
 		};
-		81D8D8982F6B75B900E1895F /* iOS (App) */ = {
-			isa = PBXGroup;
-			children = (
-				81D8D8992F6B75B900E1895F /* AppDelegate.swift */,
-				81D8D89B2F6B75B900E1895F /* SceneDelegate.swift */,
-				81D8D89D2F6B75B900E1895F /* LaunchScreen.storyboard */,
-				81D8D8A02F6B75B900E1895F /* Main.storyboard */,
-				81D8D8A32F6B75B900E1895F /* Info.plist */,
-			);
-			path = "iOS (App)";
-			sourceTree = "<group>";
-		};
-		81D8D8A92F6B75B900E1895F /* macOS (App) */ = {
-			isa = PBXGroup;
-			children = (
-				81D8D8AA2F6B75B900E1895F /* AppDelegate.swift */,
-				81D8D8AC2F6B75B900E1895F /* Main.storyboard */,
-				81D8D8AF2F6B75B900E1895F /* Info.plist */,
-			);
-			path = "macOS (App)";
-			sourceTree = "<group>";
-		};
-		81D8D8B82F6B75B900E1895F /* iOS (Extension) */ = {
-			isa = PBXGroup;
-			children = (
-				81D8D8B92F6B75B900E1895F /* Info.plist */,
-			);
-			path = "iOS (Extension)";
-			sourceTree = "<group>";
-		};
-		81D8D8C22F6B75B900E1895F /* macOS (Extension) */ = {
-			isa = PBXGroup;
-			children = (
-				81D8D8C32F6B75B900E1895F /* Info.plist */,
-			);
-			path = "macOS (Extension)";
-			sourceTree = "<group>";
-		};
-		81D8D8E22F6B75B900E1895F /* Resources */ = {
-			isa = PBXGroup;
-			children = (
-				81D8D8E32F6B75B900E1895F /* popup */,
-				81D8D8E42F6B75B900E1895F /* background.js */,
-				81D8D8E52F6B75B900E1895F /* images */,
-				81D8D8E62F6B75B900E1895F /* manifest.json */,
-				81D8D8E72F6B75B900E1895F /* content.js */,
-				81D8D8F42F6B75B900E1895F /* command-content.js */,
-			);
-			name = Resources;
-			path = "Shared (Extension)";
-			sourceTree = SOURCE_ROOT;
-		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		81D8D8952F6B75B900E1895F /* Safari MCP (iOS) */ = {
+		5AFA21807E03FE3BB46F05BD /* Safari MCP Controls (macOS) */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = 81D8D8D82F6B75B900E1895F /* Build configuration list for PBXNativeTarget "Safari MCP (iOS)" */;
+			buildConfigurationList = 5AFA21E7C765AC4207764B4E /* Build configuration list for PBXNativeTarget "Safari MCP Controls (macOS)" */;
 			buildPhases = (
-				81D8D8922F6B75B900E1895F /* Sources */,
-				81D8D8932F6B75B900E1895F /* Frameworks */,
-				81D8D8942F6B75B900E1895F /* Resources */,
-				81D8D8D72F6B75B900E1895F /* Embed Foundation Extensions */,
+				5AFA21677E4F4AFEA23CD579 /* Sources */,
+				5AFA213B9A1431BAEB5A14AE /* Frameworks */,
+				5AFA215F7687CD6B061FCFF0 /* Resources */,
 			);
 			buildRules = (
 			);
 			dependencies = (
-				81D8D8B72F6B75B900E1895F /* PBXTargetDependency */,
 			);
-			name = "Safari MCP (iOS)";
+			name = "Safari MCP Controls (macOS)";
 			packageProductDependencies = (
 			);
-			productName = "Safari MCP (iOS)";
-			productReference = 81D8D8962F6B75B900E1895F /* Safari MCP.app */;
-			productType = "com.apple.product-type.application";
+			productName = "Safari MCP Controls (macOS)";
+			productReference = 5AFA213FA165E3ABFE036063 /* Safari MCP Controls.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 		81D8D8A72F6B75B900E1895F /* Safari MCP (macOS) */ = {
 			isa = PBXNativeTarget;
@@ -290,6 +281,7 @@
 			);
 			dependencies = (
 				81D8D8C12F6B75B900E1895F /* PBXTargetDependency */,
+				5AFA213272ADA0EF285C5C47 /* PBXTargetDependency */,
 			);
 			name = "Safari MCP (macOS)";
 			packageProductDependencies = (
@@ -298,34 +290,15 @@
 			productReference = 81D8D8A82F6B75B900E1895F /* Safari MCP.app */;
 			productType = "com.apple.product-type.application";
 		};
-		81D8D8B32F6B75B900E1895F /* Safari MCP Extension (iOS) */ = {
-			isa = PBXNativeTarget;
-			buildConfigurationList = 81D8D8D42F6B75B900E1895F /* Build configuration list for PBXNativeTarget "Safari MCP Extension (iOS)" */;
-			buildPhases = (
-					81D8D8B02F6B75B900E1895F /* Sources */,
-					81D8D8B12F6B75B900E1895F /* Frameworks */,
-					81D8D8B22F6B75B900E1895F /* Resources */,
-					A1B2C3D4E5F60718293A4B5C /* Embed Bridge Authentication */,
-			);
-			buildRules = (
-			);
-			dependencies = (
-			);
-			name = "Safari MCP Extension (iOS)";
-			packageProductDependencies = (
-			);
-			productName = "Safari MCP Extension (iOS)";
-			productReference = 81D8D8B42F6B75B900E1895F /* Safari MCP Extension.appex */;
-			productType = "com.apple.product-type.app-extension";
-		};
 		81D8D8BD2F6B75B900E1895F /* Safari MCP Extension (macOS) */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 81D8D8DB2F6B75B900E1895F /* Build configuration list for PBXNativeTarget "Safari MCP Extension (macOS)" */;
 			buildPhases = (
-					81D8D8BA2F6B75B900E1895F /* Sources */,
-					81D8D8BB2F6B75B900E1895F /* Frameworks */,
-					81D8D8BC2F6B75B900E1895F /* Resources */,
-					A1B2C3D4E5F60718293A4B5D /* Embed Bridge Authentication */,
+				81D8D8BA2F6B75B900E1895F /* Sources */,
+				81D8D8BB2F6B75B900E1895F /* Frameworks */,
+				81D8D8BC2F6B75B900E1895F /* Resources */,
+				5AFA2152920A1CA601200507 /* Copy Web Extension */,
+				A1B2C3D4E5F60718293A4B5D /* Embed Bridge Authentication */,
 			);
 			buildRules = (
 			);
@@ -348,13 +321,10 @@
 				LastSwiftUpdateCheck = 2630;
 				LastUpgradeCheck = 2630;
 				TargetAttributes = {
-					81D8D8952F6B75B900E1895F = {
+					5AFA21807E03FE3BB46F05BD = {
 						CreatedOnToolsVersion = 26.3;
 					};
 					81D8D8A72F6B75B900E1895F = {
-						CreatedOnToolsVersion = 26.3;
-					};
-					81D8D8B32F6B75B900E1895F = {
 						CreatedOnToolsVersion = 26.3;
 					};
 					81D8D8BD2F6B75B900E1895F = {
@@ -368,6 +338,7 @@
 			knownRegions = (
 				en,
 				Base,
+				he,
 			);
 			mainGroup = 81D8D8822F6B75B800E1895F;
 			minimizedProjectReferenceProxies = 1;
@@ -376,26 +347,19 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				81D8D8952F6B75B900E1895F /* Safari MCP (iOS) */,
 				81D8D8A72F6B75B900E1895F /* Safari MCP (macOS) */,
-				81D8D8B32F6B75B900E1895F /* Safari MCP Extension (iOS) */,
 				81D8D8BD2F6B75B900E1895F /* Safari MCP Extension (macOS) */,
+				5AFA21807E03FE3BB46F05BD /* Safari MCP Controls (macOS) */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
-		81D8D8942F6B75B900E1895F /* Resources */ = {
+		5AFA215F7687CD6B061FCFF0 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				81D8D8C62F6B75B900E1895F /* Icon.png in Resources */,
-				81D8D89F2F6B75B900E1895F /* LaunchScreen.storyboard in Resources */,
-				81D8D8C42F6B75B900E1895F /* Main.html in Resources */,
-				81D8D8CA2F6B75B900E1895F /* Script.js in Resources */,
-				81D8D8CE2F6B75B900E1895F /* Assets.xcassets in Resources */,
-				81D8D8A22F6B75B900E1895F /* Main.storyboard in Resources */,
-				81D8D8C82F6B75B900E1895F /* Style.css in Resources */,
+				5AFA211CF751C067FEA78430 /* Localizable.xcstrings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -403,25 +367,8 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				81D8D8C72F6B75B900E1895F /* Icon.png in Resources */,
-				81D8D8C92F6B75B900E1895F /* Style.css in Resources */,
-				81D8D8AE2F6B75B900E1895F /* Main.storyboard in Resources */,
-				81D8D8CB2F6B75B900E1895F /* Script.js in Resources */,
-				81D8D8CF2F6B75B900E1895F /* Assets.xcassets in Resources */,
-				81D8D8C52F6B75B900E1895F /* Main.html in Resources */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		81D8D8B22F6B75B900E1895F /* Resources */ = {
-			isa = PBXResourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				81D8D8F02F6B75B900E1895F /* manifest.json in Resources */,
-				81D8D8EF2F6B75B900E1895F /* images in Resources */,
-				81D8D8EE2F6B75B900E1895F /* background.js in Resources */,
-				81D8D8ED2F6B75B900E1895F /* popup in Resources */,
-				81D8D8F12F6B75B900E1895F /* content.js in Resources */,
-				81D8D8F22F6B75B900E1895F /* command-content.js in Resources */,
+				5AFA2183309C7C0645131E70 /* AppIcon.icon in Resources */,
+				5AFA217828B0A74E3B34C72A /* Localizable.xcstrings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -429,34 +376,28 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				81D8D8EB2F6B75B900E1895F /* manifest.json in Resources */,
-				81D8D8EA2F6B75B900E1895F /* images in Resources */,
-				81D8D8E92F6B75B900E1895F /* background.js in Resources */,
-				81D8D8E82F6B75B900E1895F /* popup in Resources */,
-				81D8D8EC2F6B75B900E1895F /* content.js in Resources */,
-				81D8D8F32F6B75B900E1895F /* command-content.js in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
-		A1B2C3D4E5F60718293A4B5C /* Embed Bridge Authentication */ = {
+		5AFA2152920A1CA601200507 /* Copy Web Extension */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
 			files = (
 			);
 			inputPaths = (
-				"$(SRCROOT)/../../scripts/embed-bridge-token.sh",
+				"$(SRCROOT)/../../scripts/copy-web-extension.sh",
 			);
-			name = "Embed Bridge Authentication";
+			name = "Copy Web Extension";
 			outputPaths = (
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/bridge-auth-token",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/manifest.json",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "/bin/sh \"${SRCROOT}/../../scripts/embed-bridge-token.sh\"";
+			shellScript = "/bin/sh \"${SRCROOT}/../../scripts/copy-web-extension.sh\"";
 		};
 		A1B2C3D4E5F60718293A4B5D /* Embed Bridge Authentication */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -478,13 +419,18 @@
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-		81D8D8922F6B75B900E1895F /* Sources */ = {
+		5AFA21677E4F4AFEA23CD579 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				81D8D8CC2F6B75B900E1895F /* ViewController.swift in Sources */,
-				81D8D89A2F6B75B900E1895F /* AppDelegate.swift in Sources */,
-				81D8D89C2F6B75B900E1895F /* SceneDelegate.swift in Sources */,
+				5AFA219824AC493234AF65CE /* AgentsActions.swift in Sources */,
+				5AFA21645DE84BC9DD42B1F2 /* AgentsSwitch.swift in Sources */,
+				5AFA2119E62CBCD85DA51222 /* ControlClient.swift in Sources */,
+				5AFA21587041B5288DBF02AF /* ControlStatus.swift in Sources */,
+				5AFA215792C850B074406549 /* SafariMCPControls.swift in Sources */,
+				5AFA2117E234C115C87089BF /* SharedStore.swift in Sources */,
+				5AFA21C870D17197AF53A2D1 /* SwitchWords.swift in Sources */,
+				5AFA212E0226D52B14390833 /* TokenFile.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -492,16 +438,31 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				81D8D8CD2F6B75B900E1895F /* ViewController.swift in Sources */,
-				81D8D8AB2F6B75B900E1895F /* AppDelegate.swift in Sources */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		81D8D8B02F6B75B900E1895F /* Sources */ = {
-			isa = PBXSourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				81D8D8D02F6B75B900E1895F /* SafariWebExtensionHandler.swift in Sources */,
+				5AFA217A818D8B0031B70090 /* AgentsSwitch.swift in Sources */,
+				5AFA21799867C239DED95AFD /* AppConnection.swift in Sources */,
+				5AFA21FA67F994D8FC1EA555 /* AppDelegate.swift in Sources */,
+				5AFA218E1C36C700E4C1E6B5 /* ClaudeApp.swift in Sources */,
+				5AFA2165D3CB476F73F0204F /* ControlClient.swift in Sources */,
+				5AFA219D92454C3FAE4DFC69 /* ControlFeed.swift in Sources */,
+				5AFA211C3B25E050C5776FA1 /* ControlStatus.swift in Sources */,
+				5AFA216B5B223CB3AF197C75 /* Guide.swift in Sources */,
+				5AFA21B864B3264339C83EAA /* GuideModel.swift in Sources */,
+				5AFA2183C957A03B6ACACCF5 /* GuidePage.swift in Sources */,
+				5AFA2164D8D43C28A74ADF0C /* GuideView.swift in Sources */,
+				5AFA21879274EE57159AF91E /* Look.swift in Sources */,
+				5AFA216592830EA802616168 /* MainMenu.swift in Sources */,
+				5AFA21E4A3B0D08358B9523D /* Notices.swift in Sources */,
+				5AFA21B7602F5A860EED191F /* NotificationBoard.swift in Sources */,
+				5AFA21D3CCEEB9B9D7E07517 /* Paragraph.swift in Sources */,
+				5AFA219DE48A6C388DF80B80 /* SafariApp.swift in Sources */,
+				5AFA2189E23421DDFC7B528E /* SafariMCPApp.swift in Sources */,
+				5AFA21DEE0FFB52AAFAB3806 /* Sentence.swift in Sources */,
+				5AFA21633C4C44A5B62B5CB4 /* SentenceView.swift in Sources */,
+				5AFA21245655E4A5F33CA97C /* SharedStore.swift in Sources */,
+				5AFA21F75083F7AD996C8810 /* StepPicture.swift in Sources */,
+				5AFA2197D7622737F91CE2D0 /* SwitchInStep.swift in Sources */,
+				5AFA21201E2CABE3E81A0BE4 /* TokenFile.swift in Sources */,
+				5AFA21E3919C13B5652ECB12 /* WindowPlace.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -509,17 +470,23 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				81D8D8D12F6B75B900E1895F /* SafariWebExtensionHandler.swift in Sources */,
+				5AFA213FAA735CF008DE24AC /* AgentsSwitch.swift in Sources */,
+				5AFA21B58B9D5D08F20E2180 /* ControlClient.swift in Sources */,
+				5AFA21948C4959234AC42CB2 /* ControlStatus.swift in Sources */,
+				5AFA21C3051D485AC2FD3BB4 /* ExtensionReply.swift in Sources */,
+				5AFA211571C9A8638AE2EA11 /* SafariWebExtensionHandler.swift in Sources */,
+				5AFA212D3C64202A5ED15F74 /* SharedStore.swift in Sources */,
+				5AFA216037852294931DBB32 /* TokenFile.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
-		81D8D8B72F6B75B900E1895F /* PBXTargetDependency */ = {
+		5AFA213272ADA0EF285C5C47 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			target = 81D8D8B32F6B75B900E1895F /* Safari MCP Extension (iOS) */;
-			targetProxy = 81D8D8B62F6B75B900E1895F /* PBXContainerItemProxy */;
+			target = 5AFA21807E03FE3BB46F05BD /* Safari MCP Controls (macOS) */;
+			targetProxy = 5AFA21EC90437EB8E166BD65 /* PBXContainerItemProxy */;
 		};
 		81D8D8C12F6B75B900E1895F /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -528,47 +495,45 @@
 		};
 /* End PBXTargetDependency section */
 
-/* Begin PBXVariantGroup section */
-		81D8D8892F6B75B800E1895F /* Main.html */ = {
-			isa = PBXVariantGroup;
-			children = (
-				81D8D88A2F6B75B800E1895F /* Base */,
-			);
-			name = Main.html;
-			sourceTree = "<group>";
-		};
-		81D8D89D2F6B75B900E1895F /* LaunchScreen.storyboard */ = {
-			isa = PBXVariantGroup;
-			children = (
-				81D8D89E2F6B75B900E1895F /* Base */,
-			);
-			name = LaunchScreen.storyboard;
-			sourceTree = "<group>";
-		};
-		81D8D8A02F6B75B900E1895F /* Main.storyboard */ = {
-			isa = PBXVariantGroup;
-			children = (
-				81D8D8A12F6B75B900E1895F /* Base */,
-			);
-			name = Main.storyboard;
-			sourceTree = "<group>";
-		};
-		81D8D8AC2F6B75B900E1895F /* Main.storyboard */ = {
-			isa = PBXVariantGroup;
-			children = (
-				81D8D8AD2F6B75B900E1895F /* Base */,
-			);
-			name = Main.storyboard;
-			sourceTree = "<group>";
-		};
-/* End PBXVariantGroup section */
-
 /* Begin XCBuildConfiguration section */
+		5AFA21C1E5BE67F3049A2658 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Controls/Controls.entitlements;
+				INFOPLIST_FILE = Controls/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.achiya-automation.safari-mcp.Controls";
+				PRODUCT_NAME = "Safari MCP Controls";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		5AFA21F79B68F4459DB9583F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Controls/Controls.entitlements;
+				INFOPLIST_FILE = Controls/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.achiya-automation.safari-mcp.Controls";
+				PRODUCT_NAME = "Safari MCP Controls";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
 		81D8D8D22F6B75B900E1895F /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
-				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
@@ -597,8 +562,12 @@
 				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 9;
 				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = PQ7BWRHSYV;
+				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
@@ -616,12 +585,19 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
+				GENERATE_INFOPLIST_FILE = YES;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MARKETING_VERSION = 2.11.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
+				SAFARI_MCP_APP_GROUP = "$(DEVELOPMENT_TEAM).com.achiya-automation.safari-mcp";
+				SDKROOT = macosx;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
 			};
 			name = Debug;
 		};
@@ -629,7 +605,6 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
-				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
@@ -658,8 +633,12 @@
 				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 9;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = PQ7BWRHSYV;
+				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
@@ -671,234 +650,51 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
+				GENERATE_INFOPLIST_FILE = YES;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MARKETING_VERSION = 2.11.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
+				SAFARI_MCP_APP_GROUP = "$(DEVELOPMENT_TEAM).com.achiya-automation.safari-mcp";
+				SDKROOT = macosx;
 				SWIFT_COMPILATION_MODE = wholemodule;
-			};
-			name = Release;
-		};
-		81D8D8D52F6B75B900E1895F /* Debug */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				CODE_SIGN_STYLE = Automatic;
-					CURRENT_PROJECT_VERSION = 8;
-					ENABLE_USER_SCRIPT_SANDBOXING = NO;
-					GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = "iOS (Extension)/Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = "Safari MCP Extension";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "";
-				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/Frameworks",
-					"@executable_path/../../Frameworks",
-				);
-				MARKETING_VERSION = 2.10.37;
-				OTHER_LDFLAGS = (
-					"-framework",
-					SafariServices,
-				);
-				PRODUCT_BUNDLE_IDENTIFIER = "com.achiya-automation.safari-mcp.Extension";
-				PRODUCT_NAME = "Safari MCP Extension";
-				SDKROOT = iphoneos;
-				SKIP_INSTALL = YES;
-				STRING_CATALOG_GENERATE_SYMBOLS = YES;
-				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
-			};
-			name = Debug;
-		};
-		81D8D8D62F6B75B900E1895F /* Release */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				CODE_SIGN_STYLE = Automatic;
-					CURRENT_PROJECT_VERSION = 8;
-					ENABLE_USER_SCRIPT_SANDBOXING = NO;
-					GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = "iOS (Extension)/Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = "Safari MCP Extension";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "";
-				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/Frameworks",
-					"@executable_path/../../Frameworks",
-				);
-				MARKETING_VERSION = 2.10.37;
-				OTHER_LDFLAGS = (
-					"-framework",
-					SafariServices,
-				);
-				PRODUCT_BUNDLE_IDENTIFIER = "com.achiya-automation.safari-mcp.Extension";
-				PRODUCT_NAME = "Safari MCP Extension";
-				SDKROOT = iphoneos;
-				SKIP_INSTALL = YES;
-				STRING_CATALOG_GENERATE_SYMBOLS = YES;
-				SWIFT_APPROACHABLE_CONCURRENCY = YES;
-				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
-				VALIDATE_PRODUCT = YES;
-			};
-			name = Release;
-		};
-		81D8D8D92F6B75B900E1895F /* Debug */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = "iOS (App)/Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = "Safari MCP";
-				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
-				INFOPLIST_KEY_UILaunchStoryboardName = LaunchScreen;
-				INFOPLIST_KEY_UIMainStoryboardFile = Main;
-				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/Frameworks",
-				);
-				MARKETING_VERSION = 2.10.37;
-				OTHER_LDFLAGS = (
-					"-framework",
-					SafariServices,
-					"-framework",
-					WebKit,
-				);
-				PRODUCT_BUNDLE_IDENTIFIER = "com.achiya-automation.safari-mcp";
-				PRODUCT_NAME = "Safari MCP";
-				SDKROOT = iphoneos;
-				STRING_CATALOG_GENERATE_SYMBOLS = YES;
-				SWIFT_APPROACHABLE_CONCURRENCY = YES;
-				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
-				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
-			};
-			name = Debug;
-		};
-		81D8D8DA2F6B75B900E1895F /* Release */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = "iOS (App)/Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = "Safari MCP";
-				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
-				INFOPLIST_KEY_UILaunchStoryboardName = LaunchScreen;
-				INFOPLIST_KEY_UIMainStoryboardFile = Main;
-				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/Frameworks",
-				);
-				MARKETING_VERSION = 2.10.37;
-				OTHER_LDFLAGS = (
-					"-framework",
-					SafariServices,
-					"-framework",
-					WebKit,
-				);
-				PRODUCT_BUNDLE_IDENTIFIER = "com.achiya-automation.safari-mcp";
-				PRODUCT_NAME = "Safari MCP";
-				SDKROOT = iphoneos;
-				STRING_CATALOG_GENERATE_SYMBOLS = YES;
-				SWIFT_APPROACHABLE_CONCURRENCY = YES;
-				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
-				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
-				VALIDATE_PRODUCT = YES;
+				SWIFT_VERSION = 6.0;
 			};
 			name = Release;
 		};
 		81D8D8DC2F6B75B900E1895F /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
-				DEVELOPMENT_TEAM = PQ7BWRHSYV;
-				ENABLE_APP_SANDBOX = YES;
-					ENABLE_HARDENED_RUNTIME = YES;
-					ENABLE_USER_SCRIPT_SANDBOXING = NO;
-					ENABLE_USER_SELECTED_FILES = readonly;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = "macOS (Extension)/Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = "Safari MCP Extension";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				CODE_SIGN_ENTITLEMENTS = Extension/Extension.entitlements;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				INFOPLIST_FILE = Extension/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 					"@executable_path/../../../../Frameworks",
 				);
-				MACOSX_DEPLOYMENT_TARGET = 12.0;
-				MARKETING_VERSION = 2.10.37;
-				OTHER_LDFLAGS = (
-					"-framework",
-					SafariServices,
-				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.achiya-automation.safari-mcp.Extension";
 				PRODUCT_NAME = "Safari MCP Extension";
-				SDKROOT = macosx;
 				SKIP_INSTALL = YES;
-				STRING_CATALOG_GENERATE_SYMBOLS = YES;
-				SWIFT_APPROACHABLE_CONCURRENCY = YES;
-				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
-				SWIFT_VERSION = 5.0;
 			};
 			name = Debug;
 		};
 		81D8D8DD2F6B75B900E1895F /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
-				DEVELOPMENT_TEAM = PQ7BWRHSYV;
-				ENABLE_APP_SANDBOX = YES;
-					ENABLE_HARDENED_RUNTIME = YES;
-					ENABLE_USER_SCRIPT_SANDBOXING = NO;
-					ENABLE_USER_SELECTED_FILES = readonly;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = "macOS (Extension)/Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = "Safari MCP Extension";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				CODE_SIGN_ENTITLEMENTS = Extension/Extension.entitlements;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				INFOPLIST_FILE = Extension/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 					"@executable_path/../../../../Frameworks",
 				);
-				MACOSX_DEPLOYMENT_TARGET = 12.0;
-				MARKETING_VERSION = 2.10.37;
-				OTHER_LDFLAGS = (
-					"-framework",
-					SafariServices,
-				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.achiya-automation.safari-mcp.Extension";
 				PRODUCT_NAME = "Safari MCP Extension";
-				SDKROOT = macosx;
 				SKIP_INSTALL = YES;
-				STRING_CATALOG_GENERATE_SYMBOLS = YES;
-				SWIFT_APPROACHABLE_CONCURRENCY = YES;
-				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
-				SWIFT_VERSION = 5.0;
 			};
 			name = Release;
 		};
@@ -906,41 +702,14 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
-				DEVELOPMENT_TEAM = PQ7BWRHSYV;
-				ENABLE_APP_SANDBOX = YES;
-				ENABLE_HARDENED_RUNTIME = YES;
-				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
-				ENABLE_USER_SELECTED_FILES = readonly;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = "macOS (App)/Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = "Safari MCP";
-				INFOPLIST_KEY_NSMainStoryboardFile = Main;
-				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
+				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
+				INFOPLIST_FILE = App/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MACOSX_DEPLOYMENT_TARGET = 12.0;
-				MARKETING_VERSION = 2.10.37;
-				OTHER_LDFLAGS = (
-					"-framework",
-					SafariServices,
-					"-framework",
-					WebKit,
-				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.achiya-automation.safari-mcp";
 				PRODUCT_NAME = "Safari MCP";
-				REGISTER_APP_GROUPS = YES;
-				SDKROOT = macosx;
-				STRING_CATALOG_GENERATE_SYMBOLS = YES;
-				SWIFT_APPROACHABLE_CONCURRENCY = YES;
-				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
-				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
-				SWIFT_VERSION = 5.0;
 			};
 			name = Debug;
 		};
@@ -948,70 +717,34 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
-				DEVELOPMENT_TEAM = PQ7BWRHSYV;
-				ENABLE_APP_SANDBOX = YES;
-				ENABLE_HARDENED_RUNTIME = YES;
-				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
-				ENABLE_USER_SELECTED_FILES = readonly;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = "macOS (App)/Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = "Safari MCP";
-				INFOPLIST_KEY_NSMainStoryboardFile = Main;
-				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
+				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
+				INFOPLIST_FILE = App/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MACOSX_DEPLOYMENT_TARGET = 12.0;
-				MARKETING_VERSION = 2.10.37;
-				OTHER_LDFLAGS = (
-					"-framework",
-					SafariServices,
-					"-framework",
-					WebKit,
-				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.achiya-automation.safari-mcp";
 				PRODUCT_NAME = "Safari MCP";
-				REGISTER_APP_GROUPS = YES;
-				SDKROOT = macosx;
-				STRING_CATALOG_GENERATE_SYMBOLS = YES;
-				SWIFT_APPROACHABLE_CONCURRENCY = YES;
-				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
-				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
-				SWIFT_VERSION = 5.0;
 			};
 			name = Release;
 		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		5AFA21E7C765AC4207764B4E /* Build configuration list for PBXNativeTarget "Safari MCP Controls (macOS)" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5AFA21C1E5BE67F3049A2658 /* Debug */,
+				5AFA21F79B68F4459DB9583F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		81D8D8862F6B75B800E1895F /* Build configuration list for PBXProject "Safari MCP" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				81D8D8D22F6B75B900E1895F /* Debug */,
 				81D8D8D32F6B75B900E1895F /* Release */,
-			);
-			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Release;
-		};
-		81D8D8D42F6B75B900E1895F /* Build configuration list for PBXNativeTarget "Safari MCP Extension (iOS)" */ = {
-			isa = XCConfigurationList;
-			buildConfigurations = (
-				81D8D8D52F6B75B900E1895F /* Debug */,
-				81D8D8D62F6B75B900E1895F /* Release */,
-			);
-			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Release;
-		};
-		81D8D8D82F6B75B900E1895F /* Build configuration list for PBXNativeTarget "Safari MCP (iOS)" */ = {
-			isa = XCConfigurationList;
-			buildConfigurations = (
-				81D8D8D92F6B75B900E1895F /* Debug */,
-				81D8D8DA2F6B75B900E1895F /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

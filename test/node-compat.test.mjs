@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { ignoreTypeOfServiceEinval } from "../node-compat.js";
+import { ignoreTypeOfServiceEinval } from "../src/node-compat.js";
 
 function fakeSocketProto(error) {
   return {
@@ -65,7 +65,7 @@ test("Node without setTypeOfService (20, 22) is left alone", () => {
 // wrapper this child exits 1 on the uncaught EINVAL, try/catch and all (measured
 // 2026-10-04); Node 20, 22 and 26 never call it, so there the fetch simply resolves.
 test("a fetch whose socket throws EINVAL from setTypeOfService still resolves", () => {
-  const compat = new URL("../node-compat.js", import.meta.url).href;
+  const compat = new URL("../src/node-compat.js", import.meta.url).href;
   const script = `
     import { Socket } from "node:net";
     import http from "node:http";

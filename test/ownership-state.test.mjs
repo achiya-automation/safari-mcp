@@ -15,7 +15,7 @@ import { join } from "node:path";
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-ownership-"));
 process.env.HOME = tmpHome;
 
-const own = await import("../ownership-state.js");
+const own = await import("../src/ownership-state.js");
 const { OWNERSHIP_FILE, OWNERSHIP_TTL_MS, BLANK_TAB_SENTINEL } = own;
 
 after(() => {
@@ -123,6 +123,17 @@ test("a tab recorded again under its identity keeps one record, and the URL it l
   own._trackTab(4, "https://example.com/other", "s1", "MCP_s1_c");
   own._trackTab(4, "https://example.com/elsewhere", "s1", "MCP_s1_c");
   assert.ok(own._ownedTabURLs.has("https://example.com/other"));
+});
+
+test("a tab that was sent on keeps the address it went to when another tab closes there", () => {
+  own._trackTab(5, "https://went.example/basket", "s1", "", "receipt_WENTWENTWENTWENTWENTWENT");
+  own._openedTabs.get("receipt_WENTWENTWENTWENTWENTWENT").wentTo = "https://went.example/news";
+  own._addOwnedURL("https://went.example/news");
+  own._trackTab(6, "https://went.example/news", "a look", "", "receipt_LOOKLOOKLOOKLOOKLOOKLOOK");
+  own._untrackTab("receipt_LOOKLOOKLOOKLOOKLOOKLOOK");
+  assert.ok(own._isURLOwned("https://went.example/news"), "the look took the address with it");
+  own._untrackTab("receipt_WENTWENTWENTWENTWENTWENT");
+  assert.deepEqual([...own._ownedTabURLs].filter((url) => url.includes("went.example")), [], "a closed tab claims nothing");
 });
 
 test("ownership persists to owned-tabs.json on disk (atomic write)", () => {

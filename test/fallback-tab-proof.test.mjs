@@ -38,6 +38,7 @@
  *
  * Run:  node --test test/fallback-tab-proof.test.mjs
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import assert from "node:assert/strict";
 import { test, beforeEach, after } from "node:test";
 import { readFileSync, mkdtempSync, rmSync } from "node:fs";
@@ -45,14 +46,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import vm from "node:vm";
 import { answerCloseByMarker, answerMarkerScan, answerTabScript, isCloseByMarker, isMarkerScan, isTabScript } from "./fake-safari-scripts.mjs";
+import "./no-pause.mjs";
 
 // ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-proof-"));
 process.env.HOME = tmpHome;
-const own = await import("../ownership-state.js");
-const { textResult, errorResult } = await import("../response.js");
-const { redactPath, redactUrlFields, redactRequestList } = await import("../url-redact.js");
-const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../text-window.js");
+const own = await import("../src/ownership-state.js");
+const { textResult, errorResult } = await import("../src/response.js");
+const { ACTS_ON_NO_TAB, toolName } = await import("../src/registry.js");
+const { redactPath, redactUrlFields, redactRequestList } = await import("../src/url-redact.js");
+const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../src/text-window.js");
 after(() => rmSync(tmpHome, { recursive: true, force: true }));
 beforeEach(() => {
   own._openedTabs.clear();
@@ -212,11 +215,11 @@ const tableNames = [...new Set([
 // `id` is the session's marker id: another one is another MCP session in the same process.
 function loadSafari(window, id = "sess0001") {
   const safari = new Function(
-    "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
+    "AsyncLocalStorage", "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
     "refreshTargetWindow", "console", "SAFARI_PROFILE", "raiseWindowForShow", "_injectHelpersfast", ...tableNames,
     `${safariParts.replace(/^export /gm, "")}\nreturn { _st, resolveActiveTab, ${safariExports.join(", ")} };`
   )(
-    () => "s1", () => `${id}-0000-4000-8000-000000000000`, window.run, window.run,
+    AsyncLocalStorage, () => "s1", () => `${id}-0000-4000-8000-000000000000`, window.run, window.run,
     () => "front window", async () => {},
     { error() {} }, null, async () => {}, async () => {}
   );
@@ -252,8 +255,9 @@ function toolHandler(name) {
 
 function loadServer(safari, sendToExtension) {
   const deps = {
-    safari, sendToExtension, SESSION_ID: "daemon", currentSessionId: () => "s1",
+    safari, sendToExtension, SESSION_ID: "daemon", currentSessionId: () => "s1", ACTS_ON_NO_TAB, toolName,
     process: { env: {} }, console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS,
+    _safariSessionHint: { closed: () => false },
     _evictOldestTab: async () => null, _trackTab: own._trackTab, _untrackTab: own._untrackTab,
     _openedTabs: own._openedTabs, _ownedTabURLs: own._ownedTabURLs, _addOwnedURL: own._addOwnedURL,
     _removeOwnedURL: own._removeOwnedURL, _markBlankTabOpened: own._markBlankTabOpened, _isURLOwned: own._isURLOwned,
@@ -506,6 +510,17 @@ for (const path of SWITCH_BY_INDEX) {
     assert.equal(await s.safari.resolveActiveTab(), 1);
   });
 }
+
+test("a refused switch says what works, and does not name a setting that the extension ignores", async () => {
+  // The first tab is refused by its address, before the switch; the second shows the session's own address, so only the
+  // missing marker gives it away. An agent cannot change a setting, and with the extension this one does nothing.
+  for (const s of [session(), sameUrlSession()]) {
+    const said = await outcome(() => s.server.safari_switch_tab({ index: 1 }));
+    assert.match(said, REFUSED);
+    assert.match(said, /Open the page with safari_new_tab, or ask the person for what you need from it\./);
+    assert.doesNotMatch(said, /SAFARI_MCP_/);
+  }
+});
 
 test("run_script switchTab does not claim a tab the extension opened and never marked", async () => {
   const s = session();

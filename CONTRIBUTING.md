@@ -1,28 +1,30 @@
 # Contributing to Safari MCP
 
-Thanks for your interest in contributing! Safari MCP is the only MCP server for Safari, and community contributions help make it better for everyone.
+Thanks for your interest in contributing! Community contributions make Safari MCP better for everyone.
 
 ## Architecture Overview
 
-The codebase is intentionally simple — two main files:
+Two files do most of the work, and the small modules in `src/` hold one thing each:
 
 ```
 safari-mcp/
-├── index.js          # MCP server — tool definitions and request routing
-├── safari.js         # Safari automation — AppleScript + JavaScript engine
-├── xcode/            # Safari Web Extension (optional, for advanced features)
+├── index.js          # MCP server — tool definitions, request routing, the bridge to the extension
+├── safari.js         # Safari automation — AppleScript and the native helper
+├── src/              # The modules they load
+├── extension/        # Safari Web Extension — what the page tools run through
+├── xcode/            # The Mac app that carries the extension
 └── examples/         # Usage examples
 ```
 
-**Dual engine design:**
-- **AppleScript + Swift daemon** — always available, handles ~80% of functionality
-- **Safari Extension** (optional) — adds Shadow DOM access, CSP bypass, React state manipulation
+**Two ways into Safari:**
+- **The Safari extension** comes first. Every page tool goes through it: in a background tab, on a locked screen, with no permission from macOS and no hidden Safari setting. A new page tool belongs here (`extensionOrFallback` in `index.js`).
+- **AppleScript and the Swift helper** do what an extension cannot: real mouse clicks and key presses, the size of the window, which window belongs to which Safari profile. They also stand in for the extension while it is not connected, and only then do the page tools need Safari's "Allow JavaScript from Apple Events".
 
 ## Requirements
 
 - **macOS** (Safari MCP is macOS-only by design)
-- **Node.js 18+**
-- **Safari** with "Allow JavaScript from Apple Events" enabled
+- **Node.js 20 or newer**
+- **Safari 18.4 or newer**, with the Safari MCP extension turned on
 
 ## Setup
 
@@ -32,11 +34,9 @@ cd safari-mcp
 npm install
 ```
 
-Enable Safari automation:
-1. Safari > Settings > Advanced > **Show features for web developers** ✓
-2. Safari > Settings > Developer > **Allow JavaScript from Apple Events** ✓
+Put the app on your Mac and turn the extension on, as steps 1 and 2 of [the setup guide](docs/setup.md) say. Then start the server from this folder and not from npm: in your MCP client's configuration the command is `node`, with the full path of `index.js` as its argument. `node cli.js setup` says what is still missing until Safari is connected.
 
-*(Optional)* Build the Safari Extension: open `xcode/Safari MCP/Safari MCP.xcodeproj` and build "Safari MCP (macOS)".
+*(Only to change the extension)* Its source is `extension/`. To try it, open `xcode/Safari MCP/Safari MCP.xcodeproj`, build "Safari MCP (macOS)" and open the app once. Safari runs a build of your own only after Safari > Settings > Advanced > **Show features for web developers** and Safari > Settings > Developer > **Allow unsigned extensions**, and it forgets the second one each time it restarts.
 
 ## Running & Testing
 

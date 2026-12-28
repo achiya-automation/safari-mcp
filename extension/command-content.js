@@ -12,6 +12,25 @@
 // only the newest generation may execute a command, even if removing the old runtime
 // listener fails because its extension runtime has already been invalidated.
 
+// The server on this Mac opens a page of its own for a moment when it looks for this
+// profile. The background is told so, whatever it had settled on: it may be asleep, or have
+// stopped looking for a server.
+(() => {
+  try { if (window.top !== window) return; } catch (_) { return; }
+  if (!/^http:\/\/127\.0\.0\.1:(9224|9228|9232|9236)$/.test(location.origin)) return;
+  const call = () => {
+    try {
+      browser.runtime.sendMessage({ action: "mcpContentKeepalivePingV1" })?.catch?.(() => {});
+    } catch (_) {}
+  };
+  call();
+  setTimeout(call, 5000);
+  setTimeout(call, 10000);
+})();
+
+// Only for a server from before the bell (background.js, WHO WAKES THIS SCRIPT). With any
+// other server a page sends nothing and stores nothing.
+//
 // Safari may unload an MV3 service worker even while it owns an HTTP long-poll. A
 // content script lives with the page, so elect ONE top-frame page to send a narrow
 // extension-Port ping inside Safari's roughly 30-second idle window. Visible pages
@@ -379,6 +398,8 @@ function _onMcpKeepaliveVisibilityChange() {
 
 async function _initializeMcpKeepalive() {
   if (_mcpKeepaliveDisposed || !_isMcpKeepaliveTopFrame()) return;
+  const { mcpWake } = await browser.storage.local.get("mcpWake").catch(() => ({}));
+  if (mcpWake !== "legacy" || _mcpKeepaliveDisposed) return;
   document.addEventListener("visibilitychange", _onMcpKeepaliveVisibilityChange);
   browser.storage.onChanged.addListener(_onMcpKeepaliveStorageChanged);
   const enabledRevision = _mcpKeepaliveEnabledRevision;
@@ -403,6 +424,10 @@ async function _initializeMcpKeepalive() {
 
 async function _onMcpKeepaliveStorageChanged(changes, areaName) {
   if (_mcpKeepaliveDisposed || areaName !== "local") return;
+  if (changes.mcpWake && changes.mcpWake.newValue !== "legacy") {
+    _cleanupMcpKeepalive();
+    return;
+  }
   if (changes[_MCP_CONTENT_WAKE_TOKEN_KEY] || changes[_MCP_CONTENT_WAKE_BRIDGE_KEY]) {
     _stopMcpContentWakeLoop();
     if (changes[_MCP_CONTENT_WAKE_TOKEN_KEY]) {
@@ -458,8 +483,18 @@ _initializeMcpKeepalive();
 (() => {
   const previousCommandState = globalThis.__mcpContentCommandState;
   const commandEvent = browser.runtime.onMessage;
+  // What this page was told of: each click, each fill, and each script right before it came; and which of them have begun.
+  // A page that writes itself anew (document.open) is still the same page, but it loses every listener, and the claims
+  // with them, and it gets this file once more.
+  const { heard = new Set(), begun = new Set() } = previousCommandState || {};
+  const hear = (id) => {
+    heard.add(id);
+    document.addEventListener("__mcp_claim_" + id, () => begun.add(id), { once: true });
+  };
   const commandState = {
     active: true,
+    heard, // for the hand that comes when this bridge was slow (hand.js)
+    begun,
     event: commandEvent,
     listener: null,
     cleanup() {
@@ -471,12 +506,10 @@ _initializeMcpKeepalive();
   const listener = (message, _sender, sendResponse) => {
     if (!commandState.active || globalThis.__mcpContentCommandState !== commandState) return false;
     if (!message) return false;
-    if (message.type === "mcp-content-click") {
-      sendResponse(handleClick(message.payload || {}));
-      return true;
-    }
-    if (message.type === "mcp-content-fill") {
-      sendResponse(handleFill(message.payload || {}));
+    if (message.type === "mcp-content-click" || message.type === "mcp-content-fill") {
+      const order = message.payload || {};
+      hear(order.commandId);
+      sendResponse(message.type === "mcp-content-click" ? handleClick(order) : handleFill(order));
       return true;
     }
     // Last-resort path for evaluate. On hardened SPAs (business.facebook.com) the
@@ -486,15 +519,22 @@ _initializeMcpKeepalive();
     // protocol: a bridge left over from an older build must not take these, because it
     // would start the script without checking the claim.
     if (message.type === "mcp-content-eval-once") {
+      // The page that was given this script is gone, and this is another one, which was not meant.
+      if (message.payload?.given && !heard.has(message.payload.id)) {
+        sendResponse({ moved: true });
+        return true;
+      }
       // The script is often async, so this must resolve before answering — returning the
       // promise itself serialised to "{}" and silently produced an empty result.
       handleEval(message.payload || {}).then(sendResponse);
       return true;
     }
     // Lets the background tell "no bridge in this tab" (nothing can have run) from a
-    // bridge that took an evaluate and then failed (the script may have run).
+    // bridge that took an evaluate and then failed (the script may have run). Asked right before a
+    // script and heard only when the time of that script is over, it keeps the script from beginning.
     if (message.type === "mcp-content-ping") {
-      sendResponse(true);
+      if (message.runId) hear(message.runId);
+      sendResponse(Date.now() > message.until && claimRun(message.runId) ? "late" : true);
       return true;
     }
     return false;
@@ -507,6 +547,15 @@ _initializeMcpKeepalive();
     previousCommandState.cleanup?.();
   }
 })();
+
+// A script begins in one world only. Whoever begins it claims its runId first, and hears here whether another world has:
+// DOM events reach them all. False when it is taken.
+function claimRun(id) {
+  const claim = "__mcp_claim_" + id;
+  if (globalThis.__mcpContentCommandState.begun.has(id) || !document.dispatchEvent(new Event(claim, { cancelable: true }))) return false;
+  document.addEventListener(claim, (e) => e.preventDefault());
+  return true;
+}
 
 // We are in the ISOLATED world: we can talk to the background, but the PAGE's CSP
 // governs eval here, and a hardened page (business.facebook.com) forbids it — an
@@ -541,9 +590,7 @@ function handleEval(payload) {
     // world already claimed the runId: that run is under way, and its answer comes from
     // content.js or from the injected runner, never from a second start.
     const fallback = setTimeout(() => {
-      const claim = "__mcp_claim_" + id;
-      if (!document.dispatchEvent(new Event(claim, { cancelable: true }))) return;
-      document.addEventListener(claim, (e) => e.preventDefault());
+      if (!claimRun(id)) return;
       try { (0, eval)("0"); } catch (_) {
         finish({ ok: false, csp: true, error: "eval is blocked by the page's CSP" });
         return;
@@ -569,272 +616,50 @@ function handleEval(payload) {
   });
 }
 
+// What a hand does on a page is written once for every way into it (hand.js). A miss is answered as one: background.js
+// then asks the frames and the closed shadow roots, which this world does not see.
+function byHand(what, payload) {
+  const answer = mcpHand({ ...payload, do: what, bridge: true });
+  return answer.taken ? { ok: false, result: "Already done by the fallback" } : answer;
+}
+
 function handleFill(payload) {
-  try {
-    let el = null;
-    if (payload.ref) {
-      el = document.querySelector('[data-mcp-ref="' + cssString(payload.ref) + '"]');
-    } else if (payload.selector) {
-      try { el = document.querySelector(payload.selector); } catch (_) {}
-    }
-    if (!el) return { ok: false, result: "Element not found" };
-    if (el.disabled || el.getAttribute("aria-disabled") === "true") {
-      return { ok: false, result: "Element is DISABLED \u2014 cannot fill" };
-    }
-
-    const value = String(payload.value ?? "");
-    el.focus();
-    if (el.isContentEditable) {
-      el.textContent = value;
-      safeDispatch(el, new InputEvent("input", {
-        bubbles: true, composed: true, inputType: "insertText", data: value,
-      }));
-      return { ok: true, result: "Filled contenteditable: " + value.length + " chars" };
-    }
-
-    if (el.tagName === "SELECT") {
-      el.value = value;
-      safeDispatch(el, new Event("input", { bubbles: true, composed: true }));
-      safeDispatch(el, new Event("change", { bubbles: true, composed: true }));
-      return { ok: true, result: "Filled SELECT: " + value };
-    }
-
-    if (!("value" in el)) return { ok: false, result: "Element is not fillable" };
-    const prototype = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    const setter = Object.getOwnPropertyDescriptor(prototype, "value")?.set;
-    if (setter) setter.call(el, value);
-    else el.value = value;
-    try {
-      if (el._valueTracker && typeof el._valueTracker.setValue === "function") {
-        el._valueTracker.setValue("");
-      }
-    } catch (_) {}
-    safeDispatch(el, new InputEvent("input", {
-      bubbles: true, composed: true, inputType: "insertText", data: value,
-    }));
-    safeDispatch(el, new Event("change", { bubbles: true, composed: true }));
-    return { ok: true, result: "Filled " + el.tagName + ": " + value.length + " chars" };
-  } catch (error) {
-    return { ok: false, result: "Content fill failed: " + (error && error.message ? error.message : String(error)) };
-  }
+  return byHand("fill", payload);
 }
 
 function handleClick(payload) {
-  try {
-    const { selector, text, x, y, ref } = payload;
-    let el = null;
-
-    if (ref) {
-      el = deepQuery('[data-mcp-ref="' + cssString(ref) + '"]');
-    } else if (selector) {
-      el = deepQuery(selector);
-    } else if (text) {
-      el = deepFind(
-        "button,a,[role='button'],[role='link'],[role='tab'],[role='combobox'],input[type='submit'],input[type='button']",
-        (candidate) => isVisible(candidate) && (candidate.innerText || candidate.textContent || "").trim() === text
-      );
-      if (!el) {
-        for (const root of rootsIncludingOpenShadow()) {
-          const treeRoot = root === document ? document.body : root;
-          if (!treeRoot) continue;
-          const walker = document.createTreeWalker(treeRoot, NodeFilter.SHOW_TEXT);
-          while (walker.nextNode()) {
-            const value = (walker.currentNode.textContent || "").trim();
-            if (value === text && isVisible(walker.currentNode.parentElement)) {
-              el = walker.currentNode.parentElement;
-              break;
-            }
-          }
-          if (el) break;
-        }
-      }
-    } else if (x !== undefined && y !== undefined) {
-      el = deepElementFromPoint(Number(x), Number(y));
-    }
-
-    if (!el) return { ok: false, result: "Element not found" };
-    if (!isVisible(el)) return { ok: false, result: "Element not visible" };
-    if (el.disabled || el.getAttribute("aria-disabled") === "true") {
-      return { ok: false, result: "Element is DISABLED \u2014 cannot click" };
-    }
-
-    el.scrollIntoView({ block: "center", inline: "center" });
-    const rect = el.getBoundingClientRect();
-    const cx = rect.left + rect.width / 2;
-    const cy = rect.top + rect.height / 2;
-    let from = deepElementFromPoint(cx, cy);
-    if (!from || !(from === el || el.contains(from))) from = el;
-
-    const anchor = el.closest ? el.closest("a[href]") : null;
-    const href = anchor && anchor.href && !anchor.href.startsWith("javascript:") ? anchor.href : "";
-    const beforeUrl = location.href;
-    const common = {
-      bubbles: true, cancelable: true, composed: true, view: window,
-      clientX: cx, clientY: cy, button: 0, detail: 1,
-    };
-
-    // Meta's rel=dialog handler specifically validates a leaf event.target. It does
-    // not need (and on Safari is harmed by) a synthetic pointer prelude.
-    if (anchor && anchor.getAttribute("rel") === "dialog") {
-      const notPrevented = from.dispatchEvent(new MouseEvent("click", { ...common, buttons: 0 }));
-      return {
-        ok: true,
-        result: notPrevented ? "rel=dialog handler did not claim click" : "Clicked rel=dialog link",
-      };
-    }
-
-    const pointer = {
-      ...common, pointerId: 1, pointerType: "mouse", isPrimary: true,
-      width: 1, height: 1, pressure: 0.5,
-    };
-    safeDispatch(from, new PointerEvent("pointerover", { ...pointer, buttons: 0 }));
-    safeDispatch(from, new MouseEvent("mouseover", { ...common, buttons: 0 }));
-    safeDispatch(from, new PointerEvent("pointerenter", { ...pointer, buttons: 0 }));
-    safeDispatch(from, new MouseEvent("mouseenter", { ...common, buttons: 0 }));
-    safeDispatch(from, new PointerEvent("pointermove", { ...pointer, buttons: 0 }));
-    safeDispatch(from, new MouseEvent("mousemove", { ...common, buttons: 0 }));
-    safeDispatch(from, new PointerEvent("pointerdown", { ...pointer, buttons: 1 }));
-    safeDispatch(from, new MouseEvent("mousedown", { ...common, buttons: 1 }));
-    try { el.focus({ preventScroll: true }); } catch (_) { try { el.focus(); } catch (_) {} }
-    safeDispatch(from, new PointerEvent("pointerup", { ...pointer, buttons: 0, pressure: 0 }));
-    safeDispatch(from, new MouseEvent("mouseup", { ...common, buttons: 0 }));
-
-    // The one click also submits a submit button's form, and preventDefault cancels that.
-    // Submit here only when it did neither (#208: the form went out twice, and a cancelled
-    // submit went out anyway).
-    const form = submitsForm(el);
-    const submitted = watchSubmit(form);
-    let notPrevented;
-    try {
-      notPrevented = from.dispatchEvent(new MouseEvent("click", { ...common, buttons: 0 }));
-    } finally {
-      submitted.stop();
-    }
-    const target = anchor ? (anchor.getAttribute("target") || "") : "";
-    if (href && notPrevented && location.href === beforeUrl && (!target || target === "_self")) {
-      return { ok: true, result: "__MCP_NAVIGATE__:" + href };
-    }
-
-    if (form && notPrevented && !submitted.seen) {
-      const submitter = el.tagName === "BUTTON" || el.tagName === "INPUT" ? el : undefined;
-      try { form.requestSubmit ? form.requestSubmit(submitter) : form.submit(); } catch (_) {}
-    }
-
-    return {
-      ok: true,
-      result: "Clicked: " + el.tagName + (el.textContent ? ' "' + el.textContent.trim().substring(0, 50) + '"' : ""),
-    };
-  } catch (error) {
-    return { ok: false, result: "Content click failed: " + (error && error.message ? error.message : String(error)) };
-  }
+  return byHand("click", payload);
 }
 
-function cssString(value) {
-  return String(value).replace(/["\\]/g, "\\$&");
-}
-
-function rootsIncludingOpenShadow(root = document, roots = []) {
-  roots.push(root);
-  let descendants = [];
-  try { descendants = root.querySelectorAll("*"); } catch (_) {}
-  for (const descendant of descendants) {
-    let shadow = null;
-    try { shadow = descendant.shadowRoot; } catch (_) {}
-    if (shadow) rootsIncludingOpenShadow(shadow, roots);
-  }
-  return roots;
+// The agent's pointer asks these (presence.js), to arrive where the click will.
+var atPoint = null; // what stands at the point of the window that the last target named, and that point
+function clickTarget(target) {
+  const { el } = mcpHand({ ...target, do: "find" });
+  atPoint = el && !target.ref && !target.selector && !target.text ? [el, new DOMRect(target.x, target.y)] : null;
+  return el;
 }
 
 function deepQuery(selector) {
-  return deepFind(selector, () => true);
+  return clickTarget({ selector });
 }
 
-function deepFind(selector, predicate, root = document) {
-  let candidates;
-  try { candidates = root.querySelectorAll(selector); }
-  catch (_) { return null; }
-  for (const candidate of candidates) {
-    if (predicate(candidate)) return candidate;
-  }
-  let descendants = [];
-  try { descendants = root.querySelectorAll("*"); } catch (_) {}
-  for (const descendant of descendants) {
-    let shadow = null;
-    try { shadow = descendant.shadowRoot; } catch (_) {}
-    if (!shadow) continue;
-    const nested = deepFind(selector, predicate, shadow);
-    if (nested) return nested;
-  }
-  return null;
+function bringIntoReach(el) {
+  // The page stays as it is for a point: scrolled, something else would stand there when the click comes.
+  return atPoint?.[0] === el ? atPoint[1] : mcpHand({ do: "reach", el }).rect;
 }
 
-function deepElementFromPoint(x, y) {
-  let root = document;
-  let deepest = null;
-  for (let depth = 0; depth < 32; depth += 1) {
-    let hit = null;
-    try { hit = root.elementFromPoint(x, y); } catch (_) {}
-    if (!hit || hit === deepest) break;
-    deepest = hit;
-    let shadow = null;
-    try { shadow = hit.shadowRoot; } catch (_) {}
-    if (!shadow || typeof shadow.elementFromPoint !== "function") break;
-    root = shadow;
-  }
-  return deepest;
-}
-
-function isVisible(el) {
-  if (!el) return false;
-  const style = getComputedStyle(el);
-  const rect = el.getBoundingClientRect();
-  return style.display !== "none" && style.visibility !== "hidden" && parseFloat(style.opacity || "1") !== 0 && rect.width > 0 && rect.height > 0;
-}
-
-function safeDispatch(el, event) {
-  try { return el.dispatchEvent(event); } catch (_) { return true; }
-}
-
-// The form a click on `el` submits, or null. `el.form` follows a form= attribute;
-// closest("form") covers custom elements that act as submit buttons.
-function submitsForm(el) {
-  if (!el || el.disabled) return null;
-  if ((el.tagName === "BUTTON" || el.tagName === "INPUT") && (el.type === "submit" || el.type === "image")) return el.form || null;
-  if (el.type === "submit" && el.closest) return el.closest("form");
-  return null;
-}
-
-// Records whether `form` was submitted (or stopped by validation, which fires `invalid`)
-// until stop() is called. Capture listeners on window run first and see `invalid`, which
-// does not bubble.
-function watchSubmit(form) {
-  const state = { seen: false };
-  const onSubmit = (event) => { if (form && event.target === form) state.seen = true; };
-  const onInvalid = (event) => {
-    const field = event.target;
-    if (form && field && (field.form === form || form.contains(field))) state.seen = true;
-  };
-  window.addEventListener("submit", onSubmit, true);
-  window.addEventListener("invalid", onInvalid, true);
-  state.stop = () => {
-    window.removeEventListener("submit", onSubmit, true);
-    window.removeEventListener("invalid", onInvalid, true);
-  };
-  return state;
-}
-
-// Expose only to this extension's isolated world. The background worker uses these
-// after an extension update when Safari refuses to return a response from a listener
-// added to an already-open tab; it schedules the call after executeScript has returned.
 globalThis.__mcpHandleContentClick = handleClick;
 globalThis.__mcpHandleContentFill = handleFill;
 
 // Ask once whether the background owns this tab; if it does, tell content.js (MAIN
 // world) to keep the page rendering while hidden. A blank tab is made first and owned
 // before it navigates, so the page's first load already answers yes; the retries cover
-// a worker that is still waking up. The message carries no data either way.
-(() => {
+// a worker that is still waking up. The message carries no data either way. In a profile
+// where no agent works nobody is asked.
+(async () => {
   try { if (window.top !== window) return; } catch (_) { return; }
+  const { mcpRole } = await browser.storage.local.get("mcpRole").catch(() => ({}));
+  if (mcpRole !== "automation") return;
   const ask = (left) => {
     let sent;
     try { sent = browser.runtime.sendMessage({ action: "mcpTabOwnedV1" }); } catch (_) { return; }

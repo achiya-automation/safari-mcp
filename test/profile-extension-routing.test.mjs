@@ -10,10 +10,14 @@ import assert from "node:assert";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { leaseBuildVerdict } from "../worker-upgrade.js";
+import { leaseBuildVerdict } from "../src/worker-upgrade.js";
+import { createLine } from "../src/lane.js";
+import "./ask-once.mjs";
+import { RECEIPT_STATE } from "./receipt-state.mjs";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
+const hand = readFileSync(new URL("../extension/hand.js", import.meta.url), "utf8");
 const BROWSER_EPOCH = "e".repeat(36);
 const manifest = JSON.parse(
   readFileSync(new URL("../extension/manifest.json", import.meta.url), "utf8")
@@ -43,7 +47,7 @@ test("legacy wrong:<profile> window verdicts migrate to a stable profile identit
 
 test("transient verification failures are not persisted as profile identities", () => {
   const verify = background.slice(
-    background.indexOf("async function _verifyProfileMatch("),
+    background.indexOf("function _noteProfile("),
     background.indexOf("async function _discoverProfileWindow(")
   );
   assert.match(verify, /detectedProfile === expected/);
@@ -91,7 +95,7 @@ test("the healthy-worker lease also protects an unscoped bridge", () => {
     index.indexOf('// POST /heartbeat')
   );
   const unscoped = connectRoute.slice(connectRoute.indexOf("if (!process.env.SAFARI_PROFILE)"));
-  assert.match(unscoped, /_mayReplaceActiveHttpWorker\(workerId, reloadHandoffToken, Date\.now\(\), build, originId\)/);
+  assert.match(unscoped, /_mayReplaceActiveHttpWorker\(workerId, reloadHandoffToken, Date\.now\(\), build, originId, says\)/);
   assert.match(unscoped, /status: "worker_lease_held"/);
   assert.match(unscoped, /if \(workerChanged\) \{[\s\S]*_extensionConnectionGeneration \+= 1/);
 });
@@ -112,6 +116,7 @@ test("a healthy HTTP worker keeps its lease unless reload grants an exact one-sh
     const _currentBuildWorkerSeenRecently = () => false;
     const _homeOrigin = "";
     const _homeContextAlive = () => false;
+    const _homeCan = false;
     const _pendingRequests = new Map();
     const _HTTP_RELOAD_HANDOFF_TTL_MS = 30_000;
     const _HTTP_WORKER_SUCCESSOR_GRACE_MS = 20_000;
@@ -185,8 +190,8 @@ test("a healthy HTTP worker keeps its lease unless reload grants an exact one-sh
   harness.untrack();
   assert.equal(harness.mayReplace("worker-b", armedHandoff.token, harness.now + 1), true);
   const staleTimer = index.slice(
-    index.indexOf("const _staleHttpTimer = setInterval("),
-    index.indexOf("_staleHttpTimer.unref()")
+    index.indexOf("function _dropSilentWorker()"),
+    index.indexOf("function _watchHttpWorker()")
   );
   assert.match(staleTimer, /_activeHttpWorkerHasDispatchedRequest\(\)/);
   assert.ok(
@@ -196,7 +201,7 @@ test("a healthy HTTP worker keeps its lease unless reload grants an exact one-sh
   );
   assert.ok(
     staleTimer.indexOf("_activeHttpWorkerHasDispatchedRequest()") <
-      staleTimer.indexOf('_drainOnDisconnect("HTTP poll timeout")'),
+      staleTimer.indexOf("_drainOnDisconnect()"),
     "stale cleanup must not drain a dispatched command"
   );
   assert.match(staleTimer, /pending\.reloadHandoff === _reloadHttpWorkerHandoff/);
@@ -227,6 +232,7 @@ test("a reload the parked worker never received moves to its successor", () => {
     const _currentBuildWorkerSeenRecently = () => false;
     const _homeOrigin = "";
     const _homeContextAlive = () => false;
+    const _homeCan = false;
     const _pendingRequests = new Map();
     const _HTTP_RELOAD_HANDOFF_TTL_MS = 30_000;
     const _HTTP_WORKER_SUCCESSOR_GRACE_MS = 20_000;
@@ -293,29 +299,30 @@ test("HTTP command dispatch and results stay bound to exactly one worker", () =>
   const events = [];
   const harness = Function(
     "clearTimeout", "_armReloadHttpWorkerHandoff", "_cancelReloadHttpWorkerHandoff", "events",
+    "_line", "_pauseHold", "_commandsAtOnce",
     `const _pendingRequests = new Map();
      const _commandQueue = [];
+     let _reloadHttpWorkerHandoff = null;
+     const _itsWait = () => null; // nobody waits for something on a page here
      ${dequeueSource}
      ${responseSource}
+     const request = (cmd) => ({
+       as: cmd.type, call: {}, since: Date.now(), timeoutMs: 30000,
+       dispatchedWorkerId: "",
+       startedAt: 0,
+       timer: null,
+       armTimer: () => "armed",
+       reloadHandoff: null,
+       resolve: (value) => events.push(["resolved", cmd.id, value]),
+       reject: (error) => events.push(["rejected", cmd.id, error.message]),
+     });
      return {
        add: (cmd) => {
-         _pendingRequests.set(cmd.id, {
-           dispatchedWorkerId: "",
-           timer: 1,
-           reloadHandoff: null,
-           resolve: (value) => events.push(["resolved", cmd.id, value]),
-           reject: (error) => events.push(["rejected", cmd.id, error.message]),
-         });
+         _pendingRequests.set(cmd.id, request(cmd));
          _commandQueue.push(cmd);
        },
        addWebSocket: (cmd) => {
-         _pendingRequests.set(cmd.id, {
-           dispatchedWorkerId: "",
-           timer: 1,
-           reloadHandoff: null,
-           resolve: (value) => events.push(["resolved", cmd.id, value]),
-           reject: (error) => events.push(["rejected", cmd.id, error.message]),
-         });
+         _pendingRequests.set(cmd.id, request(cmd));
        },
        addOrphan: (cmd) => _commandQueue.push(cmd),
        dequeue: _dequeueHttpCommand,
@@ -327,14 +334,24 @@ test("HTTP command dispatch and results stay bound to exactly one worker", () =>
     () => {},
     () => true,
     () => {},
-    events
+    events,
+    createLine(),
+    () => null,
+    () => 1
   );
 
   harness.addOrphan({ id: "expired", type: "click" });
   harness.add({ id: "click-1", type: "click" });
+  assert.deepEqual(
+    [harness.pending("click-1").startedAt, harness.pending("click-1").timer],
+    [0, null],
+    "the time a command may run does not start while it stands in line"
+  );
   const command = harness.dequeue("worker-a");
   assert.equal(command.id, "click-1");
   assert.equal(harness.pending("click-1").dispatchedWorkerId, "worker-a");
+  assert.ok(harness.pending("click-1").startedAt > 0);
+  assert.equal(harness.pending("click-1").timer, "armed");
   assert.equal(harness.dequeue("worker-b"), null, "the same click must never be delivered twice");
 
   assert.equal(
@@ -379,12 +396,15 @@ test("reload occurs only after the host accepts the result acknowledgement", asy
   let releaseAck;
   const ack = new Promise((resolve) => { releaseAck = resolve; });
   const harness = Function(
-    "handleCommand", "_bridgeFetch", "browser", "chrome", "setTimeout", "HTTP_URL", "console",
-    "_stopHeartbeat", "scheduleReconnect",
+    "_inItsPage", "_bridgeFetch", "browser", "chrome", "setTimeout", "HTTP_URL", "console",
+    "_stopHeartbeat", "scheduleReconnect", "events",
     `let isConnected = true;
      let _bridgeWorkerRetiring = false;
      let _pollLoopGeneration = 1;
+     let pollAbort = { abort: () => events.push("poll-aborted") };
      const connect = () => events.push("connect");
+     const _holdAwake = () => () => {};
+     const _watchTabs = () => {};
      ${executeSource}; return {
       execute: executeAndReply,
       connected: () => isConnected,
@@ -400,7 +420,8 @@ test("reload occurs only after the host accepts the result acknowledgement", asy
     "http://127.0.0.1:9224",
     { warn: () => {} },
     () => events.push("heartbeat-stopped"),
-    () => events.push("reconnect-scheduled")
+    () => events.push("reconnect-scheduled"),
+    events
   );
 
   const pending = harness.execute({ id: "command-1", type: "reload_extension", payload: {} });
@@ -412,9 +433,11 @@ test("reload occurs only after the host accepts the result acknowledgement", asy
   assert.equal(harness.connected(), false, "the poll loop must stop before runtime.reload yields");
   assert.equal(harness.retiring(), true, "the old worker must reject reconnects during the reload handoff");
   assert.equal(harness.generation(), 2, "reload retirement must invalidate any waiting connect generation");
-  assert.deepEqual(events, ["result-posted", "heartbeat-stopped", "reload-scheduled"]);
+  // The open poll ends before the reload is scheduled: beside other commands it could still be
+  // handed one, which would die with this worker.
+  assert.deepEqual(events, ["result-posted", "poll-aborted", "heartbeat-stopped", "reload-scheduled"]);
   reloadCallback();
-  assert.deepEqual(events, ["result-posted", "heartbeat-stopped", "reload-scheduled", "reload"]);
+  assert.deepEqual(events, ["result-posted", "poll-aborted", "heartbeat-stopped", "reload-scheduled", "reload"]);
 });
 
 test("a rejected reload result never reloads the worker", async () => {
@@ -424,9 +447,12 @@ test("a rejected reload result never reloads the worker", async () => {
   );
   let reloads = 0;
   const harness = Function(
-    "handleCommand", "_bridgeFetch", "browser", "chrome", "setTimeout", "HTTP_URL", "console",
+    "_inItsPage", "_bridgeFetch", "browser", "chrome", "setTimeout", "HTTP_URL", "console",
     "_stopHeartbeat", "scheduleReconnect",
-    `let isConnected = true; ${executeSource}; return {
+    `let isConnected = true;
+     const _holdAwake = () => () => {};
+     const _watchTabs = () => {};
+     ${executeSource}; return {
       execute: executeAndReply,
       connected: () => isConnected,
     };`
@@ -610,7 +636,7 @@ test("a dequeued command keeps one bridge endpoint and serial execution across g
   assert.match(polling, /`\$\{bridgeUrl\}\/heartbeat`/);
   assert.match(polling, /executeAndReply\(msg, bridgeUrl\)/);
   assert.match(polling, /_commandExecutionTail = previousExecution\.catch\(\(\) => \{\}\)\.then/);
-  assert.match(execute, /async function executeAndReply\(msg, bridgeUrl = HTTP_URL\)/);
+  assert.match(execute, /async function executeAndReply\(msg, bridgeUrl = HTTP_URL, run = _inItsPage\)/);
   assert.match(execute, /`\$\{bridgeUrl\}\/result`/);
   assert.match(connect, /await _commandExecutionTail\.catch\(\(\) => \{\}\)/);
   assert.match(connect, /_bridgeWorkerRetiring/);
@@ -720,6 +746,13 @@ test("OFF→ON during connect starts one fresh generation after prior command ex
      let _bridgeAuthProblem = "";
      const _bridgeAuthToken = async () => "0".repeat(64);
      const _showPairingNeeded = (problem) => { _bridgeAuthProblem = problem; };
+     const _running = new Set();
+     const _oneRuns = false;
+     const _WEDGED_COMMAND_MS = 330000;
+     let _bridgeAuthTokenPromise = null;
+     const _lanesFrom = () => 1;
+     const _bellPossible = () => false;
+     const _settle = () => {};
      ${connectSource}
      return {
        connect,
@@ -823,8 +856,8 @@ test("new_tab recreates a closed verified-profile window through WebExtension AP
   assert.match(newTabCase, /browser\.windows\.getAll\(\)/);
   assert.match(newTabCase, /browser\.windows\.create\(\{ url: "about:blank", focused: false \}\)/);
   assert.doesNotMatch(index, /SAFARI_PROFILE_WINDOW_OPENER|PROFILE_WINDOW_OPENER/);
-  assert.match(index, /_waitForVerifiedProfileExtension\(30000\)/);
-  assert.match(index, /refusing AppleScript fallback/);
+  assert.match(index, /if \([^)]+\) await _untilExtensionIsBack\("new_tab", call\);/);
+  assert.match(index, /A named profile ends here, never in AppleScript/);
   const verifier = background.slice(
     background.indexOf("async function _verifyProfileMatch("),
     background.indexOf("async function _discoverProfileWindow(")
@@ -837,8 +870,8 @@ test("a proxy new_tab also restores a closed profile window on the extension hos
     index.indexOf('if (req.method === "POST" && req.url === "/proxy-command")'),
     index.indexOf('res.writeHead(404)')
   );
-  const recoveryAt = proxyHandler.indexOf('if (type === "new_tab") await _waitForVerifiedProfileExtension(30000);');
-  const sendAt = proxyHandler.indexOf('await sendToExtension(type, commandPayload, timeout)');
+  const recoveryAt = proxyHandler.indexOf('if (_preferAppleScript) await forPeer(() => _untilExtensionIsBack(name, call));');
+  const sendAt = proxyHandler.indexOf('forPeer(() => sendToExtension(type, commandPayload, timeout, call))');
   assert.ok(recoveryAt >= 0, "proxy handler must wait for the profile worker for new_tab");
   assert.ok(sendAt > recoveryAt, "profile worker recovery must happen before proxying new_tab");
 });
@@ -859,13 +892,12 @@ test("named-profile commands never fall back to AppleScript", () => {
     index.indexOf("// Read version from package.json")
   );
   assert.match(routing, /if \(_preferAppleScript\) throw new Error/);
-  assert.match(routing, /if \(_preferAppleScript\) \{[\s\S]*refusing AppleScript fallback/);
+  const refusal = routing.indexOf("// A named profile ends here, never in AppleScript.");
+  assert.match(routing.slice(refusal, routing.indexOf("await fallbackFn()")), /throw sentPayload[\s\S]*lineError[\s\S]*lineError/);
   assert.match(routing, /const savedApp = _preferAppleScript \? null/);
-  assert.match(
-    routing,
-    /if \(_preferAppleScript && \(!_extensionConnected \|\| !_profileExtensionVerified\)\) \{[\s\S]*_waitForVerifiedProfileExtension\(30000\)/,
-    "a suspended profile worker must get a safe reconnect window before the command is sent"
-  );
+  const waits = routing.indexOf("if (_preferAppleScript) await _untilExtensionIsBack(extensionType, call);");
+  assert.ok(waits > 0 && waits < routing.indexOf("await sendToExtension("),
+    "a suspended profile worker must get a safe reconnect window before the command is sent");
 });
 
 test("secondary instances proxy only to a host with the same Safari profile", () => {
@@ -889,34 +921,29 @@ test("profile workers discover separate bridge ports instead of racing for 9224"
   }
 });
 
-test("the isolated command bridge is shipped in both extension targets", () => {
+test("the isolated command bridge is shipped in the extension", () => {
   const commandEntry = manifest.content_scripts.find((entry) =>
     entry.js.includes("command-content.js")
   );
   assert.ok(commandEntry, "manifest must load the isolated command bridge");
   assert.equal(commandEntry.world, undefined, "command bridge must not run in the MAIN page world");
-  assert.equal(
-    (xcodeProject.match(/command-content\.js in Resources/g) || []).length,
-    4,
-    "the file needs two build-file declarations and one resource entry per platform target"
-  );
+  // The build copies the whole extension/ folder, so no file of it is named in the Xcode project.
+  assert.match(xcodeProject, /scripts\/copy-web-extension\.sh/);
 });
 
-test("same-tab link clicks navigate from the worker without losing the command result", () => {
+test("a click on a link is answered by the worker, which waits for the page and never asks the site again", () => {
   const clickCase = background.slice(
     background.indexOf('case "click":'),
-    background.indexOf('case "double_click":')
+    background.indexOf('case "click_open_popup":')
   );
-  assert.match(clickCase, /return "__MCP_NAVIGATE__:" \+ href/);
-  assert.match(clickCase, /execInTabIsolated/);
   assert.match(clickCase, /result\.startsWith\("__MCP_NAVIGATE__:"\)/);
-  assert.match(clickCase, /await browser\.tabs\.update\(tabId, \{ url: href \}\)/);
-  assert.match(clickCase, /await waitForTabLoad\(tabId/);
-  assert.match(clickCase, /let from = document\.elementFromPoint\(cx, cy\)/);
+  // Safari follows the link by itself (behaviour: test/extension-no-page.test.mjs).
+  assert.match(clickCase, /_followed\(targetTab, \{ to, since \}, payload\)/);
+  assert.doesNotMatch(clickCase, /tabs\.update\(/);
   // One click from the leaf; its result gates navigation (behaviour: test/click-once.test.mjs).
-  assert.match(clickCase, /notPrevented = from\.dispatchEvent\(new MouseEvent\("click", \{ \.\.\.s, buttons: 0 \}\)\)/);
-  assert.match(clickCase, /if \(href && notPrevented && location\.href === beforeUrl/);
-  assert.doesNotMatch(clickCase, /location\.href = href/);
+  assert.match(hand, /const allowed = mouse\("click"\)/);
+  assert.match(hand, /const to = allowed \? leavesFor\(link\) : ""/);
+  assert.doesNotMatch(clickCase + hand, /location\.href = /);
   assert.match(background, /world: "ISOLATED"/);
 });
 
@@ -984,7 +1011,7 @@ test("opaque receipts resolve by token, digest, and original origin and fail clo
       "_receiptOrigin",
       "_withReceiptMutationLock",
       "_ensureBrowserSessionEpoch",
-      `${resolveSource}; return _resolveReceiptTab;`
+      `${RECEIPT_STATE} ${resolveSource}; return _resolveReceiptTab;`
     )(
       receiptByToken,
       Function(`${validSource}; return _isValidReceiptRecord;`)(),
@@ -1039,9 +1066,9 @@ test("V4 receipts persist with a browser epoch and survive worker suspension saf
   );
   assert.match(hydrate, /browser\.storage\.local\.get\(_TAB_RECEIPTS_KEY\)/);
   assert.match(hydrate, /receiptEnvelope\.version === _TAB_RECEIPTS_VERSION/);
-  assert.match(hydrate, /receiptEnvelope\.browserEpoch === browserEpoch/);
+  assert.match(hydrate, /envelope\.browserEpoch !== browserEpoch/);
   assert.match(hydrate, /_resolveHydratedReceiptTab\(/);
-  assert.match(hydrate, /if \(!resolved\) continue/);
+  assert.match(hydrate, /if \(!resolved\) \{\s[^}]*continue;/);
   assert.match(hydrate, /const claimedTabIds = new Set\(\)/);
   assert.match(hydrate, /validatedIds\.get\(oldId\)/);
 
@@ -1051,7 +1078,7 @@ test("V4 receipts persist with a browser epoch and survive worker suspension saf
   );
   assert.match(persist, /version: _TAB_RECEIPTS_VERSION/);
   assert.match(persist, /browserEpoch/);
-  assert.match(persist, /records: \[\.\.\._receiptByToken\.values\(\)\]/);
+  assert.match(persist, /records: \[\.\.\._receiptByToken\.values\(\), \.\.\._missedReceipts\.values\(\)\]/);
   assert.match(persist, /browser\.storage\.local\.set\(\{/);
   assert.match(persist, /\[_TAB_RECEIPTS_KEY\]: receiptEnvelope/);
 
@@ -1089,6 +1116,7 @@ test("new_tab navigates with the caller's exact raw URL and returns only safe me
   let ownedTabId = null;
   let rejectNavigation = false;
   let receiptCalls = 0;
+  const closed = [];
   const issuedReceipt = "issued_receipt_abcdefghijklmnopqrstuvwxyz";
   const newTabForSession = Function(
     "_DEFAULT_SESSION",
@@ -1103,6 +1131,8 @@ test("new_tab navigates with the caller's exact raw URL and returns only safe me
     "_waitForNavigatedTab",
     "_receiptOrigin",
     "_safeTabUrl",
+    "_closeTabForSession",
+    "_whatANewTabShows",
     `${newTabCase}; return _newTabForSession;`
   )(
     "default",
@@ -1141,7 +1171,9 @@ test("new_tab navigates with the caller's exact raw URL and returns only safe me
     (url) => {
       const parsed = new URL(url);
       return parsed.origin + parsed.pathname;
-    }
+    },
+    async (sessionId, tab) => { closed.push([sessionId, tab.id]); },
+    async () => ""
   );
   const exactUrl = "https://example.test/p?X-Signature=ab%2fCD%2Bef&x=a%20b&dup=1&dup=2#/route?next=%2F";
   const result = await newTabForSession("session-a", { url: exactUrl });
@@ -1157,6 +1189,7 @@ test("new_tab navigates with the caller's exact raw URL and returns only safe me
   assert.equal("url" in result, false);
   assert.equal("requestedUrl" in result, false);
   assert.equal(receiptCalls, 1);
+  assert.deepEqual(closed, []);
 
   rejectNavigation = true;
   await assert.rejects(
@@ -1164,6 +1197,7 @@ test("new_tab navigates with the caller's exact raw URL and returns only safe me
     /did not accept the new tab navigation/
   );
   assert.equal(receiptCalls, 1, "a rejected nonblank navigation must not publish an about:blank receipt");
+  assert.deepEqual(closed, [["session-a", 42]], "nobody could close it without one");
 });
 
 test("new_tab waits out Safari's transient about:blank before minting a receipt", async () => {
@@ -1273,7 +1307,7 @@ test("getReceipt prefers the session's exact owned tab across windows after redi
     background.indexOf("async function getTargetTab(", background.indexOf("async function _getReceiptTargetTab("))
   );
   assert.match(helper, /_isTabOwnedBySession\(sid, cache\.tabId\)/);
-  assert.match(helper, /browser\.tabs\.get\(cache\.tabId\)/);
+  assert.match(helper, /const cachedId = cache\.tabId;\s*const cached = await _ask\(\(\) => browser\.tabs\.get\(cachedId\)\)/);
   assert.match(helper, /_adoptWindowForSession\(sid, cached\.windowId\)/);
   assert.doesNotMatch(helper, /_addOwnedTab|_issueTabReceipt|tabs\.query|url\s*===/);
 

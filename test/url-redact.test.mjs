@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { redactUrl, redactPath, redactUrlFields, redactRequestList, redactLinks } from "../url-redact.js";
+import { redactUrl, redactPath, redactUrlFields, redactRequestList, redactLinks } from "../src/url-redact.js";
 
 test("secret query and fragment parameters are masked, their names and the other parameters kept", () => {
   assert.equal(
@@ -86,6 +86,9 @@ test("redactUrlFields masks every page location in a result, at any depth, also 
   // read_page text cut by its length limit is no longer JSON; its url still comes first.
   const cut = '{"title":"t","url":"https://x.com/cb?code=4/0AY&scope=e","text":"cut sho';
   assert.equal(redactUrlFields(cut), '{"title":"t","url":"https://x.com/cb?code=[redacted]&scope=e","text":"cut sho');
+  // The cut may go through the address itself.
+  assert.equal(redactUrlFields('{"title":"t","url":"https://x.com/cb?scope=e&code=4/0AYx7'), '{"title":"t","url":"https://x.com/cb?scope=e&code=[redacted]');
+  assert.equal(redactUrlFields('{"title":"t","url":"https://x.com/cb?scope=e'), '{"title":"t","url":"https://x.com/cb?scope=e');
   const frames = redactUrlFields([{ frameId: 0, url: "https://x.com/sign/kq7Hd93LxPz0aWv2Rt5m" }, { frameId: 1, url: "https://ok.com/x" }]);
   assert.deepEqual(frames, [{ frameId: 0, url: "https://x.com/sign/[redacted]" }, { frameId: 1, url: "https://ok.com/x" }]);
   assert.equal(redactUrlFields({ action: "navigate", result: { url: "https://a.com/?token=1" } }).result.url, "https://a.com/?token=[redacted]");
@@ -153,6 +156,32 @@ test("every tool that reports where a tab is masks the URL before answering", ()
   assert.match(src, /setActiveTabURL\(_tabUrlKey\(_tabResultUrl\(result\)\)\)/);
 });
 
+test("the address a form is sent to is masked in a list of forms, and the page's own where a form names none", () => {
+  const list = JSON.stringify([{ index: 0, action: "https://x.example/cb?code=4/0AYx&page=2", fields: [{ name: "q", placeholder: "action=\"here\"?token=abc", selector: '[name="q"]' }] }, { index: 1, action: "(no form tag)" }, { index: 2, action: "https://x.example/search" }]);
+  assert.equal(redactLinks(list), list.replace("code=4/0AYx", "code=[redacted]"));
+  const src = readFileSync(new URL("../index.js", import.meta.url), "utf8");
+  assert.match(src.slice(src.indexOf('"safari_detect_forms",')).slice(0, 400), /textResult\(redactLinks\(/);
+});
+
+test("a step of safari_run_script masks what its tool masks", () => {
+  const src = readFileSync(new URL("../index.js", import.meta.url), "utf8");
+  const part = src.slice(src.indexOf("const _PAGE_URL_STEPS"), src.indexOf("// Tab-ownership assertion"));
+  const step = new Function("redactUrl", "redactUrlFields", "redactLinks", `${part}\nreturn _redactStepResult;`)(redactUrl, redactUrlFields, redactLinks);
+  const secret = "https://example.com/home?page=2&access_token=ya29";
+  const masked = "https://example.com/home?page=2&access_token=[redacted]";
+  for (const action of ["navigate", "readPage", "listTabs", "clickAndWait", "fillAndSubmit", "analyzePage"]) {
+    assert.equal(step(action, JSON.stringify({ title: "Home", url: secret })), JSON.stringify({ title: "Home", url: masked }), action);
+  }
+  assert.equal(step("querySelectorAll", JSON.stringify([{ tag: "A", frame: secret }])), JSON.stringify([{ tag: "A", frame: masked }]));
+  assert.equal(step("getAccessibilityTree", JSON.stringify({ role: "a", href: secret })), JSON.stringify({ role: "a", href: masked }));
+  assert.equal(step("detectForms", JSON.stringify([{ index: 0, action: secret }])), JSON.stringify([{ index: 0, action: masked }]));
+  assert.equal(step("click", `Navigated to: ${secret}`), `Navigated to: ${masked}`);
+  assert.equal(step("click", 'Clicked: BUTTON "Send"'), 'Clicked: BUTTON "Send"');
+  // What the agent asked to read stays as it is, with a tool and with a step.
+  for (const action of ["evaluate", "extractLinks"]) assert.equal(step(action, secret), secret, action);
+  assert.equal(step("click", { ok: true }).ok, true);
+});
+
 // Fake values, shaped like the real ones.
 const HN_AUTH = "0123456789abcdef0123456789abcdef01234567";
 
@@ -189,6 +218,12 @@ test("a snapshot's ordinary links come back exactly as they were", () => {
   assert.equal(redactLinks(undefined), undefined);
 });
 
+test("a link that a cut went through is masked as well", () => {
+  assert.equal(redactLinks(`<a ref="1_1" href="/x">x</a><a ref="1_2" href="/vote?id=1&amp;auth=${HN_AUTH.slice(0, 30)}`), '<a ref="1_1" href="/x">x</a><a ref="1_2" href="/vote?id=1&amp;auth=[redacted]');
+  assert.equal(redactLinks(`{"role":"a","href":"https://news.ycombinator.com/vote?id=1&auth=${HN_AUTH.slice(0, 30)}`), '{"role":"a","href":"https://news.ycombinator.com/vote?id=1&auth=[redacted]');
+  assert.equal(redactLinks('{"role":"a","href":"https://example.com/how-to'), '{"role":"a","href":"https://example.com/how-to');
+});
+
 test("the accessibility tree's JSON has its href and src masked, and its text kept", () => {
   const tree = JSON.stringify({
     role: "a", href: `https://news.ycombinator.com/vote?id=1&how=up&auth=${HN_AUTH}`, name: "see https://x.example/?token=abc",
@@ -206,7 +241,7 @@ test("every route that returns a snapshot masks its links before anything else s
   const snapshot = src.slice(at, src.indexOf("\n);\n", at));
   // Masked before it is remembered: a diff or a find never shows the address whole.
   assert.match(snapshot, /const result = redactLinks\(await extensionOrFallback\([\s\S]*?_lastSnapshots\.swap\(/);
-  assert.match(src, /case "snapshot": \{[\s\S]{0,120}return redactLinks\(await extensionOrFallback\(/, "run_script's snapshot step");
+  assert.match(src, /case "snapshot": \{[\s\S]{0,120}const result = redactLinks\(await extensionOrFallback\(/, "run_script's snapshot step");
   const a11y = src.indexOf('  "safari_accessibility_snapshot",');
   assert.match(src.slice(a11y, src.indexOf("\n);\n", a11y)), /redactLinks\(await safari\.getAccessibilityTree\(args\)\)/);
 });

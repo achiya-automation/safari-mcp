@@ -2,10 +2,13 @@
 import assert from "node:assert";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { redactPath } from "../url-redact.js";
+import { redactPath } from "../src/url-redact.js";
+import "./ask-once.mjs";
+import { RECEIPT_STATE } from "./receipt-state.mjs";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
+const contentScript = readFileSync(new URL("../extension/command-content.js", import.meta.url), "utf8");
 const safari = readFileSync(new URL("../safari.js", import.meta.url), "utf8");
 const BROWSER_EPOCH = "e".repeat(36);
 
@@ -44,7 +47,7 @@ test("run_script dispatches through the extension path and never safari.runScrip
     "\n// ========== CONSOLE =========="
   );
   assert.ok(block.includes("_runExtensionBatchAction"));
-  const profileGuard = block.indexOf("if (!process.env.SAFARI_PROFILE)");
+  const profileGuard = block.indexOf("if (!_preferAppleScript)"); // true with a named profile
   const legacyCall = block.indexOf("safari.runScript(");
   const extensionLoop = block.indexOf("_runExtensionBatchAction", legacyCall + 1);
   assert.ok(profileGuard >= 0 && legacyCall > profileGuard, "legacy batch must be gated to non-profile mode");
@@ -75,14 +78,69 @@ test("non-profile legacy batches adapt object args to positional functions", () 
   assert.ok(runScript.includes("navigateAndRead: (a) => navigateAndRead(a.url, a)"));
 });
 
-test("partial form misses and zero-effect mutations stop a batch", () => {
+test("an answer that says that nothing was done, or not all of it, stops a batch", () => {
   const source = extract(index, "function _isBatchSemanticFailure(", "\nasync function _runExtensionBatchAction");
   const failed = Function(`${source}; return _isBatchSemanticFailure;`)();
-  assert.equal(failed("Filled: #field1\nNot found: #field2"), true);
-  assert.equal(failed("No click target"), true);
-  assert.equal(failed("Typed 0 chars"), true);
-  assert.equal(failed({ ok: false, error: "missing" }), true);
-  assert.equal(failed("Filled: #field1\nFilled: #field2"), false);
+  for (const said of [
+    { ok: false, error: "missing" },
+    "No click target",
+    "Element not found: #pay",
+    "Element not visible",
+    "Element not visible (display/visibility/opacity)",
+    "Element is DISABLED \u2014 cannot fill",
+    "Element is not fillable",
+    "Text not found: Terms (scrolled to bottom)",
+    "Source not found: #card",
+    "No element at source",
+    "No element at (9000,9000)",
+    "No focused element",
+    "No code editor found on page",
+    "Typed 0 chars: the focused field is inside a frame the extension could not reach",
+    "The field took nothing of the text. Look at the page before you go on",
+    'The text was given to the editor, which now shows "old". Look at the page before you go on',
+    "ERROR: Closure/Medium editor detected \u2014 safari_fill cannot replace existing content",
+    'Nothing was chosen: this list has no "Berlin". It has: Paris | Rome',
+    "Nothing was deleted: the page's scripts see no cookie named session. HttpOnly cookies are hidden from scripts, and stay.",
+    "Deleted 1 of 2 cookies: a. Still there: b. HttpOnly cookies are hidden from scripts, and stay.",
+    "Content click failed: el.click is not a function",
+    "NO PREVIEW \u2014 the page never showed the file. Uploaded: a.png (1 KB, verified 1 file(s))",
+    "TIMEOUT after 800ms waiting for selector: #done",
+  ]) {
+    assert.equal(failed(said, "safari_click"), true, JSON.stringify(said));
+    // A tool that presses and waits says the same words in its JSON.
+    if (typeof said === "string") assert.equal(failed(JSON.stringify({ error: said }), "safari_click_and_wait"), true, `{"error": ${said}}`);
+  }
+  for (const said of [
+    'Selected: "Nothing was chosen" (index 2)',
+    "Filled the editor: 5 chars",
+    "Clicked: LI \"Order 17\n   Not found\"",
+    "Nothing was recorded in this page yet. Recording starts now.",
+    "Nothing was deleted: the page's scripts see no cookie. HttpOnly cookies are hidden from scripts, and stay.",
+    "Deleted 2 cookies: a, b",
+    '{"title":"Not found","url":"https://shop.test/","clicked":"BUTTON \\"Element not visible\\""}',
+  ]) assert.equal(failed(said, "safari_click"), false, said);
+});
+
+test("one field of a form that was not filled stops a batch", () => {
+  const source = extract(index, "function _isBatchSemanticFailure(", "\nasync function _runExtensionBatchAction");
+  const failed = Function(`${source}; return _isBatchSemanticFailure;`)();
+  for (const form of ["fillForm", "safari_fill_form"]) {
+    assert.equal(failed("Filled: #field1\nFilled: #field2", form), false);
+    for (const line of ["Not found: #field2", "Nothing was chosen: this list is disabled", 'Not filled: #amount was given "1200.50" and holds "12"', "Element not found: #card"]) {
+      assert.equal(failed(`Filled: #name\n${line}`, form), true, line);
+    }
+  }
+});
+
+test("no tool has words for having done nothing that a batch does not know", () => {
+  const source = extract(index, "function _isBatchSemanticFailure(", "\nasync function _runExtensionBatchAction");
+  const failed = Function(`${source}; return _isBatchSemanticFailure;`)();
+  const told = [safari, background, contentScript].flatMap((code) =>
+    [...code.matchAll(/(?:\breturn|\bresult:|\|\||\?|:)\s*(["'`])((?:Element (?:is|not)|(?:Tab|Text|Source|Target) not found|No (?:element|focused|code|click)|Nothing was|Not (?:filled|found)|Typed 0|The field took|The text was given|TIMEOUT|Content click)\b[^\n]*)/gi)]
+      .map(([, , words]) => words));
+  assert.ok(told.length > 40, `${told.length} were found`);
+  const passed = told.filter((words) => !failed(words, "safari_click"));
+  assert.deepEqual(passed.filter((words) => !/^Nothing was (?:recorded|deleted: the page's scripts see no cookie)/.test(words)), []);
 });
 
 test("new/list/switch/getReceipt results strip query and hash while preserving the opaque receipt", () => {
@@ -159,7 +217,7 @@ test("receipt resolution rejects forged, cross-origin, stale, and changed-tab-id
       "_persistOwnedTabs",
       "_withReceiptMutationLock",
       "_ensureBrowserSessionEpoch",
-      `${source}; return _resolveReceiptTab;`
+      `${RECEIPT_STATE} ${source}; return _resolveReceiptTab;`
     )(
       receiptByToken,
       tokenByTabId,
@@ -240,7 +298,7 @@ test("receipt rotation is durable before publication and rolls back on persisten
     "_persistOwnedTabs",
     "_withReceiptMutationLock",
     "_ensureBrowserSessionEpoch",
-    `${source}; return _issueTabReceipt;`
+    `${RECEIPT_STATE} ${source}; return _issueTabReceipt;`
   )(
     (url) => new URL(url).origin,
     async (url) => `digest:${url}`,
@@ -293,7 +351,7 @@ test("receipt rotation is globally serialized across failed and successful persi
     "_receiptByToken",
     "_persistOwnedTabs",
     "_ensureBrowserSessionEpoch",
-    `${lockSource}\n${issueSource}; return _issueTabReceipt;`
+    `${RECEIPT_STATE}\n${lockSource}\n${issueSource}; return _issueTabReceipt;`
   )(
     Promise.resolve(),
     (url) => new URL(url).origin,
@@ -339,7 +397,7 @@ test("receipt rotation prevents an older successful write from landing after a n
   const issue = Function(
     "_receiptMutationTail", "_receiptOrigin", "_digestTabUrl", "_mintMcpTabMarker",
     "_tokenByTabId", "_receiptByToken", "_persistOwnedTabs", "_ensureBrowserSessionEpoch",
-    `${lockSource}\n${issueSource}; return _issueTabReceipt;`
+    `${RECEIPT_STATE}\n${lockSource}\n${issueSource}; return _issueTabReceipt;`
   )(
     Promise.resolve(),
     (url) => new URL(url).origin,
@@ -567,12 +625,14 @@ test("a session epoch generation change prevents stale hydration from repopulati
     const _sessionOwnedTabs = new Map();
     const _receiptByToken = new Map();
     const _tokenByTabId = new Map();
+    ${RECEIPT_STATE}
     const _ensureBrowserSessionEpoch = async () => _browserSessionEpoch;
     const _digestTabUrl = async (url) => "digest:" + url;
     const _isValidReceiptRecord = () => true;
     const _resolveHydratedReceiptTab = (tabsById, claimed, record, epoch) =>
       record.browserEpoch === epoch && !claimed.has(record.tabId) ? tabsById.get(record.tabId) : null;
     const _recoverSessionWindowsFromOwnedTabs = () => {};
+    const _sitesAllowed = async () => true;
     ${source}
     return {
       hydrate: _hydrateOwnedTabs,
@@ -630,11 +690,13 @@ test("worker hydration retries after live-tab or durable-storage read failures",
     const _sessionOwnedTabs = new Map();
     const _receiptByToken = new Map();
     const _tokenByTabId = new Map();
+    ${RECEIPT_STATE}
     const _ensureBrowserSessionEpoch = async () => browserEpoch;
     const _digestTabUrl = async (url) => "digest:" + url;
     const _isValidReceiptRecord = () => false;
     const _resolveHydratedReceiptTab = () => null;
     const _recoverSessionWindowsFromOwnedTabs = () => {};
+    const _sitesAllowed = async () => true;
     ${source}
     return { hydrate: _hydrateOwnedTabs, state: () => ({ hydrated: _ownedTabsHydrated, pending: _ownedTabsHydrationPromise }) };
   `)(browser);
@@ -665,8 +727,8 @@ test("worker hydration retries after live-tab or durable-storage read failures",
 test("cold-worker tab events hydrate durable state before mutating or persisting it", () => {
   const removed = extract(
     background,
-    "browser.tabs.onRemoved.addListener((tabId) => {",
-    "\nbrowser.tabs.onUpdated.addListener("
+    "function _onTabRemoved(tabId) {",
+    "\nfunction _onTabUpdated("
   );
   const hydrateAt = removed.indexOf("await _hydrateOwnedTabs()");
   assert.ok(hydrateAt >= 0);
@@ -675,7 +737,7 @@ test("cold-worker tab events hydrate durable state before mutating or persisting
 
   const updated = extract(
     background,
-    "browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {",
+    "function _onTabUpdated(tabId, changeInfo, tab) {",
     "\n// Verify this extension instance"
   );
   assert.ok(updated.indexOf("_hydrateOwnedTabs()") < updated.indexOf("_tokenByTabId.has(tabId)"));
@@ -767,7 +829,7 @@ test("getReceipt is locator-only rotation and never mutates or returns the live 
   assert.ok(!block.includes("url: liveTab.url"));
 
   const handler = extract(background, "async function handleCommand(", "\n// ========== HELPERS ==========");
-  assert.ok(handler.includes('const allowReceiptOriginChange = type === "get_tab_receipt" || type === "close_tab";'));
+  assert.ok(handler.includes('const allowReceiptOriginChange = ["get_tab_receipt", "close_tab", "show_tab", "pointer"].includes(type);'));
   assert.ok(handler.includes("allowOriginChange: allowReceiptOriginChange"));
 
   const batch = extract(index, "async function _runExtensionBatchAction(", "\n// Try the profile-verified extension first");

@@ -56,19 +56,19 @@ function dependencies(source, provided) {
   return out.join("\n");
 }
 
-/** The extension's real "evaluate" command, run against `browser`. */
-function extensionEvaluate(browser) {
+/** The extension's real "evaluate" command, run against `browser`. `budgetMs` is the time a script has, if not the real one. */
+function extensionEvaluate(browser, budgetMs) {
   const start = background.indexOf('    case "evaluate": {');
   const end = background.indexOf("    // --- Screenshot ---", start);
   assert.ok(start >= 0 && end > start, "the evaluate command case should exist");
   const evaluateCase = background.slice(start, end);
-  const provided = ["getActiveTab", "resolveFrameId"];
+  const provided = ["getActiveTab", "resolveFrameId", ...(budgetMs ? ["EVAL_BUDGET_MS", "MAIN_WORLD_INJECT_MS"] : [])];
   const handle = new Function(
     "browser", ...provided,
     `${dependencies(evaluateCase, provided)}
     return async (tabId, targetTab, payload) => { switch ("evaluate") {\n${evaluateCase}\n} };`
-  )(browser, async () => ({ id: 1 }), async () => 0);
-  return (script) => handle(1, { id: 1, url: "https://page.test/compose" }, { script });
+  )(browser, async () => ({ id: 1 }), async () => 0, budgetMs, Math.min(3000, budgetMs));
+  return (script, more) => handle(1, { id: 1, url: "https://page.test/compose" }, { script, ...more });
 }
 
 /**
@@ -83,13 +83,22 @@ function extensionEvaluate(browser) {
  * evalRefused — the page's CSP refuses eval; an inline <script> still runs, as it does through
  *   the Trusted Types policy content.js registers at document_start
  * nonce — the page's script-src is nonce-based: an inline <script> runs only with this nonce
+ * answersLost — the content script gets each message, and Safari loses what it answers (a tab from before an update)
+ *
+ * page.hangs() keeps the page busy until the function it returns is called: what comes for it waits, in the order it came.
+ * page.goesTo(other) shows the other page in the tab: what this one has not answered by then is never answered.
+ * page.opensItself() and page.isWritten() are document.open() and what is written after it: the page keeps its worlds and
+ * loses every listener, and with its first words it gets the content scripts once more (measured in the WebKit of macOS 27.3).
  */
-function fakePage({ injection = "answers", mainBridge = true, evalRefused = false, nonce = "" } = {}) {
+function fakePage({ injection = "answers", mainBridge = true, evalRefused = false, nonce = "", answersLost = false, budgetMs } = {}) {
   const effects = [];
   const bridgeMessages = [];
   const commandListeners = [];
   const messageListeners = [];
   const document = new EventTarget();
+  const listening = [];
+  const listen = document.addEventListener.bind(document);
+  document.addEventListener = (...what) => { listening.push(what); listen(...what); };
 
   const world = (name, globals) => {
     const w = vm.createContext({ Event, EventTarget, MessageChannel, setTimeout, clearTimeout, crypto, console, ...globals });
@@ -153,13 +162,21 @@ function fakePage({ injection = "answers", mainBridge = true, evalRefused = fals
       try { vm.runInContext(String(s.textContent), worlds.MAIN); } catch (e) { if (!(e instanceof SyntaxError)) throw e; }
     },
   };
-  if (mainBridge) vm.runInContext(CONTENT, worlds.MAIN);
-  vm.runInContext(COMMAND_CONTENT, worlds.ISOLATED);
+  const begins = () => {
+    if (mainBridge) vm.runInContext(CONTENT, worlds.MAIN);
+    vm.runInContext(COMMAND_CONTENT, worlds.ISOLATED);
+  };
+  begins();
 
   const injections = [];
+  let next = null; // the page that is in the tab by now, in place of this one
+  const unlessGone = (deliver) => (value) => (next ? new Promise(() => {}) : deliver(value));
+  let idle = null;
+  const inTurn = (work) => (idle ? idle.then(work) : work());
   const browser = {
     scripting: {
-      executeScript({ world: name, func, args = [] }) {
+      executeScript: ({ world: name = "ISOLATED", func, args = [] }) => inTurn(() => {
+        if (next) return next.browser.scripting.executeScript({ world: name, func, args });
         injections.push(name);
         const injection = page.injection;
         if (injection === "never") return new Promise(() => {});
@@ -168,11 +185,12 @@ function fakePage({ injection = "answers", mainBridge = true, evalRefused = fals
           running.catch(() => {});
           return new Promise(() => {});
         }
-        return running.then((result) => [{ result: structuredClone(result) }]);
-      },
+        return running.then(unlessGone((result) => [{ result: structuredClone(result) }]));
+      }),
     },
     tabs: {
-      sendMessage(_tabId, message) {
+      sendMessage: (_tabId, message) => inTurn(() => {
+        if (next) return next.browser.tabs.sendMessage(_tabId, message);
         bridgeMessages.push(message.type);
         return new Promise((resolve, reject) => {
           if (!commandListeners.length) {
@@ -185,19 +203,30 @@ function fakePage({ injection = "answers", mainBridge = true, evalRefused = fals
             const keep = listener(structuredClone(message), {}, (response) => {
               if (answered) return;
               answered = true;
-              resolve(structuredClone(response));
+              if (!answersLost && !next) resolve(structuredClone(response));
             });
             if (keep === true) later = true;
           }
           if (!later && !answered) resolve(undefined);
         });
-      },
+      }),
       query: async () => [{ id: 1 }],
     },
   };
   const page = {
-    effects, injections, bridgeMessages, injection,
-    evaluate: extensionEvaluate(browser),
+    effects, injections, bridgeMessages, injection, browser,
+    evaluate: extensionEvaluate(browser, budgetMs),
+    goesTo(other) { next = other; },
+    opensItself() {
+      for (const [type, listener] of listening.splice(0)) document.removeEventListener(type, listener);
+      messageListeners.length = 0;
+    },
+    isWritten: begins,
+    hangs() {
+      let free;
+      idle = new Promise((resolve) => { free = () => { idle = null; resolve(); }; });
+      return free;
+    },
     // The tab's content scripts are gone, as in a tab that predates the extension.
     dropBridge: () => { commandListeners.length = 0; },
   };
@@ -272,7 +301,7 @@ describe("an evaluate starts its script at most once", { concurrency: true }, ()
     const page = fakePage();
     assert.equal(await page.evaluate('__post("read"); 6 * 7'), "42");
     assert.deepEqual(page.effects, ["MAIN:read"]);
-    assert.deepEqual(page.bridgeMessages, [], "no bridge traffic for a script that answers in time");
+    assert.deepEqual(page.bridgeMessages, ["mcp-content-ping"], "the bridge gets no script that answers in time");
   });
 
   test("a script that throws after its side effect is reported, not started again by another strategy", async () => {
@@ -301,10 +330,117 @@ describe("an evaluate starts its script at most once", { concurrency: true }, ()
   });
 });
 
+// Its caller has been told that nothing ran, and may have sent it again. Such a script used to run as soon as the page
+// came free, also when its tab had been closed by then.
+describe("a script that its page did not come to in time", { concurrency: true }, () => {
+  test("does not begin when the page comes free, and the next one does", async () => {
+    const page = fakePage({ budgetMs: 400 });
+    const free = page.hangs();
+    await assert.rejects(page.evaluate('__post("late"); "ok"'), /has not begun the script \(the page is not answering\)/);
+    free();
+    assert.equal(await page.evaluate('__post("again"); "ok"'), "ok");
+    await sleep(4500); // the content script's own fallback starts a script after 4 s
+    assert.deepEqual(page.effects, ["MAIN:again"]);
+  });
+
+  test("is not begun in the last moment either, when its answer could come too late", async () => {
+    const page = fakePage({ budgetMs: 1000 });
+    setTimeout(page.hangs(), 970);
+    await assert.rejects(page.evaluate('__post("late"); "ok"'), /has not begun the script/);
+    await sleep(100);
+    assert.deepEqual(page.effects, []);
+  });
+
+  test("runs once when the page comes free in time", async () => {
+    const page = fakePage();
+    setTimeout(page.hangs(), 300);
+    assert.equal(await page.evaluate('__post("draft"); "saved"'), "saved");
+    await settle();
+    assert.deepEqual(page.effects, ["MAIN:draft"]);
+  });
+
+  test("a tab whose answers Safari loses is not said to be stuck: its script may be what runs there", async () => {
+    const page = fakePage({ budgetMs: 400, answersLost: true });
+    await assert.rejects(page.evaluate('__post("draft"); new Promise(() => {})'), /may still be running there/);
+    assert.deepEqual(page.effects, ["MAIN:draft"]);
+  });
+});
+
+// A script is gone with its page, and so is its answer. Three seconds later the bridge of the page that was there by then
+// was given the same script, under a claim that only the page of before knew: an order went out twice (23.12.2026).
+describe("a script that led its tab on to another page", { concurrency: true }, () => {
+  const ORDER = '__post("order"); new Promise(() => {})';
+  for (const [which, options] of [["an ordinary page", {}], ["one without content.js in its own world", { mainBridge: false }], ["one that never answers an injection", { injection: "never" }]]) {
+    test(`does not begin there: ${which}`, async () => {
+      // The other page is older than the script, like one that Safari brings back from before.
+      const other = fakePage(options);
+      const page = fakePage();
+      const asked = Date.now();
+      const answer = page.evaluate(ORDER);
+      setTimeout(() => page.goesTo(other), 100);
+      await assert.rejects(answer, /its page has gone/);
+      assert.ok(Date.now() - asked < 10_000, "its caller waited for an answer that nobody has");
+      await sleep(4500); // the content script's own fallback starts a script after 4 s
+      assert.deepEqual([page.effects, other.effects], [["MAIN:order"], []]);
+    });
+  }
+
+  // One that only reads is asked again of the new page as a whole command (extension-no-page.test.mjs).
+  test("one that only reads is not begun by the bridge either", async () => {
+    const other = fakePage();
+    const page = fakePage();
+    const answer = page.evaluate('__post("read"); "the title"', { readOnly: true });
+    page.goesTo(other);
+    await assert.rejects(answer, /its page has gone/);
+    assert.deepEqual([page.effects, other.effects], [["MAIN:read"], []]);
+  });
+
+  test("the page that had a bridge is gone also when nobody is at the bridge now", async () => {
+    const other = fakePage();
+    other.dropBridge();
+    const page = fakePage();
+    const answer = page.evaluate(ORDER);
+    setTimeout(() => page.goesTo(other), 100);
+    await assert.rejects(answer, /its page has gone/);
+    assert.deepEqual([page.effects, other.effects], [["MAIN:order"], []]);
+  });
+
+  test("a page that gets the script first, and nothing before it, runs it as ever", async () => {
+    const other = fakePage({ injection: "never" });
+    const page = fakePage();
+    page.goesTo(other);
+    assert.equal(await page.evaluate('__post("draft"); "saved"'), "saved");
+    assert.deepEqual([page.effects, other.effects], [[], ["MAIN:draft"]]);
+  });
+});
+
+// Such a page has not moved, and the script goes on in it. But its new content script had heard of nothing: after three
+// seconds the caller was told that the page was gone. Before the first new words came, the script was even begun a second
+// time, because the claim had been a listener too (23.12.2026).
+describe("a page that writes itself anew while a script is at work", { concurrency: true }, () => {
+  for (const [when, writtenAfter] of [["at once", 0], ["later than the bridge is asked", 6000]]) {
+    for (const [which, options] of [["an ordinary page", {}], ["one without content.js in its own world", { mainBridge: false }]]) {
+      test(`runs it once and brings its answer: written ${when}, ${which}`, async () => {
+        const page = fakePage(options);
+        const answer = page.evaluate(`(async () => { __post("draft"); await new Promise((r) => setTimeout(r, 9000)); return "saved"; })()`);
+        await sleep(300);
+        page.opensItself();
+        await sleep(writtenAfter);
+        page.isWritten();
+        assert.equal(await answer, "saved");
+        assert.deepEqual(page.effects, ["MAIN:draft"]);
+      });
+    }
+  }
+});
+
 test("safari_eval_file takes a receipt and hands it on, like safari_evaluate", () => {
   const tool = index.slice(index.indexOf('"safari_eval_file"'), index.indexOf("// ========== ELEMENT INFO =========="));
-  assert.match(tool, /receipt: z\.string\(\)\.optional\(\)/);
-  assert.match(tool, /\{ script, \.\.\._explicitReceipt\(args\) \}/);
+  assert.match(tool, /receipt: (?:z\.string\(\)\.optional\(\)|_RECEIPT_PARAM)/);
+  assert.match(tool, /_evaluateScript\(\{ script: safari\.readScriptFile\(path\), \.\.\.args \}\)/);
+  const shared = index.slice(index.indexOf("async function _evaluateScript("), index.indexOf("const _besideTold"));
+  assert.match(shared, /const target = _explicitReceipt\(args\);/);
+  assert.match(shared, /"evaluate",\n\s*\{[^\n]*\.\.\.target \}/, "the receipt goes with the script");
 });
 
 test("AppleScript never re-runs an evaluate the extension may have started", () => {
@@ -312,17 +448,24 @@ test("AppleScript never re-runs an evaluate the extension may have started", () 
   const fallback = index.slice(start, index.indexOf("\nasync function ", start + 1));
   assert.match(
     fallback,
-    /extensionType === "evaluate" && err\?\.dispatched !== false && !\/evaluate did not start\/\.test\(err\.message\)/
+    /extensionType === "evaluate" && !call\.reads && err\?\.dispatched !== false && !\/evaluate did not start\/\.test\(err\.message\)/
   );
+  // `reads` is said by the wait of safari_run_script, whose questions change nothing, and never by an agent's script.
+  assert.match(index, /async function _evaluateScript\(\{ script, frame, \.\.\.args \}, \{ reads = false \} = \{\}\)/);
+  for (const [call] of index.matchAll(/_evaluateReply\(await _evaluateScript\(.*\)\)/g)) assert.doesNotMatch(call, /reads/);
   // A result that merely mentions CSP is the script's own error once it ran; only the
   // extension's own "nothing ran" marker, as the reply's opening words, may send an
   // evaluate on to AppleScript.
-  assert.match(fallback, /hardCspBlock = extensionType === "evaluate" && typeof result === 'string' && result\.startsWith\('Error: CSP blocked all strategies'\)/);
+  assert.match(fallback, /hardCspBlock = extensionType === "evaluate" && _pageRefusedScripts\(result\)/);
   assert.match(fallback, /\} else if \(hardCspBlock\) \{/);
   assert.match(background, /CSP blocked all strategies - the script did not run/);
   // Only a command that never left the queue, or never had an extension to go to, is safe
-  // to run elsewhere.
-  assert.match(index, /new Error\("Extension not connected"\), \{ dispatched: false \}/);
-  assert.match(index, /new Error\(`Extension timeout after \$\{timeoutMs\}ms`\), \{ dispatched: qi < 0 \}/);
-  assert.match(index, /\{ dispatched: !queued\.has\(id\) \}/);
+  // to run elsewhere: every error says which of the two it is.
+  const send = index.slice(index.indexOf("function _sendToExtension("), index.indexOf("const _commandTimeouts"));
+  assert.match(send, /if \(!_extensionConnected\) \{\s*reject\(lineError\(noAnswer\(\{ [^}]*dispatched: false/);
+  const ends = index.slice(index.indexOf("function _loseRunningCommands("), index.indexOf("// ========== WEBSOCKET SERVER"));
+  assert.match(ends, /if \(pending\.startedAt\) _failCommand\(id, _lostError\(pending\)\)/);
+  assert.match(index, /const _lostError = [^;]*lineError\(noAnswer\(\{ [^}]*dispatched: true, gone: true[^;]*\), true\);/);
+  assert.match(send, /const expire = \(\) => \{[\s\S]*?noAnswer\(\{ [^}]*dispatched: true/, "its time is up only once a worker has it");
+  assert.match(ends, /_failCommand\(command\.id, lineError\(\{ final: Boolean\(wait\), \.\.\.noAnswer\(\{[^}]*dispatched: false/, "in line, nothing ran");
 });

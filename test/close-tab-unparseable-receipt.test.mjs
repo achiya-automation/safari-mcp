@@ -32,14 +32,16 @@ import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import "./ask-once.mjs";
+import { RECEIPT_STATE } from "./receipt-state.mjs";
 
 // ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-close-receipt-"));
 process.env.HOME = tmpHome;
-const own = await import("../ownership-state.js");
-const { textResult, errorResult } = await import("../response.js");
-const { redactPath, redactUrlFields, redactRequestList } = await import("../url-redact.js");
-const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../text-window.js");
+const own = await import("../src/ownership-state.js");
+const { textResult, errorResult } = await import("../src/response.js");
+const { redactPath, redactUrlFields, redactRequestList } = await import("../src/url-redact.js");
+const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../src/text-window.js");
 after(() => rmSync(tmpHome, { recursive: true, force: true }));
 beforeEach(() => {
   own._openedTabs.clear();
@@ -69,6 +71,7 @@ const digest = (url) => createHash("sha256").update(String(url || "")).digest("h
 // ---------- the extension, for real, over a fake Safari window ----------
 
 const extensionParts = [
+  "const _pointTo = async () => {};", // the pointer on the page has its own test
   between(background, "function _safeTabUrl(", "\nasync function _listTabsForSession("),
   between(background, "function _isValidReceiptRecord(", "\n// Rebuild the per-session window map"),
   between(background, "function _extractMcpTabMarker(", "\nfunction _withReceiptMutationLock("),
@@ -76,6 +79,10 @@ const extensionParts = [
   between(background, "async function _resolveReceiptTab(", "\nfunction _addOwnedTab("),
   between(background, "function _hasTabReceiptAuthority(", "\n// The browser-run epoch lives"),
   between(background, "const _readOnlyCommands = new Set([", "\n]);") + "\n]);",
+  between(background, "const _NO_PAGE_YET = ", "\nconst _PAGE_COMES_MS"),
+  between(background, "const _NEEDS_NO_PAGE = new Set([", "\n]);") + "\n]);",
+  between(background, "const _hadPage = ", "\n"),
+  between(background, "const _hasPage = ", "\n"),
   between(background, "async function _closeTabForSession(", "\nasync function _switchTabForSession("),
 ].join("\n");
 // handleCommand from resolving its target tab through its write guard, and its close_tab case.
@@ -128,7 +135,8 @@ function makeExtension() {
     "_isTabOwnedBySession", "_addOwnedTab", "_removeOwnedTab", "_hydrateOwnedTabs",
     "_adoptWindowForSession", "_windowForSession", "_windowQuery", "getTargetTab",
     "_getReceiptTargetTab", "_DEFAULT_SESSION",
-    `${extensionParts}
+    `${RECEIPT_STATE}
+    ${extensionParts}
     return {
       _issueTabReceipt,
       async handleCommand(type, payload, pageCommand) {
@@ -229,6 +237,7 @@ function setup(mode) {
     safari: fakeSafari(), SESSION_ID: "daemon", currentSessionId: () => "agent",
     process: { env: mode.profile ? { SAFARI_PROFILE: mode.profile } : {} },
     console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS,
+    _safariSessionHint: { closed: () => false },
     sendToExtension: (type, payload) => extension.send(type, payload),
     _evictOldestTab: async () => null, _evictionReport: () => ({}),
     _trackTab: own._trackTab, _untrackTab: own._untrackTab, _openedTabs: own._openedTabs,

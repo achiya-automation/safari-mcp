@@ -1,18 +1,10 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { createServer } from "node:net";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-
-async function freePort() {
-  const server = createServer();
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const { port } = /** @type {import("node:net").AddressInfo} */ (server.address());
-  server.close();
-  await once(server, "close");
-  return port;
-}
+import { freePort } from "./free-port.mjs";
+import { fakeExtension, fakeMac, serverCopy, startServer, until } from "./server-lab.mjs";
 
 function withTimeout(promise, timeoutMs, message) {
   let timer;
@@ -72,4 +64,54 @@ test("stdio server exits when the client closes stdin", { timeout: 15_000 }, asy
       });
     }
   }
+});
+
+// A log is read by somebody who looks for a fault. The greeting took four lines of it, two of them
+// empty, with a lion, a boast and a request for a star.
+test("once a day the log says in one plain line which version runs", { timeout: 60_000 }, async (t) => {
+  const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const mac = fakeMac(t);
+  const cwd = serverCopy(t, mac);
+  const start = async (SAFARI_MCP_QUIET) => {
+    const server = await startServer(t, mac, { port: await freePort(), cwd, env: { SAFARI_MCP_QUIET } });
+    const { tools } = await server.client.listTools();
+    await server.stop();
+    const greeting = server.stderr().split("\n").slice(0, -1).filter((line) => !line || line.includes(version) || /ready|star:|https:/i.test(line));
+    return { greeting, tools: tools.length };
+  };
+  assert.deepEqual((await start("1")).greeting, [], "SAFARI_MCP_QUIET=1 leaves it out");
+  const { greeting, tools } = await start("0");
+  assert.deepEqual(greeting, [`[Safari MCP] v${version} is ready with ${tools} tools.`]);
+  assert.deepEqual((await start("0")).greeting, [], "once a day");
+});
+
+// Over HTTP, through a second server, from a shell and in a script it is the same: test/line.test.mjs.
+test("a click that waits behind a script does not happen when its client takes it back", { timeout: 60_000 }, async (t) => {
+  const mac = fakeMac(t);
+  const port = await freePort();
+  const server = await startServer(t, mac, { port, cwd: serverCopy(t, mac), env: { SAFARI_MCP_EXTENSION_ONLY: "1" } });
+  const ran = [];
+  let finish = null;
+  const extension = fakeExtension({
+    port, key: mac.secret(".safari-mcp-bridge-token"),
+    run: ({ type, payload }) => {
+      ran.push(`${type} ${payload.selector || ""}`.trim());
+      if (type === "evaluate") return new Promise((resolve) => { finish = () => resolve({ result: "1" }); });
+      return { result: type === "new_tab" ? { tabIndex: 2, url: payload.url, receipt: "r_00000000000000000000000000000001" } : `${type} done` };
+    },
+  });
+  t.after(() => extension.stop());
+  await extension.connect();
+  const { receipt } = await server.ask("safari_new_tab", { url: "https://example.com/" });
+  const esc = new AbortController();
+  const call = (name, input) => server.client.callTool({ name, arguments: { receipt, ...input } }, undefined, { signal: esc.signal }).then(() => "answered", () => "taken back");
+  const calls = [call("safari_evaluate", { script: "1" })];
+  await until("the script to run", () => finish);
+  calls.push(call("safari_click", { selector: "#pay" }), call("safari_click", { selector: "#pay" }));
+  await until("both clicks to wait", async () => /line: 2 waiting/.test((await server.call("safari_doctor")).content[0].text));
+  esc.abort("Esc");
+  assert.deepEqual(await Promise.all(calls), Array(3).fill("taken back"));
+  finish();
+  await server.call("safari_click", { receipt, selector: "#ok" });
+  assert.deepEqual(ran, ["new_tab", "evaluate", "click #ok"]);
 });

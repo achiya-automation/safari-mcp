@@ -18,7 +18,7 @@ import {
   canonicalProfileName,
   readProfileIdentities,
   describeProfileIdentities,
-} from "../worker-ledger.js";
+} from "../src/worker-ledger.js";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");

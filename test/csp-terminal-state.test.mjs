@@ -12,6 +12,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
+import "./no-pause.mjs";
+import { isFinal } from "../src/lane.js";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
@@ -30,7 +32,7 @@ test("the extension still emits the terminal CSP marker the server matches on", 
 
 test("the terminal CSP marker triggers the AppleScript fallback its own text promises", () => {
   const source = fallbackFn();
-  assert.match(source, /hardCspBlock = extensionType === "evaluate" && typeof result === 'string' && result\.startsWith\('Error: CSP blocked all strategies'\)/);
+  assert.match(source, /hardCspBlock = extensionType === "evaluate" && _pageRefusedScripts\(result\)/);
   // It must feed the fallback branch, or the marker becomes the tool's return value again.
   assert.match(source, /\} else if \(hardCspBlock\) \{/);
 });
@@ -68,7 +70,7 @@ const { join } = await import("node:path");
 const { after } = await import("node:test");
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-csp-"));
 process.env.HOME = tmpHome;
-const own = await import("../ownership-state.js");
+const own = await import("../src/ownership-state.js");
 after(() => rmSync(tmpHome, { recursive: true, force: true }));
 
 function between(start, end) {
@@ -90,7 +92,7 @@ const routing = [
 const RECEIPT = "r".repeat(36);
 const MARKER = "Error: CSP blocked all strategies - the script did not run. Falling back to AppleScript.";
 
-/** extensionOrFallback with a bridge that answers `reply`; `appleScript` counts fallback runs. */
+/** extensionOrFallback with a bridge that answers `reply` (an Error is thrown); `appleScript` counts fallback runs. */
 function route({ profile, reply, fallbackValue = "via AppleScript" }) {
   const appleScript = { calls: 0 };
   const safari = new Proxy(
@@ -100,12 +102,12 @@ function route({ profile, reply, fallbackValue = "via AppleScript" }) {
   const deps = {
     safari, SESSION_ID: "daemon", currentSessionId: () => "agent",
     process: { env: profile ? { SAFARI_PROFILE: profile } : {} }, console: { error() {}, warn() {} },
-    sendToExtension: async () => reply,
+    sendToExtension: async () => { if (reply instanceof Error) throw reply; return reply; },
     _trackTab: own._trackTab, _untrackTab: own._untrackTab, _openedTabs: own._openedTabs,
     _ownedTabURLs: own._ownedTabURLs, _addOwnedURL: own._addOwnedURL, _markBlankTabOpened: own._markBlankTabOpened,
     _isURLOwned: own._isURLOwned, _sessionTabs: own._sessionTabs, BLANK_TAB_SENTINEL: own.BLANK_TAB_SENTINEL,
     _preferAppleScript: !!profile, _extensionConnected: true, _profileExtensionVerified: true,
-    _isExtensionHost: false, _commandTimeouts: {},
+    _isExtensionHost: false, _commandTimeouts: {}, isFinal,
   };
   const extensionOrFallback = new Function(...Object.keys(deps), `${routing}\nreturn extensionOrFallback;`)(...Object.values(deps));
   const call = (type) => extensionOrFallback(type, { receipt: RECEIPT, script: "document.body.innerText" }, async () => {
@@ -141,10 +143,50 @@ test("in a named profile, an evaluate the page's CSP refused names the CSP, not 
   await assert.rejects(call("evaluate"), (error) => {
     assert.match(error.message, /Content-Security-Policy refused every way to run a script string/);
     assert.match(error.message, /safari_read_page/);
-    assert.doesNotMatch(error.message, /extension unavailable/);
     return true;
   });
   assert.equal(appleScript.calls, 0, "a profile session must never fall back to AppleScript");
+});
+
+for (const mode of MODES) {
+  test(`${mode.name}: an action the page may still run is not sent again`, async () => {
+    // The page keeps the key in line and runs it when it frees up; AppleScript would add another.
+    for (const outcome of ["the page is not answering", "refusing automatic retry"]) {
+      assert.ok(background.includes(outcome), `the extension should still say "${outcome}"`);
+      for (const type of ["click", "double_click", "right_click", "fill", "press_key", "type_text",
+        "clear_field", "select_option", "replace_editor"]) {
+        const { call, appleScript } = route({ profile: mode.profile, reply: new Error(`execInTab failed: (${outcome})`) });
+        await assert.rejects(call(type), { message: `execInTab failed: (${outcome})` });
+        assert.equal(appleScript.calls, 0, `${type} ran again through AppleScript after "${outcome}"`);
+      }
+    }
+  });
+}
+
+for (const mode of MODES) {
+  test(`${mode.name}: what the person does not allow or has stopped, and a tab without a page, are not tried another way`, async () => {
+    for (const code of ["SITE_ACCESS", "PAUSED_BY_USER", "BLOCKED", "PAGE_NOT_OPENED", "NO_ANSWER_YET", "NO_PAGE"]) {
+      for (const type of ["new_tab", "read_page", "evaluate", "click"]) {
+        const { call, appleScript } = route({ profile: mode.profile, reply: Object.assign(new Error("ask the person"), { code, ran: "no", dispatched: false }) });
+        await assert.rejects(call(type), { code, message: "ask the person" });
+        assert.equal(appleScript.calls, 0, `${type} ran through AppleScript after ${code}`);
+      }
+    }
+  });
+}
+
+test("in a named profile, what the extension answered is passed on, and not called a missing extension", async () => {
+  const { call, appleScript } = route({ profile: "Work", reply: new Error("There is no option \"Red\"") });
+  await assert.rejects(call("select_option"), { message: 'safari_select_option: There is no option "Red"' });
+  assert.equal(appleScript.calls, 0);
+});
+
+test("without SAFARI_PROFILE, a read of a page that is not answering, and an action that failed, still go to AppleScript", async () => {
+  for (const [type, message] of [["read_page", "(the page is not answering)"], ["press_key", "Extension not connected"]]) {
+    const { call, appleScript } = route({ profile: "", reply: new Error(message) });
+    assert.equal(await call(type), "via AppleScript");
+    assert.equal(appleScript.calls, 1);
+  }
 });
 
 test("without SAFARI_PROFILE, the CSP marker still hands the evaluate to AppleScript once", async () => {

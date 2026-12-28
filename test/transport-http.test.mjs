@@ -14,15 +14,18 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { request } from "node:http";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { startTransport, isLoopbackRequest, resolveHttpToken, isAuthorized, MAX_HTTP_BODY_BYTES } from "../transport.js";
+import { startTransport, isLoopbackRequest, resolveHttpToken, isAuthorized, settingPath, MAX_HTTP_BODY_BYTES } from "../src/transport.js";
+import { freePort } from "./free-port.mjs";
 
 function makeStubServer() {
   const server = new McpServer({ name: "safari-mcp-test", version: "0.0.0" });
   server.tool("ping", "returns pong", {}, async () => ({ content: [{ type: "text", text: "pong" }] }));
   return server;
 }
+
+const httpEnv = (port, extra = {}) => ({ SAFARI_MCP_HTTP: "1", SAFARI_MCP_HTTP_PORT: String(port), ...extra });
 
 async function connectClient(port) {
   const client = new Client({ name: "test-client", version: "0.0.0" });
@@ -31,9 +34,10 @@ async function connectClient(port) {
 }
 
 test("http mode: an MCP client lists and calls tools over the shared instance", async () => {
-  const handle = await startTransport(makeStubServer, { SAFARI_MCP_HTTP: "1", SAFARI_MCP_HTTP_PORT: "9319" });
+  const port = await freePort();
+  const handle = await startTransport(makeStubServer, httpEnv(port));
   try {
-    const client = await connectClient(9319);
+    const client = await connectClient(port);
     const { tools } = await client.listTools();
     assert.ok(tools.some((t) => t.name === "ping"), "ping tool should be listed");
     const res = await client.callTool({ name: "ping", arguments: {} });
@@ -45,9 +49,10 @@ test("http mode: an MCP client lists and calls tools over the shared instance", 
 });
 
 test("http mode: two concurrent clients share one instance", async () => {
-  const handle = await startTransport(makeStubServer, { SAFARI_MCP_HTTP: "1", SAFARI_MCP_HTTP_PORT: "9320" });
+  const port = await freePort();
+  const handle = await startTransport(makeStubServer, httpEnv(port));
   try {
-    const [a, b] = await Promise.all([connectClient(9320), connectClient(9320)]);
+    const [a, b] = await Promise.all([connectClient(port), connectClient(port)]);
     const [ra, rb] = await Promise.all([
       a.callTool({ name: "ping", arguments: {} }),
       b.callTool({ name: "ping", arguments: {} }),
@@ -62,13 +67,14 @@ test("http mode: two concurrent clients share one instance", async () => {
 });
 
 test("http mode: an unknown session id returns 404 (client re-inits) — not 400 (client wedges)", async () => {
-  const handle = await startTransport(makeStubServer, { SAFARI_MCP_HTTP: "1", SAFARI_MCP_HTTP_PORT: "9321" });
+  const port = await freePort();
+  const handle = await startTransport(makeStubServer, httpEnv(port));
   try {
     // A request carrying a session id the server never issued (expired, evicted, or the daemon
     // restarted under it). The MCP StreamableHTTP spec requires 404 so the client transparently
     // starts a fresh session. Regression guard: this used to return 400, which wedged every shared
     // Claude Code session permanently on "No valid session" the moment its session dropped.
-    const unknown = await fetch("http://127.0.0.1:9321/mcp", {
+    const unknown = await fetch(`http://127.0.0.1:${port}/mcp`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -80,7 +86,7 @@ test("http mode: an unknown session id returns 404 (client re-inits) — not 400
     assert.equal(unknown.status, 404, "unknown session id must be 404 so the client re-initializes");
 
     // No session id AND not an initialize is a genuinely malformed first request → still 400.
-    const noSession = await fetch("http://127.0.0.1:9321/mcp", {
+    const noSession = await fetch(`http://127.0.0.1:${port}/mcp`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -109,7 +115,8 @@ test("isLoopbackRequest: a loopback Host on our port, and an Origin only when it
 });
 
 test("http mode: a DNS-rebinding request gets 403 before any session exists", async () => {
-  const handle = await startTransport(makeStubServer, { SAFARI_MCP_HTTP: "1", SAFARI_MCP_HTTP_PORT: "9322" });
+  const port = await freePort();
+  const handle = await startTransport(makeStubServer, httpEnv(port));
   try {
     const initialize = JSON.stringify({
       jsonrpc: "2.0",
@@ -123,7 +130,7 @@ test("http mode: a DNS-rebinding request gets 403 before any session exists", as
         const req = request(
           {
             host: "127.0.0.1",
-            port: 9322,
+            port,
             path: "/mcp",
             method: "POST",
             headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...headers },
@@ -137,10 +144,10 @@ test("http mode: a DNS-rebinding request gets 403 before any session exists", as
         req.end(initialize);
       });
     // A page on attacker.example whose DNS now answers 127.0.0.1 sends its own hostname as Host.
-    assert.equal(await post({ Host: "attacker.example:9322" }), 403);
-    assert.equal(await post({ Host: "127.0.0.1:9322", Origin: "http://attacker.example:9322" }), 403);
+    assert.equal(await post({ Host: `attacker.example:${port}` }), 403);
+    assert.equal(await post({ Host: `127.0.0.1:${port}`, Origin: `http://attacker.example:${port}` }), 403);
     // The same initialize addressed to loopback is served: the guard is not a blanket refusal.
-    assert.equal(await post({ Host: "127.0.0.1:9322" }), 200);
+    assert.equal(await post({ Host: `127.0.0.1:${port}` }), 200);
   } finally {
     await handle.close();
   }
@@ -149,14 +156,13 @@ test("http mode: a DNS-rebinding request gets 403 before any session exists", as
 // A session that ends closes its tabs (idea from PR #202 by @fahadjibransheikh): transport.js
 // reports the end once through onSessionClosed, and only a positive SAFARI_MCP_SESSION_IDLE_MIN
 // ends a quiet session.
-const httpEnv = (port, extra = {}) => ({ SAFARI_MCP_HTTP: "1", SAFARI_MCP_HTTP_PORT: String(port), ...extra });
-
 test("http mode: a DELETE reports the session to onSessionClosed exactly once", async () => {
+  const port = await freePort();
   const ended = [];
-  const handle = await startTransport(makeStubServer, httpEnv(9323), { onSessionClosed: (id) => ended.push(id) });
+  const handle = await startTransport(makeStubServer, httpEnv(port), { onSessionClosed: (id) => ended.push(id) });
   try {
     const client = new Client({ name: "test-client", version: "0.0.0" });
-    const transport = new StreamableHTTPClientTransport(new URL("http://127.0.0.1:9323/mcp"));
+    const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`));
     await client.connect(transport);
     const id = transport.sessionId;
     await transport.terminateSession();
@@ -172,13 +178,14 @@ test("http mode: a DELETE reports the session to onSessionClosed exactly once", 
 });
 
 test("http mode: no idle reaper unless SAFARI_MCP_SESSION_IDLE_MIN is positive", async () => {
+  const port = await freePort();
   for (const value of [undefined, "0", "off", "-5"]) {
     const realSetInterval = globalThis.setInterval;
     let intervals = 0;
     globalThis.setInterval = /** @type {any} */ ((fn, ms) => { intervals++; return realSetInterval(fn, ms); });
     let handle;
     try {
-      handle = await startTransport(makeStubServer, httpEnv(9324, value === undefined ? {} : { SAFARI_MCP_SESSION_IDLE_MIN: value }));
+      handle = await startTransport(makeStubServer, httpEnv(port, value === undefined ? {} : { SAFARI_MCP_SESSION_IDLE_MIN: value }));
     } finally {
       globalThis.setInterval = realSetInterval;
     }
@@ -188,22 +195,24 @@ test("http mode: no idle reaper unless SAFARI_MCP_SESSION_IDLE_MIN is positive",
 });
 
 test("http mode: a positive SAFARI_MCP_SESSION_IDLE_MIN ends only the idle session", async () => {
+  const port = await freePort();
   const ended = [];
-  // 0.005 min = 300 ms idle, checked every 150 ms.
-  const handle = await startTransport(makeStubServer, httpEnv(9325, { SAFARI_MCP_SESSION_IDLE_MIN: "0.005" }), {
+  // 0.05 min = 3 s idle, checked every 1.5 s. With a fifth of that, a loaded machine ended a session between the two
+  // requests of its own connect(), or the busy one between two of its calls.
+  const handle = await startTransport(makeStubServer, httpEnv(port, { SAFARI_MCP_SESSION_IDLE_MIN: "0.05" }), {
     onSessionClosed: (id) => ended.push(id),
   });
   try {
     const open = async () => {
       const client = new Client({ name: "test-client", version: "0.0.0" });
-      const transport = new StreamableHTTPClientTransport(new URL("http://127.0.0.1:9325/mcp"));
+      const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`));
       await client.connect(transport);
       return { client, transport };
     };
     const idle = await open();
     const busy = await open();
-    const until = Date.now() + 900;
-    while (Date.now() < until) {
+    const until = Date.now() + 15000;
+    while (!ended.length && Date.now() < until) {
       await busy.client.callTool({ name: "ping", arguments: {} });
       await new Promise((r) => setTimeout(r, 50));
     }
@@ -213,6 +222,53 @@ test("http mode: a positive SAFARI_MCP_SESSION_IDLE_MIN ends only the idle sessi
   } finally {
     await handle.close();
   }
+});
+
+// Most clients only hang up, and what the server kept of them it kept for as long as it ran.
+test("http mode: a client that hung up a week ago is forgotten, and one that is only quiet is not", async (t) => {
+  const port = await freePort();
+  const ended = [];
+  const handle = await startTransport(makeStubServer, httpEnv(port), { onSessionClosed: (id) => ended.push(id) });
+  const realNow = Date.now;
+  t.after(() => { Date.now = realNow; return handle.close(); });
+  const open = async () => {
+    const client = new Client({ name: "test-client", version: "0.0.0" });
+    let listening = () => {};
+    const listens = new Promise((resolve) => { listening = () => resolve(undefined); });
+    const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+      fetch: async (url, init) => {
+        const reply = await fetch(url, init);
+        if (init?.method === "GET") listening();
+        return reply;
+      },
+    });
+    await client.connect(transport);
+    await listens; // its event stream is open, as that of every client that lives
+    return { client, id: transport.sessionId };
+  };
+  const status = async (id) => (await fetch(`http://127.0.0.1:${port}/mcp`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "Mcp-Session-Id": id },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+  })).status;
+  /** It is so many days later, and another agent comes and goes. */
+  const day = async (n) => {
+    Date.now = () => realNow() + n * 24 * 60 * 60_000;
+    await (await open()).client.close();
+  };
+
+  const gone = await open();
+  const quiet = await open();
+  await gone.client.close();
+  await day(6);
+  assert.equal(await status(gone.id), 200, "six days are no reason to forget anybody");
+  // The server may hear only now that the client hung up, so the days go on until it has.
+  let now = 6;
+  do await day(now += 8); while (await status(gone.id) !== 404 && now < 200);
+  assert.ok(now < 200, "what a client left behind goes");
+  assert.equal((await quiet.client.callTool({ name: "ping", arguments: {} })).content[0].text, "pong", "a client that only waits is still known");
+  assert.deepEqual(ended, [], "no tab is closed for it");
+  await quiet.client.close();
 });
 
 // Tokens long enough for resolveHttpToken (32+ characters).
@@ -237,6 +293,15 @@ test("resolveHttpToken: unset means no auth, and a token file wins over the vari
   }
 });
 
+test("the file of a setting may lie in the home folder, written with ~/", () => {
+  assert.equal(settingPath("~/.config/token"), join(homedir(), ".config/token"));
+  for (const path of ["/etc/token", "token", "~other/token", "/a/~/token", ""]) assert.equal(settingPath(path), path);
+  assert.equal(settingPath(undefined), "");
+  const missing = `~/.safari-mcp-test-${process.pid}/token`;
+  assert.throws(() => resolveHttpToken({ SAFARI_MCP_HTTP_TOKEN_FILE: missing }),
+    (error) => /** @type {any} */ (error).path === join(homedir(), missing.slice(2)));
+});
+
 test("resolveHttpToken refuses a token other accounts can read, and one short enough to guess", () => {
   assert.throws(() => resolveHttpToken({ SAFARI_MCP_HTTP_TOKEN: "s3cret" }), /at least 32/);
   const dir = mkdtempSync(join(tmpdir(), "safari-mcp-token-"));
@@ -253,9 +318,10 @@ test("resolveHttpToken refuses a token other accounts can read, and one short en
 });
 
 test("http mode: a request body over the cap gets 413 and is not buffered", async () => {
-  const handle = await startTransport(makeStubServer, httpEnv(9328));
+  const port = await freePort();
+  const handle = await startTransport(makeStubServer, httpEnv(port));
   try {
-    const res = await fetch("http://127.0.0.1:9328/mcp", {
+    const res = await fetch(`http://127.0.0.1:${port}/mcp`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
       body: "x".repeat(MAX_HTTP_BODY_BYTES + 1),
@@ -277,10 +343,11 @@ test("isAuthorized: only a Bearer header that carries the exact token", () => {
 });
 
 test("http mode: with a token set, a request without it gets 401 and an MCP client with it works", async () => {
-  const handle = await startTransport(makeStubServer, httpEnv(9326, { SAFARI_MCP_HTTP_TOKEN: TOKEN }));
+  const port = await freePort();
+  const handle = await startTransport(makeStubServer, httpEnv(port, { SAFARI_MCP_HTTP_TOKEN: TOKEN }));
   try {
     const initialize = (headers) =>
-      fetch("http://127.0.0.1:9326/mcp", {
+      fetch(`http://127.0.0.1:${port}/mcp`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...headers },
         body: JSON.stringify({
@@ -298,7 +365,7 @@ test("http mode: with a token set, a request without it gets 401 and an MCP clie
 
     const client = new Client({ name: "test-client", version: "0.0.0" });
     await client.connect(
-      new StreamableHTTPClientTransport(new URL("http://127.0.0.1:9326/mcp"), {
+      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
         requestInit: { headers: { Authorization: `Bearer ${TOKEN}` } },
       })
     );
@@ -311,10 +378,11 @@ test("http mode: with a token set, a request without it gets 401 and an MCP clie
 });
 
 test("http mode: an unusable token file stops the daemon before it listens", async () => {
+  const port = await freePort();
   await assert.rejects(
-    startTransport(makeStubServer, httpEnv(9327, { SAFARI_MCP_HTTP_TOKEN_FILE: join(tmpdir(), "safari-mcp-no-such-token") })),
+    startTransport(makeStubServer, httpEnv(port, { SAFARI_MCP_HTTP_TOKEN_FILE: join(tmpdir(), "safari-mcp-no-such-token") })),
     /ENOENT/
   );
   // Nothing is left listening on the port.
-  await assert.rejects(fetch("http://127.0.0.1:9327/mcp", { method: "POST" }));
+  await assert.rejects(fetch(`http://127.0.0.1:${port}/mcp`, { method: "POST" }));
 });

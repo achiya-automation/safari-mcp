@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { JSDOM } from "jsdom";
+import "./ask-once.mjs";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
@@ -336,7 +337,7 @@ test("worker keeps the captured URL internal and never retries the click", () =>
     "\nfunction _isFrameMiss("
   );
 
-  assert.match(command, /_openPopupTabForSession\(sessionId, targetTab, captured\.popupUrl\)/);
+  assert.match(command, /_openPopupTabForSession\(sessionId, targetTab, captured\.popupUrl, payload\._turn\)/);
   assert.doesNotMatch(command, /return captured/);
   assert.doesNotMatch(command, /console\./);
   assert.equal((capture.match(/\.dispatchEvent\(event\)/g) || []).length, 1);

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Behavioral tests for mcpClick's event dispatch, run under jsdom against the SHIPPED
- * mcp-helpers.js (no copy, no drift).
+ * extension/hand.js and mcp-helpers.js (no copy, no drift).
  *
  * These pin down two regressions that silently turned a click into a navigation on
  * Meta Business Suite (rel="dialog" links) and on SPA routers generally:
@@ -29,12 +29,13 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
-const HELPERS = readFileSync(
-  join(dirname(fileURLToPath(import.meta.url)), "..", "mcp-helpers.js"),
-  "utf8"
-);
+// As safari.js puts them into a page: the hand first, which says where a press leaves the focus.
+const HELPERS = ["extension/hand.js", "src/mcp-helpers.js"]
+  .map((file) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", file), "utf8")).join("");
 
 const START_URL = "http://localhost/start";
+// A page follows a clicked link in a task of its own, after the click has returned.
+const followed = () => new Promise((resolve) => setTimeout(resolve, 5));
 
 function domWithHelpers(html) {
   // jsdom reports a blocked navigation as a jsdomError; that is our "did it navigate?" probe.
@@ -90,7 +91,7 @@ test("CLICK: event is dispatched from the leaf — event.target is the inner nod
   assert.equal(seenCurrentTarget, link, "event.currentTarget must still be the <a>");
 });
 
-test("CLICK: preventDefault suppresses the forced navigation (dialog/SPA route survives)", () => {
+test("CLICK: preventDefault suppresses the forced navigation (dialog/SPA route survives)", async () => {
   const { window, navAttempts } = domWithHelpers(
     `<a href="/target" id="link"><div data-leaf>Open dialog</div></a>`
   );
@@ -100,6 +101,7 @@ test("CLICK: preventDefault suppresses the forced navigation (dialog/SPA route s
   link.addEventListener("click", (e) => e.preventDefault());
 
   window.mcpClick(link);
+  await followed();
 
   assert.deepEqual(
     navAttempts,
@@ -108,7 +110,7 @@ test("CLICK: preventDefault suppresses the forced navigation (dialog/SPA route s
   );
 });
 
-test("CLICK: an unclaimed anchor still navigates (the fix must not break plain links)", () => {
+test("CLICK: an unclaimed anchor still navigates, once (the fix must not break plain links)", async () => {
   const { window, navAttempts } = domWithHelpers(
     `<a href="/target" id="link"><div data-leaf>Plain link</div></a>`
   );
@@ -116,11 +118,27 @@ test("CLICK: an unclaimed anchor still navigates (the fix must not break plain l
   // No handler at all — nobody claims the click, so the anchor must still be followed.
 
   window.mcpClick(link);
+  await followed();
 
-  assert.ok(
-    navAttempts.length > 0,
-    "an unclaimed anchor must still navigate — the guard must not swallow ordinary links"
-  );
+  // The browser follows it by itself. Sent to its address as well, the tab asked the site twice, and a link that
+  // works once (to sign in, to confirm an address) was used up by the first of the two.
+  assert.equal(navAttempts.length, 1, "an unclaimed anchor must still navigate, and only once");
+});
+
+test("CLICK: a link that opens another tab is followed in this one, whatever its address looks like", async () => {
+  // A browser opens no tab for a press that no person has made.
+  for (const [attributes, times] of [[`target="_blank"`, 1], [`target="docs"`, 1], [`target="_self"`, 1], [`target="_blank" href="javascript:void 0"`, 0]]) {
+    const { window, navAttempts } = domWithHelpers(`<a ${attributes} href="/target" id="link"><div data-leaf>Docs</div></a>`);
+    window.mcpClick(window.document.getElementById("link"));
+    // What was sent there at once. The page's own way is a task behind.
+    assert.equal(navAttempts.length, attributes.includes("_self") ? 0 : times, attributes);
+  }
+  // The link of a drawing keeps an object where another one has its address.
+  const { window } = domWithHelpers(`<svg><a id="link"><text data-leaf>Map</text></a></svg>`);
+  const link = window.document.getElementById("link");
+  Object.defineProperty(link, "href", { value: { baseVal: "/map" } });
+  link.setAttribute("href", "/map");
+  assert.equal(window.mcpClick(link), true);
 });
 
 // A checkbox whose label wraps a link (a consent line with a policy link): the label's

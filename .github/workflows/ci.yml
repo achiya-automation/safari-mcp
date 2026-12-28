@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # שינוי התנהגותי בקוד המקור חייב רשומת CHANGELOG — אחרת התיקון נשלח בלי שאף אחד יראה אותו
+  # A change in what the source does needs a CHANGELOG entry. Without one it ships and nobody sees it.
   changelog:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -30,7 +30,7 @@ jobs:
             echo "skip-changelog label present — skipping"; exit 0
           fi
           changed=$(git diff --name-only "$BASE" "$HEAD")
-          src=$(echo "$changed" | grep -E '^(index|safari|mcp-helpers|transport)\.js$' || true)
+          src=$(echo "$changed" | grep -E '^(index|safari|src/mcp-helpers|src/transport)\.js$' || true)
           if [[ -z "$src" ]]; then
             echo "no source change — skipping"; exit 0
           fi
@@ -47,6 +47,9 @@ jobs:
     strategy:
       # One transient npm 503 on 09-04 cancelled the two sibling jobs that would have passed
       fail-fast: false
+      # GitHub gives a free account five Macs at once. Several pull requests on one day asked for fifteen, and the jobs
+      # that got none were cancelled, which turned runs red in which nothing had failed (no-machine.yml starts those again).
+      max-parallel: 1
       matrix:
         node-version: [20, 22, 24]
 
@@ -76,7 +79,7 @@ jobs:
         run: |
           node --check index.js
           node --check safari.js
-          node --check mcp-helpers.js
+          node --check src/mcp-helpers.js
 
       # Gates on `no-undef` ONLY — the full lint run has a style backlog that predates
       # linting. This narrow gate exists because v2.16.2 shipped a module-scope reference
@@ -95,3 +98,37 @@ jobs:
           '
 
       - run: npm test
+
+  # The Mac app is built here and not on a developer's Mac: a build registers its extension with macOS, and
+  # Safari may then switch to that copy. It is not signed, so this shows that the project builds and opens,
+  # and nothing about what macOS allows a signed app.
+  app:
+    runs-on: macos-26
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build the app
+        run: |
+          xcodebuild build -quiet \
+            -project "xcode/Safari MCP/Safari MCP.xcodeproj" -scheme "Safari MCP (macOS)" -configuration Release \
+            -destination "generic/platform=macOS" -derivedDataPath "$RUNNER_TEMP/build" \
+            CODE_SIGNING_ALLOWED=NO SAFARI_MCP_EMBED_BRIDGE_TOKEN=NO
+
+      - name: Look through what was built
+        run: node scripts/check-app.mjs "$RUNNER_TEMP/build/Build/Products/Release/Safari MCP.app" --unsigned
+
+      # A picture for whoever reviews the change. A runner whose screen cannot be used is no reason to fail.
+      - name: Open the app and take a picture of it
+        continue-on-error: true
+        run: |
+          open "$RUNNER_TEMP/build/Build/Products/Release/Safari MCP.app"
+          sleep 8
+          pgrep -x "Safari MCP"
+          screencapture -x "$RUNNER_TEMP/app.png"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app
+          path: ${{ runner.temp }}/app.png
+          if-no-files-found: ignore

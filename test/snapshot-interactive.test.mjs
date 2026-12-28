@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { interactiveOnly } from "../snapshot-diff.js";
+import { interactiveOnly } from "../src/snapshot-diff.js";
 
 const EXTENSION_SNAPSHOT = [
   `<body><a ref="3_3" href="/wiki/Page#content">Jump to content</a><header role="banner"><h2>Navigation menu</h2><button ref="3_12" aria-label="Toggle navigation"></button>`,
@@ -62,6 +62,30 @@ test("the AppleScript fallback's lines: controls and headings stay, text lines g
   assert.match(out, /ref=4_4 link "Forgot password\?"/);
   assert.match(out, /ref=4_6 button "Continue"/);
   assert.doesNotMatch(out, /Welcome back|img "logo"/);
+});
+
+test("buttons that every row has are listed under the words of their row", () => {
+  const rows = (names) => names.map((name, i) => `<li>${name} <button ref="1_${2 * i + 1}">Edit</button><button ref="1_${2 * i + 2}">Delete</button></li>`).join("");
+  const out = interactiveOnly(`<main><button ref="1_9">Add a person</button><ul>${rows(["Alice", "Bob"])}</ul></main>`);
+  assert.equal(out.split("\n").slice(1).join("\n"), [
+    '<button ref="1_9">Add a person', "# Alice", '<button ref="1_1">Edit', '<button ref="1_2">Delete', "# Bob", '<button ref="1_3">Edit', '<button ref="1_4">Delete',
+  ].join("\n"));
+  // A row whose own link says whose it is needs no words, and a heading behind its button goes in front of it.
+  const named = (name, ref) => `<li><a ref="1_${ref}" href="/${name}">${name}</a> since May <button ref="1_${ref + 1}">Delete</button></li>`;
+  assert.doesNotMatch(interactiveOnly(`<ul>${named("Alice", 1)}${named("Bob", 3)}</ul>`), /\n# /);
+  const cards = ["Alice", "Bob"].map((name, i) => `<button ref="1_${i + 1}">Play</button><h3>${name}</h3>`).join("\n");
+  assert.match(interactiveOnly(cards), /\n# Alice\n<button ref="1_1">Play\n# Bob\n<button ref="1_2">Play$/);
+});
+
+test("a short page with several headings keeps each control under its own", () => {
+  // Settings, as many apps have them: the switches have no name but the heading above them.
+  const part = (heading, control) => `<section><h3>${heading}</h3>${control}</section>`;
+  const page = `<body><h1>Settings</h1>${part("Email", '<p>News.</p><input ref="1_1" type="checkbox" checked/>')}${part("SMS", '<p>News.</p><input ref="1_2" type="checkbox"/>')}${part("Account", '<button ref="1_3">Delete</button>')}</body>`;
+  assert.equal(interactiveOnly(page).split("\n").slice(1).join("\n"),
+    '# Settings\n# Email\n<input ref="1_1" type="checkbox" checked>\n# SMS\n<input ref="1_2" type="checkbox">\n# Account\n<button ref="1_3">Delete');
+  // A card with a brand and a name: the heart in front of both is still its own.
+  const card = (n, brand, name) => `<li><button ref="1_${n}">♥</button><h3>${brand}</h3><h4>${name}</h4><button ref="1_${n + 1}">Buy</button></li>`;
+  assert.match(interactiveOnly(`<ul>${card(1, "Acme", "Hat")}${card(3, "Bolt", "Shoes")}</ul>`), /# Bolt\n<button ref="1_3">♥\n# Shoes\n<button ref="1_4">Buy$/);
 });
 
 test("a part of the page with nothing to act on says so", () => {

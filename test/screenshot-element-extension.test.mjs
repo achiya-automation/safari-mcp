@@ -16,7 +16,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { imageResult } from "../response.js";
+import { imageResult } from "../src/response.js";
+import "./ask-once.mjs";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
@@ -129,25 +130,33 @@ async function screenshotElement(selector, page, { decode = null, timers = { set
     },
   };
 
-  const withTabSelected = new Function(
-    "browser", "_profileWindowId",
-    `"use strict"; return (${topLevelFunction("async function _withTabSelected(")});`
-  )(browser, null);
-  const withDeadline = new Function(
+  const deadlineOn = (clock) => new Function(
     "MAIN_WORLD_INJECT_MS", "setTimeout", "clearTimeout",
     `"use strict"; return (${topLevelFunction("function _withInjectionDeadline(")});`
-  )(3000, timers.setTimeout, timers.clearTimeout);
+  )(3000, clock.setTimeout, clock.clearTimeout);
+  const { withTabSelected, captureTab } = new Function(
+    "browser", "_profileWindowId", "_withInjectionDeadline",
+    `"use strict";
+    ${sourceBetween(background, "const _CAPTURE_MS =", "\nfunction _captureTab(")}
+    ${topLevelFunction("function _makeLock(")}
+    const _withView = _makeLock();
+    const _withoutPointer = (_tabId, capture) => capture();
+    ${topLevelFunction("function _captureTab(")}
+    ${topLevelFunction("function _withTabSelected(")}
+    ${topLevelFunction("async function _selectAndCapture(")}
+    return { withTabSelected: _withTabSelected, captureTab: _captureTab };`
+  )(browser, null, deadlineOn({ setTimeout, clearTimeout }));
   const cropCapture = new Function(
     "createImageBitmap", "document", "_withInjectionDeadline",
     `"use strict"; return (${topLevelFunction("async function _cropCapture(")});`
-  )(createImageBitmap, document, withDeadline);
+  )(createImageBitmap, document, deadlineOn(timers));
   const caseBody = sourceBetween(handleCommand, 'case "screenshot_element":', "\n    case ");
   const run = new Function(
-    "browser", "execInTab", "_withTabSelected", "_cropCapture", "tabId", "payload",
+    "browser", "execInTab", "_withTabSelected", "_captureTab", "_cropCapture", "tabId", "payload",
     // The newline keeps a trailing `//` comment in the extracted body from eating the braces.
     `"use strict"; return (async () => { switch ("screenshot_element") { ${caseBody}\n} })();`
   );
-  const result = await run(browser, execInTab, withTabSelected, cropCapture, 42, { selector });
+  const result = await run(browser, execInTab, withTabSelected, captureTab, cropCapture, 42, { selector });
   return { result, events };
 }
 
@@ -209,5 +218,6 @@ test("the tool labels image data by its own bytes and raises anything else as an
   // A miss sent as image bytes fails to decode on the client and its reason is lost.
   assert.throws(() => imageResult("Element not found: #missing"), { message: "Element not found: #missing" });
   const tool = sourceBetween(index, '"safari_screenshot_element"', "// ========== SCROLL ==========");
-  assert.match(tool, /return imageResult\(/, "the element tool must answer through the checked envelope");
+  assert.match(tool, /return _pictureResult\(/, "the element tool must answer through the checked envelope");
+  assert.match(sourceBetween(index, "function _pictureResult(", "\n}\n"), /imageResult\(base64\)/);
 });

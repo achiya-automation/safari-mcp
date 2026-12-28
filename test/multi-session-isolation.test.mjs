@@ -18,10 +18,11 @@
 import assert from "node:assert";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
+import "./ask-once.mjs";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
-const ownership = readFileSync(new URL("../ownership-state.js", import.meta.url), "utf8");
+const ownership = readFileSync(new URL("../src/ownership-state.js", import.meta.url), "utf8");
 
 test("a session with its own tabs never falls through to the active tab", () => {
   const fn = background.slice(
@@ -145,19 +146,17 @@ test("falling back to the shared window keeps first-command behaviour", () => {
 });
 
 test("new_tab survives a profile that already has several windows", () => {
-  // new_tab CREATES its target, so failing to resolve an existing one must not stop it.
-  // With several windows open, resolution legitimately throws "a same-URL tab exists in
-  // another window" — which made new_tab, the very command that recovers from that
-  // state, impossible to run.
+  // new_tab CREATES its target, so it looks for no existing one. With several windows open that
+  // search legitimately failed ("a same-URL tab exists in another window"), which made new_tab,
+  // the very command that recovers from that state, impossible to run.
   const fn = background.slice(
     background.indexOf("async function handleCommand("),
     background.indexOf("TAB OWNERSHIP GUARD")
   );
-  assert.ok(/catch \(resolveErr\)/.test(fn), "resolution failure must be catchable");
-  assert.ok(
-    /if \(type !== "new_tab"\) throw resolveErr/.test(fn),
-    "only new_tab may proceed past a resolution failure — everything else must still throw"
-  );
+  const own = fn.indexOf('if (type === "new_tab") {');
+  const search = fn.indexOf("await getTargetTab(null, sessionId)");
+  assert.ok(own > 0 && own < search, "new_tab must not wait for a search that can fail");
+  assert.ok(!fn.includes("catch ("), "a search that fails must stop every other command");
 });
 
 test("the cross-profile guard checks the session's window, not the shared one", () => {
@@ -210,6 +209,7 @@ test("worker restart recovers each session's own window from live owned tabs", (
     ]);
     const windows = new Map();
     const tabs = new Map();
+    const _sessionTabCache = tabs;
     function _adoptWindowForSession(sessionId, windowId) {
       windows.set(sessionId || _DEFAULT_SESSION, windowId);
     }
@@ -317,6 +317,7 @@ test("tab management stays inside each session's window, including last-tab prot
       },
     },
     storage: { local: { set: async () => {} } },
+    runtime: { getURL: (path) => `safari-web-extension://test/${path}` },
   };
 
   const api = Function(
@@ -333,6 +334,7 @@ test("tab management stays inside each session's window, including last-tab prot
     "_issueTabReceipt",
     "_isTabOwnedBySession",
     "_removeOwnedTab",
+    "_whatANewTabShows",
     `${helpers}
      return {
        list: _listTabsForSession,
@@ -358,6 +360,7 @@ test("tab management stays inside each session's window, including last-tab prot
     async (tab) => `Receipt_${String(tab.id).padEnd(24, "0")}`,
     (sessionId, tabId) => owned.get(sessionId)?.has(tabId) || false,
     async (sessionId, tabId) => owned.get(sessionId)?.delete(tabId),
+    async () => "",
   );
 
   assert.deepEqual((await api.list("session-a")).map((tab) => tab.title), ["A one", "A two"]);
@@ -378,7 +381,7 @@ test("tab management stays inside each session's window, including last-tab prot
     /^Last remaining tab blanked/
   );
   assert.deepEqual(removed, [12], "session B's last tab must be blanked, never removed");
-  assert.ok(updated.some(({ tabId, patch }) => tabId === 21 && patch.url === "about:blank"));
+  assert.ok(updated.some(({ tabId, patch }) => tabId === 21 && patch.url === "safari-web-extension://test/popup/home.html"));
 
   const rawSignedUrl = "https://b.test/new?X-Amz-Signature=ab%2fCD%2Bef&dup=1&dup=2#/route?next=%2F";
   const opened = await api.open("session-b", { url: rawSignedUrl });
@@ -431,8 +434,11 @@ test("native input never takes the user's focus", () => {
   // which reaches a background window: none of that may come back.
   const safari = readFileSync(new URL("../safari.js", import.meta.url), "utf8");
   const between = (a, b) => safari.slice(safari.indexOf(a), safari.indexOf(b, safari.indexOf(a)));
-  const pinned = between("async function _withPinnedTabFronted", "let _pinnedWindowOverride");
-  assert.ok(!/_helperActivateApp|set index to 1|restoreFocusIfStolen/.test(pinned), "a pinned click must not raise or activate Safari");
+  const fronted = between("async function _withTargetTabFronted(", "// Atomic tab-identity guard");
+  const shown = readFileSync(new URL("../src/native-window.js", import.meta.url), "utf8").replace(/^\s*\/\/.*$/gm, "");
+  for (const showing of [fronted, shown]) {
+    assert.ok(showing.length > 1000 && !/_helperActivateApp|to activate|set index|restoreFocusIfStolen/.test(showing), "showing the tab must not raise or activate Safari");
+  }
   const click = between("async function _nativeClickImpl(", "// ========== NATIVE HOVER");
   assert.ok(/_helperAxDom\(target\.id, "press"\)/.test(click), "the click is an accessibility press");
   assert.ok(!/_helperNativeClick\(/.test(click), "and never a CGEvent click");
@@ -441,8 +447,8 @@ test("native input never takes the user's focus", () => {
   const monaco = between("mpParsed.hasTextarea", "Monaco(native-paste)");
   assert.ok(!/_helperActivateApp|, 0\);/.test(monaco), "the Monaco paste must not activate Safari or use the global tap");
   const keys = between("function _helperNativeKeyboard(", "async function _helperNativeKeyboardRaw(");
-  assert.ok(/id of front window/.test(keys) && /throw new Error/.test(keys),
-    "a keystroke goes to Safari's front window, so it is refused when that is not ours");
+  assert.ok(/_assertSessionTabInFront\(windowId\)/.test(keys),
+    "a keystroke goes to Safari's front window, so it is refused when that is not ours (native-input-window-proof.test.mjs)");
   const helper = readFileSync(new URL("../safari-helper.swift", import.meta.url), "utf8");
   assert.ok(!/frontTabByUrl|realClickAtPoint|axPressInWindow/.test(helper), "the helper's focus-taking click paths stay deleted");
 });
@@ -457,7 +463,7 @@ test("native input finds the session's tab in any window of the profile", () => 
   assert.ok(/\(elsewhere \|\| _otherProfileWindows\)\(\)/.test(resolve), "a missed scan falls back to the profile's other windows");
   const fronted = between("async function _withTargetTabFronted(", "// Atomic tab-identity guard");
   assert.ok(/const winRef = win \|\| getTargetWindowRef\(\)/.test(fronted), "the tab is selected in the window it was found in");
-  assert.ok(/_pinnedWindowOverride = \{ winRef/.test(fronted), "and geometry/keyboard measure that window");
+  assert.ok(/win \? \{ winRef, winId/.test(fronted), "and geometry/keyboard measure that window");
   const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
   for (const op of ["native_click", "native_hover", "native_keyboard", "native_type"]) {
     assert.ok(index.includes(`_assertTabOwnership("${op}", _explicitReceipt(args));`), `${op} takes a receipt`);

@@ -26,11 +26,9 @@ function keepaliveSource() {
 }
 
 test("Safari uses a wakeable nonpersistent background page", () => {
-  assert.deepEqual(manifest.background, {
-    scripts: ["background.js"],
-    persistent: false,
-  });
-  assert.equal(Object.hasOwn(manifest.background, "service_worker"), false);
+  assert.deepEqual(Object.keys(manifest.background).sort(), ["persistent", "scripts"]);
+  assert.equal(manifest.background.persistent, false);
+  assert.equal(manifest.background.scripts.at(-1), "background.js", "the scripts it uses are loaded before it");
 });
 
 function createContentHarness({
@@ -41,6 +39,7 @@ function createContentHarness({
   runtimeMessageMode = "resolve",
   wakeToken = "",
   bridgeUrl = "",
+  wake = "legacy", // only a server from before the bell needs a page for this
 } = {}) {
   let now = 1_000_000;
   let timerId = 0;
@@ -56,6 +55,7 @@ function createContentHarness({
   let resolveDeferredGet = null;
   const store = {
     mcpEnabled: enabled,
+    mcpWake: wake,
     ...(lease ? { mcpContentKeepaliveLeaseV1: lease } : {}),
     ...(wakeToken ? { mcpContentWakeTokenV1: wakeToken } : {}),
     ...(bridgeUrl ? { mcpBridgeUrl: bridgeUrl } : {}),
@@ -81,7 +81,7 @@ function createContentHarness({
     const result = Object.fromEntries(
       requested.filter((key) => Object.hasOwn(store, key)).map((key) => [key, store[key]])
     );
-    if (deferFirstGet && !deferredGetUsed) {
+    if (deferFirstGet && !deferredGetUsed && Array.isArray(keys)) {
       deferredGetUsed = true;
       return new Promise((resolve) => {
         resolveDeferredGet = () => resolve(result);
@@ -301,6 +301,32 @@ test("a stale startup read cannot overwrite a newer OFF event", async () => {
   assert.equal(harness.timers.size, 0);
 });
 
+test("with a server that calls, a page stores nothing, listens to nothing and sends nothing", async () => {
+  for (const wake of ["bell", "tab", ""]) { // "": no server has taken this profile yet
+    const harness = createContentHarness({ visibility: "visible", wake, wakeToken: "b".repeat(64), bridgeUrl: "http://127.0.0.1:9224" });
+    vm.runInContext(keepaliveSource(), harness.context);
+    await harness.flush();
+    assert.equal(harness.timers.size + harness.storageListeners.size + harness.documentListeners.size, 0, wake);
+    assert.equal(harness.ports.length + harness.runtimeMessages.length + harness.wakeRequests.length, 0, wake);
+    assert.equal(harness.store.mcpContentKeepaliveLeaseV1, undefined);
+  }
+});
+
+test("the elected page stops when the server is replaced by one that calls", async () => {
+  const harness = createContentHarness({ visibility: "visible" });
+  vm.runInContext(keepaliveSource(), harness.context);
+  await harness.flush();
+  harness.runNextTimer();
+  await harness.flush();
+  harness.runNextTimer();
+  await harness.flush();
+  assert.equal(harness.ports.length, 1);
+  assert.ok(harness.timers.size > 0);
+  await harness.context.browser.storage.local.set({ mcpWake: "bell" });
+  await harness.flush();
+  assert.equal(harness.timers.size + harness.storageListeners.size + harness.documentListeners.size, 0);
+});
+
 test("same-context reinjection replaces keepalive state instead of duplicating it", async () => {
   const harness = createContentHarness({ visibility: "visible", deferFirstGet: true });
   const source = keepaliveSource();
@@ -490,6 +516,7 @@ test("background accepts only a page-bound authority-free keepalive message", ()
     _connecting: false,
     _reconnectTimer: null,
     connect() { throw new Error("connected worker must not reconnect on a ping"); },
+    _isServerPage: () => false,
   };
   vm.runInNewContext(listenerSource, context);
 

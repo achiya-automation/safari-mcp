@@ -1,7 +1,7 @@
 name: Stale green PR
 
-# PR ירוק, נקי וללא הערות ביקורת שיושב יותר מ-48 שעות מסומן בלייבל.
-# המטרה היא לא לכפות מיזוג — אלא להפוך "אני עדיין מחזיק את זה" להחלטה שמתקבלת מחדש.
+# A pull request that has been green, clean and without review comments for more than 48 hours gets a label.
+# The aim is not to force a merge. It is that "I am still holding this" becomes a decision taken again.
 
 on:
   schedule:

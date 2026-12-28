@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { findInSnapshot, capSnapshot, SNAPSHOT_DEFAULT_MAX_CHARS } from "../snapshot-diff.js";
+import { findInSnapshot, capSnapshot, SNAPSHOT_DEFAULT_MAX_CHARS, interactiveOnly, diffSnapshots } from "../src/snapshot-diff.js";
 
 const snapshot = [
   '<main>',
@@ -56,4 +56,16 @@ test("cap takes maxChars from the caller and ignores a nonsense value", () => {
   assert.ok(capSnapshot(big, 100).startsWith("a\n".repeat(50).slice(0, 99)));
   assert.equal(capSnapshot(big, 0), big);
   assert.equal(capSnapshot(big, "lots"), big);
+});
+
+test("a filter says that the walk stopped before the end of the page, and what a tab without elements shows", () => {
+  const note = "[Snapshot incomplete: stopped after 6000 elements. Neither find nor diff sees the rest: pass selector to walk one section.]";
+  const page = `${note}\n<body>1 Dana <button ref="1_1">Edit</button>\n2 Noa <button ref="1_2">Edit</button></body>`;
+  assert.equal(findInSnapshot(page, "Customer 3900").split("\n")[0], note);
+  assert.match(findInSnapshot(page, "Noa"), /^\[Snapshot incomplete: .*\]\n1 line contains "noa":\n/);
+  assert.equal(interactiveOnly(page).split("\n")[0], note);
+  assert.equal(diffSnapshots(page, page), `${note}\nNo changes since the previous snapshot.`);
+  assert.match(findInSnapshot(page.slice(note.length + 1), "Omer"), /^No line of the snapshot contains "omer"/);
+  const pdf = "[This tab shows a PDF, not a page with elements. safari_read_page gives its text, and safari_screenshot with exact: true takes a picture of the part in view.]";
+  assert.deepEqual([findInSnapshot(pdf, "Total"), interactiveOnly(pdf)], [pdf, pdf]);
 });

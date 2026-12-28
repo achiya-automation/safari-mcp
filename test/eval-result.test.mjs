@@ -13,7 +13,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { evalResult } from "../response.js";
+import { evalResult } from "../src/response.js";
 
 const text = (r) => evalResult(r).content[0].text;
 

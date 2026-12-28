@@ -75,13 +75,14 @@ test("screen-lock probe reads both lock keys and fails closed when the probe fai
   assert.equal(await failed(), true);
 });
 
-test("the native file dialog is gated before it restyles the page's input", () => {
+test("the native file dialog is gated before it lays the page's input over everything", () => {
   const body = bodyOf("_nativeFileUpload");
   assert.ok(body.indexOf("await assertScreenUnlocked()") >= 0, "_nativeFileUpload must be gated");
   assert.ok(
-    body.indexOf("await assertScreenUnlocked()") < body.indexOf("data-mcp-oldstyle"),
+    body.indexOf("await assertScreenUnlocked()") < body.indexOf("_clickInputAndDriveDialog("),
     "gate must come before the input is turned into an invisible overlay"
   );
+  assert.ok(!body.includes("LAY_JS") && bodyOf("_clickInputAndDriveDialog").includes("LAY_JS"), "the overlay is laid somewhere else");
 });
 
 test("a file dialog that never opened is an error, not an upload", () => {

@@ -44,18 +44,23 @@ import assert from "node:assert/strict";
 import { test, beforeEach, after } from "node:test";
 import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { autoWaitFrom } from "./auto-wait-harness.mjs";
+import { lineStubs } from "./line-lab.mjs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
+import "./no-pause.mjs";
+import "./ask-once.mjs";
+import { RECEIPT_STATE } from "./receipt-state.mjs";
 
 // ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-alias-"));
 process.env.HOME = tmpHome;
-const own = await import("../ownership-state.js");
-const { textResult, errorResult } = await import("../response.js");
-const { redactPath, redactUrlFields, redactRequestList } = await import("../url-redact.js");
-const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../text-window.js");
+const own = await import("../src/ownership-state.js");
+const { textResult, errorResult } = await import("../src/response.js");
+const { redactPath, redactUrlFields, redactRequestList } = await import("../src/url-redact.js");
+const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../src/text-window.js");
+const { showsPdf, textOfTab } = await import("../src/pdf-text.js");
 after(() => rmSync(tmpHome, { recursive: true, force: true }));
 
 // The MCP session the next call comes from (currentSessionId() in index.js). "agent" and
@@ -98,6 +103,7 @@ const digest = (url) => createHash("sha256").update(String(url || "")).digest("h
 // ---------- the extension, for real, over a fake Safari window ----------
 
 const extensionParts = [
+  "const _pointTo = async () => {};", // the pointer on the page has its own test
   between(background, "function _safeTabUrl(", "\nasync function _listTabsForSession("),
   between(background, "function _isValidReceiptRecord(", "\n// Rebuild the per-session window map"),
   between(background, "function _receiptForOwnedTab(", "\nfunction _withReceiptMutationLock("),
@@ -105,12 +111,18 @@ const extensionParts = [
   between(background, "async function _resolveReceiptTab(", "\nfunction _addOwnedTab("),
   between(background, "function _hasTabReceiptAuthority(", "\n// The browser-run epoch lives"),
   between(background, "const _readOnlyCommands = new Set([", "\n]);") + "\n]);",
+  between(background, "const _NO_PAGE_YET = ", "\nconst _PAGE_COMES_MS"),
+  between(background, "const _NEEDS_NO_PAGE = new Set([", "\n]);") + "\n]);",
+  between(background, "const _hadPage = ", "\n"),
+  between(background, "const _hasPage = ", "\n"),
+  "const _isKnownAsSafarisOwn = () => false;", // test/extension-no-page.test.mjs
   between(background, "async function _getReceiptTargetTab(", "\nasync function getTargetTab("),
 ].join("\n");
 // handleCommand from resolving its target tab through its write guard, and the get_tab_receipt
 // handler: which tab a command acts on, and whether its receipt lets it.
 const preflight = between(background, "  // Receipt-based targeting depends on durable ownership state", "\n  switch (type) {");
 const getTabReceiptCase = between(background, '    case "get_tab_receipt": {', "\n\n    // Which WINDOW holds");
+const historyCases = between(background, '    case "go_back":\n', "\n\n    // --- Page Info ---");
 
 function makeExtension() {
   const tabs = [{ id: 1, windowId: WINDOW, url: USER_URL, title: "", active: true }];
@@ -135,6 +147,12 @@ function makeExtension() {
     owned.get(session).add(id);
   };
 
+  // Back, forward and a reload land where the tab's history or the site takes them.
+  const moved = (type, id) => {
+    const tab = live(id);
+    tab.url = hooks.landsOn || tab.url;
+    ran.push({ type, tabId: id, url: tab.url });
+  };
   const browser = {
     tabs: {
       query: async () => tabs.map(withIndex),
@@ -143,6 +161,7 @@ function makeExtension() {
         if (!tab) throw new Error(`No tab with id: ${id}`);
         return withIndex(tab);
       },
+      reload: async (id) => moved("reload", id),
     },
   };
   const ext = new Function(
@@ -150,8 +169,9 @@ function makeExtension() {
     "_withReceiptMutationLock", "_ensureBrowserSessionEpoch", "_isTabOwnedByAnySession",
     "_isTabOwnedBySession", "_addOwnedTab", "_sessionOwnedTabs", "_getSessionCache", "_setSessionTab",
     "_adoptWindowForSession", "_windowForSession", "getTargetTab", "_hydrateOwnedTabs",
-    "_extractMcpTabMarker", "_DEFAULT_SESSION",
-    `${extensionParts}
+    "_extractMcpTabMarker", "_DEFAULT_SESSION", "_pageArrives", "_LINK_WAIT_MS", "_GAVE_NO_PAGE", "_stepInHistory",
+    `${RECEIPT_STATE}
+    ${extensionParts}
     return {
       _issueTabReceipt,
       async handleCommand(type, payload, pageCommand) {
@@ -159,6 +179,7 @@ function makeExtension() {
       ${preflight}
         switch (type) {
       ${getTabReceiptCase}
+      ${historyCases}
           default: return pageCommand(type, payload, sessionId, targetTab);
         }
       },
@@ -170,7 +191,8 @@ function makeExtension() {
     () => {}, () => WINDOW,
     // getTargetTab without a receipt: the session's cached tab, else the tab in front.
     async (_receipt, session) => live(cache(session).tabId) || tabs.find((tab) => tab.active),
-    async () => {}, () => "", "_default"
+    async () => {}, () => "", "_default", async (id) => ({ tab: live(id) }), 25000, {},
+    async (id, type) => moved(type, id) // test/extension-no-page.test.mjs
   );
 
   // What the commands this test does not model through the real handlers do.
@@ -266,6 +288,9 @@ function fakeSafari() {
     navigate: viaAppleScript("navigate"),
     click: viaAppleScript("click"),
     closeTab: viaAppleScript("closeTab"),
+    goBack: viaAppleScript("goBack"),
+    goForward: viaAppleScript("goForward"),
+    reload: viaAppleScript("reload"),
   };
 }
 
@@ -288,7 +313,8 @@ function toolHandler(name) {
   return index.slice(from, index.indexOf("\n);\n", from));
 }
 
-const TOOLS = ["safari_new_tab", "safari_click", "safari_navigate", "safari_navigate_and_read", "safari_close_tab", "safari_run_script"];
+const TOOLS = ["safari_new_tab", "safari_click", "safari_navigate", "safari_navigate_and_read", "safari_go_back",
+  "safari_go_forward", "safari_reload", "safari_close_tab", "safari_run_script"];
 const MODES = [
   { name: "without SAFARI_PROFILE", profile: "" },
   { name: "in a named profile", profile: "Work" },
@@ -298,10 +324,12 @@ function setup(mode) {
   const extension = makeExtension();
   const safari = fakeSafari();
   const deps = {
-    safari, SESSION_ID: "daemon", currentSessionId: session,
+    ...lineStubs, safari, SESSION_ID: "daemon", currentSessionId: session, sessionCtx: { getStore: () => undefined },
     process: { env: mode.profile ? { SAFARI_PROFILE: mode.profile } : {} },
-    console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS,
+    console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS, showsPdf, textOfTab,
+    _safariSessionHint: { closed: () => false },
     sendToExtension: (type, payload) => extension.send(type, payload),
+    _wakeWorker() {}, // the test itself brings the extension back
     _evictOldestTab: async () => null, _trackTab: own._trackTab, _untrackTab: own._untrackTab,
     _openedTabs: own._openedTabs, _ownedTabURLs: own._ownedTabURLs, _addOwnedURL: own._addOwnedURL,
     _removeOwnedURL: own._removeOwnedURL, _markBlankTabOpened: own._markBlankTabOpened,
@@ -334,7 +362,7 @@ async function outcome(call) {
 const json = (result) => JSON.parse(result.content[0].text);
 const CLICKED = JSON.stringify(textResult("Clicked"));
 // Long enough for the fake extension's promises to settle, far shorter than the 250ms in which
-// a call that waits for the profile's worker checks on it again.
+// a call that waits for the profile's worker checks on it again (lineStubs).
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 // The agent opens a tab and hands its receipt to the subagent, which works in the tab with it:
@@ -360,8 +388,9 @@ async function sharedTabAgentLeft(server, extension) {
 // The ways a client rotates a tab's receipt: every navigation it asks for to another origin, and
 // the getReceipt step the origin refusal advises once the page itself has taken the tab there.
 // safari_navigate_and_read and run_script's navigate steps used to hand back no receipt, and the
-// tab's next call was refused ("not valid for this origin"). Without SAFARI_PROFILE, run_script
-// runs safari.js's AppleScript actions, which leave receipts alone.
+// tab's next call was refused ("not valid for this origin"). So did back, forward and reload, which
+// land on another origin too: the site before an outbound link, the login a reload is sent to.
+// Without SAFARI_PROFILE, run_script runs safari.js's AppleScript actions, which leave receipts alone.
 const ROTATIONS = [
   {
     name: "safari_navigate to another origin",
@@ -390,6 +419,27 @@ const ROTATIONS = [
       return result.receipt;
     },
   })),
+  ...["safari_go_back", "safari_go_forward", "safari_reload"].map((tool) => ({
+    name: `${tool} onto another origin`,
+    modes: MODES,
+    async rotate(server, extension, tab, receipt, url) {
+      extension.hooks.landsOn = url;
+      const page = json(await server[tool]({ receipt }));
+      assert.equal(page.url, url, "the page went missing from the result");
+      return page.receipt;
+    },
+  })),
+  ...["goBack", "goForward", "reload"].map((action) => ({
+    name: `a run_script ${action} step onto another origin`,
+    modes: [MODES[1]],
+    async rotate(server, extension, tab, receipt, url) {
+      extension.hooks.landsOn = url;
+      await server.safari_click({ selector: "#here", receipt });
+      const [{ result, error }] = json(await server.safari_run_script({ steps: [{ action }] }));
+      assert.equal(error, undefined, `${action} failed: ${error}`);
+      return result.receipt;
+    },
+  })),
   {
     name: "run_script getReceipt",
     modes: [MODES[1]],
@@ -411,7 +461,8 @@ for (const rotation of ROTATIONS) {
       const fresh = await rotation.rotate(server, extension, shop, receipt, LOGIN);
       assert.match(fresh ?? "", RECEIPT, "the rotation handed back no receipt");
       assert.notEqual(fresh, receipt, "a rotation mints a new receipt");
-      // Presented to the extension as it is, the receipt the subagent holds is gone.
+      // An extension from before 2.26 has forgotten the receipt the subagent holds, so the server has to send the new one.
+      for (const record of extension.receiptsOf(shop.id)) record.was = [];
       await assert.rejects(extension.send("click", { receipt, sessionId: "daemon:subagent" }), /no record of that receipt/);
 
       sid = "subagent";
@@ -669,6 +720,22 @@ for (const tool of ["safari_navigate", "safari_navigate_and_read"]) {
         assert.equal(await outcome(() => server.safari_click({ selector: "#go", ...args })), CLICKED, JSON.stringify(args));
         assert.deepEqual(extension.ran.at(-1), { type: "click", tabId: shop.id, url: LOGIN });
       }
+      assert.deepEqual(safari.appleScript, [], "AppleScript touched a tab");
+    });
+  }
+}
+
+for (const tool of ["safari_go_back", "safari_go_forward", "safari_reload"]) {
+  for (const mode of MODES) {
+    test(`${mode.name}: ${tool} inside one site keeps the receipt the client holds`, async () => {
+      const { server, extension, safari } = setup(mode);
+      const { receipt } = json(await server.safari_new_tab({ url: SHOP }));
+      const shop = extension.tabs.at(-1);
+      extension.hooks.landsOn = "https://shop.example/checkout";
+
+      assert.deepEqual(json(await server[tool]({ receipt })), { title: "", url: "https://shop.example/checkout" });
+      assert.deepEqual(extension.receiptsOf(shop.id).map((r) => r.token), [receipt]);
+      assert.equal(await outcome(() => server.safari_click({ selector: "#go", receipt })), CLICKED);
       assert.deepEqual(safari.appleScript, [], "AppleScript touched a tab");
     });
   }

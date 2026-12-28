@@ -23,20 +23,24 @@
  *
  * Run:  node --test test/extension-tab-fail-closed.test.mjs
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import assert from "node:assert/strict";
 import { test, beforeEach, after } from "node:test";
 import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { answerMarkerScan, isMarkerScan } from "./fake-safari-scripts.mjs";
+import * as scriptRepair from "../src/script-repair.js";
+import "./no-pause.mjs";
 
 // ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-failclosed-"));
 process.env.HOME = tmpHome;
-const own = await import("../ownership-state.js");
-const { textResult, errorResult } = await import("../response.js");
-const { redactPath, redactUrlFields, redactRequestList } = await import("../url-redact.js");
-const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../text-window.js");
+const own = await import("../src/ownership-state.js");
+const { textResult, errorResult } = await import("../src/response.js");
+const { redactPath, redactUrlFields, redactRequestList } = await import("../src/url-redact.js");
+const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../src/text-window.js");
+const { showsPdf, textOfTab } = await import("../src/pdf-text.js");
 after(() => rmSync(tmpHome, { recursive: true, force: true }));
 beforeEach(() => {
   own._openedTabs.clear();
@@ -140,12 +144,12 @@ const safariExports = [...safariParts.matchAll(/^export (?:async )?function (\w+
 
 function loadSafari(window) {
   const safari = new Function(
-    "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
-    "refreshTargetWindow", "SAFARI_PROFILE", "console",
+    "AsyncLocalStorage", "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
+    "refreshTargetWindow", "SAFARI_PROFILE", "EXTENSION_ONLY", "console", "isSafariRunning",
     `${safariParts.replace(/^export /gm, "")}\nreturn { _st, runJS, ${safariExports.join(", ")} };`
   )(
-    () => "s1", () => "sess0001-0000-4000-8000-000000000000", window.run, window.run,
-    () => "front window", async () => {}, null, { error() {} }
+    AsyncLocalStorage, () => "s1", () => "sess0001-0000-4000-8000-000000000000", window.run, window.run,
+    () => "front window", async () => {}, null, false, { error() {} }, async () => true
   );
   // What else index.js calls on these paths: focus bookkeeping around each extension command,
   // and the AppleScript fallbacks, which run their JavaScript in the session's tab through runJS.
@@ -166,6 +170,7 @@ const indexParts = [
   between(index, "function _originOf(", "\nfunction _isBatchSemanticFailure"),
   between(index, "function _untrackClosedTab(", "\n// Close all MCP-opened tabs on process exit"),
   between(index, "const _noOwnershipCheck = new Set([", "\n// run_script action names"),
+  between(index, "function _asPage(", "\nasync function _runExtensionBatchAction("),
   between(index, "async function _runExtensionBatchAction(", "\n// The cookie / localStorage / sessionStorage tools"),
   between(index, "// safari.js lets AppleScript act only on a tab", "\n// Read version from package.json"),
 ].join("\n");
@@ -180,15 +185,16 @@ function toolHandler(name) {
 
 function loadServer(safari, sendToExtension) {
   const deps = {
-    safari, sendToExtension, SESSION_ID: "daemon", currentSessionId: () => "s1",
-    process: { env: {} }, console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS,
+    safari, sendToExtension, SESSION_ID: "daemon", currentSessionId: () => "s1", sessionCtx: { getStore: () => undefined },
+    process: { env: {} }, console: { error() {} }, textResult, errorResult, redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS, showsPdf, textOfTab,
+    _safariSessionHint: { closed: () => false },
     _evictOldestTab: async () => null, _trackTab: own._trackTab, _untrackTab: own._untrackTab,
     _openedTabs: own._openedTabs, _ownedTabURLs: own._ownedTabURLs, _addOwnedURL: own._addOwnedURL,
     _markBlankTabOpened: own._markBlankTabOpened, _isURLOwned: own._isURLOwned,
     BLANK_TAB_SENTINEL: own.BLANK_TAB_SENTINEL,
     // The default mode, with the extension connected.
     _preferAppleScript: false, _extensionConnected: true, _primaryHasExtension: false,
-    _profileExtensionVerified: true, _commandTimeouts: {},
+    _profileExtensionVerified: true, _commandTimeouts: {}, ...scriptRepair,
   };
   return new Function(
     ...Object.keys(deps),
