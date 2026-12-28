@@ -14,12 +14,12 @@ const LOCKED = `<input id="price" readonly value="100.00"><input id="code" disab
 const HOLDS = ["price", "code", "set", "terms", "city", "before"];
 
 test("a locked field is not typed into and not cleared, and neither is the one that had the caret", async () => {
-  await inEveryWay(LOCKED, async (lab, way) => {
+  await inEveryWay(LOCKED, async (lab) => {
     likeAMac(lab.window);
     const holds = () => HOLDS.map((id) => lab.$(`#${id}`).value);
     const was = holds();
     lab.$("#before").focus();
-    for (const type of ["type_text", ...(way === "a frame" ? [] : ["clear_field"])]) {
+    for (const type of ["type_text", "clear_field"]) {
       const nothing = type === "type_text" ? "typed" : "cleared";
       for (const [id, why] of [["price", "is read-only"], ["terms", "is read-only"], ["code", "is switched off"], ["set", "is switched off"], ["city", "is"]]) {
         assert.match(await lab.run(type, { selector: `#${id}`, text: "9" }), new RegExp(`^Nothing was ${nothing}: #${id} ${why}`));

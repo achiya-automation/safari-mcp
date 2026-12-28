@@ -2488,6 +2488,7 @@ async function handleCommand(type, payload) {
         const inFrame = await execInFirstMatchingFrameMutating(_typeText, [text, selector, true], _typeText, [text, selector], tabId);
         if (!inFrame && result === "__MCP_FOCUS_IN_FRAME__") return "Typed 0 chars: the focused field is inside a frame the extension could not reach";
         result = inFrame || result;
+        if (text && result === "Typed 0 chars") return "Typed 0 chars: nothing on the page has the caret. Name the field, by its ref or a selector";
       }
       return result === "__MCP_EDITOR__" ? await fillEditorInTab(tabId, selector, text, "add") : result;
     }
@@ -3398,6 +3399,7 @@ async function handleCommand(type, payload) {
     case "clear_field": {
       const clear = (selector, typed) => {
         const el = (window.__mcpDeepQuery || document.querySelector.bind(document))(selector);
+        if (typed === "probe") return Boolean(el);
         if (!el) return "Element not found: " + selector;
         // Nobody can delete what stands in these.
         if (el.readOnly) return "Nothing was cleared: " + selector + " is read-only: nobody can type into it. If it opens a calendar or a list, press it with safari_click and choose there";
@@ -3424,7 +3426,8 @@ async function handleCommand(type, payload) {
         el.dispatchEvent(new Event("blur", { bubbles: true }));
         return "Cleared";
       };
-      const result = await execInTab(clear, [payload.selector], tabId);
+      let result = await execInTab(clear, [payload.selector], tabId);
+      if (/^Element not found/.test(result)) result = await execInFirstMatchingFrameMutating(clear, [payload.selector, "probe"], clear, [payload.selector], tabId) || result;
       if (result !== "__MCP_EDITOR__") return result;
       return await fillEditorInTab(tabId, payload.selector, "") || await execInTab(clear, [payload.selector, true], tabId);
     }
@@ -5845,6 +5848,7 @@ function _typeText(text, selector, probe) {
     : at.matches(":disabled") ? "is switched off now (disabled)" : "";
   if (locked) return `Nothing was typed: ${selector || "the field that has the caret"} ${locked}`;
   const isField = () => at.tagName === "TEXTAREA" || (at.tagName === "INPUT" && !/^(?:button|submit|reset|image|checkbox|radio|file|range|color|hidden)$/.test(at.type));
+  let noCaret = false;
   if (selector) {
     const named = at, was = held();
     caretInto(named);
@@ -5856,17 +5860,24 @@ function _typeText(text, selector, probe) {
     // The focus stayed where it was, or went to what takes no text: what is typed would go nowhere, or into a field that
     // nobody named.
     const meant = at !== was || has(named, at) || (at.isContentEditable && has(at, named));
-    if (!meant || !(isField() || at.isContentEditable)) {
+    // Safari gives no script the focus in a frame of another site: a sign-in, a payment or a comment form that a page takes
+    // in. There the text goes into the field that was named without a caret.
+    noCaret = !meant && window.self !== window.top && named.getBoundingClientRect().height > 0;
+    if (noCaret) at = named;
+    if (!(meant || noCaret) || !(isField() || at.isContentEditable)) {
       return `Nothing was typed: ${selector} ` + (named.tagName === "SELECT" ? "is a list: choose from it with safari_select_option"
         : !named.getBoundingClientRect().height ? "does not show, so nobody can type into it. Press what opens it with safari_click, or give it its text with safari_fill"
         : "is not a field and has none that got the caret. Name the field itself, or press what opens it with safari_click");
     }
+    // An editor needs only the place in its text, which a script may choose there too.
+    const mark = getSelection();
+    if (noCaret && !isField() && !at.contains(mark.focusNode)) { mark.selectAllChildren(at); mark.collapseToEnd(); }
   } else if (/^I?FRAME$/.test(at.tagName)) return "__MCP_FOCUS_IN_FRAME__"; // nothing that is typed here goes in there
 
   // macOS makes curly quotes and long dashes out of what somebody types, wherever the spelling is checked. A search,
   // a command or a piece of code has to stand there as it was given.
   const put = (words) => {
-    const field = held(), caret = field.isContentEditable && getSelection().focusNode;
+    const field = noCaret ? at : held(), caret = field.isContentEditable && getSelection().focusNode;
     const asks = caret && (caret.nodeType === 1 ? caret : caret.parentElement)?.closest("[spellcheck]");
     const place = asks && field.contains(asks) ? asks : field, was = place.getAttribute("spellcheck");
     place.setAttribute("spellcheck", "false");
@@ -5964,7 +5975,17 @@ function _typeText(text, selector, probe) {
     let took = false; // also when the page has made a tag of it and emptied the field
     // A search box can fetch its suggestions on a key and not on the input event, so a short text
     // goes in key by key. A key that the page keeps for itself writes nothing, as on a keyboard.
-    if (text.length <= 200 && !text.includes("\n")) {
+    if (noCaret) {
+      // In one go, because a field for numbers holds nothing at all between the keys of "12.5".
+      const { prototype } = at.tagName === "TEXTAREA" ? HTMLTextAreaElement : HTMLInputElement;
+      const write = (value) => Object.getOwnPropertyDescriptor(prototype, "value").set.call(at, value);
+      write(was + (at.maxLength < 0 ? text : text.slice(0, Math.max(0, at.maxLength - was.length))));
+      took = at.value !== was && at.value !== "";
+      if (took) {
+        at.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText", data: text }));
+        at.dispatchEvent(new Event("change", { bubbles: true, composed: true })); // which else comes when the field is left
+      } else write(was);
+    } else if (text.length <= 200 && !text.includes("\n")) {
       for (const ch of text) {
         at = held(); // a field for each digit passes the focus on
         const had = at.value;

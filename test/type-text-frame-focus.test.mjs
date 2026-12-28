@@ -10,6 +10,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
+import { inEveryWay } from "./hand-lab.mjs";
+import { likeAMac } from "./typing-lab.mjs";
 
 const SOURCE = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
 const CASE = SOURCE.indexOf('case "type_text": {');
@@ -83,4 +85,64 @@ test("the frame fallback runs for the in-frame marker and says so when no frame 
   assert.match(body, /Typed 0 chars\|Element not found\|__MCP_FOCUS_IN_FRAME__/);
   assert.match(body, /execInFirstMatchingFrameMutating\(_typeText, \[text, selector, true\], _typeText, \[text, selector\], tabId\)/, "the frame that is asked is the frame that types");
   assert.match(body, /focused field is inside a frame the extension could not reach/);
+});
+
+// A sign-in, a payment or a comment form that a page takes in. Measured in the real engine: neither focus() nor select()
+// moves the focus into a frame of another site, not even when the page around it has given the focus to the frame.
+const TAKEN_IN = `<input id="user" value="Dana"><input id="sum" type="number" value="12"><input id="zip" maxlength="5"><input id="pass" type="password">
+  <textarea id="note">Hello</textarea><div id="box" contenteditable>Hi</div><p id="bare">text</p><select id="city"><option>Haifa</option></select>
+  <input id="hidden" style="display: none" value="old"><input id="price" readonly value="100">`;
+
+test("a field in a frame of another site, to which Safari gives no focus, takes the text all the same", async () => {
+  await inEveryWay(TAKEN_IN, async (lab) => {
+    likeAMac(lab.window, { anotherSite: true });
+    const type = (selector, text) => lab.run("type_text", { selector, text });
+    lab.hears("input, textarea", "input", "change");
+    assert.equal(await type("#user", " Levi"), 'Typed 5 chars. The field now holds "Dana Levi"');
+    assert.deepEqual(lab.seen, ["input #user", "change #user"], "nothing leaves a field that never had the focus, so the page hears of it at once");
+    assert.equal(await type("#sum", ".5"), 'Typed 2 chars. The field now holds "12.5"', "in one go: a field for numbers holds nothing at \"12.\"");
+    lab.seen.length = 0;
+    assert.match(await type("#sum", "."), /^The field took nothing of the text/);
+    assert.match(await type("#zip", "1234567"), /The field now holds "12345"$/);
+    assert.match(await type("#zip", "8"), /^The field took nothing of the text/);
+    assert.deepEqual([lab.$("#sum").value, lab.$("#zip").value, lab.seen], ["12.5", "12345", ["input #zip", "change #zip"]]);
+    assert.equal(await type("#pass", "open"), "Typed 4 chars");
+    assert.equal(await type("#pass", "sesame"), "Typed 6 chars. The field now holds 10 characters");
+    assert.equal(await type("#note", "\nSee you"), 'Typed 8 chars. The field now holds "Hello\\nSee you"');
+    assert.equal(await type("#box", ' "you"'), "Typed 6 chars");
+    assert.equal(await type("#box", "!"), "Typed 1 chars");
+    assert.equal(lab.$("#box").textContent, 'Hi "you"!', "as it was given, and each text behind the one before");
+  }, ["a frame"]);
+});
+
+test("in such a frame nothing goes where a person could not type, or where nobody named a field", async () => {
+  await inEveryWay(TAKEN_IN, async (lab) => {
+    likeAMac(lab.window.top);
+    likeAMac(lab.window, { anotherSite: true });
+    const was = lab.window.document.body.innerHTML, values = () => lab.$$("input, textarea").map((el) => el.value).join();
+    const held = values();
+    for (const [selector, why] of [["#bare", "is not a field"], ["#city", "is a list"], ["#hidden", "does not show"], ["#price", "is read-only"]]) {
+      assert.match(await lab.run("type_text", { selector, text: "x" }), new RegExp(`^Nothing was typed: ${selector} ${why}`));
+    }
+    assert.equal(await lab.run("type_text", { text: "x" }), "Typed 0 chars: nothing on the page has the caret. Name the field, by its ref or a selector");
+    assert.deepEqual([lab.window.document.body.innerHTML, values()], [was, held]);
+  }, ["a frame"]);
+});
+
+test("a page that keeps the focus from a field of its own is not typed into behind its back", async () => {
+  await inEveryWay(TAKEN_IN, async (lab) => {
+    likeAMac(lab.window, { anotherSite: true });
+    assert.match(await lab.run("type_text", { selector: "#user", text: "x" }), /^Nothing was typed: #user/);
+    assert.equal(lab.$("#user").value, "Dana");
+  }, ["the bridge", "the bridge is gone"]);
+});
+
+test("safari_clear_field reaches a field in a frame", async () => {
+  await inEveryWay(TAKEN_IN, async (lab) => {
+    likeAMac(lab.window, { anotherSite: true });
+    lab.hears("#user", "input", "change");
+    assert.equal(await lab.run("clear_field", { selector: "#user" }), "Cleared");
+    assert.deepEqual([lab.$("#user").value, lab.seen], ["", ["input #user", "change #user"]]);
+    assert.equal(await lab.run("clear_field", { selector: "#nowhere" }), "Element not found: #nowhere");
+  }, ["a frame"]);
 });

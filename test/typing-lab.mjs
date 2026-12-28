@@ -5,8 +5,11 @@
  * execCommand puts a text where the caret is, tells the page of it (beforeinput, input) and keeps to maxlength. Where the
  * spelling is checked, macOS makes curly quotes and long dashes out of it. focus() marks the whole text of a field that
  * nobody has been in yet, and puts the caret before the text of a textarea and of an editor.
+ *
+ * `anotherSite`: the page stands in a frame of another site. There Safari gives no script the focus, whatever it asks, and
+ * execCommand still writes into the editor in which a script has marked a place.
  */
-export function likeAMac(view) {
+export function likeAMac(view, { anotherSite = false } = {}) {
   const { document, HTMLElement, HTMLInputElement, HTMLTextAreaElement, InputEvent, Selection } = view;
   const carets = new WeakMap(); // of the fields that do not tell theirs: email, number
   const places = new WeakMap(); // of the editors in a shadow root, where getSelection() sees nothing
@@ -40,7 +43,7 @@ export function likeAMac(view) {
   });
   const focus = HTMLElement.prototype.focus;
   HTMLElement.prototype.focus = function (how) {
-    if (held() === this && this !== document.body) return; // activeElement is the body as well when nothing has the focus
+    if (anotherSite || (held() === this && this !== document.body)) return; // activeElement is the body as well when nothing has the focus
     const { focusNode, focusOffset } = view.getSelection();
     focus.call(this, how); // jsdom puts the caret at the start each time
     if (held() !== this) return;
@@ -51,6 +54,7 @@ export function likeAMac(view) {
   Selection.prototype.modify = function (alter, direction, unit) {
     const el = held(), back = /^(?:left|backward)$/.test(direction);
     if (!isField(el)) {
+      if (!rangeIn(el)) return;
       rangeIn(el).selectNodeContents(el);
       return rangeIn(el).collapse(back);
     }
@@ -62,7 +66,8 @@ export function likeAMac(view) {
   /** Every command that the page was given, and what macOS made of it. */
   view.commands = [];
   document.execCommand = (command, _ui, words) => {
-    const el = held();
+    const marked = anotherSite && view.getSelection().focusNode;
+    const el = (marked && (marked.nodeType === 1 ? marked : marked.parentElement).closest("[contenteditable]")) || held();
     view.commands.push([command, words]);
     const range = el.isContentEditable ? rangeIn(el) : null;
     if (!(isField(el) && !el.readOnly && !el.matches(":disabled")) && !range) return false;
