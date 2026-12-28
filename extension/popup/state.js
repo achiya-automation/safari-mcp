@@ -108,6 +108,7 @@
    *   auth     "" | "unpaired" | "rejected", as the background reports it
    *   agent    the last agent's name, for sentences without a status
    *   shown    ids of questions whose page the person has already been taken to
+   *   rows     ids of the pages in the list as it stands, from top to bottom
    *   repair   "" | "trying" | "failed", after "connect them again" was pressed
    *   refused  true when Safari just said no to all sites
    *   failed   true when the last button did not do what it says
@@ -266,7 +267,7 @@
     return button("close", count === 1 ? "do_close_one" : "do_close_many");
   }
 
-  function describeWork(active, { say, agent, tagged, button, tell, view, page, lang }) {
+  function describeWork(active, { say, agent, tagged, button, tell, view, page, lang, connection }) {
     const names = new Set(active.map((job) => job.agent || ""));
     const here = page?.owned ? active.find((job) => isHere(page, page.jobs, job)) : null;
     const hereSentence = (name) => (!page?.owned ? ""
@@ -294,7 +295,12 @@
     } else {
       tell("working", say.count("working", active.length, tagged));
       view.here = hereSentence(agent);
-      view.jobs = active.slice(0, LISTED).map((job) => {
+      // While several agents work, pages come and go all the time. A person reads the list and then presses a row, so a page
+      // keeps its row for as long as somebody works in it, in whatever order the server names them.
+      const standing = (connection.rows || []).map((id) => active.find((job) => job.id === id));
+      const others = active.filter((job) => !standing.includes(job));
+      const listed = Array.from({ length: LISTED }, (_, row) => standing[row] || others.shift()).filter(Boolean);
+      view.jobs = listed.map((job) => {
         const where = site(job.host);
         const task = plain(job.task, 80);
         const who = names.size > 1 ? agentName(job.agent, say) : "";

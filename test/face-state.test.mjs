@@ -201,6 +201,16 @@ test("a button says which page or question it is about", () => {
   assert.deepEqual([...show("working in two pages").jobs].map((job) => job.id), sample("working in two pages").status.jobs.map((job) => job.id));
 });
 
+test("a page keeps its row in the list for as long as somebody works in it", () => {
+  const all = sample("working in many pages, one of them in front").status;
+  const rows = (order, standing) => [...see({ ...all, jobs: order.map((index) => all.jobs[index]) },
+    { connection: { link: "live", rows: standing?.map((index) => all.jobs[index].id) } }).jobs].map((row) => all.jobs.findIndex((job) => job.id === row.id));
+  assert.deepEqual(rows([2, 0, 3, 1]), [2, 0, 3], "it begins with what was used last");
+  assert.deepEqual(rows([1, 3, 0, 2], [2, 0, 3]), [2, 0, 3], "what is used last changes every moment, and the list does not");
+  assert.deepEqual(rows([1, 3, 2], [2, 0, 3]), [2, 1, 3], "a page that is done leaves its row to the next one");
+  assert.deepEqual(rows([3, 2], [2, 0, 3]), [2, 3], "and none is left out when no other is there");
+});
+
 test("the pages an agent worked in are shown for a minute after its last action, as the server counts it", () => {
   const at = (ago) => ({ ...sample("working in two pages").status, jobs: sample("working in two pages").status.jobs.map((job) => ({ ...job, at: NOW - ago })) });
   assert.equal(bare(see(at(59_000)).sentence), "Claude is working in 2 pages.");
