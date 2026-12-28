@@ -5701,8 +5701,8 @@ function _pressKey(key, modifiers, probe) {
     const asGiven = (command, words) => {
       const caret = getSelection().focusNode, asks = (caret?.nodeType === 1 ? caret : caret?.parentElement)?.closest("[spellcheck]");
       const field = held(), place = asks && field.contains(asks) ? asks : field, was = place.getAttribute("spellcheck");
-      // An empty line of Draft.js takes a letter as a paste only (_typeText).
-      if (words && field.isContentEditable && field.querySelector("br[data-text]")) {
+      // An empty line of Draft.js, and marked text in it, take a letter as a paste only (_typeText).
+      if (words && field.isContentEditable && field.querySelector(getSelection().isCollapsed ? "br[data-text]" : "[data-text]")) {
         const clipboardData = new DataTransfer();
         clipboardData.setData("text/plain", words);
         if (!field.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, composed: true, clipboardData }))) return true;
@@ -5973,8 +5973,10 @@ function _typeText(text, selector, probe) {
   }
 
   // A line break in the middle of insertText takes Draft.js apart, and Enter sends in a chat. An empty line of Draft.js
-  // (it has a <br> of its own, which insertText takes away) brings the whole editor down as well.
-  if (at.isContentEditable && (text.includes("\n") || (text && at.querySelector("br[data-text]")))) return "__MCP_EDITOR__";
+  // (it has a <br> of its own, which insertText takes away) brings the whole editor down as well, and so does a text over
+  // several marked lines.
+  const drafts = getSelection().isCollapsed ? "br[data-text]" : "[data-text]";
+  if (at.isContentEditable && (text.includes("\n") || (text && at.querySelector(drafts)))) return "__MCP_EDITOR__";
 
   // === Strategy 3: execCommand (works for simple contenteditable + some frameworks) ===
   if (isField()) {
