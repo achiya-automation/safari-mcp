@@ -2,7 +2,7 @@
 
 Three steps, done once. After them Claude can work in your own Safari, on the sites you are signed in to.
 
-You need a Mac with Safari 18.4 or newer, and the [Claude app](https://claude.com/download).
+You need a Mac with macOS 13 and Safari 18.4, or newer, and the [Claude app](https://claude.com/download). For another AI app, do steps 1 and 2 here, and then [connect it](apps.md).
 
 ## 1. Put the app on your Mac
 
@@ -21,11 +21,11 @@ With that, Safari does not ask you again on every site. Claude clicks and types 
 
 ## 3. Connect Claude
 
-Click **Connect Claude** in the app's window. A Claude window opens, and there you click **Install**.
+Click **connect Claude** in the app's window. A Claude window opens, and there you click **Install**.
 
 If the app has no such button, [download the file for Claude](https://github.com/achiya-automation/safari-mcp/releases/latest/download/safari-mcp.mcpb) and open it. The same Claude window opens.
 
-Now tell Claude what to do, for example: *Open example.com in Safari and tell me the heading.* Claude asks first whether it may use Safari MCP. Then the page opens in a tab behind yours, and Claude answers in the chat.
+Now tell Claude what to do, for example: *Open Wikipedia in Safari and tell me in one sentence what today's featured article is.* Claude asks first whether it may use Safari MCP. Then the page opens in a tab behind yours, and Claude answers in the chat.
 
 The Mac may ask once whether Safari MCP may send notifications. Allow it, so that Claude can call you when it needs you, for example for a code from your phone.
 
@@ -39,15 +39,15 @@ Write to Claude: **Check the Safari setup.** It finds out by itself what is miss
 | You cannot tick it | Stop sharing your screen, and close any app that controls it. Safari turns nothing on while somebody else may be watching. |
 | The Safari MCP button in Safari's toolbar asks for a code | Write to Claude: *Check the Safari setup.* It gives you eight digits. Type them there and press Return. A code works once, for ten minutes. |
 | It worked before, and now it does not | Click the Safari MCP button in Safari's toolbar, which wakes it. If the button is gone, do step 2 again: an update of Safari can turn it off. |
-| Claude knows nothing about Safari | Start a new chat. In Claude, Settings > Extensions has to show Safari MCP, turned on. |
+| Claude knows nothing about Safari | Start a new chat. If that changes nothing, look whether Claude [lists Safari MCP](apps.md#claude) and shows it as turned on. |
 | You use more than one Safari profile | Each profile has a list of its own. Open Safari > Settings > Profiles, choose the one Claude should work in, and do step 2 under its Extensions. |
 | Your Safari is older than 18.4 | Update it in System Settings > General > Software Update. |
 
-Still stuck? [Tell us](https://github.com/achiya-automation/safari-mcp/issues) which step it was and what you saw.
+Still stuck? [Something does not work](troubleshooting.md) explains every message, or [tell us](https://github.com/achiya-automation/safari-mcp/issues) which step it was and what you saw.
 
 **A newer version** comes the same way: download the [file for Claude](https://github.com/achiya-automation/safari-mcp/releases/latest/download/safari-mcp.mcpb) again and open it.
 
-**To turn it off**, remove the tick in Safari > Settings > Extensions. To take it away altogether, also remove Safari MCP in Claude's Settings > Extensions, and move the app to the Trash.
+**To turn it off**, remove the tick in Safari > Settings > Extensions. To take it away altogether, there are [a few more steps](troubleshooting.md#remove-everything).
 
 ## If you use a terminal
 
@@ -57,7 +57,7 @@ Steps 1 and 2 are the same. Instead of step 3, Claude Code takes one command. St
 claude plugin install safari --marketplace achiya-automation/safari-mcp
 ```
 
-Every other app that can start an MCP server on your Mac takes the command `npx` with the arguments `-y safari-mcp`. The [README](../README.md) says where each app keeps it. Both ways need Node.js 20 or newer.
+Every other app that can start an MCP server on your Mac takes the command `npx` with the arguments `-y safari-mcp`. [Connect your AI app](apps.md) says where each app keeps it. Both ways need Node.js 20 or newer.
 
 To see what is missing, keep that app open and run:
 

@@ -125,5 +125,5 @@ At most three pages are looked at at the same time. More wait their turn.
 
 `safari-mcp help` lists them. They are for the person at this Mac, and an agent leaves them alone.
 
-- `safari-mcp block mail.example.com` keeps every agent out of a site and everything under it, from the next call on. The list is the file `~/.safari-mcp/blocked-hosts`, and agents are let in again only there: a command for it would be open to an agent as well. A page of another site that shows a blocked one in a frame is not stopped.
+- `safari-mcp block mail.example.com` keeps every agent out of a site and everything under it, from the next call on. The list is the file `~/.safari-mcp/blocked-hosts`, and agents are let in again only there: a command for it would be open to an agent as well. Where a page of another site shows a blocked one inside itself, that part stays closed too.
 - `safari-mcp skill install` teaches Claude Code to use Safari with few and short calls. With `--project` it goes into the project in the current folder. Words of your own that should bring it up go in `~/.safari-mcp/skill-triggers.txt`, one in a line. What Claude should know about your Mac goes in `references/this-mac.md`, beside the installed `SKILL.md`. A newer version leaves both as they are.

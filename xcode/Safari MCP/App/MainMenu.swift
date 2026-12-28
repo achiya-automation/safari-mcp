@@ -31,7 +31,7 @@ enum MainMenu {
         ])
         let help = menu(String(localized: "Help", comment: "Title of a menu."), [
             link(String(localized: "Safari MCP Help", comment: "Menu item in the Help menu. “Safari MCP” is the name of the app."), home),
-            link(String(localized: "Privacy and Security", comment: "Menu item in the Help menu."), home + "/blob/main/SECURITY.md"),
+            link(String(localized: "Privacy and Security", comment: "Menu item in the Help menu."), home + "/blob/main/docs/safety.md"),
             link(String(localized: "Report a Problem", comment: "Menu item in the Help menu."), home + "/issues"),
         ])
         // macOS adds what belongs there: the open windows, and the search field.

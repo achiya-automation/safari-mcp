@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.achiya-automation/safari-mcp",
   "title": "Safari MCP",
-  "description": "Native Safari browser automation for AI agents — 100 tools, zero Chrome overhead.",
+  "description": "Let your AI agent use your own Safari on macOS, signed in as you. 100 tools.",
   "repository": {
     "url": "https://github.com/achiya-automation/safari-mcp",
     "source": "github"

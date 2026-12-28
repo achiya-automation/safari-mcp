@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
  * The tool count in the docs has drifted from the code three times (80 -> 96, 96 -> 97,
- * 97 -> 98), each time because a tool was registered without touching README.md.  Every
- * fix so far corrected the numbers by hand, which leaves the next tool free to do it
- * again.  These assertions derive the count from the registrations and fail the build
+ * 97 -> 98), each time because a tool was registered without touching the table of tools, which
+ * is in docs/tools.md.  Every fix so far corrected the numbers by hand, which leaves the next tool
+ * free to do it again.  These assertions derive the count from the registrations and fail the build
  * when any document disagrees, so adding a tool and forgetting the table is a red CI run
  * rather than something a reader finds months later.
  */
@@ -13,57 +13,32 @@ import { readFileSync } from "node:fs";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+const tools = readFileSync(new URL("../docs/tools.md", import.meta.url), "utf8");
 const serverJson = readFileSync(new URL("../server.json", import.meta.url), "utf8");
 const pkg = readFileSync(new URL("../package.json", import.meta.url), "utf8");
 
-// A tool that landed while the README was being rewritten for the same release waits here for its
-// row, and the counts below wait with it. The first test empties this list as soon as the row is in.
-const notInReadmeYet = [];
-const registered = [...index.matchAll(/server\.tool\(\s*\n?\s*"([a-zA-Z_0-9]+)"/g)].map((m) => m[1])
-  .filter((name) => !notInReadmeYet.includes(name));
+const registered = [...index.matchAll(/server\.tool\(\s*\n?\s*"([a-zA-Z_0-9]+)"/g)].map((m) => m[1]);
 const TOOL_COUNT = registered.length;
 
-/** The `## Tools (N)` section, which is the only place the full table lives. */
-function toolsSection() {
-  const start = readme.indexOf("## Tools (");
-  assert.ok(start >= 0, "README must carry a `## Tools (N)` section");
-  const end = readme.indexOf("\n## ", start + 1);
-  return readme.slice(start, end === -1 ? readme.length : end);
-}
-
-test("a tool that has its README row no longer waits for it", () => {
-  const table = toolsSection();
-  assert.deepEqual(notInReadmeYet.filter((name) => table.includes(`\`${name}\``)), [],
-    "take these names off notInReadmeYet and raise every count that the tests below check");
-});
-
-test("every registered tool is unique and documented in the README table", () => {
+test("every registered tool is unique and has its row in docs/tools.md", () => {
   assert.ok(TOOL_COUNT > 0, "index.js should register tools");
   assert.equal(new Set(registered).size, TOOL_COUNT, "two tools share a name");
 
-  const table = toolsSection();
-  const undocumented = registered.filter((name) => !table.includes(`\`${name}\``));
-  assert.deepEqual(undocumented, [], "these tools are registered but missing from the README table");
+  const rows = [...tools.matchAll(/^\| `(safari_[a-z_0-9]+)` \|/gm)].map(([, name]) => name);
+  assert.deepEqual(registered.filter((name) => !rows.includes(name)), [], "these tools are registered but have no row in docs/tools.md");
+  assert.deepEqual(rows.filter((name) => !registered.includes(name)), [], "these rows of docs/tools.md name no tool");
+  assert.equal(new Set(rows).size, rows.length, "a tool has two rows in docs/tools.md");
 });
 
-test("the README tool count matches the number of registrations", () => {
-  const heading = readme.match(/## Tools \((\d+)\)/);
-  assert.ok(heading, "README must carry a `## Tools (N)` heading");
-  assert.equal(Number(heading[1]), TOOL_COUNT, "`## Tools (N)` disagrees with index.js");
-
-  // The table itself, independent of the heading: one row per registered tool.
-  const rows = toolsSection().match(/^\| `safari_[a-z_0-9]+` \|/gm) || [];
-  assert.equal(rows.length, TOOL_COUNT, "the tool table has a different number of rows than index.js registers");
-
-  // The anchor the header links to has to follow the heading, or the TOC 404s in-page.
-  assert.ok(
-    readme.includes(`[All ${TOOL_COUNT} Tools](#tools-${TOOL_COUNT})`),
-    `the above-the-fold link must read "All ${TOOL_COUNT} Tools" and point at #tools-${TOOL_COUNT}`
-  );
+test("the count in the heading of docs/tools.md, and in the link to it, is the number of registrations", () => {
+  const heading = tools.match(/^# Tools \((\d+)\)$/m);
+  assert.ok(heading, "docs/tools.md must carry a `# Tools (N)` heading");
+  assert.equal(Number(heading[1]), TOOL_COUNT, "`# Tools (N)` disagrees with index.js");
+  assert.ok(readme.includes(`[all ${TOOL_COUNT} tools](docs/tools.md)`), `README.md must link "all ${TOOL_COUNT} tools" to docs/tools.md`);
 });
 
 test("each tool category header counts its own rows", () => {
-  const section = toolsSection().split("\n");
+  const section = tools.split("\n");
   let declared = null;
   let actual = 0;
   const wrong = [];
@@ -85,28 +60,24 @@ test("each tool category header counts its own rows", () => {
 });
 
 test("every prose mention of the tool count agrees with the code", () => {
-  // Prose only: comparison-table rows legitimately count one category ("10 tools" for
-  // storage) or a competitor's total, so a row starting with "|" is not a claim about
-  // this server. Badge URLs carry unrelated digits and are skipped for the same reason.
-  const prose = readme
+  // Prose only: a row of a comparison can state another server's total, so a row starting
+  // with "|" is not a claim about this server.
+  const prose = `${readme}\n${tools}`
     .split("\n")
     .filter((line) => !line.trimStart().startsWith("|"))
     .join("\n");
   const mentions = [...prose.matchAll(/(\d+) tools/g)].map((m) => Number(m[1]));
-  assert.ok(mentions.length > 0, "README should state the tool count in prose");
+  assert.ok(mentions.length > 0, "README.md should state the tool count in prose");
   assert.deepEqual(
     [...new Set(mentions)],
     [TOOL_COUNT],
-    "README states a tool count that index.js does not register"
+    "README.md or docs/tools.md states a tool count that index.js does not register"
   );
 
   // A share link ships the count URL-encoded, and it is the copy that travels. The README
   // need not carry one, but any count it encodes must be the code's.
   const encoded = [...readme.matchAll(/(\d+)%20tools/g)].map((m) => Number(m[1]));
   assert.deepEqual(encoded.filter((n) => n !== TOOL_COUNT), [], "a URL-encoded tool count in the README is stale");
-
-  const alt = readme.match(/alt="Safari MCP Server — (\d+) native browser automation tools/);
-  assert.ok(alt && Number(alt[1]) === TOOL_COUNT, "the social-preview alt text states a stale tool count");
 
   // server.json is what the MCP Registry publishes, so a stale count there reaches every
   // directory that ingests the registry rather than only readers of this repo.
