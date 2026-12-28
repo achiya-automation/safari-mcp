@@ -7358,17 +7358,25 @@ browser.alarms.onAlarm.addListener(async (alarm) => {
 // ========== STARTUP ==========
 console.log("Safari MCP Bridge: service worker started");
 browser.alarms.clear("reconnect")?.catch?.(() => {}); // an earlier version left it
+// Safari unloads this script 30 seconds after its last event, also when it has come no further than its first question. After
+// an update of the app or a start of Safari there is neither a bell nor an alarm yet, and nothing would load it again. So one
+// alarm is set before that question, and taken back when what wakes this script from now on is there.
+const _START_ALARM = "start";
+browser.alarms.create(_START_ALARM, { delayInMinutes: 1 });
+const _startIsOver = () => _bellWork.then(() => _alarmWork).then(() => browser.alarms.clear(_START_ALARM)).catch(() => {});
 // Wait for storage to load before connecting (prevents race condition with _enabled)
 _readStartup();
 _startupReady.then(() => {
   if (!_enabled) {
     _wakeEvery(() => 0);
+    _startIsOver();
     updateBadge("OFF");
     return;
   }
   // Somebody who works with a server that calls does not see it "checking" at every command.
   if (_wake === "legacy" || !_role) updateBadge("");
   _liveByRole(); // also when no server answers: after a restart of Safari nothing else would wake this script
+  _startIsOver();
   _publishContentWakeToken().catch(() => {});
   if (_role !== "idle") connect();
 }).catch(() => connect());

@@ -413,3 +413,23 @@ for (const wake of ["bell", null]) {
     assert.equal((await done(command, "the next command")).error, null);
   });
 }
+
+// Safari unloads the script 30 seconds after its last event, however far it has come. After an update of the app there is no
+// bell and no alarm from before, so a start that ends before either is there would be the last one.
+test("a start that Safari ends halfway is begun again, and leaves no alarm behind when it is over", async (t) => {
+  const lab = await startLab({ bridge: { profile: "Home" }, stored: KNOWN, tune: TUNE });
+  t.after(() => lab.stop());
+  const { bridge, safari } = lab;
+  await until(() => bridge.held() === 1 && bridge.polling(), "a first start");
+  await until(() => !safari.kept.alarms.size, "the end of its alarm");
+  safari.loses = (call) => (call === "storage.local.get" ? "question" : undefined);
+  safari.renew();
+  await sleep(100);
+  safari.unload();
+  safari.loses = null;
+  const [alarm] = safari.kept.alarms.values();
+  assert.ok(alarm, "nothing would load it again");
+  safari.events.onAlarm.emit({ name: alarm.name });
+  await until(() => bridge.held() === 1, "the page that is rung");
+  await until(() => !safari.kept.alarms.size, "the end of the alarm");
+});
