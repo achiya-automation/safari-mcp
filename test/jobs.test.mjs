@@ -282,6 +282,21 @@ test("another process renews receipts on its own: only its replies tell, and the
   assert.deepEqual(list().map((job) => job.host), ["three.example"]);
 });
 
+test("the list keeps its order while several agents work: the page that was opened last comes first", () => {
+  const w = world();
+  for (const [session, receipt, host] of [["s1", RECEIPT_A, "one"], ["s2", RECEIPT_B, "two"], ["s3", "receipt_CCCCCCCCCCCCCCCCCCCC3", "three"]]) {
+    w.newTab(receipt, `https://${host}.example/`, { session });
+    w.t += 1000;
+  }
+  const hosts = () => w.jobs.status().jobs.map((job) => job.host);
+  const opened = ["three.example", "two.example", "one.example"];
+  for (const [session, receipt] of [["s1", RECEIPT_A], ["s2", RECEIPT_B], ["s1", RECEIPT_A]]) {
+    w.call("safari_click", { session, receipt, during: () => assert.deepEqual(hosts(), opened) });
+    w.t += 1000;
+    assert.deepEqual(hosts(), opened);
+  }
+});
+
 test("a command can be told which page of the list it is for, also when the call names no tab", () => {
   const w = world();
   w.newTab(RECEIPT_A, "https://one.example/");

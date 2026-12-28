@@ -510,7 +510,9 @@ export function createJobs({
       paused,
       trouble,
       asks: open.slice(0, LIST_MAX).map(({ id, what, host, since }) => ({ id, what, host, since })),
-      jobs: shown.slice(0, LIST_MAX).map((page) => ({
+      // The page that was opened last comes first. By the last call it would be another one every moment while several
+      // agents work, and whoever reads the list presses a row that has gone elsewhere meanwhile.
+      jobs: shown.slice(0, LIST_MAX).sort((a, b) => b.since - a.since).map((page) => ({
         id: page.id, agent: agentOf(page.session), host: page.host, task: page.task,
         doing: open.some((entry) => sameTarget(entry, page)) ? "waiting" : page.doing,
         since: page.since, at: busy(page) ? t : page.at,

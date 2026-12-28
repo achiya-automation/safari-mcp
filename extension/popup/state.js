@@ -295,8 +295,8 @@
     } else {
       tell("working", say.count("working", active.length, tagged));
       view.here = hereSentence(agent);
-      // The server names the page that was used last first, and with several agents at work that is another one every moment.
-      // A person reads the list and then presses a row, so a page keeps its row for as long as somebody works in it.
+      // While several agents work, pages come and go all the time. A person reads the list and then presses a row, so a page
+      // keeps its row for as long as somebody works in it, in whatever order the server names them.
       const standing = (connection.rows || []).map((id) => active.find((job) => job.id === id));
       const others = active.filter((job) => !standing.includes(job));
       const listed = Array.from({ length: LISTED }, (_, row) => standing[row] || others.shift()).filter(Boolean);
