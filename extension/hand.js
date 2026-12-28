@@ -62,7 +62,8 @@ function mcpHand(order) {
       const { selectorText, style, cssRules } = rule;
       if (cssRules?.length && opens(cssRules)) return true;
       if (!selectorText?.includes(":hover") || !((style.display && style.display !== "none") || style.visibility === "visible")) return false;
-      return shut.matches(selectorText.replace(/:hover/g, ""));
+      // Without it some are no selectors any more, ":not(:hover)" for one. The rest of the sheet counts all the same.
+      try { return shut.matches(selectorText.replace(/:hover/g, "")); } catch (_) { return false; }
     });
     // The styles of another site are closed to a script.
     return Boolean(shut) && [...el.getRootNode().styleSheets || []].some((sheet) => { try { return opens(sheet.cssRules); } catch (_) { return false; } });

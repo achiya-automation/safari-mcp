@@ -77,7 +77,7 @@ test("of the same words in an open dialog and behind it, the ones in the dialog 
 
 // What the styles of a page open under the person's pointer stays shut for a script, whatever it hovers. "Shoes" in such a
 // menu was "not found", and the call before this version had pressed it.
-const MENU = `<style>#menu li:hover > ul { display: block !important } .row:hover i { visibility: visible !important } button:hover { display: inline-block }</style>
+const MENU = `<style>#menu li:is(.open, :hover) > b { display: block } #menu li:hover > ul { display: block !important } .row:hover i { visibility: visible !important } button:hover { display: inline-block }</style>
   <ul id="menu"><li>Products<ul style="display: none"><li><a id="shoes" href="#shoes">Shoes</a></li><li><a id="dealsInMenu" href="#deals">Deals</a></li></ul></li></ul><a id="deals" href="#deals">Deals</a>
   <p class="row">report.pdf <i style="visibility: hidden"><button id="share">Share</button></i></p><div style="display: none"><button id="shut">Delete</button></div>`;
 
