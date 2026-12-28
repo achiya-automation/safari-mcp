@@ -241,6 +241,10 @@ test("safari_type_text gives an empty line of Draft.js its text as a paste", asy
   assert.deepEqual([editor.text, editor.pastes, top.commands], ["Hello", 1, []]);
   await run("type_text", { text: " there" });
   assert.deepEqual([editor.pastes, top.commands], [1, [["insertText", " there"]]], "where some text is, the browser types as before");
+  $("#box").innerHTML = '<p><span data-text="true">One</span></p><p><span data-text="true">Two</span></p>';
+  top.getSelection().selectAllChildren($("#box"));
+  await run("type_text", { text: "Over all" });
+  assert.deepEqual([editor.pastes, top.commands.length], [2, 1], "a text over marked lines is a paste too");
 });
 
 test("Medium's editor is typed into, and what it holds is left alone", async () => {
