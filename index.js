@@ -4351,9 +4351,11 @@ async function _pageTool(op, args, run, flags) {
 }
 
 // CodeMirror 6 by a script of the page: the extension looks for its view where there is none, and puts the text in front of the
-// old one when the caret is in there. A site that refuses scripts leaves it to the extension.
-async function _replaceEditor(text, named = {}) {
-  const six = await _pageTool("replace_editor", named, () => safari.replaceCodeMirror6({ text }), { main: true }).catch(() => "");
+// old one when the caret is in there. A site that refuses scripts leaves it to the extension, and an extension that is away is
+// waited for once.
+async function _replaceEditor(text, named) {
+  const six = (_extensionConnected || _primaryHasExtension) &&
+    await _pageTool("replace_editor", named, () => safari.replaceCodeMirror6({ text }), { main: true }).catch(() => "");
   return /^CodeMirror6/.test(six) ? six : extensionOrFallback(
     "replace_editor", { text, ...named },
     () => safari.replaceEditorContent({ text })

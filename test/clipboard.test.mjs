@@ -426,6 +426,7 @@ test("a Cmd+C that copies nothing says so and changes nothing, and one that the 
   assert.deepEqual(await look(board), before);
   const theirs = safari({ holdClipboard: () => assert.fail("it was held"), keys: () => {} });
   assert.match(await theirs.nativeKeyboard({ ...COPY, keep: true }), /^Native key: cmd\+c \(sent to window 11;/);
+  assert.match(await theirs.nativeKeyboard({ key: "c", modifiers: ["ctrl"] }), /^Native key: ctrl\+c \(sent to window 11;/); // stops a program in a terminal
 
   await copy(PERSON, PICTURE);
   const { clipboardWrite } = safari();
