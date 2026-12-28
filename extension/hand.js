@@ -50,6 +50,24 @@ function mcpHand(order) {
     return el.childElementCount > 0 && el.getClientRects().length > 0 && style.overflowX === "visible" && style.overflowY === "visible";
   }
 
+  // Whether what hides it goes away under a person's pointer: a menu, or the tools of a row, with ":hover" in the styles of
+  // the page. No script can move that pointer, and what is in there can be pressed all the same.
+  function showsUnderPointer(el) {
+    let shut = null;
+    for (let at = el; at; at = at.parentElement) {
+      const { display, visibility } = getComputedStyle(at);
+      if (display === "none" || visibility === "hidden") shut = at;
+    }
+    const opens = (rules) => [...rules].some((rule) => {
+      const { selectorText, style, cssRules } = rule;
+      if (cssRules?.length && opens(cssRules)) return true;
+      if (!selectorText?.includes(":hover") || !((style.display && style.display !== "none") || style.visibility === "visible")) return false;
+      return shut.matches(selectorText.replace(/:hover/g, ""));
+    });
+    // The styles of another site are closed to a script.
+    return Boolean(shut) && [...el.getRootNode().styleSheets || []].some((sheet) => { try { return opens(sheet.cssRules); } catch (_) { return false; } });
+  }
+
   // The words of something can be read only where it shows.
   const isSeen = (el) => isDrawn(el) && parseFloat(getComputedStyle(el).opacity || "1") !== 0;
 
@@ -81,7 +99,7 @@ function mcpHand(order) {
 
   // The smallest element with these words, a control or not. They can stand in several parts of it, "<b>Pay</b> now".
   // `loose`: with the same letters, whatever space there is between them.
-  function byText(all, want, loose) {
+  function byText(all, want, shows = isSeen, loose = false) {
     const letters = (words) => plain(words).replace(/ /g, "");
     const wanted = letters(want);
     for (const place of all) {
@@ -97,7 +115,7 @@ function mcpHand(order) {
           if (letters(words) === wanted) words = el.innerText ?? words;
           else el = wanted.startsWith(letters(words)) ? el.parentElement : null;
         }
-        if (el && (loose || plain(words) === plain(want)) && isSeen(el) && isName(el, want)) return el;
+        if (el && (loose || plain(words) === plain(want)) && shows(el) && isName(el, want)) return el;
       }
     }
     return null;
@@ -132,10 +150,11 @@ function mcpHand(order) {
     if (!order.near) {
       // As they are drawn, and then as they are written: a style can make capitals of them.
       const controls = every(CONTROLS);
-      return controls.find((el) => wordsOn(el)[0] === want && isSeen(el)) || controls.find((el) => wordsOn(el)[1] === want && isSeen(el)) ||
-        byText(all, want) || every(named).find((el) => namesOf(el).includes(want) && isSeen(el)) || null;
+      const first = (shows) => controls.find((el) => wordsOn(el)[0] === want && shows(el)) || controls.find((el) => wordsOn(el)[1] === want && shows(el)) ||
+        byText(all, want, shows) || every(named).find((el) => namesOf(el).includes(want) && shows(el));
+      return first(isSeen) || first(showsUnderPointer) || null;
     }
-    const same = byText(all, want, true);
+    const same = byText(all, want, isSeen, true);
     if (same) return same;
     // The shortest text that has them, and whole words before a part of one: "Save" is nearer to "Save draft" than to
     // "Saved", and to neither when there is "Save all". What is no control counts where it can be clicked: the page shows a
@@ -346,7 +365,7 @@ function mcpHand(order) {
   }
 
   function click(el) {
-    if (!(ref || selector ? isDrawn(el) : isSeen(el))) return refused("Element not visible");
+    if (!(ref || selector ? isDrawn(el) : isSeen(el)) && !showsUnderPointer(el)) return refused("Element not visible");
     const isOff = () => el.disabled || el.getAttribute("aria-disabled") === "true";
     // A press leaves the field before also when it lands on a button that is switched off, and a page that checks the
     // field then may switch the button on. A person needs one press for that.
