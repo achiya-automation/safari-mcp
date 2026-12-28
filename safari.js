@@ -4,6 +4,7 @@
 // Extension is preferred. AppleScript is fallback when extension is not connected.
 
 import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import { promisify } from "node:util";
 import { tmpdir, homedir, release } from "node:os";
 import { join, dirname, basename, resolve as resolvePath } from "node:path";
@@ -23,7 +24,7 @@ import { PAGE_HOLDS_JS, fillFields } from "./fill-fields.js";
 import { PAGE_SUBMIT_JS } from "./submit-form.js";
 import { PAGE_FORMS_JS } from "./list-forms.js";
 import { PAGE_EDITOR_TEXT_JS } from "./editor-text.js";
-import { holdClipboard } from "./clipboard.js";
+import { holdClipboard, markedJS, takesText, toldCopy } from "./clipboard.js";
 import { answerLeft, leaveAnswerJS } from "./dialogs.js";
 import { dragJS, toldDrag } from "./drag.js";
 import { SAID_JS } from "./in-page.js";
@@ -34,7 +35,7 @@ import { askForFile } from "./pdf-text.js";
 import { currentSessionId } from "./session-context.js";
 import { parses } from "./script-repair.js";
 import { allowUserTabs } from "./ownership-state.js";
-import { safariWindows, oneAtATime, sayWhatHappened, unproven, behind } from "./native-window.js";
+import { safariWindows, oneAtATime, sayWhatHappened, unproven, behind, within } from "./native-window.js";
 import { blockedBy, shownInside } from "./blocked-hosts.js";
 import { doctorReport } from "./doctor.js";
 import { EXTENSION_ONLY, needsMacPermission, STARTER } from "./extension-only.js";
@@ -3755,11 +3756,40 @@ export async function nativeKeyboard(args) {
   return _saying("No key was sent", async () => {
     await assertScreenUnlocked();
     if (!args || !args.key) throw new Error("nativeKeyboard requires 'key'");
-    return await _withTargetTabFronted(() => _nativeKeyboardImpl(args), { prepare: async () => {
-      _macKeyCode(args.key);
-      _leaveSafariToThePerson(args);
-    } });
+    let theirs;
+    try {
+      return await _withTargetTabFronted(() => _nativeKeyboardImpl(args, theirs), { prepare: async () => {
+        _macKeyCode(args.key);
+        _leaveSafariToThePerson(args);
+        if (takesText(args) && !args.keep) theirs = await _holdTheirs();
+      } });
+    } finally {
+      await theirs?.giveBack().finally(_releaseClipboardLock);
+    }
   });
+}
+
+/** What the person had copied, kept while this process has the clipboard. Whoever gives it back releases the lock. */
+async function _holdTheirs() {
+  await _acquireClipboardLock();
+  let held;
+  try { held = await holdClipboard(); } finally { if (!held) _releaseClipboardLock(); }
+  return held;
+}
+
+// What the agent copied itself. The person's things are on the clipboard again by then, so the next Cmd+V must not go there.
+// It counts for two minutes: after that the agent may mean what the person has copied since.
+const _COPIED_MS = 120_000;
+function _keepCopied(text) { _st().copied = text ? { text, until: Date.now() + _COPIED_MS } : null; }
+function _copiedBefore() { const own = _st().copied; return own && Date.now() < own.until ? own.text : null; }
+/** Resolves once the page has answered something that was asked behind a real key, so once it has had its turn at the key: false when it is too busy. */
+const _behindTheKey = () => within(runJS("1").catch(() => {}), 5_000).then(() => true, () => false);
+
+/** The text that is marked, for Cmd+C and Cmd+X as page events (clipboard.js). */
+export async function markedText({ key }) {
+  const cut = /x/i.test(key), copy = JSON.parse(await runJS(markedJS(cut)));
+  _keepCopied(copy.text);
+  return toldCopy(copy, "What the person has copied stays on their clipboard.", cut);
 }
 
 // Command with one of these, with or without Shift, Option and Control, is a key of Safari or of macOS: no page
@@ -3785,13 +3815,31 @@ function _macKeyCode(key) {
   return keyCode;
 }
 
-async function _nativeKeyboardImpl({ key, modifiers = [] }) {
+async function _nativeKeyboardImpl({ key, modifiers = [] }, theirs) {
   const k = String(key).toLowerCase();
   const keyCode = _macKeyCode(key);
   const geo = await _getSafariWindowGeometry();
   if (!geo.windowId) throw new Error("Cannot native-key without Safari window ID — would steal focus");
   const normalized = (modifiers || []).map(m => String(m).toLowerCase());
+  const own = k === "v" && normalized.join() === "cmd" && _copiedBefore();
+  if (own) {
+    await _pasteText(own, geo.windowId);
+    return `Native key: cmd+v (the ${own.length} characters that you copied; a snapshot shows whether the page took them)`;
+  }
+  if (theirs) {
+    await theirs.watch();
+    await _mayAct(); // the clipboard can take seconds to answer
+  }
   await _helperNativeKeyboard(keyCode, normalized, geo.windowId);
+  if (takesText({ key, modifiers })) _keepCopied(null);
+  if (theirs) {
+    // Nothing comes when nothing is marked: the page has had its turn at the key then, and a moment more.
+    const turn = _behindTheKey();
+    const text = await Promise.race([theirs.copied(), turn.then(() => new Promise((r) => setTimeout(r, 500)))]);
+    if (text === undefined && !await turn) throw new Error("native keyboard timeout: the page has been too busy for 5 s to say whether it copied");
+    _keepCopied(text);
+    return `Native key: cmd+${k}. ${toldCopy({ text }, "What the person had copied is on their clipboard again.", k === "x")}`;
+  }
   const modsLabel = normalized.length ? normalized.join("+") + "+" : "";
   return `Native key: ${modsLabel}${k} (sent to window ${geo.windowId}; a snapshot shows whether the page took it)`;
 }
@@ -3806,15 +3854,10 @@ export async function pressKey({ key, modifiers = [] }) {
 
   // Try to handle EVERYTHING via JavaScript — no System Events, no focus stealing
   if (hasCmdOrCtrl) {
-    // Map Cmd/Ctrl shortcuts to JS execCommand equivalents
+    // Map Cmd/Ctrl shortcuts to JS execCommand equivalents. Copying is none of them: markedText() does it, and leaves
+    // the person's clipboard alone
     const jsShortcuts = {
       a: "document.execCommand('selectAll')",
-      c: `(function(){
-        var sel = window.getSelection();
-        if (sel.toString()) { navigator.clipboard.writeText(sel.toString()).catch(function(){}); }
-        return 'Copied';
-      })()`,
-      x: "document.execCommand('cut')",
       z: hasShift ? "document.execCommand('redo')" : "document.execCommand('undo')",
       b: "document.execCommand('bold')",
       i: "document.execCommand('italic')",
@@ -3839,7 +3882,7 @@ export async function pressKey({ key, modifiers = [] }) {
         return `Pressed: ${modifiers.join("+")}+v (CGEvent Cmd+V into iframe, no focus steal)`;
       }
 
-      const clipText = await osascript(`the clipboard as text`).catch(() => "");
+      const clipText = _copiedBefore() ?? await osascript(`the clipboard as text`).catch(() => "");
       if (clipText) {
         const escaped = clipText.replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/\t/g, "\\t");
         await runJS(
@@ -3988,12 +4031,9 @@ async function _nativeTypeViaClipboard(text) {
 // The user's clipboard and the user's tab come back only after Safari has read the text: a page
 // that is busy for a moment would otherwise get what the user had copied, or their tab the text.
 async function _pasteText(text, windowId) {
-  let held, late = 0;
+  let held, late = 0, busy = false;
   // In this call's turn, with the user's tab still on show and their clipboard as it is.
-  const prepare = async () => {
-    await _acquireClipboardLock();
-    try { held = await holdClipboard(); } finally { if (!held) _releaseClipboardLock(); }
-  };
+  const prepare = async () => { held = await _holdTheirs(); };
   try {
     await _withTargetTabFronted(async () => {
       if (!held) await prepare(); // the section was open already
@@ -4001,14 +4041,23 @@ async function _pasteText(text, windowId) {
       await _mayAct(); // the clipboard can take seconds to answer
       // keyCode 9 = V key, flags: ["cmd"]
       await _helperNativeKeyboard(9, ["cmd"], windowId);
+      // Whoever reads it first may be another program, such as one that keeps a list of everything copied. So the page is asked
+      // something behind the key: once it answers it has had its turn at the key, and while it is busy it still needs the text.
+      const turn = _behindTheKey();
       await held.taken();
+      busy = !await turn;
+      if (busy) throw new Error("native paste timeout: the page has been too busy for 5 s to say whether it took the text");
     }, { prepare });
   } catch (err) {
     if (/^native (keyboard|paste) timeout/.test(err.message)) late = 10_000; // the page may still get the key
     throw err;
   } finally {
-    const back = held?.giveBack(late).finally(_releaseClipboardLock);
-    if (!late) await back;
+    // For a busy page it stays all of that time, whoever has read it by then.
+    if (busy) setTimeout(() => held.giveBack().finally(_releaseClipboardLock), late);
+    else {
+      const back = held?.giveBack(late).finally(_releaseClipboardLock);
+      if (!late) await back;
+    }
   }
 }
 
@@ -6601,7 +6650,31 @@ export async function setCookie({ name, value, domain, path: cookiePath, expires
   if (expires) cookie += `; expires=${escJsSingleQuote(expires)}`;
   if (secure) cookie += '; secure';
   if (sameSite) cookie += `; samesite=${escJsSingleQuote(sameSite)}`;
-  return pageJS(`(document.cookie='${cookie}','Cookie set: ${safeName}')`);
+  // A browser that does not take a cookie says nothing. So the page is asked again what it sees, and why it can be another
+  // thing than what was given. A value of somebody else's cookie is not told.
+  return pageJS(
+    `(function(){
+      var name = '${safeName}'.trim(), value = '${safeValue}'.trim(), host = location.hostname, here = location.pathname;
+      var domain = '${escJsSingleQuote(domain || "")}'.replace(/^\\./, '').toLowerCase(), path = '${escJsSingleQuote(cookiePath || "")}';
+      if (path.charAt(0) !== '/') path = here.slice(0, here.lastIndexOf('/')) || '/';
+      var seen = function() { return document.cookie.split('; ').filter(function(c) { return c.split('=')[0] === name; }).map(function(c) { return c.slice(name.length + 1); }); };
+      var before = seen();
+      document.cookie = '${cookie}';
+      var now = seen(), same = before.indexOf(value) >= 0 && now.length === before.length, other = now.filter(function(v) { return before.indexOf(v) < 0; });
+      if (Date.parse('${escJsSingleQuote(expires || "")}') <= Date.now()) return now.length ? 'Nothing was ended: the page still sees a cookie ' + name + ', of another path or domain. safari_delete_cookies looks for it in all of them.' : 'Cookie ended: ' + name + ', as its date is past';
+      var covers = here === path || here.indexOf(path) === 0 && (path.slice(-1) === '/' || here.charAt(path.length) === '/');
+      var secure = ${Boolean(secure)}, safe = /^__(Secure|Host)-/i.exec(name), open = location.protocol !== 'https:', why = [];
+      if (open && (safe || secure && !window.isSecureContext)) why.push('a secure one is taken only on a page with https');
+      else if (safe && !secure) why.push('a name that begins with ' + safe[0] + ' asks for secure:true');
+      if (domain && host !== domain && host.slice(-domain.length - 1) !== '.' + domain) why.push(domain + ' is neither ' + host + ' nor above it');
+      if (/^__Host-/i.test(name) && (domain || path !== '/')) why.push('a name that begins with __Host- asks for the path / and no domain');
+      if (now.indexOf(value) >= 0 && covers && !(same && why.length)) return 'Cookie set: ' + name + ', for the path ' + path + (same ? '. The page saw this value before as well' : now.length > 1 ? '. The page sees ' + now.length + ' cookies of this name: another path or domain has one too' : '');
+      if (other.length) return 'Cookie set: ' + name + ', but the browser holds it as "' + other[0] + '"' + (/[^ -~]/.test(value) ? ': letters beyond plain ASCII have to be encoded first, as encodeURIComponent does it' : '');
+      if (!why.length && !covers) return 'The browser was given the cookie ' + name + ' for ' + path + '. A page sees only what is meant for its own address, and this one is ' + here + ', so it is not certain that the cookie was taken: safari_get_cookies on a page under ' + path + ' shows it.';
+      return 'Nothing was set: the browser did not take the cookie ' + name + (why.length ? ', because ' + why.join(', and ') : '. It may be too long (4 KB is the most), or the site has one of this name that scripts may not touch (HttpOnly)') +
+        (now.length ? '. The one that the page had before is still there.' : '.');
+    })()`
+  );
 }
 
 export async function deleteCookies({ name, all }) {
@@ -6736,8 +6809,16 @@ export async function clipboardRead() {
   }
 }
 
-export async function clipboardWrite({ text }) {
+export async function clipboardWrite({ text, keep }) {
+  _keepCopied(null); // the next Cmd+V is about this text
   await _acquireClipboardLock();
+  if (keep) {
+    const write = spawn("pbcopy", [], { env: PB_ENV, stdio: ["pipe", "ignore", "ignore"] });
+    write.stdin.end(text.toWellFormed());
+    const [code] = await once(write, "close").finally(_releaseClipboardLock);
+    if (code !== 0) throw new Error("Nothing was copied: macOS did not take the text. Call again: repeating is safe.");
+    return `Copied ${text.length} chars: they stay on the person's clipboard, in place of what they had copied`;
+  }
   let held;
   try {
     held = await holdClipboard();

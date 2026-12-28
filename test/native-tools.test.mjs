@@ -23,6 +23,7 @@ const TOOLS = {
   "native_type into a field": { call: (s) => s.nativeType({ selector: "#email", value: "X" }), lands: ["value INPUT in 7"], nothing: "Nothing was typed" },
   "native_type into an editor": { call: (s) => s.nativeType({ selector: "#note", value: "X" }), lands: ["key cmd+9 in 7"], nothing: "Nothing was typed", keys: true },
   native_keyboard: { call: (s) => s.nativeKeyboard({ key: "enter" }), lands: ["key 36 in 7"], nothing: "No key was sent", keys: true },
+  "native_keyboard that copies": { call: (s) => s.nativeKeyboard({ key: "c", modifiers: ["cmd"] }), lands: ["key cmd+8 in 7"], nothing: "No key was sent", keys: true },
 };
 const EACH = Object.entries(TOOLS);
 const KEYS = EACH.filter(([, tool]) => tool.keys);
@@ -161,7 +162,7 @@ test("each tool's description says what the person sees, what it needs, and when
 });
 
 test("nothing is sent when the user picks another tab right before it, and their choice stays", async () => {
-  const last = { native_click: "stamp", "native_type into a field": "stamp", native_hover: "measure 11", "native_type into an editor": "measure 11", native_keyboard: "measure 11" };
+  const last = { native_click: "stamp", "native_type into a field": "stamp", native_hover: "measure 11", "native_type into an editor": "measure 11", native_keyboard: "measure 11", "native_keyboard that copies": "measure 11" };
   for (const [name, tool] of EACH) {
     const app = mac();
     app.after(new RegExp(`^${last[name]}$`), () => { app.window(11).current = 3; });
@@ -420,7 +421,7 @@ test("a receipt whose tab is closed keeps its own words", async () => {
 });
 
 test("a page script that is refused over the tab keeps its words too, and nothing more is asked of the page", async () => {
-  for (const [name, tool] of EACH.filter(([, { call }]) => call !== TOOLS.native_keyboard.call)) {
+  for (const [name, tool] of EACH.filter(([name]) => !name.startsWith("native_keyboard"))) { // a key asks the page nothing before it is sent
     for (const answered of [0, 1, 2]) {
       const app = mac();
       const refuseAfter = (scripts) => {

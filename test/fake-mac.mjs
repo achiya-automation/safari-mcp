@@ -112,6 +112,14 @@ export function mac({ profile = "", setting = false, locked = false, darwin = 27
         if (app.busy) throw new Error("native paste timeout: nobody read the text from the clipboard within 5 s");
         app.took.push(`${app.clipboard} in ${inFront(app.front).id}`);
       },
+      // Safari copies what is marked in the tab on show by then, a moment after the key.
+      watch: () => app.step("lend the clipboard", async () => {}),
+      async copied() {
+        await new Promise(setImmediate);
+        app.clipboard = `marked in ${inFront(app.front).id}`;
+        app.copies.push(app.clipboard);
+        return app.clipboard;
+      },
       giveBack: () => app.step("give back the clipboard", async () => { app.clipboard = COPIED; }),
     };
   });

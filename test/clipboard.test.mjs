@@ -91,6 +91,7 @@ for (const [name, script] of Object.entries({
   chmodSync(join(bin, name), 0o755);
 }
 process.env.PATH = `${bin}:/bin`;
+process.env.HOME = bin; // the lock of the person's clipboard lies in it
 delete process.env.LANG; // as under launchd, where text once came back as mojibake
 delete process.env.LC_ALL;
 
@@ -98,6 +99,7 @@ const skip = process.platform !== "darwin" ? "pasteboards are a part of macOS"
   : await copy(PERSON, [{ "public.utf8-plain-text": "" }]).then(({ items }) => !items.length, () => true) && "this session of macOS has no pasteboard";
 after(async () => {
   if (!skip) await Promise.all([...used].map((name) => does(name, "release")));
+  for (const name of used) rmSync(join(tmpdir(), `${name}.lock`), { force: true });
   rmSync(bin, { recursive: true, force: true });
 });
 
@@ -210,6 +212,29 @@ describe("what the person had copied", { skip, concurrency: 4 }, () => {
     assert.deepEqual((await look(board)).items, PICTURE);
   });
 
+  test("a second server that looks before the first has lent waits for its turn as well", async () => {
+    const board = fresh();
+    await copy(board, PICTURE);
+    const first = await hold({ board });
+    const second = hold({ board });
+    assert.equal(await Promise.race([second.then(() => "both have the clipboard"), pause(3000).then(() => "it waits")]), "it waits");
+    await first.lend("of the first");
+    assert.equal(await does(board, "paste"), "of the first");
+    await first.giveBack();
+    const held = await second;
+    await held.lend("of the second");
+    assert.equal(await does(board, "paste"), "of the second");
+    await held.giveBack();
+    assert.deepEqual((await look(board)).items, PICTURE);
+  });
+
+  test("a text that was cut in the middle of an emoji is pasted with a mark in its place", async () => {
+    const board = fresh();
+    const held = await lend("one \ud83d two", { board });
+    assert.equal(await does(board, "paste"), "one \ufffd two");
+    await held.giveBack();
+  });
+
   test("the text of a server that could not give back is not put back as the person's", async () => {
     const board = fresh();
     await copy(board, [{ "public.utf8-plain-text": data("of an agent"), "com.achiya-automation.safari-mcp.lent-until": data("1") }]);
@@ -278,8 +303,9 @@ const ON_SHOW = `
 
 /** safari.js with the pasteboard of this test in the place of the person's, and the clock of this process. */
 const safari = (more = {}) => wholeSafari({
-  replaced: ON_SHOW, give: "clipboardWrite, clipboardRead, _nativeTypeViaClipboard", keys() {},
-  holdClipboard: hold, spawn, promisify, setTimeout, clearTimeout, env: process.env, ...more,
+  replaced: `${ON_SHOW}\n async function runJS() { return answers(); }`,
+  give: "clipboardWrite, clipboardRead, _nativeTypeViaClipboard, nativeKeyboard, markedText, pressKey", keys() {}, answers() {},
+  within: (promise) => promise, holdClipboard: hold, spawn, promisify, setTimeout, clearTimeout, env: process.env, ...more,
 });
 /** The same with its two seconds in the hands of the test, which may need longer to read the text: they end with pass(). */
 function inTwoSeconds() {
@@ -325,6 +351,25 @@ test("an editor gets the text even when its page is busy, and the picture comes 
   assert.deepEqual((await look(board)).items, PICTURE);
 });
 
+test("a program that reads every new copy is not taken for the page, which may be busy", { skip }, async () => {
+  const board = fresh();
+  await copy(board, PICTURE);
+  let free, pasted;
+  const busy = new Promise((done) => { free = done; });
+  const { _nativeTypeViaClipboard } = safari({
+    holdClipboard: () => hold({ board }),
+    keys() { pasted = busy.then(() => does(board, "paste")); },
+    answers: () => pasted, // one thing after the other: what it is asked behind the key comes behind the paste
+  });
+  const typed = _nativeTypeViaClipboard(TEXT);
+  while (await does(board, "paste") !== TEXT); // the other program
+  await pause(1500);
+  free();
+  assert.equal(await typed, `Typed ${TEXT.length} chars (native paste into iframe)`);
+  assert.equal(await pasted, TEXT);
+  assert.deepEqual((await look(board)).items, PICTURE);
+});
+
 test("a page that wakes up after the tool has given up gets the text, and not the picture", { skip }, async () => {
   const board = fresh();
   await copy(board, PICTURE);
@@ -346,6 +391,83 @@ test("a page that wakes up after the tool has given up gets the text, and not th
   key = () => { throw new Error("Tab safety: another tab is in front"); }; // no key was sent
   await assert.rejects(_nativeTypeViaClipboard(TEXT), /^Error: Tab safety/);
   assert.deepEqual((await look(board)).items, PICTURE);
+});
+
+// ---------- what the agent copies ----------
+
+const COPY = { key: "c", modifiers: ["cmd"] };
+const WORDS = "marked in the page: שלום 👋\u2028\"two\" lines\nand \\ three";
+
+test("a real Cmd+C gives the agent the text, and the person's picture comes back; the agent's next Cmd+V pastes the text", { skip }, async () => {
+  const board = fresh();
+  await copy(board, PICTURE);
+  let pasted;
+  const { nativeKeyboard } = safari({
+    holdClipboard: () => hold({ board }),
+    keys(pressed) {
+      if (pressed === "cmd+9") pasted = does(board, "paste");
+      else void copy(board, [{ "public.html": data("<b>marked</b>"), "public.utf8-plain-text": data(WORDS) }]);
+    },
+    answers: () => pasted ?? new Promise(() => {}), // one thing after the other, as above; the copy comes without it
+  });
+  assert.equal(await nativeKeyboard(COPY),
+    `Native key: cmd+c. Copied for you, ${WORDS.length} characters. What the person had copied is on their clipboard again. The text:\n${WORDS}`);
+  assert.deepEqual((await look(board)).items, PICTURE);
+  assert.match(await nativeKeyboard({ key: "v", modifiers: ["cmd"] }), /^Native key: cmd\+v \(the \d+ characters that you copied;/);
+  assert.equal(await pasted, WORDS);
+  assert.deepEqual((await look(board)).items, PICTURE);
+});
+
+test("a Cmd+C that copies nothing says so and changes nothing, and one that the person asked for stays", { skip }, async () => {
+  const board = fresh();
+  const before = await copy(board, PICTURE);
+  const { nativeKeyboard } = safari({ holdClipboard: () => hold({ board }) });
+  assert.equal(await nativeKeyboard(COPY), "Native key: cmd+c. Nothing was copied: nothing is marked.");
+  assert.deepEqual(await look(board), before);
+  const theirs = safari({ holdClipboard: () => assert.fail("it was held"), keys: () => {} });
+  assert.match(await theirs.nativeKeyboard({ ...COPY, keep: true }), /^Native key: cmd\+c \(sent to window 11;/);
+
+  await copy(PERSON, PICTURE);
+  const { clipboardWrite } = safari();
+  assert.equal(await clipboardWrite({ text: TEXT, keep: true }), `Copied ${TEXT.length} chars: they stay on the person's clipboard, in place of what they had copied`);
+  assert.equal(await does(PERSON, "paste"), TEXT);
+});
+
+test("Cmd+C and Cmd+X as page events hand over the marked text, and the page never writes to the clipboard", async () => {
+  for (const asOneLine of [false, true]) {
+    const { window, document, tools } = pageLab(`<p id="words">Order 4711 is on its way</p><input id="name" value="Dana Levi">
+      <input id="secret" type="password" value="hunter2"><input id="card" autocomplete="cc-number" value="4111"><div id="grid" tabindex="0">A1</div>`,
+    ["markedText", "pressKey"], { asOneLine, async osascript() { assert.fail("it asked for what the person had copied"); } });
+    const written = [];
+    window.navigator.clipboard = { writeText: async (text) => { written.push(text); } };
+    window.DataTransfer = class { #given = ""; setData(_type, text) { this.#given = text; } getData() { return this.#given; } };
+    window.ClipboardEvent = class extends window.Event { constructor(type, init) { super(type, init); this.clipboardData = init.clipboardData; } };
+    document.execCommand = (command) => {
+      const at = document.activeElement;
+      if (command === "delete") at.setRangeText("");
+      return command === "delete" && at.id === "name";
+    };
+    const press = async (key) => { await tools.pressKey({ key, modifiers: ["cmd"] }); return tools.markedText({ key }); };
+    const mark = (id, from, to) => { document.getElementById(id).focus(); document.getElementById(id).setSelectionRange(from, to); };
+    const STAYS = "What the person has copied stays on their clipboard. The text:";
+
+    assert.equal(await press("c"), "Nothing was copied: nothing is marked.");
+    window.getSelection().selectAllChildren(document.getElementById("words"));
+    assert.equal(await press("c"), `Copied for you, 24 characters. ${STAYS}\nOrder 4711 is on its way`);
+    mark("name", 0, 5);
+    assert.equal(await press("x"), `Cut for you, 5 characters. ${STAYS}\nDana `);
+    assert.equal(document.getElementById("name").value, "Levi");
+    for (const id of ["secret", "card"]) {
+      mark(id, 0, 4);
+      assert.equal(await press("c"), "This field holds a password, a code or a card's number, so nothing was copied from it.");
+    }
+    // A sheet that draws its own cells says what is copied.
+    const grid = document.getElementById("grid");
+    grid.addEventListener("copy", (event) => { event.clipboardData.setData("text/plain", "A1\tB1"); event.preventDefault(); });
+    grid.focus();
+    assert.equal(await press("c"), `Copied for you, 5 characters. ${STAYS}\nA1\tB1`);
+    assert.deepEqual(written, []);
+  }
 });
 
 test("where the clipboard is left alone, safari_fill and safari_replace_editor go on without it and say so", async () => {
