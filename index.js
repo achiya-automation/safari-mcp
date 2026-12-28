@@ -4366,12 +4366,29 @@ async function _pageTool(op, args, run, flags) {
   return route.moved ? _withReceipt(reply, route.receipt) : reply;
 }
 
+// CodeMirror 6 by a script of the page: the extension looks for its view where there is none, and puts the text in front of the
+// old one when the caret is in there. A site that refuses scripts leaves it to the extension.
+async function _replaceEditor(text, named = {}) {
+  const six = await _pageTool("replace_editor", named, () => safari.replaceCodeMirror6({ text }), { main: true }).catch(() => "");
+  return /^CodeMirror6/.test(six) ? six : extensionOrFallback(
+    "replace_editor", { text, ...named },
+    () => safari.replaceEditorContent({ text })
+  );
+}
+
 // The keys that a script presses copy nothing. With Cmd+C and Cmd+X the reply holds the marked text itself (clipboard.js),
 // unless the page has taken the key for something of its own.
 async function _withCopied(args, pressed) {
   if (!takesText(args) || !/^Pressed: /.test(pressed) || /the page handled it/.test(pressed)) return pressed;
   const copy = await _pageTool("press_key", args, () => safari.markedText(args), {}).catch((err) => `What is marked could not be read: ${err.message}`);
   return `${pressed}\n${copy}`;
+}
+
+// What was copied stands behind the first line, and becomes a text of its own in the reply: safari_run_script passes on what
+// comes after the first one (batch.js).
+function _copyApart(args, reply) {
+  const [key, ...copy] = takesText(args) ? reply.content[0].text.split("\n") : [];
+  return copy.length ? { content: [key, copy.join("\n")].map((text) => ({ type: "text", text })) } : reply;
 }
 
 // Whether a page script can go through the extension: the call names a tab by its receipt, or the
@@ -5104,10 +5121,10 @@ server.tool(
   },
   async (args) => {
     _assertTabOwnership("native_keyboard", _explicitReceipt(args));
-    return _nativeOrPageEvents(args, () => safari.nativeKeyboard(args), async () => _withCopied(args, await extensionOrFallback(
+    return _copyApart(args, await _nativeOrPageEvents(args, () => safari.nativeKeyboard(args), async () => _withCopied(args, await extensionOrFallback(
       "press_key", { key: safari.domKeyName(args.key), modifiers: args.modifiers, ..._explicitReceipt(args) },
       () => safari.pressKey(args)
-    )));
+    ))));
   }
 );
 
@@ -5249,7 +5266,7 @@ server.tool(
       "press_key", { key: safari.domKeyName(args.key), modifiers: args.modifiers, ..._explicitReceipt(args) },
       () => safari.pressKey(args)
     );
-    return textResult(await _withCopied(args, result));
+    return _copyApart(args, textResult(await _withCopied(args, result)));
   }
 );
 
@@ -5283,10 +5300,7 @@ server.tool(
     text: z.string().describe("The complete code/text to put in the editor"),
   },
   async ({ text, receipt }) => {
-    const result = await extensionOrFallback(
-      "replace_editor", { text, ..._explicitReceipt({ receipt }) },
-      () => safari.replaceEditorContent({ text })
-    );
+    const result = await _replaceEditor(text, _explicitReceipt({ receipt }));
     return textResult(result);
   }
 );
@@ -6504,7 +6518,7 @@ server.tool(
 
 server.tool(
   "safari_clipboard_read",
-  "Read the current clipboard content (text)",
+  "The text on the person's clipboard, or in parentheses what it holds in place of one: which files, a picture, nothing",
   {},
   async () => {
     const result = await safari.clipboardRead();

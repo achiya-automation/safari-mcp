@@ -591,7 +591,7 @@ None of the three takes away the tab you are looking at, and all of them work on
 ### Clipboard (2)
 | Tool | Description |
 |------|-------------|
-| `safari_clipboard_read` | Read clipboard text |
+| `safari_clipboard_read` | Read clipboard text, or say which files or what kind of picture it holds |
 | `safari_clipboard_write` | Put text on the clipboard for two seconds, then give back what you had copied; `keep` leaves it there |
 
 ### Network (6)

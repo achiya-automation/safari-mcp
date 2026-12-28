@@ -24,7 +24,7 @@ import { PAGE_HOLDS_JS, fillFields } from "./fill-fields.js";
 import { PAGE_SUBMIT_JS } from "./submit-form.js";
 import { PAGE_FORMS_JS } from "./list-forms.js";
 import { PAGE_EDITOR_TEXT_JS } from "./editor-text.js";
-import { holdClipboard, markedJS, takesText, toldCopy } from "./clipboard.js";
+import { holdClipboard, markedJS, readClipboard, takesText, toldClipboard, toldCopy } from "./clipboard.js";
 import { answerLeft, leaveAnswerJS } from "./dialogs.js";
 import { dragJS, toldDrag } from "./drag.js";
 import { SAID_JS } from "./in-page.js";
@@ -276,7 +276,7 @@ function _releaseClipboardLock() {
   _clipboardLocked = false;
 }
 
-// pbpaste picks the text encoding from the locale, and under launchd there is none: it falls
+// pbcopy picks the text encoding from the locale, and under launchd there is none: it falls
 // back to MacRoman, so Hebrew (any non-ASCII) came out as mojibake.
 const PB_ENV = { ...process.env, LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8" };
 
@@ -3838,7 +3838,7 @@ async function _nativeKeyboardImpl({ key, modifiers = [] }, theirs) {
     const text = await Promise.race([theirs.copied(), turn.then(() => new Promise((r) => setTimeout(r, 500)))]);
     if (text === undefined && !await turn) throw new Error("native keyboard timeout: the page has been too busy for 5 s to say whether it copied");
     _keepCopied(text);
-    return `Native key: cmd+${k}. ${toldCopy({ text }, "What the person had copied is on their clipboard again.", k === "x")}`;
+    return `Native key: cmd+${k} (sent to window ${geo.windowId})\n${toldCopy({ text }, "What the person had copied is on their clipboard again.", k === "x")}`;
   }
   const modsLabel = normalized.length ? normalized.join("+") + "+" : "";
   return `Native key: ${modsLabel}${k} (sent to window ${geo.windowId}; a snapshot shows whether the page took it)`;
@@ -3869,7 +3869,7 @@ export async function pressKey({ key, modifiers = [] }) {
       return `Pressed: ${modifiers.join("+")}+${key} (via JS)`;
     }
 
-    // Cmd+V (paste) — read clipboard via AppleScript (no activate!), inject via JS
+    // Cmd+V (paste) — read the clipboard, inject via JS
     if (k === "v") {
       // Cross-origin iframe: JS can't paste into it, use CGEvent Cmd+V (no focus steal)
       const activeTag = await runJS(`document.activeElement ? document.activeElement.tagName : ''`);
@@ -3882,7 +3882,7 @@ export async function pressKey({ key, modifiers = [] }) {
         return `Pressed: ${modifiers.join("+")}+v (CGEvent Cmd+V into iframe, no focus steal)`;
       }
 
-      const clipText = _copiedBefore() ?? await osascript(`the clipboard as text`).catch(() => "");
+      const clipText = _copiedBefore() ?? (await readClipboard()).text;
       if (clipText) {
         const escaped = clipText.replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/\t/g, "\\t");
         await runJS(
@@ -4135,15 +4135,37 @@ export async function typeText({ text, selector, ref }) {
 
 // ========== EDITOR SUPPORT (Monaco, CodeMirror) ==========
 
+// A text for a JS string in a page script that writes it into an editor
+const _forEditor = (text) => text
+  .replace(/\\/g, '\\\\')
+  .replace(/'/g, "\\'")
+  .replace(/\n/g, '\\n')
+  .replace(/\r/g, '');
+
+// CodeMirror 6: its view hangs on the element that holds the lines, under one of two names
+const _codeMirror6JS = (safeText) => `var cmEls = document.querySelectorAll('.cm-content');
+      for (var i = cmEls.length - 1; i >= 0; i--) {
+        var view = cmEls[i].cmView || cmEls[i].cmTile;
+        if (view && view.view) {
+          var v = view.view;
+          v.dispatch({changes: {from: 0, to: v.state.doc.length, insert: '${safeText}'}});
+          return 'CodeMirror6: replaced ' + '${safeText}'.split('\\n').length + ' lines';
+        }
+      }`;
+
+// The same alone: "" where the page has none, or has Monaco as well.
+export async function replaceCodeMirror6({ text }) {
+  return await runJS(`(function(){
+      try { if (monaco.editor.getModels().length) return ''; } catch (e) {}
+      ${_codeMirror6JS(_forEditor(text))}
+      return '';
+    })()`);
+}
+
 // Replace all content in a code editor (Monaco, CodeMirror, or ace)
 // Used when typeText/fill can't handle the editor
 export async function replaceEditorContent({ text }) {
-  // Escape for embedding in JS string
-  const safeText = text
-    .replace(/\\/g, '\\\\')
-    .replace(/'/g, "\\'")
-    .replace(/\n/g, '\\n')
-    .replace(/\r/g, '');
+  const safeText = _forEditor(text);
 
   // PREFLIGHT: Two-channel Monaco sync — update the model (visual) AND call
   // the React wrapper's onChange (state). Airtable wraps Monaco in a React
@@ -4322,16 +4344,7 @@ export async function replaceEditorContent({ text }) {
         } catch(e) {}
       }
 
-      // CodeMirror 6 (uses EditorView stored on DOM element)
-      var cmEls = document.querySelectorAll('.cm-editor');
-      for (var i = cmEls.length - 1; i >= 0; i--) {
-        var view = cmEls[i].cmView;
-        if (view && view.view) {
-          var v = view.view;
-          v.dispatch({changes: {from: 0, to: v.state.doc.length, insert: '${safeText}'}});
-          return 'CodeMirror6: replaced ' + '${safeText}'.split('\\n').length + ' lines';
-        }
-      }
+      ${_codeMirror6JS(safeText)}
 
       // CodeMirror 5
       var CM5 = (typeof CodeMirror !== 'undefined') ? CodeMirror : window.CodeMirror;
@@ -6800,10 +6813,7 @@ export async function clipboardRead() {
   // Acquire lock to avoid reading during a write/restore cycle
   await _acquireClipboardLock(3000); // Short timeout — reads are fast
   try {
-    const text = await execFileAsync("pbpaste", [], { env: PB_ENV });
-    return text.stdout;
-  } catch {
-    return "(clipboard empty or contains non-text data)";
+    return toldClipboard(await readClipboard());
   } finally {
     _releaseClipboardLock();
   }
@@ -6938,9 +6948,9 @@ const RECORD_NETWORK_JS = `(function(){if(!window.__mcp_network){window.__mcp_ne
         var xhr=this;note(function(){var got=xhr.response;return {url:xhr.__mcp_url,method:xhr.__mcp_method,status:xhr.status,statusText:xhr.statusText,
           type:'xhr',duration:Date.now()-xhr.__mcp_start,responseSize:typeof got==='string'?got.length:got?{blob:got.size,arraybuffer:got.byteLength}[xhr.responseType]:undefined,time:new Date().toISOString()};});
       },true);
-      this.addEventListener('error',function(){
-        var xhr=this;note(function(){return {url:xhr.__mcp_url,method:xhr.__mcp_method,error:'Network error',type:'xhr',time:new Date().toISOString()};});
-      },true);
+      [['error','Network error'],['timeout','Timed out'],['abort','Aborted by the page']].forEach(function(end){this.addEventListener(end[0],function(){
+        var xhr=this;note(function(){return {url:xhr.__mcp_url,method:xhr.__mcp_method,error:end[1],type:'xhr',duration:Date.now()-xhr.__mcp_start,time:new Date().toISOString()};});
+      },true);},this);
       return origXHR.apply(this,arguments);
     };}})()`;
 

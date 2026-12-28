@@ -4,8 +4,10 @@
  * is one of the usual tools (SAFARI_MCP_TOOLS=core) while the one that sets the hook is not. Now the first look sets it and
  * says so. A clear before the start had been a trap as well: the start took the empty list for a running record.
  */
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { redactRequestList } from "../url-redact.js";
 import { pageLab } from "./page-lab.mjs";
 
@@ -15,6 +17,13 @@ const STARTS = "Nothing was recorded in this page yet. Recording starts now";
 const LOOK_AGAIN = `${STARTS}: call again after the page has done something.`;
 const said = (reply) => JSON.parse(reply).map((message) => `${message.level}: ${message.message}`);
 const asked = (reply) => JSON.parse(reply).map((request) => `${request.type} ${request.method} ${request.url} ${request.status || request.error}`);
+
+const server = createServer((request, response) => {
+  if (!request.url.startsWith("/answers")) return; // it never answers
+  response.writeHead(200, { "content-type": request.url.endsWith("document") ? "text/html" : "application/json", "access-control-allow-origin": "*" }).end('{"a": 1}');
+}).listen(0, "127.0.0.1");
+const address = once(server, "listening").then(() => `http://127.0.0.1:${server.address().port}`);
+after(() => { server.closeAllConnections(); server.close(); });
 
 for (const asOneLine of [false, true]) {
   const way = asOneLine ? "AppleScript" : "extension";
@@ -86,6 +95,32 @@ for (const asOneLine of [false, true]) {
     assert.deepEqual(errors, []);
     assert.deepEqual(asked(await tools.getNetworkDetails({ filter: "/" })).map((line) => line.replace("https://example.com", "")),
       ["fetch GET /api/users?page=2 201", "fetch POST /api/order 201", "fetch GET /stub 200", ...["", "json", "blob", "arraybuffer"].map((type) => `xhr GET /api/file.${type} undefined`)]);
+  });
+
+  // Real requests: jsdom refuses `responseText` for these answers as a browser does, and once the hook had asked for it.
+  test(`a request is recorded however it ends, with an answer of any kind, late, or called off (${way})`, async () => {
+    const { window, tools } = page();
+    const errors = [];
+    window.addEventListener("error", (event) => { errors.push(event.message); event.preventDefault(); });
+    await tools.startNetworkCapture({});
+    window.eval(`window.ask = (path, type, then) => new Promise((done) => {
+      const request = new XMLHttpRequest();
+      request.open("GET", "${await address}" + path);
+      request.responseType = type;
+      request.onloadend = () => done(request.response && typeof request.response);
+      then?.(request);
+      request.send();
+      if (path === "/called-off") setTimeout(() => request.abort(), 50);
+    });`);
+    for (const type of ["", "json", "blob", "arraybuffer", "document"]) await window.eval(`ask("/answers?${type}", "${type}")`);
+    await window.eval('ask("/late", "", (request) => { request.timeout = 100; })');
+    await window.eval('ask("/called-off", "json")');
+    assert.deepEqual(errors, []);
+    const recorded = JSON.parse(await tools.getNetworkDetails({}));
+    assert.deepEqual(recorded.map(({ url, status, error, responseSize }) => `${new URL(url).pathname}${new URL(url).search} ${status || error} ${responseSize}`),
+      ["/answers 200 8", "/answers?json 200 undefined", "/answers?blob 200 8", "/answers?arraybuffer 200 8", "/answers?document 200 undefined",
+        "/late Timed out undefined", "/called-off Aborted by the page undefined"]);
+    assert.ok(recorded.every(({ duration }) => duration >= 0));
   });
 
   test(`a page that asks again with the same request object gets one entry for each answer (${way})`, async () => {
