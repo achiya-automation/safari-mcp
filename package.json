@@ -72,6 +72,7 @@
     "ownership-match.js",
     "ownership-state.js",
     "image-size.js",
+    "webkit-memory.js",
     "snapshot-diff.js",
     "worker-ledger.js",
     "profile-anchor.js",
