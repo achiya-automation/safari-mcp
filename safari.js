@@ -34,7 +34,7 @@ import { askForFile } from "./pdf-text.js";
 import { currentSessionId } from "./session-context.js";
 import { parses } from "./script-repair.js";
 import { allowUserTabs } from "./ownership-state.js";
-import { safariWindows, oneAtATime, sayWhatHappened, unproven, behind } from "./native-window.js";
+import { safariWindows, oneAtATime, sayWhatHappened, unproven, behind, within } from "./native-window.js";
 import { blockedBy, shownInside } from "./blocked-hosts.js";
 import { doctorReport } from "./doctor.js";
 import { EXTENSION_ONLY, needsMacPermission, STARTER } from "./extension-only.js";
@@ -3988,7 +3988,7 @@ async function _nativeTypeViaClipboard(text) {
 // The user's clipboard and the user's tab come back only after Safari has read the text: a page
 // that is busy for a moment would otherwise get what the user had copied, or their tab the text.
 async function _pasteText(text, windowId) {
-  let held, late = 0;
+  let held, late = 0, busy = false;
   // In this call's turn, with the user's tab still on show and their clipboard as it is.
   const prepare = async () => {
     await _acquireClipboardLock();
@@ -4001,14 +4001,23 @@ async function _pasteText(text, windowId) {
       await _mayAct(); // the clipboard can take seconds to answer
       // keyCode 9 = V key, flags: ["cmd"]
       await _helperNativeKeyboard(9, ["cmd"], windowId);
+      // Whoever reads it first may be another program, such as one that keeps a list of everything copied. So the page is asked
+      // something behind the key: once it answers it has had its turn at the key, and while it is busy it still needs the text.
+      const turn = within(runJS("1").catch(() => {}), 5_000).then(() => false, () => true);
       await held.taken();
+      busy = await turn;
+      if (busy) throw new Error("native paste timeout: the page has been too busy for 5 s to say whether it took the text");
     }, { prepare });
   } catch (err) {
     if (/^native (keyboard|paste) timeout/.test(err.message)) late = 10_000; // the page may still get the key
     throw err;
   } finally {
-    const back = held?.giveBack(late).finally(_releaseClipboardLock);
-    if (!late) await back;
+    // For a busy page it stays all of that time, whoever has read it by then.
+    if (busy) setTimeout(() => held.giveBack().finally(_releaseClipboardLock), late);
+    else {
+      const back = held?.giveBack(late).finally(_releaseClipboardLock);
+      if (!late) await back;
+    }
   }
 }
 

@@ -91,6 +91,7 @@ for (const [name, script] of Object.entries({
   chmodSync(join(bin, name), 0o755);
 }
 process.env.PATH = `${bin}:/bin`;
+process.env.HOME = bin; // the lock of the person's clipboard lies in it
 delete process.env.LANG; // as under launchd, where text once came back as mojibake
 delete process.env.LC_ALL;
 
@@ -98,6 +99,7 @@ const skip = process.platform !== "darwin" ? "pasteboards are a part of macOS"
   : await copy(PERSON, [{ "public.utf8-plain-text": "" }]).then(({ items }) => !items.length, () => true) && "this session of macOS has no pasteboard";
 after(async () => {
   if (!skip) await Promise.all([...used].map((name) => does(name, "release")));
+  for (const name of used) rmSync(join(tmpdir(), `${name}.lock`), { force: true });
   rmSync(bin, { recursive: true, force: true });
 });
 
@@ -210,6 +212,29 @@ describe("what the person had copied", { skip, concurrency: 4 }, () => {
     assert.deepEqual((await look(board)).items, PICTURE);
   });
 
+  test("a second server that looks before the first has lent waits for its turn as well", async () => {
+    const board = fresh();
+    await copy(board, PICTURE);
+    const first = await hold({ board });
+    const second = hold({ board });
+    assert.equal(await Promise.race([second.then(() => "both have the clipboard"), pause(3000).then(() => "it waits")]), "it waits");
+    await first.lend("of the first");
+    assert.equal(await does(board, "paste"), "of the first");
+    await first.giveBack();
+    const held = await second;
+    await held.lend("of the second");
+    assert.equal(await does(board, "paste"), "of the second");
+    await held.giveBack();
+    assert.deepEqual((await look(board)).items, PICTURE);
+  });
+
+  test("a text that was cut in the middle of an emoji is pasted with a mark in its place", async () => {
+    const board = fresh();
+    const held = await lend("one \ud83d two", { board });
+    assert.equal(await does(board, "paste"), "one \ufffd two");
+    await held.giveBack();
+  });
+
   test("the text of a server that could not give back is not put back as the person's", async () => {
     const board = fresh();
     await copy(board, [{ "public.utf8-plain-text": data("of an agent"), "com.achiya-automation.safari-mcp.lent-until": data("1") }]);
@@ -278,8 +303,9 @@ const ON_SHOW = `
 
 /** safari.js with the pasteboard of this test in the place of the person's, and the clock of this process. */
 const safari = (more = {}) => wholeSafari({
-  replaced: ON_SHOW, give: "clipboardWrite, clipboardRead, _nativeTypeViaClipboard", keys() {},
-  holdClipboard: hold, spawn, promisify, setTimeout, clearTimeout, env: process.env, ...more,
+  replaced: `${ON_SHOW}\n async function runJS() { return answers(); }`,
+  give: "clipboardWrite, clipboardRead, _nativeTypeViaClipboard", keys() {}, answers() {},
+  within: (promise) => promise, holdClipboard: hold, spawn, promisify, setTimeout, clearTimeout, env: process.env, ...more,
 });
 /** The same with its two seconds in the hands of the test, which may need longer to read the text: they end with pass(). */
 function inTwoSeconds() {
@@ -321,6 +347,25 @@ test("an editor gets the text even when its page is busy, and the picture comes 
     },
   });
   assert.equal(await _nativeTypeViaClipboard(TEXT), `Typed ${TEXT.length} chars (native paste into iframe)`);
+  assert.equal(await pasted, TEXT);
+  assert.deepEqual((await look(board)).items, PICTURE);
+});
+
+test("a program that reads every new copy is not taken for the page, which may be busy", { skip }, async () => {
+  const board = fresh();
+  await copy(board, PICTURE);
+  let free, pasted;
+  const busy = new Promise((done) => { free = done; });
+  const { _nativeTypeViaClipboard } = safari({
+    holdClipboard: () => hold({ board }),
+    keys() { pasted = busy.then(() => does(board, "paste")); },
+    answers: () => pasted, // one thing after the other: what it is asked behind the key comes behind the paste
+  });
+  const typed = _nativeTypeViaClipboard(TEXT);
+  while (await does(board, "paste") !== TEXT); // the other program
+  await pause(1500);
+  free();
+  assert.equal(await typed, `Typed ${TEXT.length} chars (native paste into iframe)`);
   assert.equal(await pasted, TEXT);
   assert.deepEqual((await look(board)).items, PICTURE);
 });

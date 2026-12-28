@@ -6,7 +6,13 @@
 // So a program of its own holds it in the meantime. It is osascript, which every Mac has. It keeps every type of every
 // item, puts the text there, and gives everything back. None of it comes into this process, onto a disk or onto a command
 // line. And it is told to give back by the end of its input, which also comes when this process crashes or is killed.
+//
+// Several servers can be at work on one Mac, and each knows only its own calls. So the program also holds the lock of a
+// file, from its look at the clipboard until it has given back. macOS takes the lock from it when it ends, however it ends.
 import { spawn } from "node:child_process";
+import { closeSync, mkdirSync, openSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { within } from "./native-window.js";
 
@@ -28,6 +34,8 @@ function run([name, limit, patience]) {
   // Saying something to a server that is gone must not end this program before it has given back.
   ObjC.bindFunction("signal", ["long", ["int", "long"]]);
   $.signal(13, 1); // SIGPIPE, ignored
+  ObjC.bindFunction("flock", ["int", ["int", "int"]]);
+  $.flock(3, 2); // LOCK_EX on the file that came as number 3: this waits until no other server has the clipboard
   const say = (words) => {
     try { output.writeData($(`${words}\n`).dataUsingEncoding($.NSUTF8StringEncoding)); } catch { /* nobody listens any more */ }
   };
@@ -39,7 +47,7 @@ function run([name, limit, patience]) {
     for (let empty = 0; ; $.NSThread.sleepForTimeInterval(0.05)) {
       count = Number(board.changeCount); // before all the rest: what changes after this is noticed in upToDate()
       until = Number(ObjC.unwrap(board.stringForType(MARK)));
-      if (until > Date.now()) continue; // lent by another server, and so not the person's: theirs comes back first
+      if (until > Date.now()) continue; // lent by a server from before the lock, and so not the person's: theirs comes back first
       // It is empty for a moment while an app, or a server that gives back, puts its things there.
       if (until || size(board.types) || ++empty > 10) break;
     }
@@ -135,6 +143,13 @@ function run([name, limit, patience]) {
 
 const HOLDER = `ObjC.import("AppKit");\n${run}`;
 
+/** The file whose lock says which server has the clipboard. A pasteboard of the tests has one of its own. */
+function lockFile(board) {
+  const folder = board ? tmpdir() : join(homedir(), ".safari-mcp");
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  return openSync(join(folder, `${board || "clipboard"}.lock`), "a", 0o600);
+}
+
 /** A question that has had no answer yet: an app still makes what it has promised, or macOS asks the person. */
 let unanswered = null;
 
@@ -165,10 +180,13 @@ function leftAlone(said) {
 export async function holdClipboard({ board = "", limit = 20_000_000, answerMs = 10_000, loanMs = 60_000 } = {}) {
   // A second question would wait like the first, and macOS would show the person one window after the other.
   if (unanswered) throw leftAlone("late");
+  let lock = "ignore"; // where no file can be made it goes on without one
+  try { lock = lockFile(board); } catch { /* such as a home folder that is read-only */ }
   const holder = spawn("osascript", ["-l", "JavaScript", "-e", HOLDER, board, String(limit), String(loanMs)], {
-    stdio: ["pipe", "pipe", "ignore"],
+    stdio: ["pipe", "pipe", "ignore", lock],
     detached: true, // Ctrl+C, or launchd when it ends the server, would otherwise stop both at once
   });
+  if (lock !== "ignore") closeSync(lock); // it is the program's alone now, and goes with it
   const gone = new Promise((resolve) => { holder.on("close", resolve).on("error", resolve); });
   holder.stdin.on("error", () => {}); // it has ended already
   const lines = createInterface({ input: holder.stdout })[Symbol.asyncIterator]();
@@ -188,7 +206,8 @@ export async function holdClipboard({ board = "", limit = 20_000_000, answerMs =
   let next;
   const held = {
     async lend(text) {
-      holder.stdin.write(`${JSON.stringify(text)}\n`);
+      // Half an emoji, as where a text was cut, is no text for macOS: it would paste nothing. It becomes the usual mark (\uFFFD).
+      holder.stdin.write(`${JSON.stringify(text.toWellFormed())}\n`);
       await answers("lent");
       next = lines.next();
     },
