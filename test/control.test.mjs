@@ -183,6 +183,7 @@ function world(options = {}) {
       for (const waiting of w.queue.splice(0).filter((one) => matches(one.type) || (w.queue.push(one), false))) waiting.reject(error());
     },
     closeTab: async (page) => { w.closed.push(page); return w.closeOutcome(page); },
+    inFront: async (page) => Boolean(w.inFront?.(page)),
     forgetTab: (key, why) => { w.forgotten.push(key); w.why = why; w.opened.delete(key); },
     send: async (type, payload) => { w.sent.push({ type, payload }); return w.onSend(type, payload); },
     wake: (why) => { w.woken.push(why); w.onWake?.(); }, reconnect: () => { w.reconnects += 1; },
@@ -1207,6 +1208,21 @@ test("never while a question about it is open, never with a limit of 0, and neve
   await marker.tool("safari_read_page", async () => ok("the page"))({}, {});
   await tick(t, 20 * 60 * MIN);
   assert.deepEqual([never.closed, marker.closed], [[], []]);
+});
+
+test("not while the person has the page in front of them, and it has its whole time again after that", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_766_400_000_000 });
+  const w = world({ now: () => Date.now(), idleMin: 10, inFront: ({ receipt }) => receipt === RECEIPT_A });
+  await w.newTab({ url: "https://example.com" }, {});
+  await w.newTab({ url: "https://two.example", receipt: RECEIPT_B }, {});
+  await tick(t, 25 * MIN);
+  assert.deepEqual(w.closed.map((page) => page.receipt), [RECEIPT_B], "they looked at the first one after 10 and after 20 minutes");
+  assert.equal(w.control.status().state, "left", "and that is no work of the agent");
+  w.inFront = null; // they went on to another tab
+  await tick(t, 4 * MIN);
+  assert.equal(w.closed.length, 1);
+  await tick(t, 2 * MIN);
+  assert.equal(w.closed.length, 2);
 });
 
 test("an extension that sleeps is woken for it; one that stays away is tried again later; a closed Safari has no pages", async (t) => {

@@ -297,6 +297,17 @@ async function _closeTrackedTab(info) {
   }
 }
 
+// Whether its window shows a tracked tab now. A person who went there may have gone on to another site, and a receipt holds
+// to the site it was given for: it is renewed then, and its older name keeps working. Without an answer it is not known to.
+async function _isInFront({ receipt, sessionId }) {
+  const look = (token) => sendToExtension("get_tab_locus", { receipt: token, sessionId }, 10_000, { goesOn: true });
+  const at = await look(_receiptToken(receipt)).catch(async (error) => {
+    if (!/not valid for this origin/.test(error?.message)) return null;
+    return look((await _renewReceipt(_receiptToken(receipt), "", false, sessionId)).fresh);
+  }).catch(() => null);
+  return Boolean(at?.active);
+}
+
 // Per-session tab cap: before a new tab opens, close this session's oldest tab when it
 // already has MAX_TABS. Scoped to the caller — in HTTP daemon mode _openedTabs is
 // process-wide, and a global cap closed whichever tab was oldest overall, routinely another
@@ -1527,6 +1538,7 @@ const _control = createControl({
   },
   dropQueued: _dropQueuedCommands,
   closeTab: (tab) => _oneCloseAtATime(() => _closeTrackedTab(tab)),
+  inFront: _isInFront,
   forgetTab: _untrackTab,
   send: (type, payload, timeoutMs) => sendToExtension(type, payload, timeoutMs, { goesOn: true }),
   endIfTakenBack: _endIfTakenBack, takenBack: _peerTookBack,
@@ -3823,15 +3835,14 @@ async function _followTab(op, receipt, refusal, { moves = 1, ran = false, sentIt
 // One renewal of a receipt at a time. The extension retires the old one with it, so a second renewal asked for alongside
 // would be refused, as would be one that comes after safari_navigate has renewed the receipt.
 const _renewals = new Map();
-function _renewReceipt(receipt, from, marking) {
+function _renewReceipt(receipt, from, marking, sessionId = `${SESSION_ID}:${currentSessionId()}`) {
   const known = () => (_receiptToken(receipt) !== receipt ? { fresh: _receiptToken(receipt) } : null);
   if (known()) return known();
   if (_renewals.has(receipt)) return _renewals.get(receipt);
   const renewal = (async () => {
     let reason = "the extension gave no new one";
     try {
-      const target = { receipt, sessionId: `${SESSION_ID}:${currentSessionId()}` };
-      const issued = _sanitizeTabResult(await sendToExtension("get_tab_receipt", target, 30000, { goesOn: true }));
+      const issued = _sanitizeTabResult(await sendToExtension("get_tab_receipt", { receipt, sessionId }, 30000, { goesOn: true }));
       if (issued?.receipt) {
         _aliasReceipt(receipt, issued.receipt);
         // safari.js may hold an address of this tab that the session never registered, where a redirect took an
