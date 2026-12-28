@@ -11,12 +11,12 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { promisify } from "node:util";
-import { holdClipboard, readClipboard } from "../clipboard.js";
+import { holdClipboard, readClipboard, takesText } from "../clipboard.js";
 import { pageLab } from "./page-lab.mjs";
 import { wholeSafari } from "./whole-safari.mjs";
 
@@ -411,7 +411,7 @@ test("a real Cmd+C gives the agent the text, and the person's picture comes back
     answers: () => pasted ?? new Promise(() => {}), // one thing after the other, as above; the copy comes without it
   });
   assert.equal(await nativeKeyboard(COPY),
-    `Native key: cmd+c. Copied for you, ${WORDS.length} characters. What the person had copied is on their clipboard again. The text:\n${WORDS}`);
+    `Native key: cmd+c (sent to window 11)\nCopied for you, ${WORDS.length} characters. What the person had copied is on their clipboard again. The text:\n${WORDS}`);
   assert.deepEqual((await look(board)).items, PICTURE);
   assert.match(await nativeKeyboard({ key: "v", modifiers: ["cmd"] }), /^Native key: cmd\+v \(the \d+ characters that you copied;/);
   assert.equal(await pasted, WORDS);
@@ -422,7 +422,7 @@ test("a Cmd+C that copies nothing says so and changes nothing, and one that the 
   const board = fresh();
   const before = await copy(board, PICTURE);
   const { nativeKeyboard } = safari({ holdClipboard: () => hold({ board }) });
-  assert.equal(await nativeKeyboard(COPY), "Native key: cmd+c. Nothing was copied: nothing is marked.");
+  assert.equal(await nativeKeyboard(COPY), "Native key: cmd+c (sent to window 11)\nNothing was copied: nothing is marked.");
   assert.deepEqual(await look(board), before);
   const theirs = safari({ holdClipboard: () => assert.fail("it was held"), keys: () => {} });
   assert.match(await theirs.nativeKeyboard({ ...COPY, keep: true }), /^Native key: cmd\+c \(sent to window 11;/);
@@ -488,6 +488,24 @@ test("Cmd+C and Cmd+X as page events hand over the marked text, and the page nev
     assert.equal(await press("c"), `Copied for you, 5 characters. ${STAYS}\nA1\tB1`);
     assert.deepEqual(written, []);
   }
+});
+
+test("the reply to such a key holds the text apart, where a script passes it on, and any other key's reply is as it was", async () => {
+  const source = readFileSync(new URL("../index.js", import.meta.url), "utf8");
+  const cut = (name) => source.slice(source.indexOf(`function ${name}(`)).split("\n}\n", 1)[0] + "\n}";
+  let marked = async () => "Copied for you, 3 characters. The text:\na\nb";
+  const page = { asked: [] };
+  const { withCopied, copyApart } = new Function("takesText", "_pageTool", "safari", `async ${cut("_withCopied")}\n${cut("_copyApart")}
+    return { withCopied: _withCopied, copyApart: _copyApart };`)(takesText, async (op, args, run) => { page.asked.push(args.receipt); return run(); }, { markedText: () => marked() });
+  const reply = async (args, pressed) => copyApart(args, { content: [{ type: "text", text: await withCopied(args, pressed) }] }).content.map(({ text }) => text);
+
+  assert.deepEqual(await reply({ ...COPY, receipt: "R1" }, "Pressed: c"), ["Pressed: c", "Copied for you, 3 characters. The text:\na\nb"]);
+  assert.deepEqual(page.asked, ["R1"]);
+  for (const [args, pressed] of [[COPY, "Pressed: c (the page handled it)"], [{ key: "enter" }, "Pressed: Enter"], [{ key: "c" }, "Pressed: c (typed)"],
+    [{ key: "c", modifiers: ["cmd", "shift"] }, "Pressed: c"]]) assert.deepEqual(await reply(args, pressed), [pressed]);
+  assert.equal(page.asked.length, 1);
+  marked = async () => { throw new Error("the page is busy"); };
+  assert.deepEqual(await reply(COPY, "Pressed: c"), ["Pressed: c", "What is marked could not be read: the page is busy"]);
 });
 
 test("where the clipboard is left alone, safari_fill and safari_replace_editor go on without it and say so", async () => {

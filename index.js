@@ -4368,6 +4368,13 @@ async function _withCopied(args, pressed) {
   return `${pressed}\n${copy}`;
 }
 
+// What was copied stands behind the first line, and becomes a text of its own in the reply: safari_run_script passes on what
+// comes after the first one (batch.js).
+function _copyApart(args, reply) {
+  const [key, ...copy] = takesText(args) ? reply.content[0].text.split("\n") : [];
+  return copy.length ? { content: [key, copy.join("\n")].map((text) => ({ type: "text", text })) } : reply;
+}
+
 // Whether a page script can go through the extension: the call names a tab by its receipt, or the
 // session's current tab is one the extension opened or picked. A tab only AppleScript knows (opened
 // without the extension, or adopted from the user) stays with AppleScript.
@@ -5098,10 +5105,10 @@ server.tool(
   },
   async (args) => {
     _assertTabOwnership("native_keyboard", _explicitReceipt(args));
-    return _nativeOrPageEvents(args, () => safari.nativeKeyboard(args), async () => _withCopied(args, await extensionOrFallback(
+    return _copyApart(args, await _nativeOrPageEvents(args, () => safari.nativeKeyboard(args), async () => _withCopied(args, await extensionOrFallback(
       "press_key", { key: safari.domKeyName(args.key), modifiers: args.modifiers, ..._explicitReceipt(args) },
       () => safari.pressKey(args)
-    )));
+    ))));
   }
 );
 
@@ -5243,7 +5250,7 @@ server.tool(
       "press_key", { key: safari.domKeyName(args.key), modifiers: args.modifiers, ..._explicitReceipt(args) },
       () => safari.pressKey(args)
     );
-    return textResult(await _withCopied(args, result));
+    return _copyApart(args, textResult(await _withCopied(args, result)));
   }
 );
 

@@ -3838,7 +3838,7 @@ async function _nativeKeyboardImpl({ key, modifiers = [] }, theirs) {
     const text = await Promise.race([theirs.copied(), turn.then(() => new Promise((r) => setTimeout(r, 500)))]);
     if (text === undefined && !await turn) throw new Error("native keyboard timeout: the page has been too busy for 5 s to say whether it copied");
     _keepCopied(text);
-    return `Native key: cmd+${k}. ${toldCopy({ text }, "What the person had copied is on their clipboard again.", k === "x")}`;
+    return `Native key: cmd+${k} (sent to window ${geo.windowId})\n${toldCopy({ text }, "What the person had copied is on their clipboard again.", k === "x")}`;
   }
   const modsLabel = normalized.length ? normalized.join("+") + "+" : "";
   return `Native key: ${modsLabel}${k} (sent to window ${geo.windowId}; a snapshot shows whether the page took it)`;
