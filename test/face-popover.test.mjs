@@ -216,6 +216,27 @@ test("a row of the list leads to its page", async () => {
   assert.equal(page.closed, true);
 });
 
+test("the rows stand still while several agents work, and a click that was meant for one does not go to the next", async () => {
+  const server = fakeServer({ status: at("working in many pages, one of them in front") });
+  const page = await popover({ server });
+  const all = server.status.jobs, rows = () => [...page.document.querySelectorAll(".jobs .task")].map((row) => row.textContent);
+  const before = rows();
+  server.change({ jobs: [...all].reverse().map((job) => (job === all[6] ? { ...job, doing: "filling" } : job)) }); // another page was used last
+  await settle();
+  assert.deepEqual(rows(), before);
+  server.change({ jobs: all.filter((job) => job !== all[1]) }); // the page in the second row is done
+  await settle();
+  assert.deepEqual(rows().map((row, index) => row === before[index]), [true, false, true]);
+  const second = () => page.document.querySelectorAll(".jobs button")[1];
+  second().click();
+  await settle();
+  assert.deepEqual(server.asked.filter((one) => one.startsWith("POST")), [], "nobody has read this row yet");
+  await page.time.pass(600);
+  second().click();
+  await settle();
+  assert.equal(server.asked.find((one) => one.startsWith("POST")), `POST /control/v1/show/${all[3].id}`);
+});
+
 test("\"close them\" closes the pages nobody uses, and only those", async () => {
   const server = fakeServer({ status: at("many pages left behind") });
   server.order = () => server.change({ state: "resting", left: { tabs: 0, hosts: [] } });

@@ -38,18 +38,20 @@
 
   // ---------- drawing ----------
 
+  let offered = []; // what can be pressed as it stands: the two buttons in the sentence, then the rows of the list
   let acts = [];
-  const steadyAt = [0, 0];
+  const steadyAt = [];
   let at = null;
   function draw() {
     const view = FaceState.describe(status, {
       lang, locale: root.navigator.language || lang, now: Date.now(), seenAt, page, message,
-      connection: connection.shut ? { ...connection, sites: false, refused: true } : connection,
+      connection: { ...connection, rows: offered.slice(2).map((row) => row.id), ...(connection.shut && { sites: false, refused: true }) },
     });
     // A button that has just turned into another one is not pressed by the click that was meant for the first:
     // two quick clicks on Stop would otherwise stop and continue. Every question is another one. And nobody can say of
     // one that it is done before they have read it, so its answer needs that moment wherever it appears.
-    const now = [view.primary, view.secondary].map((button) => (button ? `${button.act} ${button.id || ""}` : ""));
+    offered = [view.primary, view.secondary, ...view.jobs];
+    const now = offered.map((button) => (button ? `${button.act} ${button.id || ""}` : ""));
     now.forEach((act, index) => {
       if (act && act !== acts[index] && (acts[index] || act.startsWith("done"))) steadyAt[index] = Date.now() + STEADY_MS;
     });
@@ -274,7 +276,7 @@
   async function press(button) {
     // Stopping waits for nothing. Bringing a page to the front or closing some can take Safari many seconds.
     if (busy && (button.act !== "pause" || busy.act === "pause")) return;
-    if (Date.now() < steadyAt[[at?.primary.view, at?.secondary.view].indexOf(button)]) return;
+    if (Date.now() < steadyAt[offered.indexOf(button)]) return;
     busy = button;
     connection.failed = false;
     tellBusy();
