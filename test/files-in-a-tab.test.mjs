@@ -33,6 +33,11 @@ const kinds = {
     Object.defineProperty(dom.window.document, "contentType", { value: "application/pdf" });
     return dom;
   },
+  picture: () => {
+    const dom = new JSDOM('<body><img src="https://shop.test/shoe.png"></body>', { url: "https://shop.test/shoe.png", runScripts: "outside-only" });
+    Object.defineProperty(dom.window.document, "contentType", { value: "image/png" });
+    return dom;
+  },
 };
 const inPage = (kind, script) => {
   const { window } = kinds[kind]();
@@ -42,7 +47,7 @@ const inPage = (kind, script) => {
 };
 
 // The scripts of the AppleScript way, as safari.js puts them together.
-const parts = new Function(`${between(server, "const _SHOWS_PDF", "// Poll document.readyState")} return { _SHOWS_PDF, _PDF_HAS_NO_ELEMENTS, _SHOWS_DATA, _SHOWS_NOTHING_YET, _NO_ELEMENTS_JS };`)();
+const parts = new Function(`${between(server, "const _SHOWS_PDF", "// Poll document.readyState")} return { _SHOWS_PDF, _PDF_HAS_NO_ELEMENTS, _SHOWS_DATA, _SHOWS_PICTURE, _SHOWS_NOTHING_YET, _NO_ELEMENTS_JS };`)();
 const filled = (text) => text.replace(/\$\{(\w+)\}/g, (_, name) => parts[name]);
 const PDF = /^\[This tab shows a PDF, not a page, and its text cannot be read here\. safari_screenshot with exact: true takes a picture/; // until the server has read its file (pdf-text.js)
 const PDF_HAS_NONE = /^\[This tab shows a PDF, not a page with elements\. safari_read_page gives its text, and safari_screenshot with exact: true takes a picture/;
@@ -69,6 +74,7 @@ test("a snapshot of a tab without elements says why it has none", () => {
   assert.match(seen("pdf"), PDF_HAS_NONE);
   assert.match(seen("data"), DATA);
   assert.match(seen("coming"), COMING);
+  assert.equal(seen("picture"), parts._SHOWS_PICTURE);
   // One inside a page is told of by nobody: the page around it is what the snapshot shows.
   const { window } = kinds.page();
   const frame = window.document.body.appendChild(window.document.createElement("iframe"));
@@ -77,7 +83,7 @@ test("a snapshot of a tab without elements says why it has none", () => {
   window.close();
   // The words are the same on the AppleScript way.
   const script = between(server, "export async function takeSnapshot(", "\n}");
-  assert.match(script, /if \(document\.contentType === 'application\/pdf'\) return '\$\{_PDF_HAS_NO_ELEMENTS\}';\s*if \(!document\.body && !\(document\.documentElement instanceof HTMLElement\)\) return '\$\{_SHOWS_DATA\}';/);
+  assert.match(script, /if \(document\.contentType === 'application\/pdf'\) return '\$\{_PDF_HAS_NO_ELEMENTS\}';\s*if \(!document\.body && !\(document\.documentElement instanceof HTMLElement\)\) return '\$\{_SHOWS_DATA\}';\s*if \(\/\^image\\\\\/\/\.test\(document\.contentType\)\) return '\$\{_SHOWS_PICTURE\}';/);
   assert.match(parts._PDF_HAS_NO_ELEMENTS, PDF_HAS_NONE);
   assert.match(parts._SHOWS_DATA, DATA);
   assert.match(parts._SHOWS_NOTHING_YET, COMING);

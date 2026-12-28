@@ -2619,6 +2619,7 @@ function _injectHelpersAfterLoad(idx, win) {
 const _SHOWS_PDF = "[This tab shows a PDF, not a page, and its text cannot be read here. safari_screenshot with exact: true takes a picture of the part in view.]";
 const _PDF_HAS_NO_ELEMENTS = "[This tab shows a PDF, not a page with elements. safari_read_page gives its text, and safari_screenshot with exact: true takes a picture of the part in view.]";
 const _SHOWS_DATA = "[This is a file of data (XML), not a page with elements. safari_read_page gives its text.]";
+const _SHOWS_PICTURE = "[This tab shows a picture, not a page with elements. safari_screenshot takes it.]";
 const _SHOWS_NOTHING_YET = "[The page is still coming and has no content yet. Take the snapshot again in a moment.]";
 const _NO_ELEMENTS_JS = `(document.contentType==='application/pdf'?'${_SHOWS_PDF}':document.body||document.documentElement instanceof HTMLElement?null:new XMLSerializer().serializeToString(document))`;
 
@@ -6370,6 +6371,7 @@ export async function takeSnapshot({ selector, _gen } = {}) {
       ${PAGE_FIELD_JS}
       if (document.contentType === 'application/pdf') return '${_PDF_HAS_NO_ELEMENTS}';
       if (!document.body && !(document.documentElement instanceof HTMLElement)) return '${_SHOWS_DATA}';
+      if (/^image\\//.test(document.contentType)) return '${_SHOWS_PICTURE}';
       var gen = ${gen};
       var id = 0;
       var lines = [];

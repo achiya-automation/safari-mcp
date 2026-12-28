@@ -115,7 +115,7 @@ test("extension safari_query_all masks sensitive fields", () => {
 // ---------- the page scripts safari.js builds (AppleScript path and direct tools) ----------
 
 // What takeSnapshot says of a tab without elements (test/files-in-a-tab.test.mjs).
-const shows = new Function(`${between(SAFARI, "const _SHOWS_PDF", "// Poll document.readyState")} return { _SHOWS_PDF, _PDF_HAS_NO_ELEMENTS, _SHOWS_DATA, _SHOWS_NOTHING_YET };`)();
+const shows = new Function(`${between(SAFARI, "const _SHOWS_PDF", "// Poll document.readyState")} return { _SHOWS_PDF, _PDF_HAS_NO_ELEMENTS, _SHOWS_DATA, _SHOWS_PICTURE, _SHOWS_NOTHING_YET };`)();
 
 // A function as safari.js declares it, compiled with fakes for what it calls.
 function safariFn(name, deps) {

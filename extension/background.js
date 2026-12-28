@@ -3324,6 +3324,7 @@ async function handleCommand(type, payload) {
             ? "[The page is still coming and has no content yet. Take the snapshot again in a moment.]"
             : "[This is a file of data (XML), not a page with elements. safari_read_page gives its text.]";
         }
+        if (/^image\//.test(document.contentType)) return window === top ? "[This tab shows a picture, not a page with elements. safari_screenshot takes it.]" : "";
 
         // TOP-LAYER MODAL DETECTION: when a modal/dialog is open, user intent is almost always
         // to interact with it, not the page behind. Pages like Google Business Profile, Drive,
