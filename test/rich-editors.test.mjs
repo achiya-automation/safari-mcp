@@ -277,6 +277,26 @@ test("safari_fill, safari_clear_field and several typed lines write into the who
   }
 });
 
+// On a site that refuses scripts the extension does it alone. It looked for the view on the box around the lines, where there
+// is none, and answered "No code editor found on page", or put the text into the one that happened to come last.
+test("safari_replace_editor writes into the CodeMirror with the caret, else into the last one that takes a text", async () => {
+  const { run, $ } = extension(`<button id="b">Elsewhere</button>${CODE}${CODE.replace('id="code"', 'id="last"')}${CODE.replace('id="code"', 'id="fixed"')}`);
+  const [one, last, fixed] = [codeMirrorOn($("#code"), "one"), codeMirrorOn($("#last"), "two\nlines"), codeMirrorOn($("#fixed"), "three", { readOnly: true })];
+  $("#code").cmView = { view: one };
+  $("#last").cmTile = { view: last };
+  $("#fixed").cmTile = { view: fixed };
+  const held = () => [one, last, fixed].map((view) => String(view.state.doc));
+  assert.equal(await run("replace_editor", { text: "a();\nb();" }), "CodeMirror6: replaced 2 lines");
+  assert.deepEqual(held(), ["one", "a();\nb();", "three"]);
+  $("#code").focus();
+  assert.equal(await run("replace_editor", { text: "here" }), "CodeMirror6: replaced 1 lines");
+  assert.deepEqual(held(), ["here", "a();\nb();", "three"]);
+  $("#b").focus();
+  one.state.readOnly = last.state.readOnly = true;
+  assert.equal(await run("replace_editor", { text: "no" }), "No code editor found on page that takes a text: the one there is read-only");
+  assert.deepEqual(held(), ["here", "a();\nb();", "three"]);
+});
+
 test("a CodeMirror that does not take the text is not called filled", async () => {
   const one = extension(CODE), view = codeMirrorOn(one.$("#code"), "old", { oneLine: true });
   one.$("#code").cmTile = { view };

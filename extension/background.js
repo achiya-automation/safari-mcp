@@ -3567,15 +3567,14 @@ async function handleCommand(type, payload) {
           } catch (_) {}
         }
 
-        // CodeMirror 6
-        const cm6Els = document.querySelectorAll(".cm-editor");
-        for (let i = cm6Els.length - 1; i >= 0; i--) {
-          const cmView = cm6Els[i].cmView;
-          if (cmView && cmView.view) {
-            const v = cmView.view;
-            v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: newText } });
-            return "CodeMirror6: replaced " + lineCount + " lines";
-          }
+        // CodeMirror 6: its view hangs on the element that holds the lines, under one of two names. The editor with the
+        // caret comes first, then the last one of the page. (safari.js looks the same way, where a page allows scripts.)
+        const sixes = [document.activeElement?.closest?.(".cm-content"), ...[...document.querySelectorAll(".cm-content")].reverse()]
+          .map((one) => (one?.cmView || one?.cmTile)?.view).filter((view) => view?.state);
+        const six = sixes.find((view) => !view.state.readOnly);
+        if (six) {
+          six.dispatch({ changes: { from: 0, to: six.state.doc.length, insert: newText } });
+          return "CodeMirror6: replaced " + lineCount + " lines";
         }
 
         // CodeMirror 5
@@ -3600,7 +3599,7 @@ async function handleCommand(type, payload) {
         const el = document.activeElement;
         if (el && el.isContentEditable) return "__MCP_EDITOR__";
 
-        return "No code editor found on page";
+        return "No code editor found on page" + (sixes.length ? " that takes a text: the one there is read-only" : "");
       }, [payload.text], tabId);
       if (result !== "__MCP_EDITOR__") return result;
       return await fillEditorInTab(tabId, null, payload.text) || "No code editor found on page";

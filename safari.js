@@ -4163,11 +4163,14 @@ const _forEditor = (text) => text
   .replace(/\n/g, '\\n')
   .replace(/\r/g, '');
 
-// CodeMirror 6: its view hangs on the element that holds the lines, under one of two names
-const _codeMirror6JS = (safeText) => `var cmEls = document.querySelectorAll('.cm-content');
+// CodeMirror 6: its view hangs on the element that holds the lines, under one of two names. The editor with the caret comes
+// first, then the last one of the page. One that nobody may write in is passed over.
+const _codeMirror6JS = (safeText) => `var cmEls = [].slice.call(document.querySelectorAll('.cm-content'));
+      var cmHere = document.activeElement && document.activeElement.closest && document.activeElement.closest('.cm-content');
+      if (cmHere) cmEls.push(cmHere);
       for (var i = cmEls.length - 1; i >= 0; i--) {
         var view = cmEls[i].cmView || cmEls[i].cmTile;
-        if (view && view.view) {
+        if (view && view.view && !view.view.state.readOnly) {
           var v = view.view;
           v.dispatch({changes: {from: 0, to: v.state.doc.length, insert: '${safeText}'}});
           return 'CodeMirror6: replaced ' + '${safeText}'.split('\\n').length + ' lines';
