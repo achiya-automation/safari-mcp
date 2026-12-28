@@ -5629,11 +5629,31 @@ async function _fillEditor(selector, value, how) {
     "\". Look at the page before you go on";
 }
 
+// CodeMirror 6 puts its own caret back a moment after a script has marked its text in a page behind another tab, and what
+// was pasted then went behind the old text. Of a long text the page holds only the lines in view. Its own view, which it
+// leaves on the page, writes over the whole of it, as a paste does. null: there is none here, or nobody may write in it.
+function _fillCodeMirror(selector, value, how) {
+  const all = selector ? [...document.querySelectorAll(selector)] : [document.activeElement];
+  const el = all.find((one) => one?.getClientRects().length) || all[0];
+  const content = el?.closest(".cm-editor")?.querySelector(".cm-content"), view = (content?.cmView || content?.cmTile)?.view;
+  if (!view?.state || view.state.readOnly) return null;
+  if (how === "probe") return true;
+  view.focus();
+  const insert = view.state.toText(value);
+  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert }, selection: { anchor: insert.length }, userEvent: "input.paste" });
+  const holds = view.state.doc.toString();
+  if (holds !== insert.toString()) return "The text was given to the editor, which now shows \"" + holds.replace(/\s+/g, " ").trim().slice(0, 120) + "\". Look at the page before you go on";
+  return value ? "Filled the editor: " + value.length + " chars" : "Emptied the editor";
+}
+
 async function fillEditorInTab(tabId, selector, value, how) {
   const args = [selector, String(value ?? ""), how];
+  const own = how !== "add" && await execInTab(_fillCodeMirror, args, tabId);
+  if (own) return own;
   const result = await execInTabIsolated(_fillEditor, args, tabId);
   if (typeof result !== "string" || !result.startsWith("Element not found")) return result;
-  return await execInFirstMatchingFrameMutating(_fillEditor, [selector, "", "probe"], _fillEditor, args, tabId, _PAGE_ANSWER_MS) || result;
+  const inFrame = how !== "add" && await execInFirstMatchingFrameMutating(_fillCodeMirror, [selector, "", "probe"], _fillCodeMirror, args, tabId);
+  return inFrame || await execInFirstMatchingFrameMutating(_fillEditor, [selector, "", "probe"], _fillEditor, args, tabId, _PAGE_ANSWER_MS) || result;
 }
 
 /**
@@ -5989,6 +6009,18 @@ function _typeText(text, selector, probe) {
   if (isClosure) {
     window.__mcpClosureType(text, at);
     return "Typed " + text.length + " chars (Closure char-by-char)";
+  }
+
+  // CodeMirror 6 gets several lines by its own view (_fillCodeMirror): behind another tab it does not hear where the caret
+  // is, and insertText can cost it a line break of its own.
+  const lines = text.includes("\n") && at.closest(".cm-editor")?.querySelector(".cm-content"), view = lines && (lines.cmView || lines.cmTile)?.view;
+  if (view?.state && !view.state.readOnly) {
+    try {
+      const { anchorNode, anchorOffset, focusNode, focusOffset } = getSelection(), insert = view.state.toText(text);
+      const [from, to] = [view.posAtDOM(anchorNode, anchorOffset), view.posAtDOM(focusNode, focusOffset)].sort((a, b) => a - b);
+      view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length }, userEvent: "input.type" });
+      return "Typed " + text.length + " chars";
+    } catch (_) { /* the caret is not in its text */ }
   }
 
   // A line break in the middle of insertText takes Draft.js apart, and Enter sends in a chat. An empty line of Draft.js
