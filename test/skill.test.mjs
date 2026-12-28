@@ -12,11 +12,11 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, 
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { USUAL_TOOLS } from "../agent-guide.js";
-import { COMMANDS, EXIT, FLAGS, MOST_SECONDS, OTHERS, parse, SECONDS } from "../commands.js";
-import { OUTPUT_KEEP_MS } from "../output-file.js";
-import { parses } from "../script-repair.js";
-import { READ_DEFAULT_CHARS } from "../text-window.js";
+import { USUAL_TOOLS } from "../src/agent-guide.js";
+import { COMMANDS, EXIT, FLAGS, MOST_SECONDS, OTHERS, parse, SECONDS } from "../src/commands.js";
+import { OUTPUT_KEEP_MS } from "../src/output-file.js";
+import { parses } from "../src/script-repair.js";
+import { READ_DEFAULT_CHARS } from "../src/text-window.js";
 import { startSafari } from "./fake-extension.mjs";
 
 const CHECKOUT = fileURLToPath(new URL("..", import.meta.url));
@@ -221,19 +221,19 @@ test("the numbers that the skill gives are those of the code", () => {
     "SKILL.md": [
       `is waited for, ${number("index.js", "AUTO_WAIT_DEFAULT_MS = ") / 1000} seconds`,
       `A session has ${number("index.js", 'MCP_MAX_TABS \\|\\| "')} tabs`,
-      `It has ${number("batch.js", "Number\\(timeout\\) \\|\\| ") / 1000} seconds, at most 110 with \`{timeout:${number("batch.js", ", 1000\\), ")}}\``,
-      `at most ${number("batch.js", "MOST_PICTURES = ")} pictures`,
+      `It has ${number("src/batch.js", "Number\\(timeout\\) \\|\\| ") / 1000} seconds, at most 110 with \`{timeout:${number("src/batch.js", ", 1000\\), ")}}\``,
+      `at most ${number("src/batch.js", "MOST_PICTURES = ")} pictures`,
       `\`safari_read_page\`: ${text} characters`,
       `One script has ${script} seconds`,
     ],
     "references/cli.md": [
       `\`--timeout <seconds>\` (${SECONDS}, at most ${MOST_SECONDS})`,
-      `for up to ${number("batch.js", "WAIT_MS = ") / 1000} seconds; url=/thanks`,
-      `a picture, ${number("commands.js", "width \\?\\? ")} pixels wide`,
-      `silent for ${number("endpoint.js", "SILENT_MS = ")} minutes`,
+      `for up to ${number("src/batch.js", "WAIT_MS = ") / 1000} seconds; url=/thanks`,
+      `a picture, ${number("src/commands.js", "width \\?\\? ")} pixels wide`,
+      `silent for ${number("src/endpoint.js", "SILENT_MS = ")} minutes`,
       `It runs once, for up to ${script} seconds`,
       `comes ${text} characters at a time`,
-      `At most ${["no", "one", "two", "three", "four"][number("host.js", "const LOOKS = ")]} pages`,
+      `At most ${["no", "one", "two", "three", "four"][number("src/host.js", "const LOOKS = ")]} pages`,
       OUTPUT_KEEP_MS === 3_600_000 ? "Private files are kept for an hour" : "how long private files are kept",
     ],
   };

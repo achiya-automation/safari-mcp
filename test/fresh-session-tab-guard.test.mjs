@@ -49,14 +49,14 @@ import "./no-pause.mjs";
 // ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-fresh-"));
 process.env.HOME = tmpHome;
-const own = await import("../ownership-state.js");
-const { textResult, errorResult, evalResult } = await import("../response.js");
-const scriptRepair = await import("../script-repair.js");
-const { ACTS_ON_NO_TAB, toolName } = await import("../registry.js");
-const { redactPath, redactUrlFields, redactRequestList } = await import("../url-redact.js");
-const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../text-window.js");
-const { showsPdf, textOfTab } = await import("../pdf-text.js");
-const { escJsSingleQuote, escAppleScriptString } = await import("../injected-escape.js");
+const own = await import("../src/ownership-state.js");
+const { textResult, errorResult, evalResult } = await import("../src/response.js");
+const scriptRepair = await import("../src/script-repair.js");
+const { ACTS_ON_NO_TAB, toolName } = await import("../src/registry.js");
+const { redactPath, redactUrlFields, redactRequestList } = await import("../src/url-redact.js");
+const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../src/text-window.js");
+const { showsPdf, textOfTab } = await import("../src/pdf-text.js");
+const { escJsSingleQuote, escAppleScriptString } = await import("../src/injected-escape.js");
 after(() => rmSync(tmpHome, { recursive: true, force: true }));
 
 // The MCP session the next call comes from (currentSessionId() in both modules).

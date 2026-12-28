@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import * as lane from "../lane.js";
+import * as lane from "../src/lane.js";
 import { freePort } from "./free-port.mjs";
 
 export { freePort };
@@ -21,7 +21,7 @@ export { freePort };
 const CHECKOUT = fileURLToPath(new URL("..", import.meta.url));
 const STAND_INS = ["osascript", "pgrep", "open", "ps", "ioreg", "screencapture", "pbcopy", "pbpaste", "sqlite3"];
 const PROTOCOL = readFileSync(join(CHECKOUT, "index.js"), "utf8").match(/EXTENSION_BRIDGE_PROTOCOL = "([^"]+)"/)[1];
-const BUILD = readFileSync(join(CHECKOUT, "worker-upgrade.js"), "utf8").match(/EXTENSION_BUILD = "([^"]+)"/)[1];
+const BUILD = readFileSync(join(CHECKOUT, "src/worker-upgrade.js"), "utf8").match(/EXTENSION_BUILD = "([^"]+)"/)[1];
 
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
@@ -71,7 +71,8 @@ function copyOfTheServer() {
   // Safari runs, as far as the server can tell, and nothing that would reach it works.
   const says = { pgrep: "echo 4242; exit 0", ps: 'echo "Tue Dec 22 12:00:00 2026"; exit 0' };
   for (const name of STAND_INS) writeFileSync(join(bin, name), `#!/bin/sh\n${says[name] || "exit 1"}\n`, { mode: 0o755 });
-  for (const file of readdirSync(CHECKOUT)) {
+  mkdirSync(join(app, "src"));
+  for (const file of [...readdirSync(CHECKOUT), ...readdirSync(new URL("../src/", import.meta.url)).map((name) => `src/${name}`)]) {
     if (!/\.js$/.test(file) || file === "eslint.config.js") continue;
     let source = readFileSync(join(CHECKOUT, file), "utf8")
       .replace(/"\/(?:usr\/s?bin|bin)\/(\w+)"/g, (path, name) => (STAND_INS.includes(name) ? JSON.stringify(join(bin, name)) : path));

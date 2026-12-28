@@ -30,17 +30,17 @@ import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { answerMarkerScan, isMarkerScan } from "./fake-safari-scripts.mjs";
-import * as scriptRepair from "../script-repair.js";
+import * as scriptRepair from "../src/script-repair.js";
 import "./no-pause.mjs";
 
 // ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-failclosed-"));
 process.env.HOME = tmpHome;
-const own = await import("../ownership-state.js");
-const { textResult, errorResult } = await import("../response.js");
-const { redactPath, redactUrlFields, redactRequestList } = await import("../url-redact.js");
-const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../text-window.js");
-const { showsPdf, textOfTab } = await import("../pdf-text.js");
+const own = await import("../src/ownership-state.js");
+const { textResult, errorResult } = await import("../src/response.js");
+const { redactPath, redactUrlFields, redactRequestList } = await import("../src/url-redact.js");
+const { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } = await import("../src/text-window.js");
+const { showsPdf, textOfTab } = await import("../src/pdf-text.js");
 after(() => rmSync(tmpHome, { recursive: true, force: true }));
 beforeEach(() => {
   own._openedTabs.clear();

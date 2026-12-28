@@ -30,7 +30,7 @@ jobs:
             echo "skip-changelog label present — skipping"; exit 0
           fi
           changed=$(git diff --name-only "$BASE" "$HEAD")
-          src=$(echo "$changed" | grep -E '^(index|safari|mcp-helpers|transport)\.js$' || true)
+          src=$(echo "$changed" | grep -E '^(index|safari|src/mcp-helpers|src/transport)\.js$' || true)
           if [[ -z "$src" ]]; then
             echo "no source change — skipping"; exit 0
           fi
@@ -79,7 +79,7 @@ jobs:
         run: |
           node --check index.js
           node --check safari.js
-          node --check mcp-helpers.js
+          node --check src/mcp-helpers.js
 
       # Gates on `no-undef` ONLY — the full lint run has a style backlog that predates
       # linting. This narrow gate exists because v2.16.2 shipped a module-scope reference

@@ -11,7 +11,7 @@ import { after, describe, test } from "node:test";
 import { controlKey, EMPTY, startControlServer } from "./app/control-server.mjs";
 import { compileTool, noSwift } from "./app/swift.mjs";
 
-const REAL = new URL("../control.js", import.meta.url);
+const REAL = new URL("../src/control.js", import.meta.url);
 const BRIDGE = randomBytes(32).toString("hex");
 const cleanup = [];
 const later = (stop) => { cleanup.push(stop); };

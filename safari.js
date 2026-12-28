@@ -14,31 +14,31 @@ import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { randomUUID, randomBytes } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { VIEWPORT_SCRIPT, SAFE_AREA_SCRIPT, PWA_SCRIPT, WEBKIT_COMPAT_SCRIPT, ALL_SHEETS_FN } from "./injected-validators.js";
-import { escJsSingleQuote, escAppleScriptString, profileWindowTest } from "./injected-escape.js";
-import { safariSessionHint } from "./safari-session-hint.js";
-import { openWakePageScript, closeWakePageScript } from "./wake-page.js";
-import { PAGE_FIELD_JS, redactMarkupFieldValues } from "./sensitive-fields.js";
-import { PAGE_CHOOSE_JS } from "./choose-option.js";
-import { PAGE_HOLDS_JS, fillFields } from "./fill-fields.js";
-import { PAGE_SUBMIT_JS } from "./submit-form.js";
-import { PAGE_FORMS_JS } from "./list-forms.js";
-import { PAGE_EDITOR_TEXT_JS } from "./editor-text.js";
-import { holdClipboard, markedJS, readClipboard, takesText, toldClipboard, toldCopy } from "./clipboard.js";
-import { answerLeft, leaveAnswerJS } from "./dialogs.js";
-import { dragJS, toldDrag } from "./drag.js";
-import { SAID_JS } from "./in-page.js";
-import { LAY_JS, LIFT_JS, accepts, fileType, giveJS, pasteJS, placeJS, previewJS, toldPaste, toldUpload, withoutPlace } from "./give-file.js";
-import { goToText, lookForText } from "./scroll-to-text.js";
-import { openRefBook } from "./snapshot-refs.js";
-import { askForFile } from "./pdf-text.js";
-import { currentSessionId } from "./session-context.js";
-import { parses } from "./script-repair.js";
-import { allowUserTabs } from "./ownership-state.js";
-import { safariWindows, oneAtATime, sayWhatHappened, unproven, behind, within } from "./native-window.js";
-import { blockedBy, shownInside } from "./blocked-hosts.js";
-import { doctorReport } from "./doctor.js";
-import { EXTENSION_ONLY, needsMacPermission, STARTER } from "./extension-only.js";
+import { VIEWPORT_SCRIPT, SAFE_AREA_SCRIPT, PWA_SCRIPT, WEBKIT_COMPAT_SCRIPT, ALL_SHEETS_FN } from "./src/injected-validators.js";
+import { escJsSingleQuote, escAppleScriptString, profileWindowTest } from "./src/injected-escape.js";
+import { safariSessionHint } from "./src/safari-session-hint.js";
+import { openWakePageScript, closeWakePageScript } from "./src/wake-page.js";
+import { PAGE_FIELD_JS, redactMarkupFieldValues } from "./src/sensitive-fields.js";
+import { PAGE_CHOOSE_JS } from "./src/choose-option.js";
+import { PAGE_HOLDS_JS, fillFields } from "./src/fill-fields.js";
+import { PAGE_SUBMIT_JS } from "./src/submit-form.js";
+import { PAGE_FORMS_JS } from "./src/list-forms.js";
+import { PAGE_EDITOR_TEXT_JS } from "./src/editor-text.js";
+import { holdClipboard, markedJS, readClipboard, takesText, toldClipboard, toldCopy } from "./src/clipboard.js";
+import { answerLeft, leaveAnswerJS } from "./src/dialogs.js";
+import { dragJS, toldDrag } from "./src/drag.js";
+import { SAID_JS } from "./src/in-page.js";
+import { LAY_JS, LIFT_JS, accepts, fileType, giveJS, pasteJS, placeJS, previewJS, toldPaste, toldUpload, withoutPlace } from "./src/give-file.js";
+import { goToText, lookForText } from "./src/scroll-to-text.js";
+import { openRefBook } from "./src/snapshot-refs.js";
+import { askForFile } from "./src/pdf-text.js";
+import { currentSessionId } from "./src/session-context.js";
+import { parses } from "./src/script-repair.js";
+import { allowUserTabs } from "./src/ownership-state.js";
+import { safariWindows, oneAtATime, sayWhatHappened, unproven, behind, within } from "./src/native-window.js";
+import { blockedBy, shownInside } from "./src/blocked-hosts.js";
+import { doctorReport } from "./src/doctor.js";
+import { EXTENSION_ONLY, needsMacPermission, STARTER } from "./src/extension-only.js";
 export { EXTENSION_ONLY, needsMacPermission };
 // Extension bridge is handled by index.js (WebSocket server on port 9223)
 
@@ -2763,7 +2763,7 @@ export async function getPageSource({ maxLength = 200000 } = {}) {
 // Includes: mcpClick (full event sequence), mcpFindText (fast TreeWalker)
 // Loaded from mcp-helpers.js at startup — enables syntax highlighting, linting, and easier maintenance.
 // Which element is meant, the extension's hand says for both ways.
-const INJECT_MCP_HELPERS = readFileSync(join(__dirname, 'extension/hand.js'), 'utf8') + readFileSync(join(__dirname, 'mcp-helpers.js'), 'utf8');
+const INJECT_MCP_HELPERS = readFileSync(join(__dirname, 'extension/hand.js'), 'utf8') + readFileSync(join(__dirname, 'src/mcp-helpers.js'), 'utf8');
 // The version the file sets on window.__mcpVersion. ensureHelpers compares it, so a tab
 // that still holds an older copy (injected before an upgrade) gets the current one.
 export const MCP_HELPERS_VERSION = Number((INJECT_MCP_HELPERS.match(/window\.__mcpVersion !== (\d+)\)/) || [])[1]) || 0;

@@ -18,7 +18,7 @@ import {
   SAFE_AREA_SCRIPT,
   PWA_SCRIPT,
   WEBKIT_COMPAT_SCRIPT,
-} from "../injected-validators.js";
+} from "../src/injected-validators.js";
 
 function runInDom(html, script) {
   const dom = new JSDOM(html);

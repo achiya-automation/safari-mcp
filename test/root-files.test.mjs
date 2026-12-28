@@ -56,7 +56,7 @@ test("the Dockerfile installs on Linux and copies every file the server loads", 
   const entry = JSON.parse(lines.find((line) => line.startsWith("ENTRYPOINT ")).slice("ENTRYPOINT ".length)).at(-1);
 
   const loaded = loadedFrom(entry);
-  assert.ok(loaded.size > 20 && loaded.has("mcp-helpers.js"), `the walk from ${entry} found only ${loaded.size} files`);
+  assert.ok(loaded.size > 20 && loaded.has("src/mcp-helpers.js"), `the walk from ${entry} found only ${loaded.size} files`);
   const missing = ["package.json", ...loaded].filter((file) => placeInImage(file, copies) !== file);
   assert.deepEqual(missing, [], "the image lacks these files, or holds them in another folder");
 

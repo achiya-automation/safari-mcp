@@ -9,7 +9,7 @@ import { describe, test } from "node:test";
 import {
   createLine, nextInLine, nextAmongLanes, inTheWay, laneOf, patience, noAnswer, emptyAnswer, tooLargeAnswer, pausedAnswer, lineError, withAnswer, failureLine, lineReport, hasNoPage, isFinal,
   BELL_HOLD_MS, COMPANY_MS, MAX_WAIT_MS, NO_BEAT_MS, POLL_HOLD_MS, RUN_FORGOTTEN_MS, STUCK_AFTER_MS,
-} from "../lane.js";
+} from "../src/lane.js";
 
 // With the last test Node ends this process (--test-force-exit) and drops what its runner has not read
 // by then. These tests take milliseconds, and on a busy Mac 36 of the 51 were counted.

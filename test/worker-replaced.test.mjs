@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { provesHolderGone, settleCommands } from "../worker-replaced.js";
+import { provesHolderGone, settleCommands } from "../src/worker-replaced.js";
 import { makeMac, startServer } from "./wake-lab.mjs";
 
 const MAY_HAVE_RUN = "The extension restarted in the middle of this command, so it may have run: look at the page before repeating it";

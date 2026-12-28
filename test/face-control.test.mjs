@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createChallengeStore, hmacHex, issueChallenge, verifyRequest } from "../bridge-challenge.js";
+import { createChallengeStore, hmacHex, issueChallenge, verifyRequest } from "../src/bridge-challenge.js";
 import { backgroundPage, fakeBrowser, fakeServer, OTHER_TOKEN, settle, TOKEN } from "./face-harness.mjs";
 
 const PAIRED = { mcpPairedBridgeTokenV1: TOKEN };

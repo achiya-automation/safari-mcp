@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { olderSkill, SKILL_FILES } from "../skill-install.js";
+import { olderSkill, SKILL_FILES } from "../src/skill-install.js";
 import { startSafari } from "./fake-extension.mjs";
 
 const CHECKOUT = fileURLToPath(new URL("..", import.meta.url));
@@ -23,7 +23,7 @@ after(() => rmSync(root, { recursive: true, force: true }));
 function packageOf(version, news = "") {
   const place = join(root, `package-${version}`);
   mkdirSync(place);
-  for (const file of ["cli.js", "skill-install.js", ...SKILL_FILES.map((name) => `skills/safari/${name}`)]) {
+  for (const file of ["cli.js", "src/skill-install.js", ...SKILL_FILES.map((name) => `skills/safari/${name}`)]) {
     mkdirSync(dirname(join(place, file)), { recursive: true });
     copyFileSync(join(CHECKOUT, file), join(place, file));
   }

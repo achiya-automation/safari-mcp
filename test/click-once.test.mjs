@@ -39,7 +39,7 @@ import { wholeSafari } from "./whole-safari.mjs";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const HAND = read("../extension/hand.js");
-const HELPERS = HAND + read("../mcp-helpers.js");
+const HELPERS = HAND + read("../src/mcp-helpers.js");
 const COMMAND_CONTENT = HAND + read("../extension/command-content.js");
 const BACKGROUND = read("../extension/background.js");
 const moment = () => new Promise((resolve) => setTimeout(resolve, 10));

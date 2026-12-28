@@ -41,7 +41,7 @@ const BACKGROUND = read("../extension/background.js");
 const HAND = read("../extension/hand.js");
 const COMMAND_CONTENT = HAND + read("../extension/command-content.js");
 const CONTENT = read("../extension/content.js");
-const HELPERS = HAND + read("../mcp-helpers.js");
+const HELPERS = HAND + read("../src/mcp-helpers.js");
 
 /** Top-level function source, or "" — a helper the cases still call fails loudly when missing. */
 function fnSource(name) {

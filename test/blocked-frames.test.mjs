@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { startLab } from "./extension-lab.mjs";
-import { withAnswer } from "../lane.js";
+import { withAnswer } from "../src/lane.js";
 
 const holding = (address, ...inside) => `${address}?says=${encodeURIComponent(`This is ${new URL(address).host}.`)}` +
   inside.map((one) => `&holds=${encodeURIComponent(one)}`).join("");

@@ -8,18 +8,18 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { planTransport, settingPath, startTransport } from "./transport.js";
-import { currentSessionId, sessionCtx } from "./session-context.js";
+import { planTransport, settingPath, startTransport } from "./src/transport.js";
+import { currentSessionId, sessionCtx } from "./src/session-context.js";
 import { z } from "zod";
 import * as safari from "./safari.js";
-import { textResult, jsonResult, imageResult, errorResult, evalResult } from "./response.js";
+import { textResult, jsonResult, imageResult, errorResult, evalResult } from "./src/response.js";
 import {
   OWNERSHIP_DIR, BLANK_TAB_SENTINEL,
   _openedTabs, _ownedTabURLs,
   _isURLOwned, _markBlankTabOpened, _addOwnedURL, _removeOwnedURL, _trackTab, _untrackTab, _closedTabs,
   _sessionTabs, _trackedAtIndex,
   allowUserTabs,
-} from "./ownership-state.js";
+} from "./src/ownership-state.js";
 import { WebSocketServer } from "ws";
 import { createServer } from "node:http";
 import { randomUUID, randomBytes, timingSafeEqual, createHmac, createHash } from "node:crypto";
@@ -28,29 +28,29 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync, renameS
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
-import { jpegSize } from "./image-size.js";
-import { diffSnapshots, findInSnapshot, interactiveOnly, capSnapshot, SNAPSHOT_DEFAULT_MAX_CHARS, lastSnapshots as _lastSnapshots } from "./snapshot-diff.js";
-import { saveOutput, pageAsText } from "./output-file.js";
-import { SERVER_INSTRUCTIONS, annotationsFor } from "./agent-guide.js";
-import { ACTS_ON_NO_TAB, toolName, withReceipt } from "./registry.js";
-import { createWall, shownInside } from "./blocked-hosts.js";
-import { createDialogs } from "./dialogs.js";
-import { takesText } from "./clipboard.js";
-import { holdFormer, runBatch } from "./batch.js";
-import { createBatchHost } from "./host.js";
-import { announce, createCommandLine } from "./endpoint.js";
-import { olderSkill } from "./skill-install.js";
-import { runnableScript, stayInPage, markedScript, newMark, thrownBy, wasItAValue, scriptThrew, scriptTookTooLong } from "./script-repair.js";
-import { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } from "./text-window.js";
-import { showsPdf, textOfTab } from "./pdf-text.js";
-import { redactUrl, redactPath, redactUrlFields, redactRequestList, redactLinks } from "./url-redact.js";
-import { safariSessionHint } from "./safari-session-hint.js";
-import { createStaleWorkerPolicy, leaseBuildVerdict, LEASE_BUILD_PREFERENCE_MS, HOME_CONTEXT_ALIVE_MS } from "./worker-upgrade.js";
+import { jpegSize } from "./src/image-size.js";
+import { diffSnapshots, findInSnapshot, interactiveOnly, capSnapshot, SNAPSHOT_DEFAULT_MAX_CHARS, lastSnapshots as _lastSnapshots } from "./src/snapshot-diff.js";
+import { saveOutput, pageAsText } from "./src/output-file.js";
+import { SERVER_INSTRUCTIONS, annotationsFor } from "./src/agent-guide.js";
+import { ACTS_ON_NO_TAB, toolName, withReceipt } from "./src/registry.js";
+import { createWall, shownInside } from "./src/blocked-hosts.js";
+import { createDialogs } from "./src/dialogs.js";
+import { takesText } from "./src/clipboard.js";
+import { holdFormer, runBatch } from "./src/batch.js";
+import { createBatchHost } from "./src/host.js";
+import { announce, createCommandLine } from "./src/endpoint.js";
+import { olderSkill } from "./src/skill-install.js";
+import { runnableScript, stayInPage, markedScript, newMark, thrownBy, wasItAValue, scriptThrew, scriptTookTooLong } from "./src/script-repair.js";
+import { pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS } from "./src/text-window.js";
+import { showsPdf, textOfTab } from "./src/pdf-text.js";
+import { redactUrl, redactPath, redactUrlFields, redactRequestList, redactLinks } from "./src/url-redact.js";
+import { safariSessionHint } from "./src/safari-session-hint.js";
+import { createStaleWorkerPolicy, leaseBuildVerdict, LEASE_BUILD_PREFERENCE_MS, HOME_CONTEXT_ALIVE_MS } from "./src/worker-upgrade.js";
 import {
   LINE_TICK_MS, MAX_LANES, MAX_WAIT_MS, WAKE_WAIT_MS,
   createLine, emptyAnswer, endingAnswer, failureLine, hasNoPage, inOneRow, isFinal, lineError, lineReport, noAnswer, patience, pausedAnswer, takenBackAnswer, tooLargeAnswer, withAnswer,
-} from "./lane.js";
-import { PIECE_MS, PROXIED_PIECE_MS, staysBehind, waitInPieces } from "./long-wait.js";
+} from "./src/lane.js";
+import { PIECE_MS, PROXIED_PIECE_MS, staysBehind, waitInPieces } from "./src/long-wait.js";
 import {
   createLedger as createWorkerLedger,
   noteConnect as ledgerNoteConnect,
@@ -59,19 +59,19 @@ import {
   summarize as summarizeWorkerLedger,
   readProfileIdentities,
   describeProfileIdentities,
-} from "./worker-ledger.js";
+} from "./src/worker-ledger.js";
 import { Socket } from "node:net";
-import { ignoreTypeOfServiceEinval } from "./node-compat.js";
-import { consumePairingCode, pairingReply } from "./pairing.js";
-import { askHost, connectionSigns, createSetup, GLANCE_MS, hostVersionNote } from "./setup.js";
-import { CHALLENGE_PATH, createChallengeStore, issueChallenge, nonceIsCurrent, verifyRequest } from "./bridge-challenge.js";
-import { profileWindowTest } from "./injected-escape.js";
-import { WAKE_PAGE_PATH, WAKE_PAGE_HTML, wakePageUrl } from "./wake-page.js";
-import { BELL_PATH, createBells, createWaker, wakeMode } from "./wake.js";
-import { provesHolderGone, settleCommands } from "./worker-replaced.js";
-import { redactFieldValues, redactReadPage } from "./sensitive-fields.js";
-import { createControl, HARMLESS, idleMinutes } from "./control.js";
-import { noteTask } from "./jobs.js";
+import { ignoreTypeOfServiceEinval } from "./src/node-compat.js";
+import { consumePairingCode, pairingReply } from "./src/pairing.js";
+import { askHost, connectionSigns, createSetup, GLANCE_MS, hostVersionNote } from "./src/setup.js";
+import { CHALLENGE_PATH, createChallengeStore, issueChallenge, nonceIsCurrent, verifyRequest } from "./src/bridge-challenge.js";
+import { profileWindowTest } from "./src/injected-escape.js";
+import { WAKE_PAGE_PATH, WAKE_PAGE_HTML, wakePageUrl } from "./src/wake-page.js";
+import { BELL_PATH, createBells, createWaker, wakeMode } from "./src/wake.js";
+import { provesHolderGone, settleCommands } from "./src/worker-replaced.js";
+import { redactFieldValues, redactReadPage } from "./src/sensitive-fields.js";
+import { createControl, HARMLESS, idleMinutes } from "./src/control.js";
+import { noteTask } from "./src/jobs.js";
 
 // Before the first fetch: a secondary's /proxy-check to a primary that just went away
 // must reject, not end the process (#140).

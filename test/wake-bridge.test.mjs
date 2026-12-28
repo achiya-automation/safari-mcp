@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { controlKey } from "../control.js";
+import { controlKey } from "../src/control.js";
 import { signedClient } from "./control-harness.mjs";
 import { makeMac, startServer } from "./wake-lab.mjs";
 

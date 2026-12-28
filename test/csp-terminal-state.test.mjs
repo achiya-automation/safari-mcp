@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import "./no-pause.mjs";
-import { isFinal } from "../lane.js";
+import { isFinal } from "../src/lane.js";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
@@ -70,7 +70,7 @@ const { join } = await import("node:path");
 const { after } = await import("node:test");
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-csp-"));
 process.env.HOME = tmpHome;
-const own = await import("../ownership-state.js");
+const own = await import("../src/ownership-state.js");
 after(() => rmSync(tmpHome, { recursive: true, force: true }));
 
 function between(start, end) {

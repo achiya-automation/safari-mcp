@@ -14,8 +14,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { shownInside } from "../blocked-hosts.js";
-import { imageResult, textResult } from "../response.js";
+import { shownInside } from "../src/blocked-hosts.js";
+import { imageResult, textResult } from "../src/response.js";
 import { captureOf, mac, OURS, PAUSED, SHOP, shownIn } from "./fake-mac.mjs";
 import { lineStubs } from "./line-lab.mjs";
 import "./no-pause.mjs";

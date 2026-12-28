@@ -6,9 +6,9 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createChallengeStore, issueChallenge } from "../bridge-challenge.js";
-import { controlCommand, statusLine } from "../control-client.js";
-import { clock, controlKey, createControlRoutes } from "../control.js";
+import { createChallengeStore, issueChallenge } from "../src/bridge-challenge.js";
+import { controlCommand, statusLine } from "../src/control-client.js";
+import { clock, controlKey, createControlRoutes } from "../src/control.js";
 import { freePort } from "./control-harness.mjs";
 
 const TOKEN = "ab".repeat(32);

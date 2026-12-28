@@ -12,7 +12,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { toldDrag } from "../drag.js";
+import { toldDrag } from "../src/drag.js";
 import { stage } from "./hands-lab.mjs";
 
 const BOX = "position:absolute;width:100px;height:40px";

@@ -24,7 +24,7 @@ import { pathToFileURL } from "node:url";
 import vm from "node:vm";
 import "./no-pause.mjs";
 import { serverCopy } from "./server-lab.mjs";
-import { isFinal } from "../lane.js";
+import { isFinal } from "../src/lane.js";
 
 // A stand-in osascript that records that it was called, and answers as Safari does while the
 // switch is off. In place before safari.js loads. The native helper beside safari.js is a way to

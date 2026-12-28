@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { doctorReport } from "../doctor.js";
-import { escJsSingleQuote } from "../injected-escape.js";
+import { doctorReport } from "../src/doctor.js";
+import { escJsSingleQuote } from "../src/injected-escape.js";
 
 // A locked Mac shows the lock screen to every capture API, so each tool that captures the
 // window needs a path where the page draws itself (safari.js domScreenshot). These tests pin what

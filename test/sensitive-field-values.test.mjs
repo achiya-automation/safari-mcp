@@ -17,14 +17,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
-import { escJsSingleQuote } from "../injected-escape.js";
-import { PAGE_EDITOR_TEXT_JS } from "../editor-text.js";
-import { PAGE_HOLDS_JS } from "../fill-fields.js";
-import { PAGE_FORMS_JS } from "../list-forms.js";
-import { openRefBook } from "../snapshot-refs.js";
+import { escJsSingleQuote } from "../src/injected-escape.js";
+import { PAGE_EDITOR_TEXT_JS } from "../src/editor-text.js";
+import { PAGE_HOLDS_JS } from "../src/fill-fields.js";
+import { PAGE_FORMS_JS } from "../src/list-forms.js";
+import { openRefBook } from "../src/snapshot-refs.js";
 
 // Missing before the fix: every test below that needs it fails on its own.
-const fields = await import("../sensitive-fields.js").catch(() => ({}));
+const fields = await import("../src/sensitive-fields.js").catch(() => ({}));
 
 const BACKGROUND = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
 const SAFARI = readFileSync(new URL("../safari.js", import.meta.url), "utf8");

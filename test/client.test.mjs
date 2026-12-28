@@ -15,8 +15,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { COMMANDS, EXIT, parse } from "../commands.js";
-import { jpegSize, pngSize } from "../image-size.js";
+import { COMMANDS, EXIT, parse } from "../src/commands.js";
+import { jpegSize, pngSize } from "../src/image-size.js";
 
 const CLI = fileURLToPath(new URL("../cli.js", import.meta.url));
 const TOKEN = randomBytes(32).toString("hex");

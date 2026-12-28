@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 import { z } from "zod";
-import { announce, createCommandLine } from "../endpoint.js";
+import { announce, createCommandLine } from "../src/endpoint.js";
 
 const CALLER = "0123456789abcdef";
 const SESSION = `cli:${CALLER}`;

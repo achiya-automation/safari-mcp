@@ -22,7 +22,7 @@
 import assert from "node:assert";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { doctorReport } from "../doctor.js";
+import { doctorReport } from "../src/doctor.js";
 import { startSafari } from "./fake-extension.mjs";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
@@ -30,7 +30,7 @@ const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 async function freshModule() {
   // A cache-busting query gives each test its own module state without touching the
   // real ~/.safari-mcp file between assertions.
-  return import(new URL(`../ownership-state.js?adopt-test=${Math.random()}`, import.meta.url));
+  return import(new URL(`../src/ownership-state.js?adopt-test=${Math.random()}`, import.meta.url));
 }
 
 test("the flag is off unless explicitly set, and accepts the usual truthy spellings", async () => {
@@ -78,7 +78,7 @@ test("safari_doctor reports the flag state either way", () => {
   // "Why did it touch my tab" must be answerable from doctor rather than from the host's
   // environment (#92, condition 3).
   const safari = readFileSync(new URL("../safari.js", import.meta.url), "utf8");
-  assert.match(safari, /import \{ allowUserTabs \} from "\.\/ownership-state\.js";/);
+  assert.match(safari, /import \{ allowUserTabs \} from "\.\/src\/ownership-state\.js";/);
   assert.match(safari, /return doctorReport\(\{[\s\S]*?userTabs: allowUserTabs\(\),/);
   assert.match(doctorReport({ safariOpen: true, userTabs: true }), /^\u2139\uFE0F Tab adoption \(SAFARI_MCP_ALLOW_USER_TABS\): ON/m);
   assert.match(doctorReport({ safariOpen: true, userTabs: false }), /^\u2139\uFE0F Tab adoption \(SAFARI_MCP_ALLOW_USER_TABS\): off \(default\)/m);

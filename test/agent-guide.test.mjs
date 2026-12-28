@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { SERVER_INSTRUCTIONS, annotationsFor, CLASSIFIED, SECRET_READERS } from "../agent-guide.js";
+import { SERVER_INSTRUCTIONS, annotationsFor, CLASSIFIED, SECRET_READERS } from "../src/agent-guide.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const indexSrc = readFileSync(join(root, "index.js"), "utf8");

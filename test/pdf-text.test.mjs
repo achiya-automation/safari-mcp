@@ -18,7 +18,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { JSDOM } from "jsdom";
-import { fileOfPage, inClosedRoom, showsPdf, textOfPdf, textOfTab } from "../pdf-text.js";
+import { fileOfPage, inClosedRoom, showsPdf, textOfPdf, textOfTab } from "../src/pdf-text.js";
 import { startLab } from "./extension-lab.mjs";
 import { startSafari } from "./fake-extension.mjs";
 import { makePdf } from "./make-pdf.mjs";

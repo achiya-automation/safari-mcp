@@ -5,14 +5,14 @@
  */
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { hmacHex, requestProofMessage, serverProofMessage } from "../bridge-challenge.js";
-import { EXTENSION_ID } from "../setup.js";
-import { SAFARI_EXTENSION_STORAGE_GLOB } from "../worker-ledger.js";
+import { hmacHex, requestProofMessage, serverProofMessage } from "../src/bridge-challenge.js";
+import { EXTENSION_ID } from "../src/setup.js";
+import { SAFARI_EXTENSION_STORAGE_GLOB } from "../src/worker-ledger.js";
 import { freePort } from "./free-port.mjs";
 
 export { freePort };
@@ -109,7 +109,8 @@ export function serverCopy(t, mac) {
   mkdirSync(join(folder, "extension"), { recursive: true });
   const here = new URL("../", import.meta.url);
   const { files } = JSON.parse(readFileSync(new URL("package.json", here), "utf8"));
-  for (const name of ["package.json", "extension/hand.js", ...files.filter((file) => file.endsWith(".js"))]) {
+  mkdirSync(join(folder, "src"));
+  for (const name of ["package.json", "extension/hand.js", ...files.filter((file) => file.endsWith(".js")), ...readdirSync(new URL("../src/", import.meta.url)).map((name) => `src/${name}`)]) {
     writeFileSync(join(folder, name), readFileSync(new URL(name, here), "utf8")
       .replaceAll('"/usr/bin/osascript"', '"osascript"').replaceAll('"/usr/sbin/screencapture"', '"screencapture"'));
   }

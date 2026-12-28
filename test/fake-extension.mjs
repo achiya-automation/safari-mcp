@@ -22,7 +22,7 @@ import { freePort } from "./free-port.mjs";
 
 const CHECKOUT = fileURLToPath(new URL("..", import.meta.url));
 const background = readFileSync(join(CHECKOUT, "extension/background.js"), "utf8");
-export const EXTENSION_BUILD = readFileSync(join(CHECKOUT, "worker-upgrade.js"), "utf8").match(/EXTENSION_BUILD = "([^"]+)"/)[1];
+export const EXTENSION_BUILD = readFileSync(join(CHECKOUT, "src/worker-upgrade.js"), "utf8").match(/EXTENSION_BUILD = "([^"]+)"/)[1];
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const originOf = (url) => { try { return new URL(url).origin; } catch { return ""; } };
 const safeUrl = (url) => (/^https?:/.test(url) ? originOf(url) + new URL(url).pathname : url);
@@ -451,10 +451,11 @@ echo "execution error: Safari got an error: You must enable 'Allow JavaScript fr
     writeFileSync(join(bin, name), `#!/bin/sh\n${says}\n`);
     chmodSync(join(bin, name), 0o755);
   }
-  for (const file of readdirSync(CHECKOUT)) {
+  mkdirSync(join(app, "src"));
+  for (const file of [...readdirSync(CHECKOUT), ...readdirSync(new URL("../src/", import.meta.url)).map((name) => `src/${name}`)]) {
     if (!/\.js$/.test(file) || file === "eslint.config.js") continue;
     // What reads a PDF reaches no Safari and nothing else of this Mac, and runs as it is.
-    if (file === "pdf-text.js") { copyFileSync(join(CHECKOUT, file), join(app, file)); continue; }
+    if (file === "src/pdf-text.js") { copyFileSync(join(CHECKOUT, file), join(app, file)); continue; }
     writeFileSync(join(app, file), readFileSync(join(CHECKOUT, file), "utf8")
       .replace(/"\/(?:usr\/s?bin|bin)\/(\w+)"/g, (path, name) => (STAND_INS.includes(name) ? JSON.stringify(join(bin, name)) : path))
       .replaceAll("/tmp/safari-mcp-profile.log", join(root, "profile.log")));

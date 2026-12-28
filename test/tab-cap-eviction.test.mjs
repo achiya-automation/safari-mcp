@@ -22,14 +22,14 @@ import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { redactPath } from "../url-redact.js";
+import { redactPath } from "../src/url-redact.js";
 import "./ask-once.mjs";
 import { RECEIPT_STATE } from "./receipt-state.mjs";
 
 // ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-evict-"));
 process.env.HOME = tmpHome;
-const own = await import("../ownership-state.js");
+const own = await import("../src/ownership-state.js");
 after(() => rmSync(tmpHome, { recursive: true, force: true }));
 beforeEach(() => {
   own._openedTabs.clear();

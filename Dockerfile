@@ -9,6 +9,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --force
 
 COPY *.js ./
+COPY src ./src
 # The server finds and presses things on a page the way its extension does.
 COPY extension/hand.js ./extension/
 

@@ -9,7 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
-import { bareNumber, fillFields, readNumbers, readWhen, sameText } from "../fill-fields.js";
+import { bareNumber, fillFields, readNumbers, readWhen, sameText } from "../src/fill-fields.js";
 import { startSafari } from "./fake-extension.mjs";
 import { pageLab } from "./page-lab.mjs";
 

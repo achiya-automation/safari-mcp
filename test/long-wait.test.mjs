@@ -6,8 +6,8 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { lineError, pausedAnswer, takenBackAnswer } from "../lane.js";
-import { PIECE_MS, PROXIED_PIECE_MS, staysBehind, waitInPieces } from "../long-wait.js";
+import { lineError, pausedAnswer, takenBackAnswer } from "../src/lane.js";
+import { PIECE_MS, PROXIED_PIECE_MS, staysBehind, waitInPieces } from "../src/long-wait.js";
 import { pageLab } from "./page-lab.mjs";
 import { fakeExtension, fakeMac, freePort, serverCopy, startServer } from "./server-lab.mjs";
 
@@ -21,7 +21,7 @@ const busy = (dispatched = false) => lineError({ code: "BUSY", ran: "no", messag
  *
  * @param {number | undefined} timeout
  * @param {(ms: number, piece: number) => any} page
- * @param {{ call?: import("../long-wait.js").Call, piece?: number }} [how]
+ * @param {{ call?: import("../src/long-wait.js").Call, piece?: number }} [how]
  */
 function world(timeout, page, { call = {}, piece = PIECE_MS } = {}) {
   let ms = 0;

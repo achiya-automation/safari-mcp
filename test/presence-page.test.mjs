@@ -5,8 +5,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
-import { ASK_MS } from "../jobs.js";
-import { openRefBook } from "../snapshot-refs.js";
+import { ASK_MS } from "../src/jobs.js";
+import { openRefBook } from "../src/snapshot-refs.js";
 
 const read = (name) => readFileSync(new URL(`../extension/${name}`, import.meta.url), "utf8");
 const PRESENCE = read("presence.js");

@@ -13,8 +13,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
-import { chooseOption, PAGE_CHOOSE_JS } from "../choose-option.js";
-import { escJsSingleQuote } from "../injected-escape.js";
+import { chooseOption, PAGE_CHOOSE_JS } from "../src/choose-option.js";
+import { escJsSingleQuote } from "../src/injected-escape.js";
 import { pageLab } from "./page-lab.mjs";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");

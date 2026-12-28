@@ -10,8 +10,8 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { controlKey } from "../control.js";
-import { jpegSize } from "../image-size.js";
+import { controlKey } from "../src/control.js";
+import { jpegSize } from "../src/image-size.js";
 import { signedClient } from "./control-harness.mjs";
 import { sleep, startSafari } from "./fake-extension.mjs";
 

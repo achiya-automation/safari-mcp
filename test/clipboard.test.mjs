@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { promisify } from "node:util";
-import { holdClipboard, readClipboard, takesText } from "../clipboard.js";
+import { holdClipboard, readClipboard, takesText } from "../src/clipboard.js";
 import { pageLab } from "./page-lab.mjs";
 import { wholeSafari } from "./whole-safari.mjs";
 
@@ -174,7 +174,7 @@ describe("what the person had copied", { skip, concurrency: 4 }, () => {
     const board = fresh();
     await copy(board, PICTURE);
     const server = spawn(process.execPath, ["--input-type=module", "-e", `
-      import { holdClipboard } from ${JSON.stringify(new URL("../clipboard.js", import.meta.url).href)};
+      import { holdClipboard } from ${JSON.stringify(new URL("../src/clipboard.js", import.meta.url).href)};
       const held = await holdClipboard({ board: ${JSON.stringify(board)} });
       await held.lend("the agent's");
       console.log("lent");

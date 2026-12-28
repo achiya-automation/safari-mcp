@@ -14,7 +14,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { doctorReport } from "../doctor.js";
+import { doctorReport } from "../src/doctor.js";
 import { fakeExtension, fakeMac, freePort, serverCopy, startServer, until } from "./server-lab.mjs";
 
 const HIDDEN_SETTING = "Allow JavaScript from Apple Events";

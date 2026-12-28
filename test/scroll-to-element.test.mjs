@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import { startSafari } from "./fake-extension.mjs";
 import { wholeSafari } from "./whole-safari.mjs";
-import * as module from "../scroll-to-text.js";
+import * as module from "../src/scroll-to-text.js";
 
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
 const functionOf = (name) => background.slice(background.search(new RegExp(`^(async )?function ${name}\\(`, "m"))).split("\n}\n")[0] + "\n}";

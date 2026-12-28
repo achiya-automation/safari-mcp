@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { annotationsFor, SECRET_READERS, USUAL_TOOLS } from "../agent-guide.js";
+import { annotationsFor, SECRET_READERS, USUAL_TOOLS } from "../src/agent-guide.js";
 
 const at = (path, base = "") => new URL(path, new URL(`../${base}`, import.meta.url));
 const read = (path) => readFileSync(at(path), "utf8");

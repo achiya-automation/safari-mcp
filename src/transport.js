@@ -10,7 +10,7 @@ import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { sessionCtx } from "./session-context.js";
-import { _dropSession } from "./safari.js";
+import { _dropSession } from "../safari.js";
 
 const DEFAULT_HTTP_PORT = 9225; // distinct from the 9224 Safari-extension port
 const FORGOTTEN_AFTER_MS = 7 * 24 * 60 * 60_000;

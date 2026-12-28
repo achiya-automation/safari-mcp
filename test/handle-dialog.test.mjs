@@ -7,7 +7,7 @@
  */
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { createDialogs } from "../dialogs.js";
+import { createDialogs } from "../src/dialogs.js";
 import { startSafari } from "./fake-extension.mjs";
 import { pageLab } from "./page-lab.mjs";
 

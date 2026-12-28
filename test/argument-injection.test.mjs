@@ -22,10 +22,10 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import * as validators from "../injected-validators.js";
-import * as escapes from "../injected-escape.js";
-import * as fields from "../sensitive-fields.js";
-import * as nativeWindow from "../native-window.js";
+import * as validators from "../src/injected-validators.js";
+import * as escapes from "../src/injected-escape.js";
+import * as fields from "../src/sensitive-fields.js";
+import * as nativeWindow from "../src/native-window.js";
 
 const file = new URL("../safari.js", import.meta.url);
 const source = readFileSync(file, "utf8");

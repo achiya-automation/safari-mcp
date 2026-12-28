@@ -8,7 +8,7 @@
  */
 import assert from "node:assert";
 import { test } from "node:test";
-import { planTransport } from "../transport.js";
+import { planTransport } from "../src/transport.js";
 
 test("defaults to stdio when SAFARI_MCP_HTTP is unset", () => {
   assert.deepEqual(planTransport({}), { kind: "stdio" });

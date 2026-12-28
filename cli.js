@@ -9,12 +9,12 @@ const root = fileURLToPath(new URL(".", import.meta.url));
 const argv = process.argv.slice(2);
 const [word = ""] = argv;
 
-const control = async () => (await import("./control-client.js")).controlCommand(argv);
+const control = async () => (await import("./src/control-client.js")).controlCommand(argv);
 const PARTS = {
-  pair: async () => (await import("./pairing.js")).printPairingCode(),
-  setup: async () => (await import("./setup.js")).setupCommand(),
-  block: async () => (await import("./blocked-hosts.js")).blockCommand(argv.slice(1)),
-  skill: async () => (await import("./skill-install.js")).skillCommand(argv.slice(1), { root }),
+  pair: async () => (await import("./src/pairing.js")).printPairingCode(),
+  setup: async () => (await import("./src/setup.js")).setupCommand(),
+  block: async () => (await import("./src/blocked-hosts.js")).blockCommand(argv.slice(1)),
+  skill: async () => (await import("./src/skill-install.js")).skillCommand(argv.slice(1), { root }),
   status: control, pause: control, resume: control, "show-tabs": control, "close-tabs": control,
 };
 
@@ -25,7 +25,7 @@ async function command() {
   const other = Object.hasOwn(PARTS, word);
   const asksHow = argv.some((one) => ["--help", "-h"].includes(one)); // a part would begin its work instead
   if (other && !asksHow) return PARTS[word]();
-  return (await import("./client.js")).main(other ? ["help", word] : word.startsWith("-") ? ["help"] : argv, { root });
+  return (await import("./src/client.js")).main(other ? ["help", word] : word.startsWith("-") ? ["help"] : argv, { root });
 }
 
 if (word && (!word.startsWith("-") || ["--version", "-v", "--help", "-h"].includes(word))) {

@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { interactiveOnly } from "../snapshot-diff.js";
+import { interactiveOnly } from "../src/snapshot-diff.js";
 
 const EXTENSION_SNAPSHOT = [
   `<body><a ref="3_3" href="/wiki/Page#content">Jump to content</a><header role="banner"><h2>Navigation menu</h2><button ref="3_12" aria-label="Toggle navigation"></button>`,

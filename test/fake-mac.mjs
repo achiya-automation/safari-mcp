@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import { fakeWindows, TAB } from "./fake-windows.mjs";
-import { shownInside } from "../blocked-hosts.js";
+import { shownInside } from "../src/blocked-hosts.js";
 import { answerMarkerScan, isMarkerScan, scriptWindowRef } from "./fake-safari-scripts.mjs";
 import { lineStubs } from "./line-lab.mjs";
 import "./no-pause.mjs";

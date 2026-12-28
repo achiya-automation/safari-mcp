@@ -16,7 +16,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { imageResult } from "../response.js";
+import { imageResult } from "../src/response.js";
 import "./ask-once.mjs";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");

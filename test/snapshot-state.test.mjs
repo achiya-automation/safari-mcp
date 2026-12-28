@@ -17,7 +17,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
-import { diffSnapshots, interactiveOnly } from "../snapshot-diff.js";
+import { diffSnapshots, interactiveOnly } from "../src/snapshot-diff.js";
 
 const read = (name) => readFileSync(new URL(`../extension/${name}`, import.meta.url), "utf8");
 const SOURCE = read("background.js");

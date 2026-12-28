@@ -21,12 +21,12 @@ for (const file of ["cli.js", "package.json"]) copyFileSync(join(CHECKOUT, file)
 const says = (name) => `console.log(JSON.stringify({ part: "${name}", given: args }));`;
 const PARTS = {
   "index.js": `const args = process.argv.slice(2); ${says("server")}`,
-  "client.js": `export async function main(...args) { ${says("client")} return args[0][0] === "opne" ? 2 : 0; }`,
-  "pairing.js": `export function printPairingCode(...args) { ${says("pairing")} }`,
-  "setup.js": `export async function setupCommand(...args) { ${says("setup")} return 1; }`,
-  "control-client.js": `export async function controlCommand(...args) { ${says("control")} return 1; }`,
-  "skill-install.js": `export async function skillCommand(...args) { ${says("skill")} }`,
-  "blocked-hosts.js": `export function blockCommand(...args) { ${says("block")} }`,
+  "src/client.js": `export async function main(...args) { ${says("client")} return args[0][0] === "opne" ? 2 : 0; }`,
+  "src/pairing.js": `export function printPairingCode(...args) { ${says("pairing")} }`,
+  "src/setup.js": `export async function setupCommand(...args) { ${says("setup")} return 1; }`,
+  "src/control-client.js": `export async function controlCommand(...args) { ${says("control")} return 1; }`,
+  "src/skill-install.js": `export async function skillCommand(...args) { ${says("skill")} }`,
+  "src/blocked-hosts.js": `export function blockCommand(...args) { ${says("block")} }`,
 };
 for (const [file, code] of Object.entries(PARTS)) {
   mkdirSync(dirname(join(root, file)), { recursive: true });
@@ -64,11 +64,11 @@ test("the version is the one of the package", async () => {
 });
 
 test("a part that this installation does not have is said so, and a mistake inside a part is not hidden", async () => {
-  rmSync(join(root, "setup.js"));
+  rmSync(join(root, "src/setup.js"));
   assert.deepEqual(await run("setup"), {
     code: 2, out: "", err: "safari-mcp: Nothing ran. This installation has no part for setup.\nnext: npm install -g safari-mcp@latest",
   });
-  writeFileSync(join(root, "setup.js"), 'export function setupCommand() { throw new Error("a mistake"); }');
+  writeFileSync(join(root, "src/setup.js"), 'export function setupCommand() { throw new Error("a mistake"); }');
   const broken = await run("setup");
   assert.equal(broken.code, 1);
   assert.match(broken.err, /Error: a mistake/);

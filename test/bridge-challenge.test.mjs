@@ -13,7 +13,7 @@ import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
 import {
   CHALLENGE_TTL_MS, CHALLENGE_MAX, createChallengeStore, issueChallenge, nonceIsCurrent, verifyRequest, hmacHex, requestProofMessage,
-} from "../bridge-challenge.js";
+} from "../src/bridge-challenge.js";
 
 const TOKEN = randomBytes(32).toString("hex");
 const server = readFileSync(new URL("../index.js", import.meta.url), "utf8");

@@ -19,7 +19,7 @@ import { Worker } from "node:worker_threads";
 import {
   createPairingCode, currentPairingCode, consumePairingCode, normalizePairingCode, pairingLockedUntil, pairingReply,
   PAIRING_TTL_MS,
-} from "../pairing.js";
+} from "../src/pairing.js";
 import { fakeBrowser, fakeServer, popover } from "./face-harness.mjs";
 import { freePort } from "./free-port.mjs";
 import "./ask-once.mjs";
@@ -169,7 +169,7 @@ test("many bridges guessing at the same moment get five tries between them", { t
     });`;
   const workers = Array.from({ length: 6 }, () => new Worker(guess, {
     eval: true,
-    workerData: { module: new URL("../pairing.js", import.meta.url).href, wrong: wrongFor(code), file, start },
+    workerData: { module: new URL("../src/pairing.js", import.meta.url).href, wrong: wrongFor(code), file, start },
   }));
   await Promise.all(workers.map((worker) => once(worker, "message")));
   const results = workers.map((worker) => once(worker, "message"));

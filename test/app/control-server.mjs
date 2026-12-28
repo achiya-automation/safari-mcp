@@ -2,7 +2,7 @@
 // and the signatures are bridge-challenge.js itself, and everything else follows its documented routes.
 import { createHmac } from "node:crypto";
 import { createServer } from "node:http";
-import { createChallengeStore, issueChallenge, verifyRequest } from "../../bridge-challenge.js";
+import { createChallengeStore, issueChallenge, verifyRequest } from "../../src/bridge-challenge.js";
 
 export const controlKey = (bridge) => createHmac("sha256", bridge).update("safari-mcp-control-v1").digest("hex");
 

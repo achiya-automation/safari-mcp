@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import vm from "node:vm";
 import { _buildEvalExpr, _buildSyncEvalJs, _exactEvalExpr } from "../safari.js";
-import { newMark, runnableScript, thrownBy } from "../script-repair.js";
+import { newMark, runnableScript, thrownBy } from "../src/script-repair.js";
 
 test("IIFE scripts pass through unchanged (sync)", () => {
   const r = _buildEvalExpr("(function(){return 1})()");

@@ -39,11 +39,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import * as extensionOnly from "../extension-only.js";
-import { escAppleScriptString } from "../injected-escape.js";
-import { PAGE_SUBMIT_JS } from "../submit-form.js";
-import { fillFields } from "../fill-fields.js";
-import { goToText, lookForText } from "../scroll-to-text.js";
+import * as extensionOnly from "../src/extension-only.js";
+import { escAppleScriptString } from "../src/injected-escape.js";
+import { PAGE_SUBMIT_JS } from "../src/submit-form.js";
+import { fillFields } from "../src/fill-fields.js";
+import { goToText, lookForText } from "../src/scroll-to-text.js";
 import {
   answerCreationScript, answerMarkerScan, answerTabScript, isMarkerScan, isTabScript, scriptWindowRef,
 } from "./fake-safari-scripts.mjs";

@@ -9,7 +9,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { JSDOM } from "jsdom";
-import { createChallengeStore, hmacHex, issueChallenge, verifyRequest } from "../bridge-challenge.js";
+import { createChallengeStore, hmacHex, issueChallenge, verifyRequest } from "../src/bridge-challenge.js";
 import { messages, NOW, SAMPLES } from "../scripts/preview-popup.mjs";
 
 export const TOKEN = "a1".repeat(32);

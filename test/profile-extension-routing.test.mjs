@@ -10,8 +10,8 @@ import assert from "node:assert";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { leaseBuildVerdict } from "../worker-upgrade.js";
-import { createLine } from "../lane.js";
+import { leaseBuildVerdict } from "../src/worker-upgrade.js";
+import { createLine } from "../src/lane.js";
 import "./ask-once.mjs";
 import { RECEIPT_STATE } from "./receipt-state.mjs";
 

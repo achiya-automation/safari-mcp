@@ -4,12 +4,13 @@ Thanks for your interest in contributing! Community contributions make Safari MC
 
 ## Architecture Overview
 
-Two files do most of the work, and the small modules beside them hold one thing each:
+Two files do most of the work, and the small modules in `src/` hold one thing each:
 
 ```
 safari-mcp/
 ├── index.js          # MCP server — tool definitions, request routing, the bridge to the extension
 ├── safari.js         # Safari automation — AppleScript and the native helper
+├── src/              # The modules they load
 ├── extension/        # Safari Web Extension — what the page tools run through
 ├── xcode/            # The Mac app that carries the extension
 └── examples/         # Usage examples

@@ -21,8 +21,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { JSDOM } from "jsdom";
-import { shownOf } from "../give-file.js";
-import { roots } from "../in-page.js";
+import { shownOf } from "../src/give-file.js";
+import { roots } from "../src/in-page.js";
 import { startSafari } from "./fake-extension.mjs";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");

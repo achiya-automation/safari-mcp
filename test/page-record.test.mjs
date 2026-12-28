@@ -8,7 +8,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { redactRequestList } from "../url-redact.js";
+import { redactRequestList } from "../src/url-redact.js";
 import { pageLab } from "./page-lab.mjs";
 
 const TOOLS = ["startConsoleCapture", "getConsoleMessages", "clearConsoleCapture", "getConsoleByLevel",

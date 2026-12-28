@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import {
   runnableScript, promiseOf, stayInPage, newMark, markedScript, thrownBy, wasItAValue, scriptThrew, scriptTookTooLong,
-} from "../script-repair.js";
+} from "../src/script-repair.js";
 
 // What the page's own eval gives for a script, awaited as the extension awaits it. Values cross realms as JSON.
 const run = async (source, globals = {}) => {

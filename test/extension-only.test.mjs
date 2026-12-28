@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { NEEDS_MORE_THAN_THE_EXTENSION } from "../extension-only.js";
+import { NEEDS_MORE_THAN_THE_EXTENSION } from "../src/extension-only.js";
 import { fakeExtension, fakeMac, freePort, serverCopy, startServer, until } from "./server-lab.mjs";
 
 const RECEIPT = "receipt-of-the-tab-0123456789";
@@ -178,7 +178,7 @@ test("where the extension worked before, a call waits for it to wake up, and not
 
 test("a named profile wins over the mode, and the log says so", () => {
   const ask = (env) => execFileSync(process.execPath, ["--input-type=module", "-e",
-    `import { EXTENSION_ONLY, needsMacPermission } from "./extension-only.js"; needsMacPermission("Nothing"); console.log(EXTENSION_ONLY)`],
+    `import { EXTENSION_ONLY, needsMacPermission } from "./src/extension-only.js"; needsMacPermission("Nothing"); console.log(EXTENSION_ONLY)`],
   { cwd: fileURLToPath(new URL("../", import.meta.url)), env: { PATH: process.env.PATH, ...env }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   assert.equal(ask({}), "false");
   assert.equal(ask({ SAFARI_MCP_EXTENSION_ONLY: "0" }), "false");

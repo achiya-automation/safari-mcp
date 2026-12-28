@@ -11,7 +11,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { diffSnapshots, findInSnapshot, createSnapshotMemory } from "../snapshot-diff.js";
+import { diffSnapshots, findInSnapshot, createSnapshotMemory } from "../src/snapshot-diff.js";
 
 test("renumbered refs are no change; an added line keeps its fresh ref", () => {
   const before = '<h1>Inbox</h1>\n<button ref="4_1">Compose</button>\n<li><a ref="4_2" href="/m/1">Hello</a></li>';

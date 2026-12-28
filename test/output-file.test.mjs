@@ -12,7 +12,7 @@ import { test } from "node:test";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync, utimesSync, chmodSync, symlinkSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { saveOutput, savePicture, pageAsText, OUTPUT_KEEP_FILES, OUTPUT_KEEP_MS } from "../output-file.js";
+import { saveOutput, savePicture, pageAsText, OUTPUT_KEEP_FILES, OUTPUT_KEEP_MS } from "../src/output-file.js";
 
 const scratch = () => mkdtempSync(join(tmpdir(), "safari-mcp-output-test-"));
 

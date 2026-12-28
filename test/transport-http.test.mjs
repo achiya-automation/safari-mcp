@@ -16,7 +16,7 @@ import { request } from "node:http";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { startTransport, isLoopbackRequest, resolveHttpToken, isAuthorized, settingPath, MAX_HTTP_BODY_BYTES } from "../transport.js";
+import { startTransport, isLoopbackRequest, resolveHttpToken, isAuthorized, settingPath, MAX_HTTP_BODY_BYTES } from "../src/transport.js";
 import { freePort } from "./free-port.mjs";
 
 function makeStubServer() {

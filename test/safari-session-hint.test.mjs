@@ -20,7 +20,7 @@ import {
   readSafariSessionHintSync,
   createSafariSessionHintReader,
   processExists,
-} from "../safari-session-hint.js";
+} from "../src/safari-session-hint.js";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 

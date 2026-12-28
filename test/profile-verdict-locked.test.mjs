@@ -42,7 +42,7 @@ test("the host answers an unreadable window name as inconclusive, without a prof
 });
 
 test("the doctor's mirror of the worker's rule drops \"Safari\" too", async () => {
-  const { canonicalProfileName } = await import("../worker-ledger.js");
+  const { canonicalProfileName } = await import("../src/worker-ledger.js");
   assert.equal(canonicalProfileName("wrong:Safari"), "");
   assert.equal(canonicalProfileName("מחקר אנונימי — Google"), "מחקר אנונימי");
 });

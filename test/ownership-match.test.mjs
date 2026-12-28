@@ -3,7 +3,7 @@
 // touch the currently active tab. CI-safe: pure logic, no Safari required.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { normalizeURL, findOwnedMatch, pruneExpired, hasDurableReceipt } from "../ownership-match.js";
+import { normalizeURL, findOwnedMatch, pruneExpired, hasDurableReceipt } from "../src/ownership-match.js";
 
 const SENTINEL = "__mcp-blank-tab__";
 

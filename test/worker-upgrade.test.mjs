@@ -17,7 +17,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { createStaleWorkerPolicy, EXTENSION_BUILD, leaseBuildVerdict, LEASE_BUILD_PREFERENCE_MS, HOME_CONTEXT_ALIVE_MS } from "../worker-upgrade.js";
+import { createStaleWorkerPolicy, EXTENSION_BUILD, leaseBuildVerdict, LEASE_BUILD_PREFERENCE_MS, HOME_CONTEXT_ALIVE_MS } from "../src/worker-upgrade.js";
 
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");

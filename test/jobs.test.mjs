@@ -2,7 +2,7 @@
 // plain words, with host names only.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createJobs, currentCall, noteTask, plainWords, agentName, hostOf, doingOf } from "../jobs.js";
+import { createJobs, currentCall, noteTask, plainWords, agentName, hostOf, doingOf } from "../src/jobs.js";
 
 const RECEIPT_A = "receipt_AAAAAAAAAAAAAAAAAAAA1";
 const RECEIPT_B = "receipt_BBBBBBBBBBBBBBBBBBBB2";

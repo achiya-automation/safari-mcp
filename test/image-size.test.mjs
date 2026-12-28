@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { jpegSize, pngSize } from "../image-size.js";
+import { jpegSize, pngSize } from "../src/image-size.js";
 
 // SOI, an APP0 segment, then SOF0 declaring 1718×3024 (a Retina Safari capture).
 const jpeg = Buffer.from([

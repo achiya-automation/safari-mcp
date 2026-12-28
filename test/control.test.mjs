@@ -7,8 +7,8 @@ import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, syml
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { controlKey, createControl, createHoldFile, idleMinutes, pauseText } from "../control.js";
-import { noteTask } from "../jobs.js";
+import { controlKey, createControl, createHoldFile, idleMinutes, pauseText } from "../src/control.js";
+import { noteTask } from "../src/jobs.js";
 
 const RECEIPT_A = "receipt_AAAAAAAAAAAAAAAAAAAA1";
 const RECEIPT_B = "receipt_BBBBBBBBBBBBBBBBBBBB2";

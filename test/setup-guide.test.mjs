@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { execFile } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { promisify } from "node:util";
-import { DOWNLOAD_URL, SAFARI_NEEDED, SETUP_GUIDE } from "../setup.js";
+import { DOWNLOAD_URL, SAFARI_NEEDED, SETUP_GUIDE } from "../src/setup.js";
 import { FILE_NAME } from "../scripts/build-mcpb.mjs";
 import { fakeMac, freePort } from "./server-lab.mjs";
 

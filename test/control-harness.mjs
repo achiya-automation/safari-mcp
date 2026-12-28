@@ -10,8 +10,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { hmacHex, requestProofMessage, serverProofMessage } from "../bridge-challenge.js";
-import { controlKey } from "../control.js";
+import { hmacHex, requestProofMessage, serverProofMessage } from "../src/bridge-challenge.js";
+import { controlKey } from "../src/control.js";
 import { freePort } from "./free-port.mjs";
 
 export { freePort };
@@ -75,7 +75,8 @@ export function makeMac() {
     writeFileSync(join(bin, name), `#!/bin/sh\nprintf '%s\\036' "${name} $*" >> "${root}/called"\n${says}exit 1\n`);
     chmodSync(join(bin, name), 0o755);
   }
-  for (const file of readdirSync(CHECKOUT)) {
+  mkdirSync(join(app, "src"));
+  for (const file of [...readdirSync(CHECKOUT), ...readdirSync(new URL("../src/", import.meta.url)).map((name) => `src/${name}`)]) {
     if (!/\.js$/.test(file) || file === "eslint.config.js") continue;
     writeFileSync(join(app, file), readFileSync(join(CHECKOUT, file), "utf8")
       .replace(/"\/(?:usr\/s?bin|bin)\/(\w+)"/g, (path, name) => (STAND_INS.includes(name) ? JSON.stringify(join(bin, name)) : path)));
@@ -168,7 +169,7 @@ export async function fakeExtension({ port, token, answers = {}, can = "" }) {
   };
   const send = (method, path, body = undefined) => call(port, method, path,
     { ...headers, ...(body ? { "Content-Type": "application/json" } : {}) }, body && JSON.stringify(body));
-  const build = readFileSync(join(CHECKOUT, "worker-upgrade.js"), "utf8").match(/EXTENSION_BUILD = "([^"]+)"/)[1];
+  const build = readFileSync(join(CHECKOUT, "src/worker-upgrade.js"), "utf8").match(/EXTENSION_BUILD = "([^"]+)"/)[1];
   const it = { commands: [], revisions: [], answers, asleep: false, stop: () => { stopped = true; }, sent: (type) => it.commands.filter((one) => one.type === type) };
   let stopped = false;
   const connect = async () => {

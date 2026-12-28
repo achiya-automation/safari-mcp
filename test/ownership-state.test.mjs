@@ -15,7 +15,7 @@ import { join } from "node:path";
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-ownership-"));
 process.env.HOME = tmpHome;
 
-const own = await import("../ownership-state.js");
+const own = await import("../src/ownership-state.js");
 const { OWNERSHIP_FILE, OWNERSHIP_TTL_MS, BLANK_TAB_SENTINEL } = own;
 
 after(() => {

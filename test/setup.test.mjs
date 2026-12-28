@@ -21,9 +21,9 @@ import { join } from "node:path";
 import {
   DOWNLOAD_URL, EXTENSION_ID, MAX_WAIT_MS, QUIET_WAIT_MS,
   askHost, connectionSigns, createSetup, hostVersionNote, installedExtension, nextStep, setupCommand,
-} from "../setup.js";
-import { PAIRING_TTL_MS, consumePairingCode } from "../pairing.js";
-import { createLedger, noteConnect, noteVerdict, noteVerified } from "../worker-ledger.js";
+} from "../src/setup.js";
+import { PAIRING_TTL_MS, consumePairingCode } from "../src/pairing.js";
+import { createLedger, noteConnect, noteVerdict, noteVerified } from "../src/worker-ledger.js";
 
 const T0 = new Date(2026, 11, 22, 14, 0).getTime();
 const KEY = "ab".repeat(32);
@@ -624,7 +624,7 @@ test("only looks: no setting, no permission, none of Safari's files", async (t) 
   mac.installApp();
   for (let i = 0; i < 4; i++) await mac.ask();
   assert.deepEqual([...new Set(mac.commands)].sort(), ["pgrep", "pluginkit", "plutil"]);
-  const source = readFileSync(new URL("../setup.js", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../src/setup.js", import.meta.url), "utf8");
   assert.doesNotMatch(source, /osascript|sqlite3|tccutil|defaults write|lsregister|pluginkit", \["-[are]"/);
 });
 

@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { redactUrl, redactPath, redactUrlFields, redactRequestList, redactLinks } from "../url-redact.js";
+import { redactUrl, redactPath, redactUrlFields, redactRequestList, redactLinks } from "../src/url-redact.js";
 
 test("secret query and fragment parameters are masked, their names and the other parameters kept", () => {
   assert.equal(

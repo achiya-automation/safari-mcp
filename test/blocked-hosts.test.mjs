@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { blockedBy, blockedHosts, createWall } from "../blocked-hosts.js";
+import { blockedBy, blockedHosts, createWall } from "../src/blocked-hosts.js";
 import { sleep, startSafari } from "./fake-extension.mjs";
 
 // ---------- the file ----------

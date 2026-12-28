@@ -10,10 +10,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { z } from "zod";
-import { runBatch, runSteps } from "../batch.js";
-import { describe } from "../describe.js";
-import { createBatchHost } from "../host.js";
-import { toolName } from "../registry.js";
+import { runBatch, runSteps } from "../src/batch.js";
+import { describe } from "../src/describe.js";
+import { createBatchHost } from "../src/host.js";
+import { toolName } from "../src/registry.js";
 
 const URL_ = "https://shop.test/basket";
 const text = (what) => ({ content: [{ type: "text", text: what }] });

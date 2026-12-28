@@ -12,8 +12,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { shownInside } from "../blocked-hosts.js";
-import { lineError, noAnswer } from "../lane.js";
+import { shownInside } from "../src/blocked-hosts.js";
+import { lineError, noAnswer } from "../src/lane.js";
 import { calls, COPIED, mac, OURS, PAUSED, SHOP, tab } from "./fake-mac.mjs";
 import { wholeSafari } from "./whole-safari.mjs";
 

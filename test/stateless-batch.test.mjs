@@ -2,7 +2,7 @@
 import assert from "node:assert";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { redactPath } from "../url-redact.js";
+import { redactPath } from "../src/url-redact.js";
 import "./ask-once.mjs";
 import { RECEIPT_STATE } from "./receipt-state.mjs";
 

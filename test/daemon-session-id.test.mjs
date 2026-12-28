@@ -18,7 +18,7 @@ import { join } from "node:path";
 // in a process of its own, with a home folder of its own.
 const sourceOf = (file) => readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
 const fn = sourceOf("index.js").match(/function _daemonSessionId\(\)[\s\S]*?\n}\n/)?.[0];
-const plan = sourceOf("transport.js").match(/function planTransport\([\s\S]*?\n}\n/)?.[0];
+const plan = sourceOf("src/transport.js").match(/function planTransport\([\s\S]*?\n}\n/)?.[0];
 const probe = `
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";

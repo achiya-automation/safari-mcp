@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { test } from "node:test";
-import { BELL_AGAIN_MS, BELL_HOLD_MS, bellCapability, createBells, createWaker, wakeMode } from "../wake.js";
+import { BELL_AGAIN_MS, BELL_HOLD_MS, bellCapability, createBells, createWaker, wakeMode } from "../src/wake.js";
 
 const TOKEN = "ab".repeat(32);
 const PORT = 9224;

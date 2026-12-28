@@ -16,7 +16,7 @@ import { once } from "node:events";
 import { randomBytes, randomUUID, webcrypto } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import vm from "node:vm";
-import { createChallengeStore, hmacHex, issueChallenge, nonceIsCurrent, verifyRequest } from "../bridge-challenge.js";
+import { createChallengeStore, hmacHex, issueChallenge, nonceIsCurrent, verifyRequest } from "../src/bridge-challenge.js";
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 

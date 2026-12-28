@@ -30,7 +30,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
 // As safari.js puts them into a page: the hand first, which says where a press leaves the focus.
-const HELPERS = ["extension/hand.js", "mcp-helpers.js"]
+const HELPERS = ["extension/hand.js", "src/mcp-helpers.js"]
   .map((file) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", file), "utf8")).join("");
 
 const START_URL = "http://localhost/start";

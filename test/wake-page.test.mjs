@@ -7,8 +7,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
-import { profileWindowTest } from "../injected-escape.js";
-import { WAKE_PAGE_HTML, WAKE_PAGE_PATH, closeWakePageScript, openWakePageScript, wakePageUrl } from "../wake-page.js";
+import { profileWindowTest } from "../src/injected-escape.js";
+import { WAKE_PAGE_HTML, WAKE_PAGE_PATH, closeWakePageScript, openWakePageScript, wakePageUrl } from "../src/wake-page.js";
 
 const url = wakePageUrl(9228);
 

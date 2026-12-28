@@ -22,7 +22,7 @@ import "./ask-once.mjs";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const background = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
-const ownership = readFileSync(new URL("../ownership-state.js", import.meta.url), "utf8");
+const ownership = readFileSync(new URL("../src/ownership-state.js", import.meta.url), "utf8");
 
 test("a session with its own tabs never falls through to the active tab", () => {
   const fn = background.slice(
@@ -435,7 +435,7 @@ test("native input never takes the user's focus", () => {
   const safari = readFileSync(new URL("../safari.js", import.meta.url), "utf8");
   const between = (a, b) => safari.slice(safari.indexOf(a), safari.indexOf(b, safari.indexOf(a)));
   const fronted = between("async function _withTargetTabFronted(", "// Atomic tab-identity guard");
-  const shown = readFileSync(new URL("../native-window.js", import.meta.url), "utf8").replace(/^\s*\/\/.*$/gm, "");
+  const shown = readFileSync(new URL("../src/native-window.js", import.meta.url), "utf8").replace(/^\s*\/\/.*$/gm, "");
   for (const showing of [fronted, shown]) {
     assert.ok(showing.length > 1000 && !/_helperActivateApp|to activate|set index|restoreFocusIfStolen/.test(showing), "showing the tab must not raise or activate Safari");
   }

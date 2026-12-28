@@ -10,7 +10,7 @@
  */
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { ACTS_ON_NO_TAB, withReceipt } from "../registry.js";
+import { ACTS_ON_NO_TAB, withReceipt } from "../src/registry.js";
 import { startSafari } from "./fake-extension.mjs";
 
 test("a tool without a receipt gets one, which picks the tab before the tool runs", async () => {

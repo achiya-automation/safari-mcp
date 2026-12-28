@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
-import { findInSnapshot } from "../snapshot-diff.js";
+import { findInSnapshot } from "../src/snapshot-diff.js";
 
 const SOURCE = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
 

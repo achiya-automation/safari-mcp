@@ -20,7 +20,7 @@ import { freePort } from "./free-port.mjs";
 
 const CHECKOUT = fileURLToPath(new URL("..", import.meta.url));
 const PROTOCOL = readFileSync(join(CHECKOUT, "index.js"), "utf8").match(/EXTENSION_BRIDGE_PROTOCOL = "([^"]+)"/)[1];
-const BUILD = readFileSync(join(CHECKOUT, "worker-upgrade.js"), "utf8").match(/EXTENSION_BUILD = "([^"]+)"/)[1];
+const BUILD = readFileSync(join(CHECKOUT, "src/worker-upgrade.js"), "utf8").match(/EXTENSION_BUILD = "([^"]+)"/)[1];
 
 export const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
@@ -173,7 +173,8 @@ export function makeMac(t, { safari = true } = {}) {
   for (const folder of ["bin", "app", "home"]) mkdirSync(at(folder));
   const script = (path, text) => writeFileSync(path, `#!/bin/sh\ncd '${root}' || exit 1\n${text}\n`, { mode: 0o755 });
   for (const [name, text] of Object.entries(STAND_INS)) script(join(at("bin"), name), text);
-  for (const file of readdirSync(CHECKOUT)) {
+  mkdirSync(join(at("app"), "src"));
+  for (const file of [...readdirSync(CHECKOUT), ...readdirSync(new URL("../src/", import.meta.url)).map((name) => `src/${name}`)]) {
     if (!/\.js$/.test(file) || file === "eslint.config.js") continue;
     writeFileSync(join(at("app"), file), readFileSync(join(CHECKOUT, file), "utf8")
       .replace(/"\/usr\/s?bin\/(\w+)"/g, (path, name) => (STAND_INS[name] ? JSON.stringify(join(at("bin"), name)) : path)));

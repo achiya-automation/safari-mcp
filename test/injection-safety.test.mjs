@@ -13,7 +13,7 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { timingSafeEqual } from "node:crypto";
 import { escJsSingleQuote, escAppleScriptString, refSelector } from "../safari.js";
-import { profileWindowTest } from "../injected-escape.js";
+import { profileWindowTest } from "../src/injected-escape.js";
 
 // Quote/backslash breakout vectors (the real JS-injection risk). Raw newlines are NOT here:
 // they can't execute code (just truncate the literal) and are flattened to spaces by runJS

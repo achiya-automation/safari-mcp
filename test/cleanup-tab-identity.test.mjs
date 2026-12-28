@@ -182,7 +182,7 @@ test("no close path resolves a tracked tab by URL any more", () => {
   }
   assert.ok(
     /_trackTab\(tabIndex, url, sessionId = "", marker = "", receipt = ""\)/.test(
-      readFileSync(new URL("../ownership-state.js", import.meta.url), "utf8")
+      readFileSync(new URL("../src/ownership-state.js", import.meta.url), "utf8")
     ),
     "_trackTab must record the tab's identity (marker, receipt) for the close paths to use"
   );

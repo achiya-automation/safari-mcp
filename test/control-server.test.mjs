@@ -5,9 +5,9 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { controlCommand } from "../control-client.js";
-import { controlKey } from "../control.js";
-import { SAFARI_EXTENSION_STORAGE_GLOB } from "../worker-ledger.js";
+import { controlCommand } from "../src/control-client.js";
+import { controlKey } from "../src/control.js";
+import { SAFARI_EXTENSION_STORAGE_GLOB } from "../src/worker-ledger.js";
 import { call, fakeExtension, freePort, makeMac, signedClient, wholeServer } from "./control-harness.mjs";
 
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });

@@ -12,7 +12,7 @@
  * `step(line, run)` for steps of its own. `inside` is a site that the person keeps agents out of and
  * that the session's page shows inside itself, as the extension says it, or null when nobody could ask.
  */
-import { windowsScript } from "../native-window.js";
+import { windowsScript } from "../src/native-window.js";
 
 export const TAB = (id, url, title = url) => ({ id, url, title });
 

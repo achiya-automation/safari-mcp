@@ -2,7 +2,7 @@
 // app that shows them is started. Only a clock is needed. How the server feeds it is in control.test.mjs.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createNoticeApp, createNotices, NOTIFY } from "../notices.js";
+import { createNoticeApp, createNotices, NOTIFY } from "../src/notices.js";
 
 const S = 1000;
 const MIN = 60 * S;

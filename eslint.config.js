@@ -25,7 +25,7 @@ export default [
   },
   {
     // mcp-helpers.js is browser-context DOM code (injected as a string), behind extension/hand.js, whose mcpHand it calls.
-    files: ["mcp-helpers.js"],
+    files: ["src/mcp-helpers.js"],
     languageOptions: { globals: { ...globals.browser, mcpHand: "readonly" } },
   },
   {

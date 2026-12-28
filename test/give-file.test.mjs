@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { copyFileSync, existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { accepts, fileType, LAY_JS, LIFT_JS, placeJS, toldUpload, withoutPlace } from "../give-file.js";
+import { accepts, fileType, LAY_JS, LIFT_JS, placeJS, toldUpload, withoutPlace } from "../src/give-file.js";
 import { stage } from "./hands-lab.mjs";
 
 const folder = mkdtempSync(join(tmpdir(), "safari-mcp-give-"));

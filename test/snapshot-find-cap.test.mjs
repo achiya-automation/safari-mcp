@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { findInSnapshot, capSnapshot, SNAPSHOT_DEFAULT_MAX_CHARS, interactiveOnly, diffSnapshots } from "../snapshot-diff.js";
+import { findInSnapshot, capSnapshot, SNAPSHOT_DEFAULT_MAX_CHARS, interactiveOnly, diffSnapshots } from "../src/snapshot-diff.js";
 
 const snapshot = [
   '<main>',
