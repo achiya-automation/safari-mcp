@@ -2964,7 +2964,19 @@ export async function nativeClick(args) {
     const needsLookup = !!(args?.ref || args?.selector || args?.text);
     if (needsLookup) await ensureHelpers();
     // The event is routed to the window's SELECTED tab, so ours has to be it. See _withTargetTabFronted.
-    return await _withTargetTabFronted(() => _nativeClickImpl(args), { prepare: () => _assertOnPage(args) });
+    let theirs; // what the person had copied, while the page's own Copy button is pressed
+    try {
+      return await _withTargetTabFronted(async () => {
+        await theirs?.watch();
+        const clicked = await _nativeClickImpl(args);
+        return theirs ? `${clicked}\n${await _whatCame(theirs, "click", 2000)}` : clicked;
+      }, { prepare: async () => {
+        await _assertOnPage(args);
+        if (args.copies) theirs = await _holdTheirs();
+      } });
+    } finally {
+      await theirs?.giveBack().finally(_releaseClipboardLock);
+    }
   });
 }
 
@@ -3762,7 +3774,7 @@ export async function nativeKeyboard(args) {
       return await _withTargetTabFronted(() => _nativeKeyboardImpl(args, theirs), { prepare: async () => {
         _macKeyCode(args.key);
         _leaveSafariToThePerson(args);
-        if (takesText(args) && !args.keep) theirs = await _holdTheirs();
+        if (takesText(args) && !args.keep && !/ctrl/i.test(args.modifiers)) theirs = await _holdTheirs(); // Control-C is a key of a terminal
       } });
     } finally {
       await theirs?.giveBack().finally(_releaseClipboardLock);
@@ -3783,8 +3795,21 @@ async function _holdTheirs() {
 const _COPIED_MS = 120_000;
 function _keepCopied(text) { _st().copied = text ? { text, until: Date.now() + _COPIED_MS } : null; }
 function _copiedBefore() { const own = _st().copied; return own && Date.now() < own.until ? own.text : null; }
-/** Resolves once the page has answered something that was asked behind a real key, so once it has had its turn at the key: false when it is too busy. */
-const _behindTheKey = () => within(runJS("1").catch(() => {}), 5_000).then(() => true, () => false);
+/**
+ * Asks the page something behind a real key. Once it answers it has had its turn at the key: false when it is too busy for that.
+ * Safari shows such a key to the page first, and pastes or copies a moment later.
+ */
+const _behindTheKey = () => within(runJS("1").catch(() => {}), 5_000).then(() => new Promise((r) => setTimeout(() => r(true), 200)), () => false);
+
+/** What a real key or click has copied for the agent. Nothing has, once the page has had its turn and `ms` more are over. */
+async function _whatCame(theirs, by, ms, cut) {
+  const turn = _behindTheKey();
+  const text = await Promise.race([theirs.copied(), turn.then(() => new Promise((r) => setTimeout(r, ms)))]);
+  if (text === undefined && !await turn) throw new Error(`native ${by} timeout: the page has been too busy for 5 s to say whether it copied`);
+  _keepCopied(text);
+  if (text === undefined && by === "click") return "Nothing was copied by that click.";
+  return toldCopy({ text }, "What the person had copied is on their clipboard again.", cut);
+}
 
 /** The text that is marked, for Cmd+C and Cmd+X as page events (clipboard.js). */
 export async function markedText({ key }) {
@@ -3832,14 +3857,9 @@ async function _nativeKeyboardImpl({ key, modifiers = [] }, theirs) {
     await _mayAct(); // the clipboard can take seconds to answer
   }
   await _helperNativeKeyboard(keyCode, normalized, geo.windowId);
-  if (takesText({ key, modifiers })) _keepCopied(null);
+  if (takesText({ key, modifiers })) _keepCopied(null); // with `keep` the copy is on the clipboard itself
   if (theirs) {
-    // Nothing comes when nothing is marked: the page has had its turn at the key then, and a moment more.
-    const turn = _behindTheKey();
-    const text = await Promise.race([theirs.copied(), turn.then(() => new Promise((r) => setTimeout(r, 500)))]);
-    if (text === undefined && !await turn) throw new Error("native keyboard timeout: the page has been too busy for 5 s to say whether it copied");
-    _keepCopied(text);
-    return `Native key: cmd+${k} (sent to window ${geo.windowId})\n${toldCopy({ text }, "What the person had copied is on their clipboard again.", k === "x")}`;
+    return `Native key: cmd+${k} (sent to window ${geo.windowId})\n${await _whatCame(theirs, "keyboard", 300, k === "x")}`;
   }
   const modsLabel = normalized.length ? normalized.join("+") + "+" : "";
   return `Native key: ${modsLabel}${k} (sent to window ${geo.windowId}; a snapshot shows whether the page took it)`;

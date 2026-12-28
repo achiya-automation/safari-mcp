@@ -32,6 +32,7 @@ import * as extensionOnly from "../extension-only.js";
 import * as fields from "../sensitive-fields.js";
 import * as givenFile from "../give-file.js";
 import * as inPageScripts from "../in-page.js";
+import * as clipboard from "../clipboard.js";
 import * as nativeWindow from "../native-window.js";
 
 const file = new URL("../safari.js", import.meta.url);
@@ -154,7 +155,7 @@ const REPLACED = `
 function session(options = {}) {
   const app = fakeSafari(options);
   const world = {
-    app, ...validators, ...escapes, ...fields, ...nativeWindow, ...extensionOnly, ...givenFile, ...inPageScripts,
+    app, ...validators, ...escapes, ...fields, ...nativeWindow, ...extensionOnly, ...givenFile, ...inPageScripts, ...clipboard,
     execFile() {}, spawn() {}, spawnSync() {}, promisify: () => app.exec,
     readFile: async (path, as) => (as ? "no drawing code" : Buffer.alloc(200, "x")), writeFile: async () => {}, unlink: async () => {}, appendFile: async () => {}, mkdir: async () => {},
     existsSync: () => true, readFileSync, realpathSync: (p) => p, statSync: () => ({ size: 1, isFile: () => true, isDirectory: () => false }),
