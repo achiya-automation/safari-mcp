@@ -984,6 +984,7 @@ function _holderSleeps() {
 // context, and no instance of another origin leads while the home context is alive.
 let _homeOrigin = "";
 let _homeOriginSeenAt = 0;
+let _homeCan = false; // whether that context says what it can do, as every extension from 2.11 on does
 function _homeContextAlive(now = Date.now()) {
   if (!_homeOrigin || _waker.overdue()) return false;
   return _holderSleeps() || now - _homeOriginSeenAt <= HOME_CONTEXT_ALIVE_MS;
@@ -991,10 +992,11 @@ function _homeContextAlive(now = Date.now()) {
 function _noteHomeContext(build, origin) {
   if (build && origin && origin === _homeOrigin) _homeOriginSeenAt = Date.now();
 }
-function _pinHomeContext(build, origin) {
+function _pinHomeContext(build, origin, can = false) {
   if (!build || !origin || origin === "none") return;
   if (origin !== _homeOrigin) console.error(`[Safari MCP] home context: ${_homeOrigin || "none"} -> ${origin}`);
   _homeOrigin = origin;
+  _homeCan = can;
   _homeOriginSeenAt = Date.now();
 }
 const _contextRefusedLoggedAt = new Map();
@@ -1070,12 +1072,12 @@ function _reloadHandoffToken(req) {
   return typeof value === "string" && /^[A-Za-z0-9_-]{24,}$/.test(value) ? value : "";
 }
 
-function _rememberConnectingHttpWorker(workerId, reloadHandoffToken = "", build = "", origin = "") {
+function _rememberConnectingHttpWorker(workerId, reloadHandoffToken = "", build = "", origin = "", can = false) {
   const now = Date.now();
   for (const [id, record] of _connectingHttpWorkers) {
     if (now - record.connectedAt > _HTTP_WORKER_TTL_MS) _connectingHttpWorkers.delete(id);
   }
-  _connectingHttpWorkers.set(workerId, { connectedAt: now, reloadHandoffToken, build, origin });
+  _connectingHttpWorkers.set(workerId, { connectedAt: now, reloadHandoffToken, build, origin, can });
 }
 
 function _connectingHttpWorker(workerId) {
@@ -1158,7 +1160,7 @@ function _activeHttpWorkerHasDispatchedRequest() {
   );
 }
 
-function _mayReplaceActiveHttpWorker(workerId, presentedToken, now = Date.now(), build = "", origin = "") {
+function _mayReplaceActiveHttpWorker(workerId, presentedToken, now = Date.now(), build = "", origin = "", can = false) {
   if (workerId === _activeHttpWorkerId) return true;
   const preference = leaseBuildVerdict({
     candidateBuild: build,
@@ -1168,6 +1170,8 @@ function _mayReplaceActiveHttpWorker(workerId, presentedToken, now = Date.now(),
     candidateOrigin: origin,
     homeOrigin: _homeOrigin,
     homeAlive: _homeContextAlive(now),
+    candidateCan: can,
+    homeCan: _homeCan,
   });
   if (preference === "deny") return false;
   if (!_activeHttpWorkerId) return true;
@@ -1950,7 +1954,8 @@ try {
       const announcedBuild = String(connectUrl.searchParams.get("build") || "");
       const build = /^[A-Za-z0-9._-]{1,40}$/.test(announcedBuild) ? announcedBuild : "";
       const originId = _extensionOriginId(req.headers.origin);
-      _rememberConnectingHttpWorker(workerId, _reloadHandoffToken(req), build, originId);
+      const says = connectUrl.searchParams.has("can");
+      _rememberConnectingHttpWorker(workerId, _reloadHandoffToken(req), build, originId, says);
       ledgerNoteConnect(_workerLedger, workerId);
       _noteUnverifiedWorker(workerId);
       // When SAFARI_PROFILE is set, don't mark as connected until profile is verified.
@@ -1960,7 +1965,7 @@ try {
         _noteCurrentBuildWorker(build);
         _noteHomeContext(build, originId);
         if (!_holderWasReplacedBy(workerId, originId) &&
-            !_mayReplaceActiveHttpWorker(workerId, reloadHandoffToken, Date.now(), build, originId)) {
+            !_mayReplaceActiveHttpWorker(workerId, reloadHandoffToken, Date.now(), build, originId, says)) {
           if (build) _logContextRefused(workerId, originId);
           _connectingHttpWorkers.delete(workerId);
           res.writeHead(423, { "Content-Type": "application/json" });
@@ -1969,7 +1974,7 @@ try {
         }
         const workerChanged = workerId !== _activeHttpWorkerId;
         if (workerChanged) _logLeaseChange(_activeHttpWorkerId, workerId, build, originId);
-        _pinHomeContext(build, originId);
+        _pinHomeContext(build, originId, says);
         _activeHttpWorkerId = workerId;
         _activeHttpWorkerBuild = build;
         _activeHttpWorkerOrigin = originId;
@@ -2051,7 +2056,7 @@ try {
       _noteCurrentBuildWorker(connectingWorker.build);
       _noteHomeContext(connectingWorker.build, connectingWorker.origin);
       if (!_holderWasReplacedBy(workerId, connectingWorker.origin) &&
-          !_mayReplaceActiveHttpWorker(workerId, connectingWorker.reloadHandoffToken, Date.now(), connectingWorker.build || "", connectingWorker.origin || "")) {
+          !_mayReplaceActiveHttpWorker(workerId, connectingWorker.reloadHandoffToken, Date.now(), connectingWorker.build || "", connectingWorker.origin || "", connectingWorker.can)) {
         if (connectingWorker.build) _logContextRefused(workerId, connectingWorker.origin);
         _connectingHttpWorkers.delete(workerId);
         res.writeHead(423, { "Content-Type": "application/json" });
@@ -2060,7 +2065,7 @@ try {
       }
       const workerChanged = workerId !== _activeHttpWorkerId;
       if (workerChanged) _logLeaseChange(_activeHttpWorkerId, workerId, connectingWorker.build, connectingWorker.origin);
-      _pinHomeContext(connectingWorker.build, connectingWorker.origin);
+      _pinHomeContext(connectingWorker.build, connectingWorker.origin, connectingWorker.can);
       _activeHttpWorkerId = workerId;
       _activeHttpWorkerBuild = connectingWorker.build || "";
       _activeHttpWorkerOrigin = connectingWorker.origin || "";

@@ -71,7 +71,7 @@ test("the extension and the daemon agree on the build name", () => {
 test("the daemon remembers the build the lease holder announced, from the record it made at /connect", () => {
   assert.match(index, /const announcedBuild = String\(connectUrl\.searchParams\.get\("build"\) \|\| ""\);/);
   assert.match(index, /\/\^\[A-Za-z0-9\._-\]\{1,40\}\$\/\.test\(announcedBuild\)/, "the value is validated before it is stored");
-  assert.match(index, /_connectingHttpWorkers\.set\(workerId, \{ connectedAt: now, reloadHandoffToken, build, origin \}\)/);
+  assert.match(index, /_connectingHttpWorkers\.set\(workerId, \{ connectedAt: now, reloadHandoffToken, build, origin, can \}\)/);
   const verified = index.slice(index.lastIndexOf('req.url === "/extension-verified"')); // the handler; the first hit is the auth list
   const activated = verified.indexOf("_activeHttpWorkerId = workerId;");
   const remembered = verified.indexOf("_activeHttpWorkerBuild = connectingWorker.build || \"\";");
@@ -123,6 +123,7 @@ function leaseHarness() {
     let _currentBuildSeen = false;
     let _homeOrigin = "";
     let _homeAlive = false;
+    let _homeCan = false;
     let _extensionConnected = true;
     let _extensionLastPollTime = baseNow;
     let _extensionLastHeartbeat = 0;
@@ -136,8 +137,8 @@ function leaseHarness() {
     return {
       hold: (id, build) => { _activeHttpWorkerId = id; _activeHttpWorkerBuild = build; },
       currentSeen: (seen) => { _currentBuildSeen = seen; },
-      home: (origin, alive) => { _homeOrigin = origin; _homeAlive = alive; },
-      mayReplace: (id, build, origin = "", now = baseNow) => _mayReplaceActiveHttpWorker(id, "", now, build, origin),
+      home: (origin, alive, can = false) => { _homeOrigin = origin; _homeAlive = alive; _homeCan = can; },
+      mayReplace: (id, build, origin = "", now = baseNow, can = false) => _mayReplaceActiveHttpWorker(id, "", now, build, origin, can),
       fresh: () => { _extensionLastPollTime = baseNow; },
       quietFor: (ms) => { _extensionLastPollTime = baseNow - ms; },
       dispatchedTo: (id) => _pendingRequests.set("click", { dispatchedWorkerId: id }),
@@ -146,6 +147,25 @@ function leaseHarness() {
   `)(() => ({ toString: () => "handoff_token_abcdefghijklmnop" }), leaseBuildVerdict);
 }
 const NEW = EXTENSION_BUILD;
+
+// 2.10.36 and 2.11 announce the same build. When the app is replaced, Safari goes on with the extension it started with until
+// it is quit, and each of the two has an address of its own. The old one led for as long as it lived, and the new one waited.
+test("the extension of the app that is there now leads over the one from before it, and that one does not take it back", () => {
+  const lease = leaseHarness();
+  lease.currentSeen(true);
+  lease.hold("before", NEW);
+  lease.home("a", true, false);
+  assert.equal(lease.mayReplace("before-2", NEW, "b"), false, "another one that says nothing of what it can do still waits");
+  assert.equal(lease.mayReplace("now", NEW, "b", undefined, true), true, "it does not wait until the old one falls silent");
+  lease.dispatchedTo("before");
+  assert.equal(lease.mayReplace("now", NEW, "b", undefined, true), false, "but until what the old one took is answered");
+  const after = leaseHarness();
+  after.currentSeen(true);
+  after.hold("now", NEW);
+  after.home("b", true, true);
+  assert.equal(after.mayReplace("before", NEW, "a"), false);
+  assert.equal(after.mayReplace("other-profile", NEW, "c", undefined, true), false, "two of the same app keep to the usual rule");
+});
 
 test("an older context never takes the lease while a current one is around, fresh holder or not", () => {
   const lease = leaseHarness();
@@ -220,14 +240,14 @@ test("both places that grant the lease note a current context first, pass the bu
   const verified = index.slice(index.lastIndexOf('req.url === "/extension-verified"'));
   const noted = verified.indexOf("_noteCurrentBuildWorker(connectingWorker.build);");
   const homeNoted = verified.indexOf("_noteHomeContext(connectingWorker.build, connectingWorker.origin);");
-  const decided = verified.indexOf("_mayReplaceActiveHttpWorker(workerId, connectingWorker.reloadHandoffToken, Date.now(), connectingWorker.build || \"\", connectingWorker.origin || \"\")");
+  const decided = verified.indexOf("_mayReplaceActiveHttpWorker(workerId, connectingWorker.reloadHandoffToken, Date.now(), connectingWorker.build || \"\", connectingWorker.origin || \"\", connectingWorker.can)");
   assert.ok(noted > 0 && homeNoted > noted && decided > homeNoted, "a current context that is turned away still proves it is alive");
   assert.match(verified, /if \(connectingWorker\.build\) _logContextRefused\(workerId, connectingWorker\.origin\);/);
-  assert.match(verified, /if \(workerChanged\) _logLeaseChange\(_activeHttpWorkerId, workerId, connectingWorker\.build, connectingWorker\.origin\);\s*_pinHomeContext\(connectingWorker\.build, connectingWorker\.origin\);\s*_activeHttpWorkerId = workerId;/, "logged and pinned while the old holder is still known");
+  assert.match(verified, /if \(workerChanged\) _logLeaseChange\(_activeHttpWorkerId, workerId, connectingWorker\.build, connectingWorker\.origin\);\s*_pinHomeContext\(connectingWorker\.build, connectingWorker\.origin, connectingWorker\.can\);\s*_activeHttpWorkerId = workerId;/, "logged and pinned while the old holder is still known");
   const connect = index.slice(index.indexOf("// When SAFARI_PROFILE is set, don't mark as connected"), index.indexOf("// POST /heartbeat"));
   assert.ok(connect.indexOf("_noteCurrentBuildWorker(build);") < connect.indexOf("_noteHomeContext(build, originId);"));
-  assert.ok(connect.indexOf("_noteHomeContext(build, originId);") < connect.indexOf("_mayReplaceActiveHttpWorker(workerId, reloadHandoffToken, Date.now(), build, originId)"));
-  assert.match(connect, /if \(workerChanged\) _logLeaseChange\(_activeHttpWorkerId, workerId, build, originId\);\s*_pinHomeContext\(build, originId\);\s*_activeHttpWorkerId = workerId;/);
+  assert.ok(connect.indexOf("_noteHomeContext(build, originId);") < connect.indexOf("_mayReplaceActiveHttpWorker(workerId, reloadHandoffToken, Date.now(), build, originId, says)"));
+  assert.match(connect, /if \(workerChanged\) _logLeaseChange\(_activeHttpWorkerId, workerId, build, originId\);\s*_pinHomeContext\(build, originId, says\);\s*_activeHttpWorkerId = workerId;/);
   const pollAt = index.lastIndexOf('req.url === "/poll"');
   const poll = index.slice(pollAt, index.indexOf('req.url === "/result"', pollAt));
   assert.match(poll, /_extensionLastPollTime = Date\.now\(\);[^\n]*\n\s*_noteHomeContext\(_activeHttpWorkerBuild, _activeHttpWorkerOrigin\);/, "a polling holder keeps its context alive");

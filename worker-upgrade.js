@@ -36,7 +36,9 @@ export const HOME_CONTEXT_ALIVE_MS = 100_000;
  * rules (a command in flight, a reload handoff) before acting on "take".
  *   deny      an older context while a current one is around, or a current context while another
  *             current one (the home context, by extension origin) is alive: it never leads
- *   take      a current context against a holder from an older app: replace it, even while it polls
+ *   take      a current context against a holder from an older app: replace it, even while it polls. The same for one
+ *             that says what it can do (`can`, from 2.11 on) while the home context says nothing: the app was replaced,
+ *             and Safari goes on with the extension it started with until it is quit
  *   ordinary  the usual rule decides (the holder has been quiet for a while)
  *
  * Several current contexts can be alive at once as well, and each has tab ids of its own: a receipt
@@ -44,15 +46,17 @@ export const HOME_CONTEXT_ALIVE_MS = 100_000;
  * shared envelope (13.10.26). Their requests carry different extension origins, so the first current
  * context to lead stays the one that leads while it is alive.
  * @param {{ candidateBuild: string, holderBuild: string, hasHolder: boolean, currentSeenRecently: boolean,
- *   candidateOrigin?: string, homeOrigin?: string, homeAlive?: boolean }} s
+ *   candidateOrigin?: string, homeOrigin?: string, homeAlive?: boolean, candidateCan?: boolean, homeCan?: boolean }} s
  * @returns {"deny" | "take" | "ordinary"}
  */
 export function leaseBuildVerdict({
   candidateBuild, holderBuild, hasHolder, currentSeenRecently,
-  candidateOrigin = "", homeOrigin = "", homeAlive = false,
+  candidateOrigin = "", homeOrigin = "", homeAlive = false, candidateCan = false, homeCan = false,
 }) {
   if (!candidateBuild && currentSeenRecently) return "deny";
-  if (candidateBuild && homeAlive && homeOrigin && candidateOrigin !== homeOrigin) return "deny";
+  const elsewhere = candidateBuild && homeOrigin && candidateOrigin !== homeOrigin;
+  if (elsewhere && candidateCan && !homeCan) return "take";
+  if (elsewhere && homeAlive) return "deny";
   if (candidateBuild && hasHolder && !holderBuild) return "take";
   return "ordinary";
 }
