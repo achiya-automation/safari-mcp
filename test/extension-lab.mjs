@@ -573,10 +573,11 @@ function runPage(name, { reach, tell, pauses }) {
       if (!reach.some((base) => String(url).startsWith(base + "/"))) throw new TypeError("nothing listens at " + new URL(url).origin);
       return fetch(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, gone.signal]) : gone.signal });
     },
-    setTimeout: (act, ms) => setTimeout(() => { if (!gone.signal.aborted) act(); }, ms).unref(),
+    setTimeout: (act, ms) => setTimeout(() => { if (!gone.signal.aborted) act(); }, ms).unref(), clearTimeout,
     AbortSignal, URL,
   });
-  vm.runInContext(text.replace(pausesLine, `const PAUSES = [${pauses}];`), world, { filename: script.pathname });
+  const quick = text.replace(pausesLine, `const PAUSES = [${pauses}];`).replace(/const ORDERS_MS = \d+;/, "const ORDERS_MS = 200;");
+  vm.runInContext(quick, world, { filename: script.pathname });
   return () => gone.abort();
 }
 

@@ -15,6 +15,8 @@
   // Between two tries while nobody answers, or while answers come at once. The background hears nothing
   // of it, except once when a server has gone.
   const PAUSES = [1000, 2000, 5000, 15000];
+  // Before the background is asked for the orders once more.
+  const ORDERS_MS = 5000;
 
   const rest = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const tell = (message) => browser.runtime.sendMessage(message).catch(() => null);
@@ -26,6 +28,17 @@
       await rest(200);
     }
   }
+
+  // Where to ask, and as whom. That answer can get lost like any other of Safari's. Then this page would be there and never
+  // ask the server anything, and nobody could ring for the extension until Safari starts again. The first answer counts.
+  const askForOrders = () => new Promise((resolve) => {
+    let timer = null;
+    const once = () => {
+      timer = setTimeout(once, ORDERS_MS);
+      void tell({ type: "mcpBell" }).then((answer) => { clearTimeout(timer); resolve(answer); });
+    };
+    once();
+  });
 
   async function call({ url, ctx, cap, on }) {
     const reply = await fetch(`${url}/bell?ctx=${ctx}&cap=${cap}&on=${on}`, {
@@ -45,7 +58,7 @@
       const asked = Date.now();
       let answer = null;
       try {
-        orders = orders || await tell({ type: "mcpBell" });
+        orders = orders || await askForOrders();
         if (orders) answer = await call(orders);
         missed = 0;
       } catch {

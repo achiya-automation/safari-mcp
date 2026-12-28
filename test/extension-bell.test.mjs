@@ -140,6 +140,18 @@ test("a ring that nobody heard is repeated", async (t) => {
   await until(() => safari.background.running, "the background, on the second message");
 });
 
+test("a page whose question where to ask got no answer asks once more", async (t) => {
+  const lab = await startLab();
+  t.after(() => lab.stop());
+  const { safari, bridge } = lab;
+  safari.background.deaf = 1; // the page's own question is the first message there is
+  await until(() => bridge.held() === 1, "the page's request");
+  assert.equal(safari.background.deaf, 0, "nothing was lost, so this test shows nothing");
+  safari.unload();
+  await until(() => !bridge.polling(), "the end of the last poll");
+  assert.ok(await works(bridge) < 5000);
+});
+
 test("the page is told anew when the background finds another server", async (t) => {
   const safari = fakeSafari();
   const token = "ab".repeat(32);
