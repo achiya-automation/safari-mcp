@@ -22,12 +22,13 @@ import {
 import { WebSocketServer } from "ws";
 import { createServer } from "node:http";
 import { randomUUID, randomBytes, timingSafeEqual, createHmac, createHash } from "node:crypto";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync, renameSync, statSync, chmodSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { jpegSize } from "./image-size.js";
+import { webkitMemoryMB } from "./webkit-memory.js";
 import { diffSnapshots, findInSnapshot, interactiveOnly, capSnapshot, SNAPSHOT_DEFAULT_MAX_CHARS, lastSnapshots as _lastSnapshots } from "./snapshot-diff.js";
 import { saveOutput, pageAsText } from "./output-file.js";
 import { SERVER_INSTRUCTIONS, annotationsFor } from "./agent-guide.js";
@@ -471,17 +472,6 @@ function _releaseMemoryLock() {
   } catch {}
 }
 
-function _getWebKitMemoryMB() {
-  try {
-    const pids = execFileSync("pgrep", ["-f", "WebKit|WebContent"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    if (!pids) return 0;
-    const pidList = pids.split("\n").join(",");
-    const psOut = execFileSync("ps", ["-p", pidList, "-o", "rss="], { encoding: "utf8" }).trim();
-    const totalKB = psOut.split("\n").reduce((sum, l) => sum + (parseInt(l.trim(), 10) || 0), 0);
-    return totalKB / 1024;
-  } catch { return 0; }
-}
-
 async function _closeOldestMCPTab() {
   if (process.env.SAFARI_PROFILE) return;
   let oldestIdx = null, oldestTime = Infinity;
@@ -506,7 +496,10 @@ function _startMemoryMonitor() {
       // that lock and made the guard inert in multi-instance setups — only the
       // port-9224 winner could ever sweep, and it can't reach tabs the other
       // instances opened (#83).
-      const webkitMB = _getWebKitMemoryMB();
+      //
+      // With one tab or none there is nothing to close, so skip the measurement.
+      if (_openedTabs.size <= 1) return;
+      const webkitMB = webkitMemoryMB();
       if (webkitMB <= 0) return;
 
       // Warning threshold — log only (once per 5 min)
@@ -528,7 +521,7 @@ function _startMemoryMonitor() {
           await _closeOldestMCPTab();
           // If still over limit and have more tabs, close another
           if (_openedTabs.size > 1) {
-            const afterMB = _getWebKitMemoryMB();
+            const afterMB = webkitMemoryMB();
             if (afterMB > WEBKIT_MEMORY_LIMIT_MB) {
               await _closeOldestMCPTab();
             }
