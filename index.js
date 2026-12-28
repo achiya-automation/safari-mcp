@@ -6373,12 +6373,12 @@ server.tool(
 
 server.tool(
   "safari_set_cookie",
-  "Set a cookie on the current page",
+  "Set a cookie on the current page. The reply says what the browser took: a secure one needs https, and a page can set one only for its own site.",
   {
     name: z.string().describe("Cookie name"),
     value: z.string().describe("Cookie value"),
     domain: z.string().optional().describe("Cookie domain"),
-    path: z.string().optional().describe("Cookie path (default: /)"),
+    path: z.string().optional().describe("Cookie path. / is the whole site; without it, the folder of the page's address"),
     expires: z.string().optional().describe("Expiry date (e.g. 'Thu, 01 Jan 2030 00:00:00 GMT')"),
     secure: z.boolean().optional().describe("Secure flag"),
     sameSite: z.enum(["Strict", "Lax", "None"]).optional().describe("SameSite attribute"),

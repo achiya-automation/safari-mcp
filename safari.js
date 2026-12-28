@@ -6650,7 +6650,31 @@ export async function setCookie({ name, value, domain, path: cookiePath, expires
   if (expires) cookie += `; expires=${escJsSingleQuote(expires)}`;
   if (secure) cookie += '; secure';
   if (sameSite) cookie += `; samesite=${escJsSingleQuote(sameSite)}`;
-  return pageJS(`(document.cookie='${cookie}','Cookie set: ${safeName}')`);
+  // A browser that does not take a cookie says nothing. So the page is asked again what it sees, and why it can be another
+  // thing than what was given. A value of somebody else's cookie is not told.
+  return pageJS(
+    `(function(){
+      var name = '${safeName}'.trim(), value = '${safeValue}'.trim(), host = location.hostname, here = location.pathname;
+      var domain = '${escJsSingleQuote(domain || "")}'.replace(/^\\./, '').toLowerCase(), path = '${escJsSingleQuote(cookiePath || "")}';
+      if (path.charAt(0) !== '/') path = here.slice(0, here.lastIndexOf('/')) || '/';
+      var seen = function() { return document.cookie.split('; ').filter(function(c) { return c.split('=')[0] === name; }).map(function(c) { return c.slice(name.length + 1); }); };
+      var before = seen();
+      document.cookie = '${cookie}';
+      var now = seen(), same = before.indexOf(value) >= 0 && now.length === before.length, other = now.filter(function(v) { return before.indexOf(v) < 0; });
+      if (Date.parse('${escJsSingleQuote(expires || "")}') <= Date.now()) return now.length ? 'Nothing was ended: the page still sees a cookie ' + name + ', of another path or domain. safari_delete_cookies looks for it in all of them.' : 'Cookie ended: ' + name + ', as its date is past';
+      var covers = here === path || here.indexOf(path) === 0 && (path.slice(-1) === '/' || here.charAt(path.length) === '/');
+      var secure = ${Boolean(secure)}, safe = /^__(Secure|Host)-/i.exec(name), open = location.protocol !== 'https:', why = [];
+      if (open && (safe || secure && !window.isSecureContext)) why.push('a secure one is taken only on a page with https');
+      else if (safe && !secure) why.push('a name that begins with ' + safe[0] + ' asks for secure:true');
+      if (domain && host !== domain && host.slice(-domain.length - 1) !== '.' + domain) why.push(domain + ' is neither ' + host + ' nor above it');
+      if (/^__Host-/i.test(name) && (domain || path !== '/')) why.push('a name that begins with __Host- asks for the path / and no domain');
+      if (now.indexOf(value) >= 0 && covers && !(same && why.length)) return 'Cookie set: ' + name + ', for the path ' + path + (same ? '. The page saw this value before as well' : now.length > 1 ? '. The page sees ' + now.length + ' cookies of this name: another path or domain has one too' : '');
+      if (other.length) return 'Cookie set: ' + name + ', but the browser holds it as "' + other[0] + '"' + (/[^ -~]/.test(value) ? ': letters beyond plain ASCII have to be encoded first, as encodeURIComponent does it' : '');
+      if (!why.length && !covers) return 'The browser was given the cookie ' + name + ' for ' + path + '. A page sees only what is meant for its own address, and this one is ' + here + ', so it is not certain that the cookie was taken: safari_get_cookies on a page under ' + path + ' shows it.';
+      return 'Nothing was set: the browser did not take the cookie ' + name + (why.length ? ', because ' + why.join(', and ') : '. It may be too long (4 KB is the most), or the site has one of this name that scripts may not touch (HttpOnly)') +
+        (now.length ? '. The one that the page had before is still there.' : '.');
+    })()`
+  );
 }
 
 export async function deleteCookies({ name, all }) {
