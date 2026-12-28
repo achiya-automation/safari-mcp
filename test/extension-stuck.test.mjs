@@ -370,3 +370,21 @@ test("with an older server a script whose place was taken asks for it again, and
   await until(() => bridge.polling(), "its place", 6000);
   assert.equal(taken(), false);
 });
+
+// The pauses between two questions doubled without an end: after an hour of silence the next one came up to an hour later,
+// and every command waited for it, because they all wait for the same look at the tabs.
+test("after a long silence of Safari the next command does not have to wait as long again", async (t) => {
+  const { lab, tab } = await asleepWithATab({ tune: { ...TUNE, _ANSWER_MS: 20, _ANSWER_MAX_MS: 100, _WEDGED_COMMAND_MS: 30000 } });
+  t.after(() => lab.stop());
+  let lost = 0;
+  let last = 0; // when the last question was asked that nobody answers. Doubled each time, the next one comes after 2.5 seconds
+  lab.safari.loses = (call) => {
+    if (call !== "tabs.query" || lost === 8) return undefined;
+    lost += 1;
+    last = Date.now();
+    return "question";
+  };
+  assert.equal((await done(reads(tab), "a command")).error, null);
+  assert.equal(lost, 8);
+  assert.ok(Date.now() - last < 1500, `it waited ${Date.now() - last} ms more`);
+});

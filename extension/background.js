@@ -34,6 +34,7 @@ let _wake = "";
 // opening a tab, is never repeated. It has a limit where somebody else waits for it, and a command has one in
 // any case (_WEDGED_COMMAND_MS).
 const _ANSWER_MS = 3000; // almost every answer takes a few milliseconds
+const _ANSWER_MAX_MS = 30000; // however long Safari has been silent: the first answer it gives again is not missed for long
 const _PAGE_MS = 15000; // for a page of the extension that Safari opens or closes
 function _ask(question) {
   return new Promise((resolve, reject) => {
@@ -41,7 +42,7 @@ function _ask(question) {
     let pause = _ANSWER_MS;
     const once = () => {
       timer = setTimeout(once, pause);
-      pause *= 2;
+      pause = Math.min(pause * 2, _ANSWER_MAX_MS);
       new Promise((answer) => answer(question())).then(resolve, reject).finally(() => clearTimeout(timer));
     };
     once();
