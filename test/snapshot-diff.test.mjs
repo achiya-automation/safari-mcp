@@ -91,6 +91,21 @@ test("a button that has others like it is told with its row, by a diff and by fi
   assert.equal(findInSnapshot(page, "two"), '1 line contains "two":\n<p>Two</p>');
 });
 
+test("a cell with an id or a role stays with the name of its row, for find and for a diff", () => {
+  const table = (sales, more = "") => `<h1>Sales</h1>\nHaifa <td id="s1">${sales}</td><td id="l1">4</td>${more}\nEilat <td id="s2">20</td><td id="l2">7</td>`;
+  assert.equal(findInSnapshot(table(10), "haifa"), '1 line contains "haifa":\nHaifa <td id="s1">10</td><td id="l1">4</td>');
+  assert.equal(diffSnapshots(table(10), table(11)),
+    'Changes since the previous snapshot (1 added, 1 removed):\n+ Haifa <td id="s1">11</td><td id="l1">4</td>\n- Haifa <td id="s1">10</td><td id="l1">4</td>');
+  // Also where the row is long, and where its name is a link.
+  assert.match(findInSnapshot(table(10, `<td id="n1">${"on its way ".repeat(50)}</td>`), "haifa"), /Haifa <td id="s1">10<\/td>/);
+  const grid = (left) => `<div role="grid"><div role="row"><div role="gridcell"><a ref="1_1" href="/rye">Rye</a></div><div role="gridcell">${left}</div></div><div role="row"><div role="gridcell"><a ref="1_2" href="/oat">Oat</a></div><div role="gridcell">9</div></div></div>`;
+  assert.match(diffSnapshots(grid(3), grid(2)), /^\+ .*Rye.*<div role="gridcell">2<\/div>.*$/m);
+  assert.match(findInSnapshot(`<dl>Balance <dd id="b">1,200.00</dd>Due 3 May</dl>`, "balance"), /Balance <dd id="b">1,200\.00/);
+  // Things side by side in one long row: a cell does not go on behind the button of the thing before it.
+  const products = `<tr><td id="p1">Hat ${"of wool ".repeat(60)}<button ref="1_1">Buy</button></td><td id="p2">Shoes</td><td id="s2">Size 38</td></tr>`;
+  assert.equal(findInSnapshot(products, "shoes"), '1 line contains "shoes":\n<td id="p2">Shoes</td><td id="s2">Size 38</td></tr>');
+});
+
 test("where the page writes no row, a new button is told beside the name that is new", () => {
   // Name and button stand in boxes of their own: nothing in the text holds a row together.
   const page = (names, first) => `<h1>Team</h1>\n${names.map((name, i) => `${name}\n<button ref="1_${first + i}">Delete</button>`).join("\n")}\nBye`;

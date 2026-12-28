@@ -3381,7 +3381,7 @@ async function handleCommand(type, payload) {
         if (outputCut) cuts.push("stopped at " + MAX_OUTPUT_CHARS + " characters");
         if (depthCuts) cuts.push(depthCuts + " element(s) nested deeper than " + MAX_DEPTH + " levels left out");
         if (cuts.length) {
-          tree = "[Snapshot incomplete: " + cuts.join("; ") + ". Pass selector to walk one section, or find to look a ref up.]\n" + tree;
+          tree = "[Snapshot incomplete: " + cuts.join("; ") + ". Neither find nor diff sees the rest: pass selector to walk one section.]\n" + tree;
         }
         if (window !== top && tree) {
           // Never expose query/hash values from OAuth, payment, or partner frames.
@@ -5036,8 +5036,12 @@ async function execInTab(func, args = [], tabId = null, patience = MAIN_WORLD_IN
   const id = tabId || (await getActiveTab()).id;
   const inject = (world, what, its = []) =>
     browser.scripting.executeScript({ target: { tabId: id }, world, func: what, args: its });
-  /** Gives the page the helpers in one of the worlds, and says when it was born. */
-  const help = async (world) => (await inject(world, _deepQueryScript))[0]?.result;
+  /** Gives the page the helpers in one of the worlds, and says when it was born. Safari's refusal has the result null
+   *  as well: a sealed page then passed for one that is silent, and evaluate waited 25 s for a bridge it does not have. */
+  const help = async (world) => {
+    const [first] = await inject(world, _deepQueryScript);
+    return first?.error ? undefined : first?.result;
+  };
   // Both worlds wait on the page's main thread, so this names a page that answers no injection
   // at all (a saturated web process), not just a MAIN-world problem.
   const silent = (then) => "injection stalled in both MAIN and ISOLATED worlds (the page is not answering). " + then;
