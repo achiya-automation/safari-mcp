@@ -61,6 +61,20 @@ test("words are found as they are read, on every kind of button", () => inEveryW
   }
 }));
 
+// "Delete" opened a dialog, and "Delete" once more pressed the button behind it, which no person can reach. A menu that is
+// shut can call itself a dialog too, and lies beside the window.
+const OVER = `
+  <button id="open">Delete</button><button id="out">Log out</button>
+  <div aria-modal="true" data-box="-300 0 280 500"><button id="shut" data-box="-290 10 100 20">Log out</button></div>
+  <div data-box="0 0 1000 700"><div role="dialog" aria-modal="true" data-box="300 200 300 2000"><button id="yes" data-box="400 290 100 20">Delete</button></div></div>`;
+
+test("of the same words in an open dialog and behind it, the ones in the dialog are meant", () => inEveryWay(OVER, async (lab) => {
+  lab.hears("button", "click");
+  assert.match(await lab.run("click", { text: "Delete" }), /^(?:Clicked|Scheduled)/);
+  assert.match(await lab.run("click", { text: "Log out" }), /^(?:Clicked|Scheduled)/, "what the dialog does not have is looked for on the page");
+  assert.deepEqual(lab.seen, ["click #yes", "click #out"]);
+}));
+
 test("words that nothing has exactly are looked for among others, and the answer says so", () => inEveryWay(WORDS, async (lab, way) => {
   lab.hears("button", "click");
   const answer = await lab.run("click", { text: "Save" });

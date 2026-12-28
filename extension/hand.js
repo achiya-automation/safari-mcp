@@ -111,9 +111,22 @@ function mcpHand(order) {
     return !control || String(control.innerText ?? control.textContent).split("\n").some((line) => letters(line) === letters(want));
   }
 
+  // While a dialog lies over the page a person can press only what is in it, and the button that opened it often has the
+  // same words: "Delete", and "Delete" once more. One that is shut can lie beside the window all the time.
+  function openDialog(all) {
+    const isOpen = (box) => {
+      const { left, top, right, bottom } = box.getBoundingClientRect(), { innerWidth, innerHeight } = box.ownerDocument.defaultView;
+      const middle = (from, to, end) => (Math.max(0, from) + Math.min(to, end)) / 2;
+      const hit = topmost(middle(left, right, innerWidth), middle(top, bottom, innerHeight), box.ownerDocument);
+      return Boolean(hit) && box.contains(hit) && (box.localName !== "dialog" || box.matches(":modal"));
+    };
+    return all.flatMap((place) => [...place.querySelectorAll('dialog[open], [aria-modal="true"]')]).filter(isOpen).pop();
+  }
+
   function byWords(want) {
     if (!want) return null;
-    const all = [...places()];
+    const all = [...places()], dialog = openDialog(all);
+    if (dialog) all.unshift(dialog);
     const every = (query) => all.flatMap((place) => [...place.querySelectorAll(query)]);
     const named = NAMES.map((name) => `[${name}]`).join();
     if (!order.near) {
