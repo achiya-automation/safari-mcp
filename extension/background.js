@@ -22,6 +22,7 @@ const _bridgeWorkerId = (() => {
 })();
 let _bridgeWorkerSuperseded = false;
 let _bridgeWorkerRetiring = false;
+let _retiringSince = 0;
 // What this profile is to the servers, and how one of them wakes this script (see WHO WAKES THIS SCRIPT).
 let _role = "";
 let _wake = "";
@@ -34,6 +35,7 @@ let _wake = "";
 // opening a tab, is never repeated. It has a limit where somebody else waits for it, and a command has one in
 // any case (_WEDGED_COMMAND_MS).
 const _ANSWER_MS = 3000; // almost every answer takes a few milliseconds
+const _ANSWER_MAX_MS = 30000; // however long Safari has been silent: the first answer it gives again is not missed for long
 const _PAGE_MS = 15000; // for a page of the extension that Safari opens or closes
 function _ask(question) {
   return new Promise((resolve, reject) => {
@@ -41,7 +43,7 @@ function _ask(question) {
     let pause = _ANSWER_MS;
     const once = () => {
       timer = setTimeout(once, pause);
-      pause *= 2;
+      pause = Math.min(pause * 2, _ANSWER_MAX_MS);
       new Promise((answer) => answer(question())).then(resolve, reject).finally(() => clearTimeout(timer));
     };
     once();
@@ -774,6 +776,8 @@ function _readStartup() {
 }
 /** Resolves when this script knows what it has to know before it does anything. For whoever has been given an event. */
 function _started() {
+  // Told to load its new code, and still here: Safari never heard of it. This script goes on then, or nobody would.
+  if (_bridgeWorkerRetiring && Date.now() - _retiringSince > _STUCK_MS) _bridgeWorkerRetiring = false;
   if (_startupAskedAt && Date.now() - _startupAskedAt > _STUCK_MS && !_beginAnew()) _readStartup();
   return _startupReady.catch(() => {});
 }
@@ -2023,6 +2027,7 @@ async function executeAndReply(msg, bridgeUrl = HTTP_URL, run = _inItsPage) {
       // can fetch one more non-idempotent command during the short handoff window and
       // runtime.reload() would terminate it without a result.
       _bridgeWorkerRetiring = true;
+      _retiringSince = Date.now();
       _pollLoopGeneration += 1;
       isConnected = false;
       // Beside other commands a poll is open right now, and could still be handed one.
@@ -7378,17 +7383,25 @@ browser.alarms.onAlarm.addListener(async (alarm) => {
 // ========== STARTUP ==========
 console.log("Safari MCP Bridge: service worker started");
 browser.alarms.clear("reconnect")?.catch?.(() => {}); // an earlier version left it
+// Safari unloads this script 30 seconds after its last event, also when it has come no further than its first question. After
+// an update of the app or a start of Safari there is neither a bell nor an alarm yet, and nothing would load it again. So one
+// alarm is set before that question, and taken back when what wakes this script from now on is there.
+const _START_ALARM = "start";
+browser.alarms.create(_START_ALARM, { delayInMinutes: 1 });
+const _startIsOver = () => _bellWork.then(() => _alarmWork).then(() => browser.alarms.clear(_START_ALARM)).catch(() => {});
 // Wait for storage to load before connecting (prevents race condition with _enabled)
 _readStartup();
 _startupReady.then(() => {
   if (!_enabled) {
     _wakeEvery(() => 0);
+    _startIsOver();
     updateBadge("OFF");
     return;
   }
   // Somebody who works with a server that calls does not see it "checking" at every command.
   if (_wake === "legacy" || !_role) updateBadge("");
   _liveByRole(); // also when no server answers: after a restart of Safari nothing else would wake this script
+  _startIsOver();
   _publishContentWakeToken().catch(() => {});
   if (_role !== "idle") connect();
 }).catch(() => connect());

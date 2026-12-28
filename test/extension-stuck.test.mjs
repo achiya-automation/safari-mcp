@@ -370,3 +370,66 @@ test("with an older server a script whose place was taken asks for it again, and
   await until(() => bridge.polling(), "its place", 6000);
   assert.equal(taken(), false);
 });
+
+// The pauses between two questions doubled without an end: after an hour of silence the next one came up to an hour later,
+// and every command waited for it, because they all wait for the same look at the tabs.
+test("after a long silence of Safari the next command does not have to wait as long again", async (t) => {
+  const { lab, tab } = await asleepWithATab({ tune: { ...TUNE, _ANSWER_MS: 20, _ANSWER_MAX_MS: 100, _WEDGED_COMMAND_MS: 30000 } });
+  t.after(() => lab.stop());
+  let lost = 0;
+  let last = 0; // when the last question was asked that nobody answers. Doubled each time, the next one comes after 2.5 seconds
+  lab.safari.loses = (call) => {
+    if (call !== "tabs.query" || lost === 8) return undefined;
+    lost += 1;
+    last = Date.now();
+    return "question";
+  };
+  assert.equal((await done(reads(tab), "a command")).error, null);
+  assert.equal(lost, 8);
+  assert.ok(Date.now() - last < 1500, `it waited ${Date.now() - last} ms more`);
+});
+
+// safari_reload_extension. While Safari loads the new code, the old script must not take a command, and so it takes none.
+for (const wake of ["bell", null]) {
+  test(`a script that Safari never loads anew goes on, with a server that ${wake ? "rings" : "does not ring"}`, async (t) => {
+    const reload = "browser.runtime.reload();";
+    const source = backgroundSource();
+    assert.ok(source.includes(reload));
+    const lab = await startLab({
+      bridge: { profile: "Home", wake }, stored: { ...KNOWN, mcpWake: wake || "legacy" }, tune: { ...TUNE, _STUCK_MS: 400 },
+      source: source.replace(reload, "globalThis.reloads = 1;"),
+    });
+    t.after(() => lab.stop());
+    const { bridge, extension } = lab;
+    await lab.connected();
+    bridge.state.ringsAgain = 60;
+    assert.equal((await done(bridge.send("reload_extension", { reloadHandoff: "a".repeat(32) }, "*"), "the reload")).error, null);
+    await until(() => extension.peek("globalThis.reloads"), "the order to load itself anew");
+    const command = bridge.send("list_tabs");
+    await sleep(100);
+    assert.equal(bridge.polling(), false, "it asked for a command that the reload would have ended");
+    const alarms = setInterval(() => extension.alarm("keepalive"), 100);
+    t.after(() => clearInterval(alarms));
+    assert.equal((await done(command, "the next command")).error, null);
+  });
+}
+
+// Safari unloads the script 30 seconds after its last event, however far it has come. After an update of the app there is no
+// bell and no alarm from before, so a start that ends before either is there would be the last one.
+test("a start that Safari ends halfway is begun again, and leaves no alarm behind when it is over", async (t) => {
+  const lab = await startLab({ bridge: { profile: "Home" }, stored: KNOWN, tune: TUNE });
+  t.after(() => lab.stop());
+  const { bridge, safari } = lab;
+  await until(() => bridge.held() === 1 && bridge.polling(), "a first start");
+  await until(() => !safari.kept.alarms.size, "the end of its alarm");
+  safari.loses = (call) => (call === "storage.local.get" ? "question" : undefined);
+  safari.renew();
+  await sleep(100);
+  safari.unload();
+  safari.loses = null;
+  const [alarm] = safari.kept.alarms.values();
+  assert.ok(alarm, "nothing would load it again");
+  safari.events.onAlarm.emit({ name: alarm.name });
+  await until(() => bridge.held() === 1, "the page that is rung");
+  await until(() => !safari.kept.alarms.size, "the end of the alarm");
+});
