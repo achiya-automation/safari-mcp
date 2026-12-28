@@ -232,6 +232,17 @@ test("safari_type_text adds a text of several lines as one paste", async () => {
   assert.deepEqual(top.commands, []);
 });
 
+// So did any text in an empty line of it: insertText takes away the <br> that Draft.js draws there and removes itself.
+test("safari_type_text gives an empty line of Draft.js its text as a paste", async () => {
+  const { run, $, top } = extension(BOX);
+  const editor = editorOn($("#box"));
+  $("#box p").innerHTML = '<span><br data-text="true"></span>';
+  assert.equal(await run("type_text", { selector: "#box", text: "Hello" }), "Typed 5 chars");
+  assert.deepEqual([editor.text, editor.pastes, top.commands], ["Hello", 1, []]);
+  await run("type_text", { text: " there" });
+  assert.deepEqual([editor.pastes, top.commands], [1, [["insertText", " there"]]], "where some text is, the browser types as before");
+});
+
 test("Medium's editor is typed into, and what it holds is left alone", async () => {
   const { run, $, top } = extension(BOX, { url: "https://medium.com/new-story" });
   let pasted = 0;

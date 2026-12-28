@@ -5716,6 +5716,12 @@ function _pressKey(key, modifiers, probe) {
     const asGiven = (command, words) => {
       const caret = getSelection().focusNode, asks = (caret?.nodeType === 1 ? caret : caret?.parentElement)?.closest("[spellcheck]");
       const field = held(), place = asks && field.contains(asks) ? asks : field, was = place.getAttribute("spellcheck");
+      // An empty line of Draft.js takes a letter as a paste only (_typeText).
+      if (words && field.isContentEditable && field.querySelector("br[data-text]")) {
+        const clipboardData = new DataTransfer();
+        clipboardData.setData("text/plain", words);
+        if (!field.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, composed: true, clipboardData }))) return true;
+      }
       place.setAttribute("spellcheck", "false");
       try { return document.execCommand(command, false, words); } finally {
         if (was === null) place.removeAttribute("spellcheck"); else place.setAttribute("spellcheck", was);
@@ -5981,8 +5987,9 @@ function _typeText(text, selector, probe) {
     return "Typed " + text.length + " chars (Closure char-by-char)";
   }
 
-  // A line break in the middle of insertText takes Draft.js apart, and Enter sends in a chat.
-  if (at.isContentEditable && text.includes("\n")) return "__MCP_EDITOR__";
+  // A line break in the middle of insertText takes Draft.js apart, and Enter sends in a chat. An empty line of Draft.js
+  // (it has a <br> of its own, which insertText takes away) brings the whole editor down as well.
+  if (at.isContentEditable && (text.includes("\n") || (text && at.querySelector("br[data-text]")))) return "__MCP_EDITOR__";
 
   // === Strategy 3: execCommand (works for simple contenteditable + some frameworks) ===
   if (isField()) {
