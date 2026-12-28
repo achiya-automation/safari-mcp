@@ -557,6 +557,13 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
       kept.bell?.close();
       kept.bell = null;
     },
+    /** macOS takes the memory of the extension's process: its script and the page that rings are gone, and nobody is told. */
+    die() {
+      background.heard = new Set(Object.keys(events).filter((name) => background.running.hears(name).length));
+      background.running.stop();
+      kept.bell?.close();
+      kept.bell = null;
+    },
     /** Safari starts, and loads the background once in every profile. */
     launch() {
       background.start();

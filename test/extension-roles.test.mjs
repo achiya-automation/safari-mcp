@@ -234,16 +234,29 @@ for (const [name, options, stored] of [
   });
 }
 
-test("with a server that rings no alarm and no write is left between two commands", async (t) => {
+test("with a server that rings one alarm every 5 minutes is left between two commands, and no write", async (t) => {
   const lab = await startLab();
   t.after(() => lab.stop());
   await until(() => lab.bridge.held() === 1, "the page");
   await works(lab.bridge);
   await sleep(50);
-  assert.deepEqual([...lab.safari.kept.alarms.keys()], []);
+  assert.deepEqual([...lab.safari.kept.alarms.keys()], ["keepalive"]);
+  assert.equal(minutes(lab.safari), 5);
   const wrote = lab.safari.seen.writes.length;
   await sleep(300);
   assert.equal(lab.safari.seen.writes.length, wrote);
+});
+
+test("macOS ends the whole extension, the page that rings with it: the alarm brings both back", async (t) => {
+  const lab = await startLab();
+  t.after(() => lab.stop());
+  await until(() => lab.bridge.held() === 1, "the page");
+  await until(() => minutes(lab.safari) === 5, "the alarm");
+  lab.safari.die();
+  await until(() => !lab.bridge.held() && !lab.bridge.polling(), "the end of both");
+  lab.safari.events.onAlarm.emit({ name: "keepalive" });
+  await until(() => lab.bridge.held() === 1, "the page again");
+  await works(lab.bridge);
 });
 
 test("Safari starts while the server is away: the page waits for it, and the first command finds this profile", async (t) => {
@@ -257,7 +270,6 @@ test("Safari starts while the server is away: the page waits for it, and the fir
   safari.launch();
   await until(() => safari.kept.bell, "the page");
   await sleep(50);
-  assert.equal(minutes(safari), 0);
   safari.unload();
   again = await startBridge({ token: bridge.token, port: Number(new URL(bridge.base).port) });
   await works(again);

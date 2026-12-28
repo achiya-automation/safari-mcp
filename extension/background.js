@@ -1057,7 +1057,8 @@ async function _allShut() {
 //   automation  A server has accepted it, and says how it wakes this script when a command comes: "bell"
 //               (below), or "tab" for a page of its own that it opens for a moment. A server from before
 //               this says nothing. That is "legacy", and only then does anything keep this script loaded:
-//               the one-minute alarm, a write every 20 seconds and the pings of a page.
+//               the one-minute alarm, a write every 20 seconds and the pings of a page. Otherwise one alarm
+//               looks every 5 minutes whether all of it is still there.
 //   idle        Servers answered, and none of them works in this profile. Nothing runs here, no alarm, no
 //               timer, no listener on the person's tabs, until there is a reason to look (_lookNow).
 //
@@ -1087,11 +1088,13 @@ function _liveByRole() {
     _disconnectContentKeepalivePort();
   }
   const rings = _wake === "bell" && _bellPossible();
-  if (_role === "automation") _wakeEvery(() => (_wake === "legacy" ? 1 : rings ? 0 : 5));
+  // One alarm stays beside the bell as well. macOS can take the memory of the whole extension, the page that rings with it, and
+  // then nothing else in here would bring it back.
+  if (_role === "automation") _wakeEvery(() => (_wake === "legacy" ? 1 : 5));
   else if (_role === "idle") _wakeEvery(() => 0);
   else _wakeEvery((minutes) => minutes || 1); // less often each time: see the alarm
   if (!rings) return void _closeBell();
-  _ensureBell(_role || "automation").then((there) => { if (!there && _role === "automation") _wakeEvery(() => 5); });
+  _ensureBell(_role || "automation");
 }
 
 // content.js replaces three functions of a page before the page's own scripts run. Only so can an agent see
