@@ -241,6 +241,17 @@ describe("what the person had copied", { skip, concurrency: 4 }, () => {
     const held = await lend(TEXT, { board });
     await held.giveBack();
     assert.deepEqual((await look(board)).items, []);
+
+    // Its program was killed a moment ago, and the lock with it: nobody waits until the time of that loan is over.
+    await lend("of an agent", { board });
+    const [{ "com.achiya-automation.safari-mcp.lent-until": _until, ...marks }] = (await look(board)).items;
+    const other = fresh();
+    await copy(other, [{ ...marks, "com.achiya-automation.safari-mcp.lent-until": data(String(Date.now() + 100_000)) }]);
+    const next = await Promise.race([lend(TEXT, { board: other }), pause(20_000)]);
+    assert.ok(next, "it waited for a server that is gone");
+    assert.equal(await does(other, "paste"), TEXT);
+    await next.giveBack();
+    assert.deepEqual((await look(other)).items, []);
   });
 
   test("text that nobody reads is not called typed, and stays for a page that wakes up late", async () => {
@@ -368,6 +379,22 @@ test("a program that reads every new copy is not taken for the page, which may b
   assert.equal(await typed, `Typed ${TEXT.length} chars (native paste into iframe)`);
   assert.equal(await pasted, TEXT);
   assert.deepEqual((await look(board)).items, PICTURE);
+});
+
+test("a page that is too busy to say whether it has had its turn keeps the text for ten seconds more, whoever has read it", { skip }, async () => {
+  const board = fresh();
+  await copy(board, PICTURE);
+  let tenSeconds;
+  const { _nativeTypeViaClipboard } = safari({
+    holdClipboard: () => hold({ board }),
+    within: async () => { throw new Error("no answer within 5 s"); },
+    keys() { void does(board, "paste"); }, // the other program
+    setTimeout: (then, ms) => { if (ms === 10_000) tenSeconds = then; else setTimeout(then, ms); },
+  });
+  await assert.rejects(_nativeTypeViaClipboard(TEXT), /^Error: native paste timeout: the page has been too busy for 5 s to say whether it took the text$/);
+  assert.equal(await does(board, "paste"), TEXT);
+  tenSeconds();
+  assert.deepEqual(await back(board), PICTURE);
 });
 
 test("a page that wakes up after the tool has given up gets the text, and not the picture", { skip }, async () => {
