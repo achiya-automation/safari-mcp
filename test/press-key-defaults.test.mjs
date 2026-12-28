@@ -69,6 +69,17 @@ test("Backspace, Delete and a printable key edit a text field and fire input", (
   assert.equal(inputs, 3);
 });
 
+test("a letter in an empty line of Draft.js goes in as a paste, which leaves its <br> to it", () => {
+  const { window, document, press } = page(`<div id="box" contenteditable="true" tabindex="0"><br data-text="true"></div>`);
+  window.DataTransfer = class { setData(type, text) { this[type] = text; } };
+  window.ClipboardEvent = class extends window.Event { constructor(type, about) { super(type, about); this.clipboardData = about.clipboardData; } };
+  const box = document.getElementById("box"), pasted = [];
+  box.addEventListener("paste", (e) => { e.preventDefault(); pasted.push(e.clipboardData["text/plain"]); });
+  box.focus();
+  assert.equal(press("H"), "Pressed: H (typed)");
+  assert.deepEqual([pasted, window.commands, box.innerHTML], [["H"], [], '<br data-text="true">']);
+});
+
 test("a modifier combination runs no default action, and Cmd+A marks the text", () => {
   const { document, press } = page(`<input id="q" value="abc">`);
   const q = document.getElementById("q");
