@@ -261,6 +261,49 @@ export async function holdClipboard({ board = "", limit = 20_000_000, answerMs =
   return held;
 }
 
+// ---------- what is on it ----------
+
+/** The program that reads it, when no other server has it. */
+function readBoard([name]) {
+  ObjC.bindFunction("flock", ["int", ["int", "int"]]);
+  $.flock(3, 2);
+  const board = name ? $.NSPasteboard.pasteboardWithName(name) : $.NSPasteboard.generalPasteboard;
+  const words = board.stringForType("public.utf8-plain-text"), items = board.pasteboardItems, files = [], types = new Set();
+  for (let i = 0; i < (items.isNil() ? 0 : Number(items.count)); i++) {
+    const item = items.objectAtIndex(i), url = item.stringForType("public.file-url");
+    const file = url.isNil() ? url : $.NSURL.URLWithString(url).filePathURL; // the Finder may name it by a number
+    if (!file.isNil()) files.push(ObjC.unwrap(file.path));
+    for (const type of ObjC.deepUnwrap(item.types)) types.add(type);
+  }
+  return JSON.stringify({ text: words.isNil() ? "" : ObjC.unwrap(words), files, types: [...types] });
+}
+
+/** `{ text, files, types }` of what is on the clipboard now. */
+export async function readClipboard({ board = "", answerMs = 10_000 } = {}) {
+  let lock = "ignore";
+  try { lock = lockFile(board); } catch { /* as for holdClipboard */ }
+  const script = `ObjC.import("AppKit");\n${readBoard}\nfunction run(argv) { return readBoard(argv); }`;
+  const reader = spawn("osascript", ["-l", "JavaScript", "-e", script, board], { stdio: ["ignore", "pipe", "ignore", lock] });
+  if (lock !== "ignore") closeSync(lock);
+  const said = [];
+  reader.stdout.on("data", (part) => said.push(part));
+  const ended = new Promise((resolve) => { reader.on("close", resolve).on("error", resolve); });
+  if (await within(ended, answerMs).catch(() => reader.kill()) !== 0) {
+    throw new Error("The clipboard gave no answer in time. Nothing was read and nothing was changed. Call again in a moment.");
+  }
+  return JSON.parse(Buffer.concat(said).toString());
+}
+
+/** The text, or in parentheses what is there in place of one. */
+export function toldClipboard({ text, files, types }) {
+  // The Finder puts the names of the files beside them, as a text.
+  if (files.length) return `(The clipboard holds ${files.length === 1 ? "a file" : `${files.length} files`}, and no text of its own: ${files.join(", ")})`;
+  if (text) return text;
+  if (!types.length) return "(The clipboard is empty.)";
+  const picture = types.some((type) => /^public\.(png|tiff|jpe?g|heic|heif|webp|gif|svg-image|image)$|^com\.(compuserve\.gif|adobe\.pdf)$/.test(type));
+  return `(The clipboard holds ${picture ? "a picture" : "something"} and no text: ${types.slice(0, 8).join(", ")})`;
+}
+
 // ---------- Cmd+C and Cmd+X as page events ----------
 
 /** A key that takes the marked text along. With Shift, Option or Control beside Command it is another key. */

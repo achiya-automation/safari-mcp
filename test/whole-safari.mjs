@@ -33,7 +33,7 @@ const leaves = (what) => () => { throw new Error(`the test let safari.js reach $
 export function wholeSafari({ replaced, give, env = {}, ...world }) {
   const all = {
     ...imported,
-    spawn: leaves("spawn"), spawnSync: leaves("spawnSync"), holdClipboard: leaves("the clipboard"),
+    spawn: leaves("spawn"), spawnSync: leaves("spawnSync"), holdClipboard: leaves("the clipboard"), readClipboard: leaves("the clipboard"),
     promisify: () => async (command) => leaves(command)(),
     writeFile: leaves("writeFile"), unlink: leaves("unlink"),
     appendFile: async () => {}, mkdir: async () => {}, // its log files

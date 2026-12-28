@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { promisify } from "node:util";
-import { holdClipboard } from "../clipboard.js";
+import { holdClipboard, readClipboard } from "../clipboard.js";
 import { pageLab } from "./page-lab.mjs";
 import { wholeSafari } from "./whole-safari.mjs";
 
@@ -305,7 +305,7 @@ const ON_SHOW = `
 const safari = (more = {}) => wholeSafari({
   replaced: `${ON_SHOW}\n async function runJS() { return answers(); }`,
   give: "clipboardWrite, clipboardRead, _nativeTypeViaClipboard, nativeKeyboard, markedText, pressKey", keys() {}, answers() {},
-  within: (promise) => promise, holdClipboard: hold, spawn, promisify, setTimeout, clearTimeout, env: process.env, ...more,
+  within: (promise) => promise, holdClipboard: hold, readClipboard: () => readClipboard({ answerMs: PATIENT }), spawn, promisify, setTimeout, clearTimeout, env: process.env, ...more,
 });
 /** The same with its two seconds in the hands of the test, which may need longer to read the text: they end with pass(). */
 function inTwoSeconds() {
@@ -431,6 +431,26 @@ test("a Cmd+C that copies nothing says so and changes nothing, and one that the 
   const { clipboardWrite } = safari();
   assert.equal(await clipboardWrite({ text: TEXT, keep: true }), `Copied ${TEXT.length} chars: they stay on the person's clipboard, in place of what they had copied`);
   assert.equal(await does(PERSON, "paste"), TEXT);
+});
+
+test("safari_clipboard_read says what is there when it is no text, and never reads what another server has lent", { skip }, async () => {
+  const { clipboardRead } = safari();
+  for (const [what, says] of [
+    ["a picture", "(The clipboard holds a picture and no text: public.png, public.tiff, public.url)"],
+    ["two files", "(The clipboard holds 2 files, and no text of its own: /etc/hosts, /etc/shells)"],
+    ["text and how it looks", "שלום 👋"],
+    ["what only its own app understands", "(The clipboard holds something and no text: com.example.private)"],
+    ["nothing", "(The clipboard is empty.)"],
+  ]) {
+    await copy(PERSON, THINGS[what]);
+    assert.equal(await clipboardRead(), says);
+  }
+  await copy(PERSON, [{ "public.utf8-plain-text": data("the person's") }]);
+  const other = await lend("of another agent");
+  const read = clipboardRead();
+  await pause(1000);
+  await other.giveBack();
+  assert.equal(await read, "the person's");
 });
 
 test("Cmd+C and Cmd+X as page events hand over the marked text, and the page never writes to the clipboard", async () => {
