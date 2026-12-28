@@ -18,6 +18,9 @@ const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 const folder = mkdtempSync(join(tmpdir(), "safari-mcp-control-"));
 test.after(() => rmSync(folder, { recursive: true, force: true }));
+// Nothing with which the server waits keeps its process alive, and Node 20 ends a test in which only such things are left.
+const alive = setInterval(() => {}, 1000);
+test.after(() => clearInterval(alive));
 let files = 0;
 const newFile = () => join(folder, `state-${++files}`, "control.json");
 

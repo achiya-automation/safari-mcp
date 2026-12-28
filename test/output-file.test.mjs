@@ -69,7 +69,7 @@ test("a picture is kept the same way, and goes with the files that are older tha
 test("a file goes after its hour, also when no other one is saved, and not before", (t) => {
   // The reply says that it is deleted after an hour. It stayed until the next save, which may never come.
   const dir = join(scratch(), "output");
-  const now = Date.now();
+  const now = Math.floor(Date.now() / 1000) * 1000; // a whole second: older versions of Node round a file's time a little down
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now });
   const save = () => {
     const [, file] = saveOutput("what a page said", "page", { dir }).match(/^Saved to (\S+) /);

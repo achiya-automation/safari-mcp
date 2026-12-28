@@ -15,7 +15,7 @@ import { chmodSync, copyFileSync, mkdirSync, readFileSync, renameSync, writeFile
 import { join } from "node:path";
 import { test } from "node:test";
 import { doctorReport } from "../doctor.js";
-import { fakeExtension, fakeMac, freePort, serverCopy, startServer } from "./server-lab.mjs";
+import { fakeExtension, fakeMac, freePort, serverCopy, startServer, until } from "./server-lab.mjs";
 
 const HIDDEN_SETTING = "Allow JavaScript from Apple Events";
 const connected = { connected: true, quiet: false, say: "", where: "Safari MCP works in the Safari profile it was turned on in." };
@@ -169,7 +169,11 @@ test("the server's own report: all is well with the extension alone, and the loo
   t.after(() => extension.stop());
   assert.equal(await extension.connect(), 200);
 
-  const text = await doctor(server);
+  // On a slow machine the look can come before the extension's first question for work.
+  const text = await until("the extension's first poll", async () => {
+    const said = await doctor(server);
+    return !said.includes("no worker connected") && said;
+  });
   assert.match(text, /^Safari MCP doctor — 2\/2 checks passed\n/);
   assert.doesNotMatch(text, /❌/);
   assert.match(text, /^• Automation: not asked yet\./m);

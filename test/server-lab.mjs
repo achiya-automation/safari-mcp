@@ -65,6 +65,9 @@ export function fakeMac(t) {
     writeFileSync(join(bin, name), STAND_IN);
     chmodSync(join(bin, name), 0o755);
   }
+  // Safari's process number is made up as well, and another program can have it here, one that macOS lets rest.
+  writeFileSync(join(bin, "ps"), '#!/bin/sh\ncase "$*" in "-o pri= -p "*) echo "  46" ;; *) exec /bin/ps "$@" ;; esac\n');
+  chmodSync(join(bin, "ps"), 0o755);
   const mac = {
     home, bin,
     env: { HOME: home, FAKE_MAC: state, PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin` },
