@@ -388,3 +388,28 @@ test("after a long silence of Safari the next command does not have to wait as l
   assert.equal(lost, 8);
   assert.ok(Date.now() - last < 1500, `it waited ${Date.now() - last} ms more`);
 });
+
+// safari_reload_extension. While Safari loads the new code, the old script must not take a command, and so it takes none.
+for (const wake of ["bell", null]) {
+  test(`a script that Safari never loads anew goes on, with a server that ${wake ? "rings" : "does not ring"}`, async (t) => {
+    const reload = "browser.runtime.reload();";
+    const source = backgroundSource();
+    assert.ok(source.includes(reload));
+    const lab = await startLab({
+      bridge: { profile: "Home", wake }, stored: { ...KNOWN, mcpWake: wake || "legacy" }, tune: { ...TUNE, _STUCK_MS: 400 },
+      source: source.replace(reload, "globalThis.reloads = 1;"),
+    });
+    t.after(() => lab.stop());
+    const { bridge, extension } = lab;
+    await lab.connected();
+    bridge.state.ringsAgain = 60;
+    assert.equal((await done(bridge.send("reload_extension", { reloadHandoff: "a".repeat(32) }, "*"), "the reload")).error, null);
+    await until(() => extension.peek("globalThis.reloads"), "the order to load itself anew");
+    const command = bridge.send("list_tabs");
+    await sleep(100);
+    assert.equal(bridge.polling(), false, "it asked for a command that the reload would have ended");
+    const alarms = setInterval(() => extension.alarm("keepalive"), 100);
+    t.after(() => clearInterval(alarms));
+    assert.equal((await done(command, "the next command")).error, null);
+  });
+}

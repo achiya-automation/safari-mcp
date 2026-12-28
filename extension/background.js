@@ -22,6 +22,7 @@ const _bridgeWorkerId = (() => {
 })();
 let _bridgeWorkerSuperseded = false;
 let _bridgeWorkerRetiring = false;
+let _retiringSince = 0;
 // What this profile is to the servers, and how one of them wakes this script (see WHO WAKES THIS SCRIPT).
 let _role = "";
 let _wake = "";
@@ -775,6 +776,8 @@ function _readStartup() {
 }
 /** Resolves when this script knows what it has to know before it does anything. For whoever has been given an event. */
 function _started() {
+  // Told to load its new code, and still here: Safari never heard of it. This script goes on then, or nobody would.
+  if (_bridgeWorkerRetiring && Date.now() - _retiringSince > _STUCK_MS) _bridgeWorkerRetiring = false;
   if (_startupAskedAt && Date.now() - _startupAskedAt > _STUCK_MS && !_beginAnew()) _readStartup();
   return _startupReady.catch(() => {});
 }
@@ -2024,6 +2027,7 @@ async function executeAndReply(msg, bridgeUrl = HTTP_URL, run = _inItsPage) {
       // can fetch one more non-idempotent command during the short handoff window and
       // runtime.reload() would terminate it without a result.
       _bridgeWorkerRetiring = true;
+      _retiringSince = Date.now();
       _pollLoopGeneration += 1;
       isConnected = false;
       // Beside other commands a poll is open right now, and could still be handed one.
