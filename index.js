@@ -4370,13 +4370,6 @@ async function _withCopied(args, pressed) {
   return `${pressed}\n${copy}`;
 }
 
-// What was copied stands behind the first line, and becomes a text of its own in the reply: safari_run_script passes on what
-// comes after the first one (batch.js).
-function _copyApart(args, reply) {
-  const [key, ...copy] = args.copies || takesText(args) ? reply.content[0].text.split("\n") : [];
-  return copy.length ? { content: [key, copy.join("\n")].map((text) => ({ type: "text", text })) } : reply;
-}
-
 // Whether a page script can go through the extension: the call names a tab by its receipt, or the
 // session's current tab is one the extension opened or picked. A tab only AppleScript knows (opened
 // without the extension, or adopted from the user) stays with AppleScript.
@@ -5021,6 +5014,13 @@ async function _nativeOrPageEvents(args, native, pageEvents) {
     const text = typeof result === "string" ? result : JSON.stringify(result);
     return textResult(`${text}\n[${why}: done with page events (isTrusted=false), not native input. requireTrusted:true fails instead.]`);
   }
+}
+
+// What was copied stands behind the first line, and becomes a text of its own in the reply: safari_run_script passes on what
+// comes after the first one (batch.js).
+function _copyApart(args, reply) {
+  const [key, ...copy] = args.copies || takesText(args) ? reply.content[0].text.split("\n") : [];
+  return copy.length ? { content: [key, copy.join("\n")].map((text) => ({ type: "text", text })) } : reply;
 }
 
 server.tool(

@@ -35,6 +35,7 @@ import {
   answerCloseByMarker, answerCreationScript, answerMarkerScan, answerTabScript, isCloseByMarker, isMarkerScan, isTabScript,
 } from "./fake-safari-scripts.mjs";
 import "./no-pause.mjs";
+import { takesText } from "../clipboard.js";
 
 // ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-isolation-"));
@@ -270,7 +271,7 @@ const NO_EXTENSION = { name: "no extension", connected: false };
 function loadServer(safari, extension = NO_EXTENSION) {
   const commands = [];
   const deps = {
-    safari, SESSION_ID: "daemon", currentSessionId: () => sid, ACTS_ON_NO_TAB, toolName,
+    safari, SESSION_ID: "daemon", currentSessionId: () => sid, ACTS_ON_NO_TAB, toolName, takesText,
     process: { env: {} }, console: { error() {} }, textResult, errorResult, evalResult, ...scriptRepair,
     redactPath, redactUrlFields, redactRequestList, pageTextWindow, compactLinks, READ_DEFAULT_CHARS, READ_FETCH_CHARS, showsPdf, textOfTab,
     sendToExtension: async (type, payload) => {
