@@ -1,6 +1,6 @@
 /**
  * How often the server looks at WebKit's memory (index.js, _startMemoryMonitor): while agents work as often as
- * MCP_MEMORY_CHECK_MS says, and seldom once nobody does. Every look starts two processes.
+ * MCP_MEMORY_CHECK_MS says, seldom once nobody does, and never when it could do nothing about it. Every look starts a process.
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -19,7 +19,7 @@ const code = [
 ].join("\n");
 
 /** The time until the next look, or undefined when there is none. */
-function nextLook({ setting, tabs = 1, idleFor = 0 }) {
+function nextLook({ setting, tabs = 2, idleFor = 0 }) {
   let next;
   vm.runInNewContext(code, {
     process: { env: setting === undefined ? {} : { MCP_MEMORY_CHECK_MS: setting } },
@@ -45,5 +45,27 @@ test("once nobody works it looks seldom, and never more often than the setting s
   const idleFor = 6 * 60_000;
   assert.equal(nextLook({ tabs: 2, idleFor }), 5 * 60_000);
   assert.equal(nextLook({ tabs: 2, idleFor, setting: "600000" }), 600_000);
-  assert.equal(nextLook({ tabs: 1, idleFor }), undefined, "its last page stays, so there is nothing to look for");
+});
+
+test("a server that could close nothing does not look at all", () => {
+  for (const idleFor of [0, 6 * 60_000]) {
+    assert.equal(nextLook({ tabs: 1, idleFor }), undefined, "its last page stays");
+    assert.equal(nextLook({ tabs: 0, idleFor }), undefined);
+  }
+});
+
+test("the memory of all of WebKit's processes is added up from one list", () => {
+  const asked = [];
+  const memory = vm.runInNewContext(`${between("function _getWebKitMemoryMB() {", "\nasync function _closeOldestMCPTab")}\n_getWebKitMemoryMB`, {
+    execFileSync(...call) {
+      asked.push(call.slice(0, 2));
+      return `  2048 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent
+ 10240 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU
+ 99999 /Applications/Xcode.app/Contents/MacOS/Xcode
+`;
+    },
+  });
+  assert.equal(memory(), 12);
+  assert.equal(asked.length, 1);
+  assert.deepEqual([...asked[0][1]], ["-axo", "rss=,comm="]);
 });

@@ -546,14 +546,11 @@ function _releaseMemoryLock() {
   } catch {}
 }
 
+// One list of all processes: asked for many by their numbers, ps takes twelve times as long on some versions of macOS (#281).
 function _getWebKitMemoryMB() {
   try {
-    const pids = execFileSync("pgrep", ["-f", "WebKit|WebContent"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    if (!pids) return 0;
-    const pidList = pids.split("\n").join(",");
-    const psOut = execFileSync("ps", ["-p", pidList, "-o", "rss="], { encoding: "utf8" }).trim();
-    const totalKB = psOut.split("\n").reduce((sum, l) => sum + (parseInt(l.trim(), 10) || 0), 0);
-    return totalKB / 1024;
+    const rows = execFileSync("ps", ["-axo", "rss=,comm="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).split("\n");
+    return rows.reduce((sum, row) => sum + (/WebKit|WebContent/.test(row) ? Number.parseInt(row, 10) || 0 : 0), 0) / 1024;
   } catch { return 0; }
 }
 
@@ -572,10 +569,10 @@ async function _closeOldestMCPTab() {
 }
 
 function _startMemoryMonitor() {
-  // Closing pages this server opened is all a check can do. Once nobody works, a single open
-  // page needs none until the next tool call (_noteWork), and several are looked at now and then.
+  // Closing pages this server opened is all a check can do, and it leaves the last one. So with less than two there is nothing
+  // to look for until the next tool call (_noteWork). Once nobody works it looks now and then.
+  if (_openedTabs.size < 2) return;
   const working = Date.now() - _lastWorkAt < WORK_WINDOW_MS;
-  if (!working && _openedTabs.size < 2) return;
   const checkInterval = working ? MEMORY_CHECK_INTERVAL_MS : Math.max(MEMORY_CHECK_INTERVAL_MS, WORK_WINDOW_MS);
   if (_memoryCheckTimer && _memoryCheckDueAt <= Date.now() + checkInterval) return;
   clearTimeout(_memoryCheckTimer);
