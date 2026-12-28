@@ -23,6 +23,8 @@ export function stage(html, script = "", { awaits = true, replaced = "", ...worl
   const { window } = new JSDOM(`<!doctype html><body>${html}</body>`, { url: "https://example.com/", runScripts: "outside-only", pretendToBeVisual: true });
   const { document } = window;
   const { Element, Event, MouseEvent, HTMLInputElement } = window;
+  // jsdom takes the page's birth from two clocks of its process, which part when a busy Mac holds the process up as it starts.
+  Object.defineProperty(window.performance, "timeOrigin", { value: Date.now(), configurable: true });
   /* A page behind others: timers in a chain come once a second from the tenth on, and a message begins a new chain. That second
      is a real one here, so that a busy Mac does not hide it. Its frames are timers too, for the extension draws it (content.js). */
   const later = window.setTimeout.bind(window);

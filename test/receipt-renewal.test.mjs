@@ -197,11 +197,14 @@ for (const [mode, options] of [["with a profile", { profile: "Automation" }], ["
       for (const [sites, end, words, texts] of [[1, SHOP, "Your basket", 1], [1, BANK, "Your money", 2], [7, SHOP, "Your basket", 1]]) {
         const { receipt, tab } = await moved(s);
         let seen = 0;
-        s.safari.before = (type) => {
-          if (type !== "get_tab_receipt") return;
-          const next = ++seen < sites ? (tab.url === LOGIN ? BANK : LOGIN) : end;
-          setTimeout(() => s.safari.load(tab, next), next === end ? 300 : 0);
-          if (next === end) s.safari.before = null;
+        s.safari._get_tab_receipt = (...asked) => {
+          const reply = s.safari.constructor.prototype._get_tab_receipt.apply(s.safari, asked);
+          if (++seen < sites) s.safari.load(tab, tab.url === LOGIN ? BANK : LOGIN); // it has gone on before the server hears of its receipt
+          else {
+            delete s.safari._get_tab_receipt;
+            setTimeout(() => s.safari.load(tab, end), 300);
+          }
+          return reply;
         };
         const wait = fine(await s.call("safari_wait_for", { receipt, text: words, timeout: 20_000 }));
         assert.match(wait.text, new RegExp(`^Found text: ${words}$`));
