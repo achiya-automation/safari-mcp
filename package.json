@@ -1,6 +1,6 @@
 {
   "name": "safari-mcp",
-  "version": "2.25.0",
+  "version": "2.26.0",
   "mcpName": "io.github.achiya-automation/safari-mcp",
   "description": "Let your AI agent use your own Safari on macOS, signed in as you. 100 tools.",
   "type": "module",

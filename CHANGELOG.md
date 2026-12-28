@@ -227,7 +227,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Compatibility
 - **Update the server before the extension.** Since 2.10.37 the extension signs in by challenge, and a server older than this release answers `/challenge` with 404: the extension then reports that the server is too old. An older extension keeps working with this server through the raw token until `SAFARI_MCP_BRIDGE_LEGACY_TOKEN=0`.
-- **Some fixes live in the extension.** A page that stops rendering once the tab left it, the error that names a page that hangs, `keyCode` on the keys it sends, clicks, fills, keys and typed text that act once, and refs that stay with their element need Safari MCP 2.10.38. With an older extension they stay as they were; the first line of a diff then says that the earlier refs are gone.
+- **Some fixes live in the extension.** A page that stops rendering once the tab left it, the error that names a page that hangs, `keyCode` on the keys it sends, clicks, fills, keys and typed text that act once, and refs that stay with their element need Safari MCP 2.11.0. With an older extension they stay as they were; the first line of a diff then says that the earlier refs are gone.
 
 ## [2.25.0] - 2026-12-14
 

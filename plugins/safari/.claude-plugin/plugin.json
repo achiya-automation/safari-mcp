@@ -1,7 +1,7 @@
 {
   "name": "safari",
   "displayName": "Safari MCP",
-  "version": "2.25.0",
+  "version": "2.26.0",
   "description": "Claude works in your own Safari, on the sites you are signed in to, while you keep using the Mac",
   "author": {
     "name": "Achiya Automation",
@@ -15,7 +15,7 @@
   "mcpServers": {
     "safari": {
       "command": "npx",
-      "args": ["-y", "safari-mcp@2.25.0"]
+      "args": ["-y", "safari-mcp@2.26.0"]
     }
   }
 }
