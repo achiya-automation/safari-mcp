@@ -194,7 +194,7 @@ export function createJobs({
   askOver = () => {},
 } = {}) {
   const sessions = new Map(); // session key → { agent, at, workedAt, running, closing, ended, left, idleMs }
-  const pages = new Map(); // id → { id, session, receipt, marker, opened, host, task, doing, since, at, running, browser, answered }
+  const pages = new Map(); // id → { id, session, receipt, marker, opened, host, task, doing, since, at, seen, running, browser, answered }
   const gone = new Set(); // tabs the server still tracks although their page is closed
   const asks = new Map(); // id → { id, session, agent, receipt, what, ref, host, since, at, waiting, answer, seen, heard }
   let done = [];
@@ -208,7 +208,7 @@ export function createJobs({
   function addPage(fields) {
     const page = {
       id: shortId("j"), session: "", receipt: "", marker: "", opened: undefined, host: null, task: null, doing: "opening",
-      since: now(), at: now(), running: 0, browser: "", answered: false, ...fields,
+      since: now(), at: now(), seen: 0, running: 0, browser: "", answered: false, ...fields,
     };
     pages.set(page.id, page);
     return page;
@@ -552,7 +552,7 @@ export function createJobs({
     for (const page of pages.values()) {
       const allowed = sessions.get(page.session)?.idleMs ?? idleMs;
       if (!page.receipt || !(allowed > 0) || busy(page) || sessions.get(page.session)?.running) continue;
-      const at = Math.max(lastCall(page), floor) + allowed;
+      const at = Math.max(lastCall(page), page.seen, floor) + allowed;
       if (at <= t && !asked(page)) due.push(describe(page));
       else next = Math.min(next, at > t ? at : t + 60_000); // one with an open question is looked at again in a minute
     }
@@ -600,6 +600,8 @@ export function createJobs({
       const entry = asks.get(id);
       return entry ? { id, receipt: newest(entry.receipt), marker: "", sessionId: entry.session, opened: undefined } : null;
     },
+    // The person had the page in front of them just now, so it is not unused: its time begins anew.
+    seen: (id) => { const page = pages.get(id); if (page) page.seen = now(); },
     // Closed for the person or by the server, and not because its agent was done.
     finished: (id) => { const page = pages.get(id); if (page) finish(page, false); },
     lost: (id) => { const page = pages.get(id); if (page) drop(page); },

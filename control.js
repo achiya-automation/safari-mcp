@@ -988,7 +988,14 @@ export function createControl(deps) {
       if (due.length && !(await extensionReady(30_000, "close unused pages"))) return;
       // A call may have come in, or the person paused everything, while the extension woke up.
       const still = new Set(unused().due.map((page) => page.id));
-      const list = pauseHold() ? [] : due.filter((page) => still.has(page.id));
+      const list = [];
+      for (const page of due.filter(({ id }) => still.has(id))) {
+        // The tabs of the agents open behind others, so the one that a window shows is there because the person went to it.
+        // They may be writing in it.
+        if (await deps.inFront(page)) jobs.seen(page.id);
+        else list.push(page);
+      }
+      if (pauseHold()) return;
       const closed = await closePages(list, `no call had used it for ${Math.round(idleMs / 60_000)} min`);
       if (closed) log(`closed ${closed} page(s) that no agent used any more (SAFARI_MCP_TAB_IDLE_MIN)`);
       allClosed = closed === list.length;
