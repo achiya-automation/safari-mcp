@@ -387,6 +387,14 @@ test("back goes to the page of the link that the agent clicked, one page at a ti
   assert.equal((await says("go_back")).url, HOME);
 });
 
+test("back leaves a page whose frame has been to other places by itself", async (t) => {
+  const { open } = await lab(t);
+  const { says } = await open(HOME);
+  await says("navigate", { url: "https://news.test/?moved=2" });
+  const back = await says("go_back");
+  assert.deepEqual([back.url, back.note], [HOME, undefined]);
+});
+
 // ---------- Pages that are sealed ----------
 
 test("a page that lets no script into its own world is read beside it", async (t) => {

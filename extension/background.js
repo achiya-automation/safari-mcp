@@ -2180,10 +2180,16 @@ async function handleCommand(type, payload) {
 
     case "go_back":
     case "go_forward": {
-      const since = Date.now();
-      await _stepInHistory(tabId, type);
-      _setSessionTab(sessionId, tabId, "", payload._turn);
-      const came = await _pageArrives(tabId, { from: targetTab, since, timeout: _LINK_WAIT_MS });
+      let came;
+      // A frame that went on by itself, such as an advertisement, has steps of its own in this history, and with each of
+      // them the page stays the same. One that gives no answer may still be on its way, and is not sent once more.
+      for (let steps = 1; steps <= 4; steps += 1) {
+        const since = Date.now();
+        await _stepInHistory(tabId, type);
+        _setSessionTab(sessionId, tabId, "", payload._turn);
+        came = await _pageArrives(tabId, { from: targetTab, since, timeout: _LINK_WAIT_MS });
+        if (!came.nothing || !_hasPage(came.tab) || !await _look(tabId)) break;
+      }
       const updated = await _ask(() => browser.tabs.get(tabId));
       _setSessionTab(sessionId, updated.id, updated.url, payload._turn);
       const more = !came.nothing ? came.more

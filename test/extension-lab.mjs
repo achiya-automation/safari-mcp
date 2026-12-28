@@ -113,7 +113,7 @@ function makePage(url, above = []) {
     : kind.has("sealed") ? { MAIN: "A JavaScript exception occurred" } : {};
   if (kind.has("fails")) document.title = "Failed to open page";
   // `documentId`: Safari's own name for this page, for as long as it is there.
-  return { url, documentId: randomUUID(), world, beside, shut, leads: kind.get("leads"), stays: kind.has("stays"), app: kind.has("app"), clicks: 0, blocked: null, ran: [], frames: inside.flatMap((page) => [page, ...page.frames]) };
+  return { url, documentId: randomUUID(), world, beside, shut, leads: kind.get("leads"), moved: Number(kind.get("moved")), stays: kind.has("stays"), app: kind.has("app"), clicks: 0, blocked: null, ran: [], frames: inside.flatMap((page) => [page, ...page.frames]) };
 }
 
 /**
@@ -240,7 +240,13 @@ export function fakeSafari({ apiMs = 1, captureMs = 40, sites = "granted", siteW
     events.onUpdated.emit(id, { url: tab.url, status: "complete" }, copy(tab));
   };
   // `history` of a page. Safari goes a moment after the script that asked for it has ended.
-  const historyOf = (id) => ({ go: (step) => setTimeout(() => tabs.has(id) && turn(id, ...(step < 0 ? ["back", "on"] : ["on", "back"])), 1) });
+  // "?moved=2": a frame in it has been to two more places by itself, and going back brings the frame back first.
+  const historyOf = (id) => ({ go: (step) => setTimeout(() => {
+    if (!tabs.has(id)) return;
+    const page = pages.get(id);
+    if (step < 0 && page.moved > 0) page.moved -= 1;
+    else turn(id, ...(step < 0 ? ["back", "on"] : ["on", "back"]));
+  }, 1) });
   const arrive = (tab, url, byScript = false) => {
     const before = pages.get(tab.id);
     if (tab.url && tab.url !== url) Object.assign(ways.get(tab.id), { back: [...ways.get(tab.id).back, before], on: [] });
