@@ -26,6 +26,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
       - name: Attach the newest notarized app if this release has none
         env:
           GH_TOKEN: ${{ github.token }}
@@ -37,6 +42,11 @@ jobs:
           for older in $(gh release list --repo "$REPO" --exclude-drafts --limit 100 --json tagName -q '.[].tagName'); do
             [ "$older" = "$TAG" ] && continue
             if has_app "$older"; then
+              # An app from before a change of the extension would hand out what this release says it repaired.
+              if ! git diff --quiet "refs/tags/$older" "refs/tags/$TAG" -- extension xcode; then
+                echo "::error::The extension or the app changed between $older and $TAG, so $TAG needs an app of its own: scripts/release-app.sh $TAG"
+                exit 1
+              fi
               gh release download "$older" --repo "$REPO" --pattern 'Safari-MCP.app.zip*' --dir app
               gh release upload "$TAG" app/* --repo "$REPO"
               echo "Attached Safari-MCP.app.zip from $older to $TAG"
@@ -54,7 +64,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.inputs.tag || github.ref_name }}
+          ref: refs/tags/${{ github.event.inputs.tag || github.ref_name }}
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -101,7 +111,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.inputs.tag || github.ref_name }}
+          ref: refs/tags/${{ github.event.inputs.tag || github.ref_name }}
           persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
