@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync, readFileSync, realpathSync, statSync, openSync, readSync, closeSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync, readFileSync, readlinkSync, realpathSync, statSync, openSync, readSync, closeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,12 +26,12 @@ const policyEnd = src.indexOf("// safari_eval_file reads a script from disk", po
 assert.ok(policyStart >= 0 && policyEnd > policyStart, "the FILE PATH SAFETY section was not found in safari.js");
 
 const { validate, readScriptFile } = new Function(
-  "resolvePath", "realpathSync", "statSync", "readFileSync", "join", "dirname", "basename", "openSync", "readSync", "closeSync",
+  "resolvePath", "readlinkSync", "realpathSync", "statSync", "readFileSync", "join", "dirname", "basename", "openSync", "readSync", "closeSync",
   `${src.slice(policyStart, policyEnd)}
    ${slice("const SCRIPT_FILE_MAX_BYTES", ";\n")}
    ${slice("export function readScriptFile(filePath) {", "\n}\n").replace("export function", "function")}
    return { validate: _validateFilePath, readScriptFile };`,
-)(resolvePath, realpathSync, statSync, readFileSync, join, dirname, basename, openSync, readSync, closeSync);
+)(resolvePath, readlinkSync, realpathSync, statSync, readFileSync, join, dirname, basename, openSync, readSync, closeSync);
 
 test("this server's tokens, keys and histories are refused, wherever they sit under the home folder", () => {
   for (const p of [
@@ -73,6 +73,34 @@ test("AI clients' and CLI tools' tokens, key stores and a browser's passwords, c
     "/Users/me/Desktop/certificate.pem", "/Users/me/Pictures/keystore-diagram.png",
     "/Users/me/Documents/cookies/recipe.pdf", "/Users/me/Downloads/login data export.xlsx"]) {
     assert.doesNotThrow(() => validate(p), p);
+  }
+});
+
+// The disk of a Mac takes these letters for the same: "\u017F" for s, "\u212A" for k, "\u00DF" for ss, and the ligatures for the letters in them.
+// toLowerCase() does not, so a path written with them opened the very file that the list refuses.
+test("a secret is refused in every spelling under which the disk finds it", () => {
+  for (const p of [
+    "/Users/me/.\u017F\u017Fh/id_ed25519", "/Users/me/.\u017Fsh/config", "/Users/me/.\u00DFh/config", "/Users/me/.\u017Fafari-mcp-proxy-token",
+    "/Users/me/.aw\u017F/config", "/Users/me/Library/Me\u017F\u017Fages/chat.db", "/Users/me/Library/Me\u00DFages/chat.db", "/Users/me/.con\uFB01g/gh/hosts.yml",
+    "/Users/me/Library/\u212Aeychains/login.keychain-db", "/Users/me/.\u212Aube/config", "/Users/me/Library/Application Support/Vivaldi/Default/Cookie\u017F",
+    "/Users/me/Documents/vault.\u212Adbx", "/USERS/me/.SSH/config".replace("/USERS", "/Users"),
+  ]) {
+    assert.throws(() => validate(p), /Blocked: sensitive path/, p);
+  }
+  for (const p of ["/Users/me/Documents/Stra\u00DFe/plan.pdf", "/Users/me/Downloads/\u05D7\u05E9\u05D1\u05D5\u05E0\u05D9\u05EA.pdf", "/Users/me/Pictures/o\uFB03ce.png"]) {
+    assert.doesNotThrow(() => validate(p), p);
+  }
+  // And on this disk, where it can be seen: the other spelling opens the same file.
+  const dir = mkdtempSync(join(tmpdir(), "safari-mcp-spelling-"));
+  try {
+    mkdirSync(join(dir, ".ssh"));
+    writeFileSync(join(dir, ".ssh", "config"), "Host a");
+    const other = join(dir, ".\u017F\u017Fh", "config");
+    let same = false;
+    try { same = readFileSync(other, "utf8") === "Host a"; } catch { /* a disk that tells the two apart */ }
+    if (same) assert.throws(() => validate(other), /Blocked: sensitive path/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -118,6 +146,13 @@ test("a file that does not exist yet is judged by where its folder really is", (
     symlinkSync("/etc", join(dir, "etc-link"));
     assert.throws(() => validate(join(dir, "etc-link", "page.pdf")), /must be under/);
     assert.doesNotThrow(() => validate(join(dir, "reports", "page.pdf")), "a new folder under an allowed one passes");
+    // A link to a file that is not there yet: what is written through it lands where it leads.
+    symlinkSync(join(dir, ".ssh", "authorized_keys"), join(dir, "page.pdf"));
+    assert.throws(() => validate(join(dir, "page.pdf")), /Blocked: sensitive path/);
+    symlinkSync("/etc/new-file", join(dir, "other.pdf"));
+    assert.throws(() => validate(join(dir, "other.pdf")), /must be under/);
+    symlinkSync(join(dir, "round.pdf"), join(dir, "round.pdf"));
+    assert.doesNotThrow(() => validate(join(dir, "round.pdf")), "a link that leads to itself ends the search");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

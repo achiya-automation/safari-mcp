@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { tmpdir, homedir } from "node:os";
 import { join, dirname, basename, resolve as resolvePath } from "node:path";
 import { readFile, writeFile, unlink, appendFile, mkdir } from "node:fs/promises";
-import { existsSync, readFileSync, realpathSync, statSync, openSync, readSync, closeSync } from "node:fs";
+import { existsSync, readFileSync, readlinkSync, realpathSync, statSync, openSync, readSync, closeSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
@@ -317,12 +317,12 @@ const RESOLVE_CACHE_MS = 100; // Brief cache — was 500, reduced to catch tabs 
 
 // ========== DIAGNOSTIC LOG ==========
 // File-based log for profile/focus issues — survives MCP restart, visible to user
-const _LOG_FILE = '/tmp/safari-mcp-profile.log';
+const _LOG_FILE = join(homedir(), ".safari-mcp", "profile.log"); // not in /tmp: another account could put a link there before
 function _logProfile(msg) {
   const ts = new Date().toISOString().replace('T', ' ').substring(0, 19);
   const line = `[${ts}] ${msg}\n`;
   console.error(`[Safari MCP] ${msg}`);
-  appendFile(_LOG_FILE, line).catch(() => {});
+  mkdir(dirname(_LOG_FILE), { recursive: true, mode: 0o700 }).then(() => appendFile(_LOG_FILE, line, { mode: 0o600 })).catch(() => {});
 }
 
 // ========== PROFILE TARGETING ==========
@@ -2073,8 +2073,10 @@ async function runJSLarge(js, { tabIndex, timeout = 30000, elsewhere = null } = 
   // the largest blast radius in the toolset — and they were the one targeted path with no
   // guard at all (#64).
   const appleScript = `tell application "Safari" to do JavaScript "${_tabIdentityGuard(tabIndex)}${escaped}" in ${target}`;
-  const tmpFile = join(tmpdir(), `safari-mcp-${Date.now()}.scpt`);
-  await writeFile(tmpFile, appleScript, "utf8");
+  // It can hold a whole file on its way into a page, and the folder for temporary files may be /tmp, which every account of
+  // this Mac reads: the file is this account's alone, and its name is none that somebody could have put there before.
+  const tmpFile = join(tmpdir(), `safari-mcp-${randomUUID()}.scpt`);
+  await writeFile(tmpFile, appleScript, { encoding: "utf8", mode: 0o600, flag: "wx" });
   // Save frontmost app via daemon before subprocess execution
   // Skip if outer caller already handles focus
   const shouldGuard = !_focusGuardActive;
@@ -5329,10 +5331,15 @@ function _startsLikePrivateKey(path) {
 function _realPathOrNearest(path) {
   const rest = [];
   let current = path;
+  let links = 0;
   for (;;) {
     try {
-      return join(realpathSync(current), ...rest);
+      return join(realpathSync.native(current), ...rest); // the name as it stands on the disk, whatever way it was written
     } catch {
+      // A link to something that is not there yet is judged by where a file written through it would land.
+      let leadsTo = null;
+      try { leadsTo = readlinkSync(current); } catch { /* not a link */ }
+      if (leadsTo !== null && ++links < 40) { current = resolvePath(dirname(current), leadsTo); continue; }
       const parent = dirname(current);
       if (parent === current) return path;
       rest.unshift(basename(current));
@@ -5362,10 +5369,12 @@ function _validateFilePath(filePath) {
   // A path that does not exist yet (savePDF's output) is judged by its nearest existing folder.
   const real = _realPathOrNearest(resolved);
   for (const checkPath of new Set([resolved, real])) {
-    if (_SECRET_FILE.test(checkPath)) throw new Error("Blocked: sensitive path " + filePath);
-    const lower = checkPath.toLowerCase();
+    // The disk takes more letters for the same than toLowerCase does: "\u017F" for s, "\uFB01" for fi, "\u00DF" for ss and
+    // "\u212A" for k. So "~/.\u017F\u017Fh/id_ed25519" opens the key in ~/.ssh, and passed a list that looks for ".ssh".
+    const folded = checkPath.normalize("NFC").toUpperCase().toLowerCase();
+    if (_SECRET_FILE.test(folded)) throw new Error("Blocked: sensitive path " + filePath);
     for (const b of blocked) {
-      if (lower.includes(b)) throw new Error("Blocked: sensitive path " + filePath);
+      if (folded.includes(b)) throw new Error("Blocked: sensitive path " + filePath);
     }
     // realpathSync resolves /var/folders/... to /private/var/folders/... on macOS —
     // without the /private form an EXISTING file under /var/folders was rejected.
