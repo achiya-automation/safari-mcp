@@ -1,6 +1,6 @@
 {
   "name": "safari-mcp",
-  "version": "2.25.0",
+  "version": "2.25.1",
   "mcpName": "io.github.achiya-automation/safari-mcp",
   "description": "Safari browser automation for AI agents — native macOS, zero Chrome overhead. 98 tools via AppleScript + JavaScript.",
   "type": "module",
@@ -97,7 +97,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
     "html2canvas-pro": "1.5.8",
-    "ws": "^8.23.0",
+    "ws": "^8.23.4",
     "zod": "^3.25 || ^4.0"
   },
   "overrides": {

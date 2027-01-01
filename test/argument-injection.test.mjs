@@ -28,9 +28,10 @@ import * as fields from "../sensitive-fields.js";
 const file = new URL("../safari.js", import.meta.url);
 const source = readFileSync(file, "utf8");
 
-// Bare, after a closing quote of either kind, and after the backslash that defeats an escape of
-// the quote alone.
-const HOSTILE = ["0 @", "'@", "\\'@", '"@', '\\"@'];
+// Bare, after a closing quote of either kind, after the backslash that defeats an escape of the quote
+// alone, and behind a line separator: JSON.stringify leaves that one in its string, and the step that
+// puts a script on one line took what follows it for a comment, with the quote that closes the string.
+const HOSTILE = ["0 @", "'@", "\\'@", '"@', '\\"@', "\u2028//@", "\u2029//@"];
 
 // The two arguments that are a script, or a list of them, by definition.
 const IS_CODE = new Set(["evaluate.script", "runScript.steps"]);
@@ -44,7 +45,8 @@ const SHAPES = {
   modifiers: (v) => [v],
 };
 const shaped = (param, value) => (SHAPES[param] ? SHAPES[param](value) : value);
-const harmless = (param) => (param === "modifiers" ? ["cmd"] : shaped(param, "7"));
+// A limit of "7" written behind the clock is a limit in the far future, so the limits are numbers.
+const harmless = (param) => (param === "modifiers" ? ["cmd"] : /timeout/i.test(param) ? 7 : shaped(param, "7"));
 
 // What a page may answer, for the functions that read one script's answer to build the next.
 const ANSWERS = ["ok", '{"id":"mcp1","tag":"DIV","kind":"value","next":"a","caret":1,"x":1,"y":1}'];
@@ -56,9 +58,14 @@ const parses = (script) => {
   }
   return false;
 };
-const gotOut = (kind, script) => (kind === "page"
-  ? !parses(script)
-  : script.replace(/"(?:[^"\\]|\\[^])*"/g, "").includes("@"));
+// The library that draws a picture is half a megabyte, goes out with every picture, and is the same each time: read once.
+const readOnce = new Map();
+const gotOut = (kind, script) => {
+  if (readOnce.has(script)) return readOnce.get(script);
+  const out = kind === "page" ? !parses(script) : script.replace(/"(?:[^"\\]|\\[^])*"/g, "").includes("@");
+  if (script.length > 100_000) readOnce.set(script, out);
+  return out;
+};
 
 // Every function whose first parameter is an object of arguments, with their names.
 const TOOLS = [...source.matchAll(/^(?:export )?async function (\w+)\(\{([^}]*)\}/gm)].map(([, name, params]) => ({
@@ -75,11 +82,12 @@ let clock = 0;
 // The functions that carry a script out of safari.js, and those that wait for Safari, replaced by
 // ones that keep the script. Of two functions with one name in a function body, the later counts.
 const REPLACED = `
-  async function runJS(js) { return take("page", js); }
-  async function runJSLarge(js) { return take("page", js); }
+  const asThePageGetsIt = (js) => _doJSLiteral(js).replace(/\\\\([^])/g, "$1");
+  async function runJS(js) { return take("page", asThePageGetsIt(js)); }
+  async function runJSLarge(js) { return take("page", asThePageGetsIt(js)); }
   async function _inTab(tab, js, { then } = {}) {
     if (then) take("applescript", then("tab 1 of window id 1"));
-    return take("page", js);
+    return take("page", asThePageGetsIt(js));
   }
   async function osascript(script) { return take("applescript", script); }
   async function osascriptFast(script) { return take("applescript", script); }
@@ -142,6 +150,21 @@ test("a value that closes its literal is caught, and an escaped one is not", () 
   assert.ok(gotOut("applescript", `set x to "${'"@'}"`));
 });
 
+test("the last step before Safari, which puts a script on one line, opens no string again", () => {
+  const asThePageGetsIt = (js) => escapes.doJavaScriptLiteral(js).replace(/\\([^])/g, "$1");
+  for (const value of [...HOSTILE, "a\n// b", "a\r// b", "// b", "http://a.example/", "\\"]) {
+    for (const literal of [JSON.stringify(value), `'${escapes.escJsSingleQuote(value)}'`]) {
+      for (const script of [`return [${literal}, "behind it"]`, `\n  // a comment of ours\n  return [\n  ${literal},\n\t// and one more\n  "behind it"]`]) {
+        const line = asThePageGetsIt(script);
+        assert.doesNotMatch(line, /[\n\r\u2028\u2029]/);
+        assert.deepEqual(new Function(line)(), [value, "behind it"], JSON.stringify(script));
+      }
+    }
+  }
+  // Nobody writes this step a second time: four copies of it had the same hole.
+  assert.ok(!source.includes(String.raw`\s*\/\/`), "safari.js takes comments out of a script by itself: use doJavaScriptLiteral");
+});
+
 test("no argument of any tool leaves its string in the script built from it", async () => {
   const out = new Map();
   const reached = new Set();
@@ -175,4 +198,32 @@ test("no argument of any tool leaves its string in the script built from it", as
   // The rest take numbers, a file path or code. Fewer than this and the harness stopped reaching them.
   assert.ok(reached.size >= 40, `a value of only ${reached.size} functions reached a script`);
   assert.deepEqual([...out], [], "these arguments reach a script outside a string: escape them or pass them through Number()");
+});
+
+// One script finds the element and says what it is, and the next one is built from that answer. What the page says there is
+// no safer than an argument: an element's id is whatever somebody could write into the page.
+test("nothing that a page answers leaves its string in the script that follows", async () => {
+  const said = (value) => JSON.stringify({
+    id: value, tmp: true, tag: value, text: value, kind: "value", next: value, caret: value, url: value, title: value, marker: value, index: value,
+    x: value, y: value, left: value, top: value, width: value, height: value, dpr: value,
+  });
+  const out = new Set();
+  let followed = 0;
+  for (const { name, params } of TOOLS) {
+    if (name === "evaluate" || name === "runScript") continue; // their script is the caller's
+    for (const value of HOSTILE) {
+      answer = said(value);
+      for (const present of [params, ...params.map((p) => [p]), ...params.map((p) => [p, ...params.filter((q) => /^(value|text|doubleClick)$/.test(q) && q !== p)])]) {
+        taken = [];
+        await safari[name](Object.fromEntries(present.map((p) => [p, harmless(p)]))).catch(() => {});
+        for (const [kind, script] of taken) {
+          if (!script.includes("@")) continue;
+          followed += 1;
+          if (gotOut(kind, script)) out.add(name);
+        }
+      }
+    }
+  }
+  assert.ok(followed > 0, "no script was built from an answer: the harness stopped reaching them");
+  assert.deepEqual([...out], [], "these put what the page answered into a script outside a string");
 });

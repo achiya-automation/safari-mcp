@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import { VIEWPORT_SCRIPT, SAFE_AREA_SCRIPT, PWA_SCRIPT, WEBKIT_COMPAT_SCRIPT, ALL_SHEETS_FN } from "./injected-validators.js";
-import { escJsSingleQuote, escAppleScriptString } from "./injected-escape.js";
+import { escJsSingleQuote, escAppleScriptString, doJavaScriptLiteral } from "./injected-escape.js";
 import { PAGE_FIELD_JS, redactMarkupFieldValues } from "./sensitive-fields.js";
 import { currentSessionId } from "./session-context.js";
 import { allowUserTabs } from "./ownership-state.js";
@@ -681,16 +681,8 @@ function _provenTabJS(marker, js, { positional, stamp, since = 0 }) {
     `${stampJS}try{return 'MCP_OK:'+String(${js})}catch(e){return 'MCP_OK:'}})(${positional ? 1 : 0})`;
 }
 
-// JavaScript for a double-quoted `do JavaScript "..."` literal, escaped as runJS escapes it.
-function _doJSLiteral(js) {
-  return js
-    .replace(/^\s*\/\/[^\n]*$/gm, '')  // Strip // comment-only lines before flattening
-    .replace(/\\/g, "\\\\")
-    .replace(/"/g, '\\"')
-    .replace(/\n/g, " ")
-    .replace(/\r/g, "")
-    .replace(/\t/g, " ");
-}
+// JavaScript for a double-quoted `do JavaScript "..."` literal. Every script of this file that holds a value goes through it.
+const _doJSLiteral = doJavaScriptLiteral;
 
 function _tabUnprovenError(op) {
   const err = new Error(
@@ -1732,7 +1724,7 @@ function _axStampJs(findExpr, scroll = true) {
 }
 
 function _axUnstampJs(id) {
-  return `(function(){var el=document.getElementById('${id}');if(!el)return;` +
+  return `(function(){var el=document.getElementById('${escJsSingleQuote(id)}');if(!el)return;` +
     `var p=el.getAttribute('data-mcpax-prev-id');el.removeAttribute('data-mcpax-prev-id');` +
     `if(p)el.id=p;else el.removeAttribute('id');})()`;
 }
@@ -1946,13 +1938,7 @@ function _foreignTabError(where, cause) {
 // else of the target window. `elsewhere`: see _resolveSessionTab.
 async function runJS(js, { tabIndex, win, timeout = 15000, elsewhere = null } = {}) {
   await refreshTargetWindow();
-  const escaped = js
-    .replace(/^\s*\/\/[^\n]*$/gm, '')  // Strip // comment-only lines before flattening
-    .replace(/\\/g, "\\\\")
-    .replace(/"/g, '\\"')
-    .replace(/\n/g, " ")
-    .replace(/\r/g, "")
-    .replace(/\t/g, " ");
+  const escaped = _doJSLiteral(js);
   // Resolve tab: explicit tabIndex > the session's tab, proven by its marker > (a session that
   // never owned a tab) its recently verified or URL-tracked index > front document
   let idx = tabIndex;
@@ -2082,13 +2068,7 @@ async function runJSLarge(js, { tabIndex, timeout = 30000, elsewhere = null } = 
     ? `tab ${idx} of ${idxWin || getTargetWindowRef()}`
     : getFallbackTarget();
   // Write AppleScript to temp file — the JS is embedded inside the AppleScript
-  const escaped = js
-    .replace(/^\s*\/\/[^\n]*$/gm, '')  // Strip // comment-only lines before flattening
-    .replace(/\\/g, "\\\\")
-    .replace(/"/g, '\\"')
-    .replace(/\n/g, " ")
-    .replace(/\r/g, "")
-    .replace(/\t/g, " ");
+  const escaped = _doJSLiteral(js);
   // Same execution-time identity check runJS gets. These are the upload / paste-image ops —
   // the largest blast radius in the toolset — and they were the one targeted path with no
   // guard at all (#64).
@@ -2485,13 +2465,7 @@ export const MCP_HELPERS_VERSION = Number((INJECT_MCP_HELPERS.match(/window\.__m
 
 
 // Precomputed escaped helper string — avoids re-escaping ~4KB on every injection call
-const _HELPERS_ESCAPED = INJECT_MCP_HELPERS
-  .replace(/^\s*\/\/[^\n]*$/gm, '')
-  .replace(/\\/g, "\\\\")
-  .replace(/"/g, '\\"')
-  .replace(/\n/g, " ")
-  .replace(/\r/g, "")
-  .replace(/\t/g, " ");
+const _HELPERS_ESCAPED = _doJSLiteral(INJECT_MCP_HELPERS);
 
 // Fast helper injection — uses precomputed escaped string + daemon directly
 // Skips runJS overhead (escaping, tab resolution) since we already have the escaped string
@@ -2840,7 +2814,7 @@ async function _nativeClickImpl({ selector, text, x, y, ref, doubleClick = false
       // AX has no double press: two trusted clicks, then the dblclick event itself
       // (synthetic — WebKit offers no trusted way to produce one without the mouse).
       await _helperAxDom(target.id, "press");
-      await runJS(`(function(){var el=document.getElementById('${target.id}');` +
+      await runJS(`(function(){var el=document.getElementById('${escJsSingleQuote(target.id)}');` +
         `if(el)el.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,detail:2}));})()`);
     }
   } finally {
@@ -3214,8 +3188,8 @@ export async function verifyState({ selector, expected, ref }) {
   if (ref) selector = refSelector(ref);
   if (!selector) throw new Error("verifyState requires selector or ref");
   const sel = escJsSingleQuote(selector);
-  const exp = String(expected || '').replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n").replace(/\r/g, "");
-  const expSnippet = String(expected || '').substring(0, 30).replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n").replace(/\r/g, "");
+  const exp = escJsSingleQuote(String(expected || '').replace(/\r/g, ""));
+  const expSnippet = escJsSingleQuote(String(expected || '').substring(0, 30).replace(/\r/g, ""));
   return runJS(
     `(function(){
       ${PAGE_FIELD_JS}
@@ -3297,7 +3271,7 @@ export async function selectOption({ selector, value, ref }) {
   // DOM are invisible to a top-frame document.querySelector. mcpFindRef (snapshot ref)
   // and mcpQuerySelectorDeep traverse those roots — the same finders click() uses.
   await ensureHelpers();
-  const val = String(value).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+  const val = escJsSingleQuote(value);
   let finder;
   if (ref) {
     finder = `mcpFindRef('${escJsSingleQuote(ref)}')`;
@@ -3330,7 +3304,7 @@ export async function reactSelectSet({ selector, ref, value }) {
   } else {
     throw new Error("reactSelectSet requires 'ref' or 'selector'");
   }
-  const safeValue = String(value).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+  const safeValue = escJsSingleQuote(value);
   const js = `(function(){var el=${finder};if(!el)return JSON.stringify({ok:false,error:'element not found'});return window.mcpReactSelectSet(el,'${safeValue}');})()`;
   return runJS(js);
 }
@@ -3474,7 +3448,7 @@ async function _nativeTypeImpl({ value, selector, ref }) {
     if ((tag === 'INPUT' || tag === 'TEXTAREA') && !el.readOnly && !el.disabled) {
       var v = el.value, s = v.length, e = v.length;
       try { if (el.selectionStart != null) { s = el.selectionStart; e = el.selectionEnd; } } catch (_) {}
-      return JSON.stringify({kind: 'value', next: v.slice(0, s) + ${JSON.stringify(value)} + v.slice(e), caret: s + ${value.length}});
+      return JSON.stringify({kind: 'value', next: v.slice(0, s) + ${JSON.stringify(value)} + v.slice(e), caret: s + ${Number(value.length)}});
     }
     el.focus();
     return JSON.stringify({kind: 'paste'});
@@ -3488,8 +3462,8 @@ async function _nativeTypeImpl({ value, selector, ref }) {
   if (target.error) throw new Error(`Element not found: ${sel || "focused element"}`);
   try {
     await _helperAxDom(target.id, "value", p.next);
-    await runJS(`(function(){var el=document.getElementById('${target.id}');` +
-      `try{el.setSelectionRange(${p.caret},${p.caret})}catch(_){}})()`).catch(() => {});
+    await runJS(`(function(){var el=document.getElementById('${escJsSingleQuote(target.id)}');` +
+      `try{el.setSelectionRange(${Number(p.caret)},${Number(p.caret)})}catch(_){}})()`).catch(() => {});
   } finally {
     if (target.tmp) await runJS(_axUnstampJs(target.id)).catch(() => {});
   }
@@ -3562,7 +3536,7 @@ export async function pressKey({ key, modifiers = [] }) {
 
       const clipText = await osascript(`the clipboard as text`).catch(() => "");
       if (clipText) {
-        const escaped = clipText.replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/\t/g, "\\t");
+        const escaped = escJsSingleQuote(clipText).replace(/\t/g, "\\t");
         await runJS(
           `(function(){
             var el = document.activeElement;
@@ -6813,7 +6787,7 @@ export async function overrideGeolocation({ latitude, longitude, accuracy = 100 
 export async function getComputedStyles({ selector, properties }) {
   const sel = escJsSingleQuote(selector);
   const propsFilter = properties
-    ? `.filter(function(p){return [${properties.map((p) => `'${String(p).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`).join(",")}].includes(p)})`
+    ? `.filter(function(p){return [${properties.map((p) => `'${escJsSingleQuote(p)}'`).join(",")}].includes(p)})`
     : "";
   return runJS(
     `(function(){

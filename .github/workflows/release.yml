@@ -14,6 +14,9 @@ concurrency:
   group: publish
   cancel-in-progress: false
 
+# Each job names what it may do. What it does not name it may not.
+permissions: {}
+
 jobs:
   # The README links to releases/latest/download/Safari-MCP.app.zip. A release cut without a
   # new notarized build (scripts/release-app.sh) gets the newest one an older release
@@ -58,9 +61,8 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
 
-      - name: Install dependencies
-        run: npm ci --force
-
+      # Nothing is installed here. The package has no build step, and a package that somebody has taken over
+      # could publish in our name from its install script: this job is the one that may publish.
       - name: Verify release tag matches package version
         env:
           TAG_REF: ${{ github.event.inputs.tag || github.ref_name }}
@@ -86,7 +88,25 @@ jobs:
 
       - name: Publish to npm
         if: steps.check.outputs.exists == 'false'
-        run: npm publish --provenance --access public
+        run: npm publish --provenance --access public --ignore-scripts
+
+  # A job of its own: the program it downloads gets no right to publish to npm, which takes only the job above
+  # (its environment is part of what npm checks).
+  publish-registry:
+    needs: publish-npm
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref_name }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
 
       - name: Sync server.json version to match package.json
         run: |
@@ -102,13 +122,15 @@ jobs:
           "
           cat server.json
 
+      # One version, and only the file that was looked at: "latest" changes almost every day, and whoever could
+      # change it would run here. To move on: take a version that is a week old, and its sha256 from the release.
       - name: Download mcp-publisher
+        env:
+          VERSION: v1.8.42
+          SHA256: f4d61a0bff64fb829bb9be5baaa09e9d1fa3f63ada3f25d2017ce3a4109ba694
         run: |
-          OS=$(uname -s | tr '[:upper:]' '[:lower:]')
-          ARCH=$(uname -m)
-          if [ "$ARCH" = "x86_64" ]; then ARCH=amd64; fi
-          if [ "$ARCH" = "aarch64" ]; then ARCH=arm64; fi
-          curl -sL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_${OS}_${ARCH}.tar.gz" -o mcp-publisher.tar.gz
+          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/${VERSION}/mcp-publisher_linux_amd64.tar.gz" -o mcp-publisher.tar.gz
+          echo "${SHA256}  mcp-publisher.tar.gz" | sha256sum -c -
           tar -xzf mcp-publisher.tar.gz mcp-publisher
           chmod +x mcp-publisher
           ./mcp-publisher --help | head -3
