@@ -38,7 +38,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { escAppleScriptString } from "../injected-escape.js";
+import { doJavaScriptLiteral, escAppleScriptString } from "../injected-escape.js";
 import {
   answerCreationScript, answerMarkerScan, answerTabScript, isMarkerScan, isTabScript, scriptWindowRef,
 } from "./fake-safari-scripts.mjs";
@@ -258,12 +258,12 @@ function loadSafari(app, { fast = app.run } = {}) {
     _focusGuardActive: true, _helperGetFrontApp: async () => null, restoreFocusIfStolen: async () => {},
   };
   return new Function(
-    "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
+    "doJavaScriptLiteral", "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
     "refreshTargetWindow", "console", "SAFARI_PROFILE", "escAppleScriptString", "escJsSingleQuote",
     "_HELPERS_ESCAPED", "setTimeout", "fillForm", ...Object.keys(io),
     `${safariParts.replace(/^export /gm, "")}\nreturn { _st, runJS, runJSLarge, _stampTab, _injectHelpersfast, _provenTabJS, _inTab, ${safariExports.join(", ")} };`
   )(
-    () => "s1", () => "sess0001-0000-4000-8000-000000000000", app.run, fast, () => "front window",
+    doJavaScriptLiteral, () => "s1", () => "sess0001-0000-4000-8000-000000000000", app.run, fast, () => "front window",
     async () => {}, { error() {} }, null, escAppleScriptString, (s) => String(s).replace(/'/g, "\\'"),
     "window.__mcpHelpers=1", setTimeout, async () => "filled", ...Object.values(io)
   );

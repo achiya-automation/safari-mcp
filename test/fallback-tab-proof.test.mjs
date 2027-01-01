@@ -45,6 +45,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import vm from "node:vm";
 import { answerCloseByMarker, answerMarkerScan, answerTabScript, isCloseByMarker, isMarkerScan, isTabScript } from "./fake-safari-scripts.mjs";
+import { doJavaScriptLiteral } from "../injected-escape.js";
 
 // ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-proof-"));
@@ -212,11 +213,11 @@ const tableNames = [...new Set([
 // `id` is the session's marker id: another one is another MCP session in the same process.
 function loadSafari(window, id = "sess0001") {
   const safari = new Function(
-    "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
+    "doJavaScriptLiteral", "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
     "refreshTargetWindow", "console", "SAFARI_PROFILE", "raiseWindowForShow", "_injectHelpersfast", ...tableNames,
     `${safariParts.replace(/^export /gm, "")}\nreturn { _st, resolveActiveTab, ${safariExports.join(", ")} };`
   )(
-    () => "s1", () => `${id}-0000-4000-8000-000000000000`, window.run, window.run,
+    doJavaScriptLiteral, () => "s1", () => `${id}-0000-4000-8000-000000000000`, window.run, window.run,
     () => "front window", async () => {},
     { error() {} }, null, async () => {}, async () => {}
   );

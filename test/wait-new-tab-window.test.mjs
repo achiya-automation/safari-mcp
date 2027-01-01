@@ -35,6 +35,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import vm from "node:vm";
 import { answerMarkerScan, isMarkerScan, scriptWindowRef } from "./fake-safari-scripts.mjs";
+import { doJavaScriptLiteral } from "../injected-escape.js";
 
 // ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-wait-"));
@@ -137,10 +138,10 @@ const safariExports = [...safariParts.matchAll(/^export (?:async )?function (\w+
 
 function loadSafari(app) {
   const s = new Function(
-    "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
+    "doJavaScriptLiteral", "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
     "refreshTargetWindow", "console", "isSafariRunning", "safariNotRunningError",
     `${safariParts.replace(/^export /gm, "")}\nreturn { _st, ${safariExports.join(", ")} };`
-  )(() => "s1", () => "sess0001-0000-4000-8000-000000000000", app.run, app.run, () => "front window", async () => {}, { error() {} },
+  )(doJavaScriptLiteral, () => "s1", () => "sess0001-0000-4000-8000-000000000000", app.run, app.run, () => "front window", async () => {}, { error() {} },
     async () => app.running !== false, () => new Error("Safari is not running. Open Safari manually before using Safari MCP tools."));
   // The session's tab is tab 2 of MINE, opened through AppleScript.
   Object.assign(s._st(), { hasOwnedTab: true, activeTabIndex: 2, activeTabURL: "https://app.example.org/login", activeTabMarker: OURS });

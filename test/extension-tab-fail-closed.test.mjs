@@ -29,6 +29,7 @@ import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { answerMarkerScan, isMarkerScan } from "./fake-safari-scripts.mjs";
+import { doJavaScriptLiteral } from "../injected-escape.js";
 
 // ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-failclosed-"));
@@ -140,11 +141,11 @@ const safariExports = [...safariParts.matchAll(/^export (?:async )?function (\w+
 
 function loadSafari(window) {
   const safari = new Function(
-    "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
+    "_doJSLiteral", "currentSessionId", "randomUUID", "osascript", "osascriptFast", "getTargetWindowRef",
     "refreshTargetWindow", "SAFARI_PROFILE", "console",
     `${safariParts.replace(/^export /gm, "")}\nreturn { _st, runJS, ${safariExports.join(", ")} };`
   )(
-    () => "s1", () => "sess0001-0000-4000-8000-000000000000", window.run, window.run,
+    doJavaScriptLiteral, () => "s1", () => "sess0001-0000-4000-8000-000000000000", window.run, window.run,
     () => "front window", async () => {}, null, { error() {} }
   );
   // What else index.js calls on these paths: focus bookkeeping around each extension command,

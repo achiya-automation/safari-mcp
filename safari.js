@@ -2687,6 +2687,13 @@ async function _pinWindowFromLocus(locus) {
   const idx = Number(locus.index);
   if (!Number.isFinite(idx) || idx < 1) return null;
   const wantCount = Number(locus.windowTabCount) || 0;
+  // What separates the answers is new for each question, and an id is a number or its row does not count. The rows hold
+  // the titles of pages, and Safari hands on U+001E and U+001F in a title: with those two as separators a page could
+  // write a row of its own, and the "id" in it went into the next AppleScript as it was, so a title could run a command.
+  const mark = randomUUID();
+  const [field, row] = [`<${mark}.f>`, `<${mark}.r>`];
+  const rowsOf = (text, fields) => String(text || "").split(row).map((one) => one.split(field))
+    .filter((one) => one.length === fields && /^\d+$/.test(one[0]));
   // Also carry the window's tab COUNT. URL and title both go stale on an SPA, and index
   // alone is ambiguous across windows — but (index, tabCount) together pin one window in
   // practice, and it is the only signal here that a page cannot rewrite.
@@ -2697,7 +2704,7 @@ async function _pinWindowFromLocus(locus) {
       set c to (count of tabs of w)
       if c >= ${idx} then
         set t to tab ${idx} of w
-        set out to out & (id of w as text) & (ASCII character 31) & (URL of t as text) & (ASCII character 31) & (name of t as text) & (ASCII character 31) & (c as text) & (ASCII character 30)
+        set out to out & (id of w as text) & "${field}" & (URL of t as text) & "${field}" & (name of t as text) & "${field}" & (c as text) & "${row}"
       end if
     end try
   end repeat
@@ -2705,7 +2712,7 @@ async function _pinWindowFromLocus(locus) {
 end tell`;
   let raw;
   try { raw = await osascriptFast(probe); } catch (_e) { return null; }
-  const rows = String(raw || "").split("\u001E").filter(Boolean).map(r => r.split("\u001F"));
+  const rows = rowsOf(raw, 4);
   if (!rows.length) return null;
   const sg = locus.screenGeom;
   if (sg && Number.isFinite(sg.sx) && rows.length > 1) {
@@ -2714,18 +2721,18 @@ end tell`;
   repeat with w in every window
     try
       set b to bounds of w
-      set out to out & (id of w as text) & (ASCII character 31) & (item 1 of b as text) & (ASCII character 31) & (item 2 of b as text) & (ASCII character 30)
+      set out to out & (id of w as text) & "${field}" & (item 1 of b as text) & "${field}" & (item 2 of b as text) & "${row}"
     end try
   end repeat
   return out
 end tell`;
     try {
       const braw = await osascriptFast(boundsProbe);
-      const brows = String(braw || "").split("\u001E").filter(Boolean).map(r => r.split("\u001F"));
+      const brows = rowsOf(braw, 3);
       const chrome = (sg.oh && sg.ih) ? (sg.oh - sg.ih) : 90;
       const m = brows.find(([, bx, by]) =>
         Math.abs(Number(bx) - sg.sx) <= 4 && Math.abs(Number(by) - (sg.sy - chrome)) <= 8);
-      if (m) return { winRef: `window id ${m[0]}`, winId: Number(m[0]), tabIndex: idx };
+      if (m) return { winRef: _windowById(m[0]), winId: Number(m[0]), tabIndex: idx };
     } catch (_e) { /* fall through to content matching */ }
   }
   // Match on URL, then title. An SPA rewrites its URL while you work, so neither is
@@ -2740,7 +2747,7 @@ end tell`;
     || (byCount.length === 1 ? byCount[0] : null)
     || (rows.length === 1 ? rows[0] : null);
   if (!hit) return null;
-  return { winRef: `window id ${hit[0]}`, winId: Number(hit[0]), tabIndex: idx };
+  return { winRef: _windowById(hit[0]), winId: Number(hit[0]), tabIndex: idx };
 }
 
 // An `elsewhere` for runJS/runJSLarge (see _resolveSessionTab): the window `locate()` (index.js

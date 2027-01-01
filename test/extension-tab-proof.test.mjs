@@ -35,6 +35,7 @@ import vm from "node:vm";
 import {
   answerCloseByMarker, answerMarkerScan, answerTabScript, isCloseByMarker, isMarkerScan, isTabScript, scriptWindowRef,
 } from "./fake-safari-scripts.mjs";
+import { doJavaScriptLiteral } from "../injected-escape.js";
 
 // ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-proof-"));
@@ -252,7 +253,7 @@ function loadSafari(browser) {
   // runJSLarge hands its AppleScript to osascript through a temp file.
   const files = new Map();
   const deps = {
-    currentSessionId, randomUUID: () => "sess0001-0000-4000-8000-000000000000",
+    doJavaScriptLiteral, currentSessionId, randomUUID: () => "sess0001-0000-4000-8000-000000000000",
     osascript: browser.run, osascriptFast: browser.run, getTargetWindowRef: () => "front window",
     refreshTargetWindow: async () => {}, SAFARI_PROFILE: null, console: { error() {} },
     raiseWindowForShow: async () => {}, _injectHelpersfast: async () => {},

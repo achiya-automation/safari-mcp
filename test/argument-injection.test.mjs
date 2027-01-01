@@ -107,7 +107,7 @@ const child = () => {
 };
 const world = {
   ...validators, ...escapes, ...fields,
-  take: (kind, script) => { taken.push([kind, String(script)]); return answer; },
+  take: (kind, script) => { taken.push([kind, String(script)]); return typeof answer === "function" ? answer(String(script)) : answer; },
   // Nothing here starts a process or writes a file.
   execFile: child, spawn: child, spawnSync: () => ({ stdout: "", status: 0 }), promisify: () => async () => ({ stdout: "", stderr: "" }),
   readFile: async () => Buffer.from("x"), writeFile: async () => {}, unlink: async () => {}, appendFile: async () => {}, mkdir: async () => {},
@@ -121,7 +121,7 @@ const world = {
   setTimeout: (done) => setImmediate(done), clearTimeout() {}, setInterval: () => ({ unref() {} }), clearInterval() {},
   Date: class extends Date { static now() { return (clock += 3000); } },
 };
-const names = [...TOOLS.map((t) => t.name), ...TAKE_URL];
+const names = [...TOOLS.map((t) => t.name), ...TAKE_URL, "_pinWindowFromLocus", "nativeClick"];
 const safari = new Function(...Object.keys(world), `${source
   .replace(/^import [^;]*;\n/gm, "")
   .replace(/^export \{[^}]*\};\n/gm, "")
@@ -226,4 +226,32 @@ test("nothing that a page answers leaves its string in the script that follows",
   }
   assert.ok(followed > 0, "no script was built from an answer: the harness stopped reaching them");
   assert.deepEqual([...out], [], "these put what the page answered into a script outside a string");
+});
+
+// To find the window of a tab, the server asks Safari for a list: for each window its id, and the address and the title of a tab.
+// A page chooses its title, and Safari hands on the control characters U+001E and U+001F in it (read in Safari 27.3), which
+// separated that list once. So a title could write a row with an "id" of its own, and that id was a piece of the next AppleScript.
+test("a page's title is no window", async () => {
+  const url = "https://a.example/";
+  const marked = (title) => title.includes("RAN");
+  for (const title of ["\u001e(RAN)\u001f" + url + "\u001fx\u001f1", "\u001e(RAN)\u001f" + url + "\u001fx\u001f3\u001e", "x\u001f3\u001e5 RAN\u001f" + url + "\u001fx\u001f3"]) {
+    for (const screenGeom of [undefined, { sx: 0, sy: 90, oh: 800, ih: 710 }]) {
+      // Answers as AppleScript would, with the separators that the script itself names.
+      answer = (script) => {
+        const named = (text) => (/^\(ASCII character (\d+)\)$/.exec(text) ? String.fromCharCode(Number(text.match(/\d+/)[0])) : text.slice(1, -1));
+        const row = /\(id of w as text\) & (\S+|\(ASCII character 31\)) & \((?:URL of t|item 1 of b) as text\).* & (\S+|\(ASCII character 30\))\n/.exec(script);
+        if (!row) return "1";
+        const [field, end] = [named(row[1]), named(row[2])];
+        // The page moved on since the extension said where it is, so its own row does not carry that address, and the forged one does.
+        const windows = [[77, `${url}#later`, title, 3], [78, "https://b.example/", "B", 2]];
+        return windows.map(([id, address, name, count]) => (script.includes("bounds of w") ? [id, id === 77 ? 0 : 500, 0] : [id, address, name, count]).join(field) + end).join("");
+      };
+      taken = [];
+      const found = await safari._pinWindowFromLocus({ url, title: "", index: 1, windowTabCount: 3, screenGeom });
+      assert.deepEqual(found, { winRef: "window id 77", winId: 77, tabIndex: 1 }, JSON.stringify(title));
+      await safari.nativeClick({ selector: "#a", locus: { url, title: "", index: 1, windowTabCount: 3, screenGeom } }).catch(() => {});
+      assert.deepEqual(taken.filter(([, script]) => marked(script)), [], "the title stands in a script");
+    }
+  }
+  answer = "";
 });
